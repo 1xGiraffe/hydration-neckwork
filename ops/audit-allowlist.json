@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "package": "cross-spawn",
+    "advisory": "GHSA-ghv9-86vm-4v8m",
+    "reason": "Windows-only (batch files); reached only through @modelcontextprotocol/sdk's stdio client, which the Linux api never loads. Fix 7.1.0 published 2026-11-28 is inside the 14-day release cooldown; update with `npm update cross-spawn --before=<14 days ago>` once it clears",
+    "expires": "2026-12-12"
+  }
+]
