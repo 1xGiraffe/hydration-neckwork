@@ -2573,10 +2573,20 @@ export function pairRouteStaleHoursSql(): string {
     ),
     (SELECT if(count() = 0, toUInt32(4294967295), toUInt32(min(created))) FROM v3_pools) AS v3_from,
     (SELECT groupArray((created, h)) FROM v3_pools) AS v3_pairs,
+    -- The Omnipool slip fee's inputs: every SlipFeeSet and, from runtime 459, every
+    -- per-asset AssetSlipFeeLevelSet (pairRoutes omniSlipSide). A level set re-marks
+    -- exactly the hours at or after it.
     slip_sets AS (
       SELECT block_height AS b, cityHash64(block_height, event_index, JSONExtractUInt(argMax(args_json, ingested_at), 'slipFee', 'maxSlipFee')) AS h
       FROM price_data.raw_events
       WHERE event_name = 'Omnipool.SlipFeeSet'
+      GROUP BY block_height, event_index
+      UNION ALL
+      SELECT block_height AS b, cityHash64('level', block_height, event_index,
+                                           JSONExtractUInt(argMax(args_json, ingested_at), 'assetId'),
+                                           JSONExtractUInt(argMax(args_json, ingested_at), 'level')) AS h
+      FROM price_data.raw_events
+      WHERE event_name = 'Omnipool.AssetSlipFeeLevelSet'
       GROUP BY block_height, event_index
     ),
     (SELECT if(count() = 0, toUInt32(4294967295), toUInt32(min(b))) FROM slip_sets) AS slip_from,

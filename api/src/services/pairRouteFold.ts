@@ -30,6 +30,7 @@ import {
   hopStateKeys,
   isPureOmnipool,
   OMNI_SLIP_KEY,
+  OMNI_SLIP_LEVEL_PREFIX,
   parseAtokenValue,
   routeFeePpm,
   routeLabel,
@@ -222,6 +223,37 @@ export function pairRouteSlipFeeSql(): string {
     WHERE event_name = 'Omnipool.SlipFeeSet' AND block_height <= {b1:UInt32}
     GROUP BY block_height, event_index
     ORDER BY block_height, event_index`
+}
+
+/**
+ * Every Omnipool.AssetSlipFeeLevelSet (runtime 459+) up to the range's last block:
+ * the asset and its slip fee level in percent (100 = the full fee, the default the
+ * pallet stores by removing the entry), oldest first.
+ */
+export function pairRouteSlipLevelSql(): string {
+  return `-- pair-route:slip-level
+    SELECT block_height AS b, event_index AS ei, toUInt32(JSONExtractUInt(a, 'assetId')) AS asset, toUInt32(JSONExtractUInt(a, 'level')) AS level
+    FROM (
+      SELECT block_height, event_index, argMax(args_json, ingested_at) AS a
+      FROM price_data.raw_events
+      WHERE event_name = 'Omnipool.AssetSlipFeeLevelSet' AND block_height <= {b1:UInt32}
+      GROUP BY block_height, event_index
+    )
+    ORDER BY block_height, event_index`
+}
+
+/** Each asset's slip fee level as state changes: its level at the range's first block, then each change inside it. */
+export function slipLevelChanges(rows: ReadonlyArray<{ b: number; ei: number; asset: number; level: number }>, b0: number): StateChange[] {
+  const out = new Map<string, StateChange>()
+  const ordered = [...rows].sort((x, y) => Number(x.b) - Number(y.b) || Number(x.ei) - Number(y.ei))
+  for (const r of ordered) {
+    const b = Math.max(Number(r.b), b0)
+    const k = `${OMNI_SLIP_LEVEL_PREFIX}${Number(r.asset)}`
+    // The latest at each (asset, block) wins: Map insertion keeps the first slot, so delete first.
+    out.delete(`${k}@${b}`)
+    out.set(`${k}@${b}`, { k, b, v: String(Number(r.level)), lastb: 0 })
+  }
+  return [...out.values()]
 }
 
 /** The slip fee as state changes: its value at the range's first block, then each change inside the range. */
@@ -703,7 +735,7 @@ export async function loadFoldHourInputs(
 ): Promise<FoldHourInputs> {
   const ids = shared.priced.map(Number)
   const params = { b0: hour.minb, b1: hour.maxb, ids }
-  const [blocksRes, stateRes, v3Res, feeRes, slipRes] = await Promise.all([
+  const [blocksRes, stateRes, v3Res, feeRes, slipRes, levelRes] = await Promise.all([
     client.query({ query: pairRouteBlocksSql(), query_params: params, format: 'JSONEachRow' }),
     client.query({ query: pairRouteStateChangesSql(), query_params: params, format: 'JSONEachRow' }),
     shared.v3 ? client.query({ query: pairRouteV3EventsSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' }) : null,
@@ -713,11 +745,13 @@ export async function loadFoldHourInputs(
       format: 'JSONEachRow',
     }),
     client.query({ query: pairRouteSlipFeeSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' }),
+    client.query({ query: pairRouteSlipLevelSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' }),
   ])
   const blocks = (await blocksRes.json<{ b: number; t: number }>()).map(r => ({ b: Number(r.b), t: Number(r.t) }))
   const changes = await stateRes.json<StateChange>()
   if (v3Res) changes.push(...v3RouteChanges(await v3Res.json<V3EventRow>(), hour.minb))
   changes.push(...slipFeeChanges(await slipRes.json<{ b: number; permill: number }>(), hour.minb))
+  changes.push(...slipLevelChanges(await levelRes.json<{ b: number; ei: number; asset: number; level: number }>(), hour.minb))
   const fees = feeModelFrom(await feeRes.json<{ side: string; asset: number; rate: number }>())
   return { hour: hour.hour, blocks, changes, priced: ids, usd: shared.usd, fees, decimals: shared.decimals, reservePairs: shared.reservePairs, computedAt: shared.computedAt }
 }

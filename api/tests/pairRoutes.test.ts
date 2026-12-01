@@ -14,7 +14,10 @@ import {
   formatV3Value,
   parseRouteLabel,
   omniSlipFee,
+  omniSlipSide,
   OMNI_SLIP_KEY,
+  OMNI_SLIP_LEVEL_PREFIX,
+  hopStateKeys,
   applyStateChange,
   parseV3Value,
   type Hop,
@@ -24,7 +27,7 @@ import {
 import { getSqrtRatioAtTick, getTickAtSqrtRatio, tickTableFromRanges, v3QuoteExactIn } from '../src/services/uniswapV3Math.ts'
 import { readFileSync, readdirSync } from 'node:fs'
 import { pairRouteHeldSql, pairRouteStaleHoursSql } from '../src/derivations/jobs.ts'
-import { foldHour, pairRouteDailyRowsSql, pairRouteFeesSql, pairRouteLatestSql, ratioProduct, scaledToText, slipFeeChanges, v3RouteChanges, type StateChange, type V3EventRow } from '../src/services/pairRouteFold.ts'
+import { foldHour, pairRouteDailyRowsSql, pairRouteFeesSql, pairRouteLatestSql, ratioProduct, scaledToText, slipFeeChanges, slipLevelChanges, v3RouteChanges, type StateChange, type V3EventRow } from '../src/services/pairRouteFold.ts'
 import {
   groupRouteRows,
   mergeCoverage,
@@ -489,10 +492,70 @@ describe('the Omnipool slip fee', () => {
     applyStateChange(st, OMNI_SLIP_KEY, '0')
     expect(rate(1)).toBe(noSlip)
   })
+
+  it('rates each side at its asset\'s slip fee level (runtime 459 apply_slip_fee_level)', () => {
+    const st = emptyRouteState()
+    applyStateChange(st, OMNI_SLIP_KEY, '250000')
+    const Q = 1_000_000
+    // Default 100 %: untouched.
+    expect(omniSlipSide(st, 7, Q)).toEqual({ hubReserve: Q, maxSlipFee: 0.25 })
+    // 50 %: the asset reads twice as deep, so the rate roughly halves.
+    applyStateChange(st, `${OMNI_SLIP_LEVEL_PREFIX}7`, '50')
+    expect(omniSlipSide(st, 7, Q)).toEqual({ hubReserve: 2 * Q, maxSlipFee: 0.25 })
+    // 30 %: floor(Q · 100 / 30), the runtime's reciprocal floor.
+    applyStateChange(st, `${OMNI_SLIP_LEVEL_PREFIX}7`, '30')
+    expect(omniSlipSide(st, 7, Q).hubReserve).toBe(Math.floor((Q * 100) / 30))
+    // 0 %: off, through a zero cap.
+    applyStateChange(st, `${OMNI_SLIP_LEVEL_PREFIX}7`, '0')
+    expect(omniSlipSide(st, 7, Q)).toEqual({ hubReserve: Q, maxSlipFee: 0 })
+    // Back to 100 % (the pallet removes the entry): the default again.
+    applyStateChange(st, `${OMNI_SLIP_LEVEL_PREFIX}7`, '100')
+    expect(st.omniSlipLevel.has(7)).toBe(false)
+    // Another asset is unaffected throughout.
+    expect(omniSlipSide(st, 8, Q)).toEqual({ hubReserve: Q, maxSlipFee: 0.25 })
+  })
+
+  it('makes a lowered level cheapen only the hops through that asset', () => {
+    const st = emptyRouteState()
+    omni(st, 7400, 1_000n * ONE, 1_000n * ONE)
+    omni(st, 7401, 1_000n * ONE, 1_000n * ONE)
+    applyStateChange(st, OMNI_SLIP_KEY, '250000')
+    const rate = () => buildRouteGraph(st, dec, FLOOR_FEES, { refUsd: 10, usd: new Map([[7400, 1], [7401, 1]]) })
+      .trusted.get(7400)!.find(e => e.to === 7401)!.rt(0)!
+    const full = rate()
+    for (const c of slipLevelChanges([{ b: 5, ei: 1, asset: 7400, level: 100 }, { b: 5, ei: 2, asset: 7400, level: 0 }], 10)) applyStateChange(st, c.k, c.v)
+    const soldSideOff = rate()
+    expect(soldSideOff).toBeGreaterThan(full)
+    applyStateChange(st, OMNI_SLIP_KEY, '0')
+    // With the sold side off, the bought side's slip is what remains.
+    expect(rate()).toBeGreaterThan(soldSideOff)
+  })
+
+  it('turns level events into one state change per asset and block, the latest winning', () => {
+    const changes = slipLevelChanges([
+      { b: 3, ei: 0, asset: 5, level: 40 },
+      { b: 4, ei: 0, asset: 5, level: 60 },
+      { b: 20, ei: 1, asset: 5, level: 10 },
+      { b: 20, ei: 0, asset: 9, level: 0 },
+    ], 10)
+    expect(changes).toEqual([
+      { k: `${OMNI_SLIP_LEVEL_PREFIX}5`, b: 10, v: '60', lastb: 0 },
+      { k: `${OMNI_SLIP_LEVEL_PREFIX}9`, b: 20, v: '0', lastb: 0 },
+      { k: `${OMNI_SLIP_LEVEL_PREFIX}5`, b: 20, v: '10', lastb: 0 },
+    ])
+  })
+
+  it('re-rates an Omnipool hop when either side\'s level changes', () => {
+    expect(hopStateKeys({ kind: 'omni', pool: 'omni', from: 5, to: 0 })).toEqual(['o:5', 'o:0', `${OMNI_SLIP_LEVEL_PREFIX}5`, `${OMNI_SLIP_LEVEL_PREFIX}0`])
+  })
 })
 
 describe('the fold\'s staleness', () => {
   const sql = pairRouteStaleHoursSql()
+  it('fingerprints per-asset slip fee levels with the slip fee, so a level set re-marks the hours after it', () => {
+    expect(sql).toMatch(/WHERE event_name = 'Omnipool.AssetSlipFeeLevelSet'/)
+    expect(sql).toMatch(/UNION ALL/)
+  })
   it('re-marks every hour after a v3 log, not only its own (a pool\'s state replays all its logs)', () => {
     expect(sql).toMatch(/max\(max\(v3_ingest\)\) OVER \(ORDER BY hour ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\)/)
     expect(sql).toMatch(/greatest\(snap_ingest, v3_cum, price_ing\) AS src_ingest/)

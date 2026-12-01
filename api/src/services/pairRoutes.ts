@@ -117,9 +117,28 @@ export interface RouteState {
    * from the newest `Omnipool.SlipFeeSet` at or below the block.
    */
   omniMaxSlipFee: number
+  /**
+   * Per-asset slip fee levels (Omnipool.SlipFeeLevel, runtime 459+; a percentage
+   * 0..100 of the full slip fee), from each asset's newest
+   * `Omnipool.AssetSlipFeeLevelSet` at or below the block. Absent: 100, the default.
+   */
+  omniSlipLevel: Map<number, number>
 }
 
-export const emptyRouteState = (): RouteState => ({ omni: new Map(), stable: new Map(), xyk: new Map(), v3: new Map(), atokens: [], omniMaxSlipFee: 0 })
+export const emptyRouteState = (): RouteState => ({ omni: new Map(), stable: new Map(), xyk: new Map(), v3: new Map(), atokens: [], omniMaxSlipFee: 0, omniSlipLevel: new Map() })
+
+/**
+ * One side's slip fee inputs at its asset's level — the runtime's
+ * apply_slip_fee_level (hydra-dx-math omnipool/slip_fee.rs): a level below 100%
+ * treats the asset as deeper, floor(Q₀ · 100 / level), and 0% switches the fee
+ * off through a zero cap. 100% (the default) leaves both untouched.
+ */
+export function omniSlipSide(state: RouteState, assetId: number, hubReserve: number): { hubReserve: number; maxSlipFee: number } {
+  const level = state.omniSlipLevel.get(assetId) ?? 100
+  if (level >= 100) return { hubReserve, maxSlipFee: state.omniMaxSlipFee }
+  if (!(level > 0)) return { hubReserve, maxSlipFee: 0 }
+  return { hubReserve: Math.floor((hubReserve * 100) / level), maxSlipFee: state.omniMaxSlipFee }
+}
 
 /**
  * The Omnipool's slip fee on one side of a trade moving `delta` of the hub asset
@@ -159,7 +178,9 @@ const pow10 = (n: number): bigint => 10n ** BigInt(n)
 /** The pool keys whose state a hop reads — the change set that re-prices it. */
 export function hopStateKeys(hop: Hop): string[] {
   switch (hop.kind) {
-    case 'omni': return hop.from === HUB_ASSET_ID ? [`o:${hop.to}`] : [`o:${hop.from}`, `o:${hop.to}`]
+    case 'omni': return hop.from === HUB_ASSET_ID
+      ? [`o:${hop.to}`, `${OMNI_SLIP_LEVEL_PREFIX}${hop.to}`]
+      : [`o:${hop.from}`, `o:${hop.to}`, `${OMNI_SLIP_LEVEL_PREFIX}${hop.from}`, `${OMNI_SLIP_LEVEL_PREFIX}${hop.to}`]
     case 'ss': return [hop.pool]
     case 'xyk': return [hop.pool]
     case 'v3': return [hop.pool]
@@ -438,20 +459,22 @@ function hopRateAt(state: RouteState, hop: Hop, amountIn: number, decimals: Deci
       // the bought one, the asset fee off the output. The slip fee is the dominant
       // size-dependent cost (8 bp of a $1,000 HOLLAR → aDOT trade), and the SDK
       // charges it, so a route rated without it overrates the Omnipool.
-      const slip = state.omniMaxSlipFee
+      // Each side's slip is rated at its own asset's level (omniSlipSide).
       let hubIn = rawIn
       if (hop.from !== HUB_ASSET_ID) {
         const inn = state.omni.get(hop.from)!
         const R = Number(inn.reserve), Q = Number(inn.hub)
         const delta = (Q * rawIn) / (R + rawIn)
-        hubIn = delta * (1 - fees.omniSell(hop.from)) - omniSlipFee(Q, -delta, slip)
+        const side = omniSlipSide(state, hop.from, Q)
+        hubIn = delta * (1 - fees.omniSell(hop.from)) - omniSlipFee(side.hubReserve, -delta, side.maxSlipFee)
       }
       // Into the hub (the return leg of a round trip that started at H2O, which
       // the pool sells but never buys back): the sold half alone, as a rating.
       if (hop.to === HUB_ASSET_ID) return hubIn > 0 ? (hubIn / 10 ** decOut) / amountIn : null
       const out = state.omni.get(hop.to)!
       const R = Number(out.reserve), Q = Number(out.hub)
-      const hubNet = hubIn - omniSlipFee(Q, hubIn, slip)
+      const outSide = omniSlipSide(state, hop.to, Q)
+      const hubNet = hubIn - omniSlipFee(outSide.hubReserve, hubIn, outSide.maxSlipFee)
       if (!(hubNet > 0)) return null
       const rawOut = (R * hubNet) / (Q + hubNet) * (1 - fees.omniBuy(hop.to))
       return (rawOut / 10 ** decOut) / amountIn
@@ -971,6 +994,9 @@ export function parseAtokenValue(v: string): Array<[number, number]> {
 /** The state key of the Omnipool's maximum slip fee (value: permill, '' or 0 = unset). */
 export const OMNI_SLIP_KEY = 'p:omni-slip'
 
+/** The state key prefix of one asset's Omnipool slip fee level (`p:omni-slip-level:<asset>`; value: percent, '' = default 100). */
+export const OMNI_SLIP_LEVEL_PREFIX = 'p:omni-slip-level:'
+
 /** Applies one extracted state change (key, value; '' = gone) to the state. */
 export function applyStateChange(state: RouteState, key: string, value: string): void {
   const kind = key.slice(0, 2)
@@ -996,6 +1022,12 @@ export function applyStateChange(state: RouteState, key: string, value: string):
   } else if (key === OMNI_SLIP_KEY) {
     const permill = Number(value)
     state.omniMaxSlipFee = Number.isFinite(permill) && permill > 0 ? permill / 1e6 : 0
+  } else if (key.startsWith(OMNI_SLIP_LEVEL_PREFIX)) {
+    const asset = Number(key.slice(OMNI_SLIP_LEVEL_PREFIX.length))
+    const level = value === '' ? NaN : Number(value)
+    // The pallet stores only non-default levels and drops one with its asset.
+    if (!Number.isFinite(level) || level >= 100) state.omniSlipLevel.delete(asset)
+    else state.omniSlipLevel.set(asset, Math.max(0, level))
   }
 }
 
