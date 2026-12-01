@@ -226,6 +226,9 @@ export const DEFAULT_TAGS: { tagId: string; name: string; color: string; note: s
       '15qyoAjtLwtu7stVJ5qdsj7QJsfaxQEU3ZrihHExzC6hQyHA',
       '1C1rAhLjoNjmm4cP4eYjWDywXVHa5f6XH3bKRmPikSkR3nv',
       '164x3jtTcyT6tPRjMhi9ojkzXkBhFKdA3LxKbocdZjQaezBC',
+      // Pure proxy created by the Council multisig on 2026-11-24 with the Treasury as its
+      // Any delegate; referendum 468 names it with the two above as Treasury collateral.
+      '16fYk3HAZ9g7YAvfA72nLK6rqRdBv98VBVSQpAfvUZiAKqBX',
       '123dwFLLwME2hS12qWMREwYFefM4cHnEmH5go3Vq7mAtDdv9',
       '13NWq5jfYPMthrdBpGsj4EaiJi21vDUUMeExcMVEVzzZzuVh',
     ],
