@@ -1964,7 +1964,7 @@ export interface IceRoutingEntry { kind: string; assets: AssetRef[][]; contracts
 export interface IceBp { p10: number | null; p50: number | null; p90: number | null }
 export interface IceOpenOrders { total: number; limit: number; dca: number; byAsset: { asset: AssetRef; reserved: string; reservedUsd: number | null; orders: number }[] }
 export interface IceDashboard {
-  status: { solverMode: 'V4' | 'Passthrough' | 'Disabled'; protocolFeePpm: number; dcaMigrationEnabled: boolean; uniswapV3: { factory: string; swapRouter: string; quoter: string } | null; asOfBlock: number; routing: IceRoutingEntry[] }
+  status: { solverMode: 'V4' | 'Passthrough' | 'Disabled'; protocolFeePpm: number; dcaMigrationEnabled: boolean; dcaRetiredAtBlock?: number | null; uniswapV3: { factory: string; swapRouter: string; quoter: string } | null; asOfBlock: number; routing: IceRoutingEntry[] }
   allTime: { intents: number; limit: number; dca: number; owners: number }
   openOrders: IceOpenOrders
   fillsPerDay: { day: string; fills: number; solutions: number; usd: number; matchedUsd: number; routedUsd: number }[]

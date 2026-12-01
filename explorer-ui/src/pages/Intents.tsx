@@ -489,7 +489,9 @@ function VenueSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
           <Card k="Solver mode" v={<span style={{ color: MODE_TONE[s.solverMode] }}>{s.solverMode}</span>} s={s.solverMode === 'V4' ? 'batches checked in full: matching, prices, fee' : s.solverMode === 'Passthrough' ? 'emergency: each intent executed on its own, no matching or fee' : 'no batch is accepted'} />
           <Card k="Matched fee" v={fmtPermill(s.protocolFeePpm)} s="of the intent-to-intent volume" />
           <Card k="Uniswap v3" v={s.uniswapV3 ? <span className="mono" title={`factory ${s.uniswapV3.factory} · router ${s.uniswapV3.swapRouter} · quoter ${s.uniswapV3.quoter}`}>{F.shortHash(s.uniswapV3.factory)}</span> : <span className="muted">not set</span>} s="the factory whose pools the solver can route through" />
-          <Card k="Old DCA" v={F.int(m.remainingSchedules)} s={<>schedules still running on the DCA pallet · migration to intents <Switch on={s.dcaMigrationEnabled} /></>} />
+          {s.dcaRetiredAtBlock != null
+            ? <Card k="Old DCA" v={F.int(m.remainingSchedules)} s={<>runtime 459 removed the DCA pallet at <Link to={paths.block(s.dcaRetiredAtBlock)} className="hash mono">block {F.int(s.dcaRetiredAtBlock)}</Link></>} />
+            : <Card k="Old DCA" v={F.int(m.remainingSchedules)} s={<>schedules still running on the DCA pallet · migration to intents <Switch on={s.dcaMigrationEnabled} /></>} />}
         </div>
         {s.routing.length > 0 && (
           <div className="panel" style={{ marginTop: 12 }}>
@@ -534,7 +536,9 @@ function VenueSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
           </>
         ) : (
           <div className="hdx-note">
-            {s.dcaMigrationEnabled
+            {s.dcaRetiredAtBlock != null
+              ? 'Runtime 459 removed the DCA pallet with no old schedule left to convert.'
+              : s.dcaMigrationEnabled
               ? 'Migration is on: each old DCA schedule turns into a DCA intent at its next trade, or is cancelled and refunded. None has yet.'
               : 'Governance has not switched on the migration of old DCA schedules to DCA intents, so the two run side by side.'}
           </div>
