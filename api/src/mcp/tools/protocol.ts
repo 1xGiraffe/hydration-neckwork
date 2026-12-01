@@ -67,7 +67,7 @@ interface HollarDashboard {
 interface IceBp { p10: number | null; p50: number | null; p90: number | null }
 interface IceRoutingEntry { kind: string; assets: AssetRef[][]; contracts: string[]; state: 'Included' | 'Excluded'; block: number }
 interface IceDashboard {
-  status: { solverMode: string; protocolFeePpm: number | null; dcaMigrationEnabled: boolean; asOfBlock: number | null; uniswapV3?: Record<string, string>; routing?: IceRoutingEntry[] }
+  status: { solverMode: string; protocolFeePpm: number | null; dcaMigrationEnabled: boolean; dcaRetiredAtBlock?: number | null; asOfBlock: number | null; uniswapV3?: Record<string, string>; routing?: IceRoutingEntry[] }
   allTime?: { intents: number; limit: number; dca: number; owners: number }
   openOrders: { total: number; limit: number; dca: number; byAsset: { asset: AssetRef; reserved: string; reservedUsd: number | null; orders: number }[] }
   fillsPerDay: { day: string; fills: number; solutions: number; usd: number; matchedUsd: number; routedUsd: number }[]
@@ -765,7 +765,9 @@ function renderIce(d: IceDashboard, ctx: ToolContext): string {
       ['Page', explorerLink('explorer', intentsPageUrl(ctx.explorerBaseUrl))],
       ['Solver mode', d.status?.solverMode],
       ['Protocol fee', d.status?.protocolFeePpm == null ? null : `${d.status.protocolFeePpm} ppm (${(d.status.protocolFeePpm / 10_000).toFixed(3)}%) of the matched volume`],
-      ['DCA migration', d.status?.dcaMigrationEnabled ? 'enabled' : 'disabled — pallet DCA schedules keep running beside the DCA intents'],
+      ['DCA migration', d.status?.dcaRetiredAtBlock != null
+        ? `done — runtime 459 removed the DCA pallet at block ${formatCount(d.status.dcaRetiredAtBlock)}, converting each remaining schedule into a DCA intent or refunding it`
+        : d.status?.dcaMigrationEnabled ? 'enabled' : 'disabled — pallet DCA schedules keep running beside the DCA intents'],
       ['Config as of block', formatCount(d.status?.asOfBlock)],
       ['Intents ever placed', d.allTime ? `${formatCount(d.allTime.intents)} (${formatCount(d.allTime.limit)} limit, ${formatCount(d.allTime.dca)} DCA) by ${formatCount(d.allTime.owners)} accounts` : null],
       ['Generated', d.generatedAt ? `${formatTime(d.generatedAt)} · ${relativeAge(d.generatedAt)}` : null],

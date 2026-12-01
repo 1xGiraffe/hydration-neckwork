@@ -464,7 +464,7 @@ describe('GET /explorer/ice', () => {
     const res = await app.inject('/explorer/ice')
     expect(res.statusCode).toBe(200)
     const body = res.json()
-    expect(body.status).toEqual({ solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, uniswapV3: null, asOfBlock: 14362830, routing: [] })
+    expect(body.status).toEqual({ solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, dcaRetiredAtBlock: null, uniswapV3: null, asOfBlock: 14362830, routing: [] })
     expect(body.allTime).toEqual({ intents: 0, limit: 0, dca: 0, owners: 0 })
     expect(body.topTraders).toEqual([])
     expect(body.quality.medianBlocksToFill).toBeNull()

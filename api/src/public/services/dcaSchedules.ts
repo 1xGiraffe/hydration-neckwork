@@ -31,6 +31,12 @@ export interface DcaStatusInput {
   terminatedByExtrinsic: boolean | null
   /** The newest of the schedule's execution events, or null if it has none. */
   lastExecEventName: string | null
+  /**
+   * The schedule was still running when runtime 459 removed the DCA pallet. Its
+   * migration converted or refunded every schedule left in storage without emitting a
+   * DCA event, so nothing above can say the schedule ended. Absent: false.
+   */
+  retiredByRuntime?: boolean
 }
 
 /**
@@ -51,7 +57,25 @@ export function computeDcaStatus(input: DcaStatusInput): DcaStatus {
     const manual = input.terminatedByExtrinsic ?? input.lastExecEventName === 'DCA.ExecutionPlanned'
     return manual ? 'cancelled' : 'terminated'
   }
-  return input.hasCompleted ? 'completed' : 'created'
+  if (input.hasCompleted) return 'completed'
+  // Ended by the chain, not the owner: the runtime retired the pallet under it.
+  return input.retiredByRuntime ? 'terminated' : 'created'
+}
+
+/**
+ * The first runtime without the DCA pallet, restated from the explorer's
+ * dcaRetirement.ts under the isolation rule (the two must agree).
+ */
+const DCA_RETIREMENT_SPEC = 459
+
+/** The block the pallet was retired at (the upgrade to runtime 459), or null while it still runs. */
+async function dcaRetirementBlock(client: ClickHouseClient): Promise<number | null> {
+  const res = await client.query({
+    query: `SELECT minOrNull(block_height) AS b FROM price_data.runtime_upgrades WHERE spec_version >= {spec:UInt32}`,
+    query_params: { spec: DCA_RETIREMENT_SPEC }, format: 'JSONEachRow',
+  })
+  const b = (await res.json<{ b: number | string | null }>())[0]?.b
+  return b == null ? null : Number(b)
 }
 
 // ---------------------------------------------------------------------------
@@ -420,7 +444,10 @@ export async function queryDcaSchedules(
   const legacy = schedules.filter(row => row.direction === LEGACY_ORDER_MARKER)
   const recovered = legacy.length ? await recoverLegacyOrders(client, legacy) : new Map<string, DcaLegacyOrder>()
 
-  const aggregates = await scheduleEventAggregates(client, schedules.map(row => Number(row.id)))
+  const [aggregates, retiredAt] = await Promise.all([
+    scheduleEventAggregates(client, schedules.map(row => Number(row.id))),
+    dcaRetirementBlock(client),
+  ])
   const assets = new Set(options.assets.map(Number).filter(Number.isInteger))
   const wanted = new Set(options.statuses)
 
@@ -440,6 +467,7 @@ export async function queryDcaSchedules(
       hasTerminated: Number(aggregate?.terminated ?? 0) > 0,
       terminatedByExtrinsic: aggregate && Number(aggregate.terminated) > 0 ? Number(aggregate.terminated_signed) > 0 : null,
       lastExecEventName: aggregate?.last_exec || null,
+      retiredByRuntime: retiredAt != null && Number(schedule.block_height) < retiredAt,
     })
     if (wanted.size && !wanted.has(status)) continue
     rows.push({

@@ -17,6 +17,7 @@ import { accountRef, bindCteSql, boundAccountSql, ensurePrices, cutoffHeightForW
 import { alignToGrid, carryForwardValues, fullChartGrid, MAX_HEIGHT, serveChartWindow, type ChartGrid, type ChartWindowRequest, type ChartWindowResponse } from './chartWindow.ts'
 import { DAILY_GRAIN, grainBucketEndSec, keySeconds, makeGrain, MONTHLY_GRAIN, WEEKLY_MONDAY_GRAIN } from './historyGrain.ts'
 import { MONDAY_ANCHOR_SEC } from './bucketLadder.ts'
+import { DCA_PALLET_RUNNING_SQL } from './dcaRetirement.ts'
 import { closesAssets, hdxClosesFor, hdxClosesParams, hdxWeeklyCloseRowsSql, initHdxWeeklyCloses, refreshHdxWeeklyCloses } from './hdxWeeklyCloses.ts'
 
 export { gigaUnbondingBlocks }
@@ -1112,7 +1113,9 @@ async function loadDcaScheduleFlows(): Promise<DcaFlowSide[]> {
       FROM price_data.dca_schedules s FINAL
       LEFT ANTI JOIN done ON done.id = s.id
       LEFT JOIN execstats e ON e.id = s.id
-      WHERE s.asset_in = 0 OR s.asset_out = 0
+      -- Runtime 459 retired the pallet without an event per schedule (dcaRetirement.ts);
+      -- the ones it converted continue as the DCA intents the intent query counts.
+      WHERE (s.asset_in = 0 OR s.asset_out = 0) AND ${DCA_PALLET_RUNNING_SQL}
       GROUP BY is_sell`,
     format: 'JSONEachRow',
   })

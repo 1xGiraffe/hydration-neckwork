@@ -74,7 +74,7 @@ const EXECUTION_ROWS: Row[] = [
 
 interface Seen { query: string; params: Record<string, unknown> }
 
-function fakeClient(overrides: { schedules?: Row[]; aggregates?: Row[]; executions?: Row[]; aliases?: Row[]; calls?: Row[]; firstExecutions?: Row[]; swapEvents?: Row[] } = {}) {
+function fakeClient(overrides: { schedules?: Row[]; aggregates?: Row[]; executions?: Row[]; aliases?: Row[]; calls?: Row[]; firstExecutions?: Row[]; swapEvents?: Row[]; retiredAt?: number | null } = {}) {
   const seen: Seen[] = []
   const client = {
     seen,
@@ -114,6 +114,8 @@ function fakeClient(overrides: { schedules?: Row[]; aggregates?: Row[]; executio
         const limit = Number(params.limit ?? 20)
         return queryResult(rows.slice(offset, offset + limit))
       }
+      // The DCA pallet's retirement (runtime 459): none indexed unless a test says so.
+      if (query.includes('FROM price_data.runtime_upgrades')) return queryResult([{ b: overrides.retiredAt ?? null }])
       if (query.includes('FROM price_data.account_alias_directory')) {
         return queryResult(overrides.aliases ?? [{ evm_address: EVM_OWNER, account_id: BOUND_OWNER }])
       }
@@ -264,6 +266,28 @@ describe('GET /v1/dca/schedules', () => {
     expect(res.statusCode).toBe(200)
     expect(res.json().items.map((item: { scheduleId: number }) => item.scheduleId)).toEqual([2, 3])
     expect(res.json().totalCount).toBe(2)
+  })
+
+  it('reads a schedule still running at runtime 459 as terminated: the runtime removed the pallet', async () => {
+    // The retirement converts or refunds every remaining schedule and emits no DCA
+    // event, so without it schedule 4 would read `created` forever.
+    const app2 = await freshApp(fakeClient({ retiredAt: 350 }))
+    try {
+      const res = await app2.inject(`/v1/dca/schedules?owner=${OWNER}`)
+      expect(res.statusCode).toBe(200)
+      const status = new Map(res.json().items.map((item: { scheduleId: number; status: string }) => [item.scheduleId, item.status]))
+      // Ended by events before the upgrade: unchanged. Placed after it (block 400 > 350): untouched.
+      expect(Object.fromEntries(status)).toEqual({ 1: 'completed', 2: 'cancelled', 3: 'terminated', 4: 'created' })
+      const app3 = await freshApp(fakeClient({ retiredAt: 500 }))
+      try {
+        const later = await app3.inject(`/v1/dca/schedules?owner=${OWNER}&status=created`)
+        expect(later.json()).toEqual({ items: [], totalCount: 0 })
+      } finally {
+        await app3.close()
+      }
+    } finally {
+      await app2.close()
+    }
   })
 
   it('answers an owner with no schedules with empty items, not 404', async () => {

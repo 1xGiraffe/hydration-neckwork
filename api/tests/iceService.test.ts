@@ -12,7 +12,7 @@ const row = (event_name: string, args: unknown, block_height: number): Governanc
 describe('latestGovernanceStatus', () => {
   it('answers the runtime-443 defaults when no governance event exists', () => {
     expect(latestGovernanceStatus([])).toEqual({
-      solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, uniswapV3: null, asOfBlock: ICE_LAUNCH_BLOCK, routing: [],
+      solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, dcaRetiredAtBlock: null, uniswapV3: null, asOfBlock: ICE_LAUNCH_BLOCK, routing: [],
     })
   })
 
@@ -23,7 +23,7 @@ describe('latestGovernanceStatus', () => {
       row('ICE.SolverModeSet', { mode: { __kind: 'Disabled' } }, 14_400_020),
     ]
     expect(latestGovernanceStatus(rows)).toEqual({
-      solverMode: 'Disabled', protocolFeePpm: 150, dcaMigrationEnabled: false, uniswapV3: null, asOfBlock: 14_400_020, routing: [],
+      solverMode: 'Disabled', protocolFeePpm: 150, dcaMigrationEnabled: false, dcaRetiredAtBlock: null, uniswapV3: null, asOfBlock: 14_400_020, routing: [],
     })
   })
 
@@ -34,7 +34,7 @@ describe('latestGovernanceStatus', () => {
       row('DCA.MigrationEnabledSet', { enabled: false }, 14_400_100),
     ]
     expect(latestGovernanceStatus(rows)).toEqual({
-      solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false,
+      solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, dcaRetiredAtBlock: null,
       uniswapV3: { factory: '0xaa', swapRouter: '0xbb', quoter: '0xcc' }, asOfBlock: 14_400_100, routing: [],
     })
   })
@@ -47,7 +47,7 @@ describe('latestGovernanceStatus', () => {
       { event_name: 'ICE.ProtocolFeeSet', args_json: 'not json', block_height: 14_400_003 },
     ]
     expect(latestGovernanceStatus(rows)).toEqual({
-      solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, uniswapV3: null, asOfBlock: ICE_LAUNCH_BLOCK, routing: [],
+      solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, dcaRetiredAtBlock: null, uniswapV3: null, asOfBlock: ICE_LAUNCH_BLOCK, routing: [],
     })
   })
 })

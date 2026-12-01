@@ -3,6 +3,7 @@ import { cacheInstall, cached, cachedSwr, peekCached } from './cache.ts'
 import { ICE_FEE_ACCOUNT, ICE_POT_ACCOUNT, accountRef, applyEventTimeUsd, dcaMigrationReason, ensurePrices, getOpenIntentLists, usdValue, type AccountRef, type ActiveDca, type AssetRef, type OpenLimitOrder, type PriceInfo } from './explorerService.ts'
 import { displayDescriptor } from './explorerAssets.ts'
 import { DCA_COMPLETED_EVENT, dcaFinalTradeIn } from './iceSettlement.ts'
+import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement, type DcaRetirement } from './dcaRetirement.ts'
 import { MAX_TAIL_HOURS, buildRevenueEventRowsSql } from './revenueStreams.ts'
 import { chTimestamp } from './clickhouseTime.ts'
 
@@ -104,6 +105,9 @@ export interface IceStatus {
   solverMode: SolverMode
   protocolFeePpm: number
   dcaMigrationEnabled: boolean
+  // The upgrade block of runtime 459, which removed the DCA pallet and converted or
+  // refunded every schedule left (dcaRetirement.ts); null while the pallet runs.
+  dcaRetiredAtBlock: number | null
   uniswapV3: { factory: string; swapRouter: string; quoter: string } | null
   // The block of the newest governance event applied, or the launch block when
   // every value is still the runtime-443 default.
@@ -173,7 +177,7 @@ export function routingTargetOf(target: unknown): { kind: string; assets: number
 // no Uniswap v3 addresses). A row whose payload cannot be read is skipped rather
 // than adopted — a misparsed setter must not display as a governance change.
 export function latestGovernanceStatus(rows: GovernanceEventRow[], launchBlock: number = ICE_LAUNCH_BLOCK): IceStatus {
-  const status: IceStatus = { solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, uniswapV3: null, asOfBlock: launchBlock, routing: [] }
+  const status: IceStatus = { solverMode: 'V4', protocolFeePpm: 200, dcaMigrationEnabled: false, dcaRetiredAtBlock: null, uniswapV3: null, asOfBlock: launchBlock, routing: [] }
   // SolverRouting is a map keyed by the target: a later update of the same target
   // replaces its state, and a `state: None` removes the entry.
   const routing = new Map<string, IceRoutingRule>()
@@ -293,7 +297,8 @@ async function loadStatus(): Promise<IceStatus> {
   })
   // Replayed rows repeat an event verbatim; the fold is last-wins, so a duplicate
   // changes nothing and the table needs no FINAL.
-  return latestGovernanceStatus(await res.json<GovernanceEventRow>())
+  const [status, retirement] = await Promise.all([latestGovernanceStatus(await res.json<GovernanceEventRow>()), dcaRetirement(client)])
+  return { ...status, dcaRetiredAtBlock: retirement?.block ?? null }
 }
 
 function routingEntry(r: IceRoutingRule): IceRoutingEntry {
@@ -847,13 +852,26 @@ async function loadMigration(): Promise<{ rows: MigrationRow[]; remaining: numbe
         WHERE id NOT IN (
           SELECT id FROM price_data.dca_events
           WHERE event_name IN ('DCA.Completed', 'DCA.Terminated', 'DCA.Migrated', 'DCA.MigrationCancelled'))
+          AND ${DCA_PALLET_RUNNING_SQL}
         ${CAPS}`,
       query_params: {},
       format: 'JSONEachRow',
     }),
   ])
   const [rows, remainingRows] = await Promise.all([rowsRes.json<MigrationRow>(), remainingRes.json<{ n: string }>()])
-  return { rows, remaining: Number(remainingRows[0]?.n ?? 0) }
+  return { rows: [...rows, ...retirementMigrationRows(await dcaRetirement(client))], remaining: Number(remainingRows[0]?.n ?? 0) }
+}
+
+/** Runtime 459's retirement as migration rows: converted schedules count as migrated, refunded ones as cancelled. */
+export function retirementMigrationRows(r: DcaRetirement | null): MigrationRow[] {
+  if (!r || r.block < ICE_LAUNCH_BLOCK || !r.outcomes.size) return []
+  const day = r.timestamp.slice(0, 10)
+  const migrated = [...r.outcomes.values()].filter(o => o.intentId != null).length
+  const refunded = r.outcomes.size - migrated
+  return [
+    ...(migrated ? [{ day, event_name: 'DCA.Migrated', reason_raw: '', n: String(migrated) }] : []),
+    ...(refunded ? [{ day, event_name: 'DCA.MigrationCancelled', reason_raw: JSON.stringify(DCA_RETIREMENT_REFUND_REASON), n: String(refunded) }] : []),
+  ]
 }
 
 export function foldMigration(rows: MigrationRow[], remaining: number, days: string[]): IceDashboard['migration'] {

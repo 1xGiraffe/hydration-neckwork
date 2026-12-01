@@ -8,6 +8,7 @@ import {
   intentOrderStatus, intentSeqOf, liveHeadTag, recoverDcaScheduleOrder, resolveDcaTradedPair,
   type AccountRef, type AssetRef, type IntentOrder, type RawIntentEvent,
 } from './explorerService.ts'
+import { dcaRetirement, type DcaRetirement } from './dcaRetirement.ts'
 import { accountSetKey } from './lpRewardClaims.ts'
 import { tagged } from './queryTag.ts'
 import { renderUsd } from './valuation.ts'
@@ -69,6 +70,29 @@ export interface OrderHistoryEntry {
   hookTermination?: { bh: number; ei: number }
   /** DCA: the DCA.Migrated row naming the intent that replaced the schedule. */
   migration?: { bh: number; ei: number }
+  /** DCA: the intent runtime 459's retirement converted the schedule into (dcaRetirement.ts). */
+  retiredIntentId?: string
+}
+
+/**
+ * Runtime 459's retirement as history entries: every schedule of the account set that
+ * was still running at the upgrade, ended there — migrated when the migration made an
+ * intent of it, else refunded ('migration-cancelled'). Schedules an event already ended
+ * are not in `outcomes`. Pure.
+ */
+export function retiredHistoryEntries(r: DcaRetirement | null, accs: readonly string[]): OrderHistoryEntry[] {
+  if (!r) return []
+  const owners = new Set(accs)
+  const out: OrderHistoryEntry[] = []
+  for (const [id, o] of r.outcomes) {
+    if (!owners.has(o.who)) continue
+    out.push({
+      kind: 'dca', id: String(id), endedBlock: r.block, endedEventIndex: 0, endedAt: r.timestamp,
+      status: o.intentId ? 'migrated' : 'migration-cancelled',
+      ...(o.intentId ? { retiredIntentId: o.intentId } : {}),
+    })
+  }
+  return out
 }
 
 export interface DcaEndRow { id: string; event_name: string; block_height: number; event_index: number; extrinsic_index: number | null; ts: string }
@@ -200,7 +224,8 @@ export async function loadFinishedOrders(accountsIn: readonly string[]): Promise
               AND intent_id IN (SELECT intent_id FROM price_data.intent_orders_by_account WHERE owner IN {accs:Array(String)})
           )`, { minb, accs })
     }
-    return [...dcaHistoryEntries(dcaRows), ...intentHistoryEntries(orders, intentEnds)]
+    const retired = retiredHistoryEntries(await dcaRetirement(client), accs)
+    return [...dcaHistoryEntries(dcaRows), ...retired, ...intentHistoryEntries(orders, intentEnds)]
   })
 }
 
@@ -274,7 +299,7 @@ async function enrichDca(entries: OrderHistoryEntry[], accs: string[]): Promise<
       const s = schedById.get(e.id)
       return s && s.direction === '' ? recoverDcaScheduleOrder(Number(s.block_height), s.extrinsic_index) : Promise.resolve(null)
     })),
-    Promise.all(entries.map(e => (e.migration ? dcaMigratedIntentId(e.migration) : Promise.resolve(null)))),
+    Promise.all(entries.map(e => (e.migration ? dcaMigratedIntentId(e.migration) : Promise.resolve(e.retiredIntentId ?? null)))),
   ])
   const totals = new Map<string, { n: number; f: number; tin: bigint; tout: bigint }>()
   const sums: HourSum[] = []

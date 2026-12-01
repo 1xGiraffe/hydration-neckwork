@@ -17,6 +17,7 @@ import { currentLmRewardGenerationSql, lmCountedClaimable, lmCountedRewardRowsSq
 import { headSingleFlight } from './headSingleFlight.ts'
 import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
 import { allocateFundingPools } from './dcaFunding.ts'
+import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } from './dcaRetirement.ts'
 import { NOMINAL_BLOCKS_PER_HOUR, blocksPerHour, measuredParaBlockMs, newestBlockTimestampsSql, paraBlockMs } from './blockTime.ts'
 import { RareEventLedger } from './rareEventLedger.ts'
 import { referendumTitleFor, referendumTitleKey } from './referendumTitleService.ts'
@@ -9076,6 +9077,7 @@ async function liveDcaRowsFor(list: string): Promise<ActiveDcaScheduleRow[]> {
                 AND id NOT IN (
                   SELECT id FROM price_data.dca_events WHERE event_name IN (${DCA_ENDED_EVENTS_SQL})
                 )
+                AND ${DCA_PALLET_RUNNING_SQL}
               ORDER BY block_height DESC`,
       format: 'JSONEachRow',
     }),
@@ -9381,6 +9383,7 @@ export async function getAssetDcas(assetId: number): Promise<AssetDcas> {
                   AND id NOT IN (
                     SELECT id FROM price_data.dca_events WHERE event_name IN (${DCA_ENDED_EVENTS_SQL})
                   )
+                  AND ${DCA_PALLET_RUNNING_SQL}
                 ORDER BY block_height DESC`,
         query_params: { id: assetId }, format: 'JSONEachRow',
       }),
@@ -9412,7 +9415,8 @@ async function countAssetDcas(assetId: number): Promise<number> {
               WHERE (asset_in = {id:UInt32} OR asset_out = {id:UInt32})
                 AND id NOT IN (
                   SELECT id FROM price_data.dca_events WHERE event_name IN (${DCA_ENDED_EVENTS_SQL})
-                )`,
+                )
+                AND ${DCA_PALLET_RUNNING_SQL}`,
       query_params: { id: assetId }, format: 'JSONEachRow',
     }),
     client.query({
@@ -19616,7 +19620,10 @@ export async function getIntentOrder(intentId: string, offset = 0, limit = 25): 
     }))
 
     const migratedRow = life.find(l => l.event_name === 'DCA.Migrated')
-    const migratedFrom = migratedRow ? dcaMigratedScheduleId((safeJson(migratedRow.args_json) ?? {}) as Record<string, unknown>) : null
+    const migratedFrom = migratedRow
+      ? dcaMigratedScheduleId((safeJson(migratedRow.args_json) ?? {}) as Record<string, unknown>)
+      // Runtime 459's retirement leaves no DCA.Migrated: its match names the schedule.
+      : order.kind === 'dca' ? (await dcaRetirement(client))?.intentFrom.get(order.intentId) ?? null : null
     const lastBlock = Number(totals?.last_block ?? 0) || null
     const lastRemaining = totals?.last_rb && /^\d+$/.test(totals.last_rb) ? totals.last_rb : null
     const aIn = asset(order.assetIn), aOut = asset(order.assetOut)
@@ -22997,7 +23004,11 @@ export async function getDcaSchedule(scheduleId: number, offset = 0, limit = 25)
     const completed = life.find(l => l.event_name === 'DCA.Completed')
     const migrated = life.find(l => l.event_name === 'DCA.Migrated')
     const migrationCancelled = life.find(l => l.event_name === 'DCA.MigrationCancelled')
-    const ended = terminated ?? completed ?? migrated ?? migrationCancelled
+    // Runtime 459 retired the pallet with no event per schedule (dcaRetirement.ts): a
+    // schedule still running then was converted into a DCA intent or refunded.
+    const retirement = terminated || completed || migrated || migrationCancelled ? null : await dcaRetirement(client)
+    const retiredAs = retirement?.outcomes.has(scheduleId) ? { intentId: retirement.outcomes.get(scheduleId)?.intentId ?? null, ts: retirement.timestamp } : null
+    const ended = terminated ?? completed ?? migrated ?? migrationCancelled ?? retiredAs ?? undefined
     const executionRows = await exRes.json<{ block_height: number; ts: string; event_index: number; extrinsic_index: number | null; event_name: string; amount_in: string; amount_out: string; error: string }>()
     const rows: ActivityRow[] = executionRows.map(x => {
       const failed = x.event_name === 'DCA.TradeFailed'
@@ -23032,12 +23043,14 @@ export async function getDcaSchedule(scheduleId: number, offset = 0, limit = 25)
       })
       statusReason = dcaTerminationReason((await errRes.json<{ error: string }>())[0]?.error)
     }
-    const [migratedToIntentId, migrationRefunded] = await Promise.all([
+    const [migratedIntentId, migrationRefunded] = await Promise.all([
       dcaMigratedIntentId(migrated),
       dcaMigrationRefund(migrationCancelled),
     ])
-    const migrationReason = migrationCancelled ? dcaMigrationReason(migrationCancelled.err) : null
-    const status = dcaScheduleStatus(!!terminated, !!completed, terminated != null && Number(terminated.xi) >= 0, !!migrated, !!migrationCancelled)
+    const migratedToIntentId = migratedIntentId ?? retiredAs?.intentId ?? null
+    const retiredRefunded = retiredAs != null && retiredAs.intentId == null
+    const migrationReason = migrationCancelled ? dcaMigrationReason(migrationCancelled.err) : retiredRefunded ? DCA_RETIREMENT_REFUND_REASON : null
+    const status = dcaScheduleStatus(!!terminated, !!completed, terminated != null && Number(terminated.xi) >= 0, !!migrated || retiredAs?.intentId != null, !!migrationCancelled || retiredRefunded)
     // A Buy order fixes the amount it BUYS, a Sell the amount it sells — value the
     // per-trade amount on the leg its own order type names. The budget is always
     // in the sold asset.
@@ -24059,6 +24072,10 @@ async function getBlockHookActivity(height: number): Promise<ActivityRow[]> {
   const intentHookEvents = await intentRes.json<RawIntentEvent>()
   const migratedFrom = new Map((await intentMigratedRes.json<{ intent_id: string; schedule_id: number | string }>())
     .map(m => [m.intent_id, Number(m.schedule_id)] as [string, number]))
+  // Runtime 459's retirement placed its intents with no DCA.Migrated beside them
+  // (dcaRetirement.ts): the schedule each replaced comes from the retirement's match.
+  const retirement = intentHookEvents.length ? await dcaRetirement(client) : null
+  if (retirement) for (const [intentId, scheduleId] of retirement.intentFrom) if (!migratedFrom.has(intentId)) migratedFrom.set(intentId, scheduleId)
   if (intentHookEvents.length) {
     const orders = await getIntentOrders(intentHookEvents.map(e => intentActivityParts(e.event_name, (safeJson(e.args_json) ?? {}) as Record<string, unknown>)?.intentId ?? ''))
     for (const e of intentHookEvents) {
