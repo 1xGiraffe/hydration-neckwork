@@ -24,7 +24,7 @@ export interface AssetItem {
   origin: { ecosystem: string; chainId: string; assetId: string | null } | null
   priceUsd: string | null
   priceUpdatedAt: string | null
-  /** Strategy share tokens only (jETH, uBIL, BIL): the vault's rate times its underlying's price — what /v1/accounts/{address}/balances values them at. */
+  /** Strategy share tokens only (jETH, jBTC, uBIL, BIL): the vault's rate times its underlying's price — what /v1/accounts/{address}/balances values them at. */
   navPriceUsd?: string | null
 }
 
@@ -99,7 +99,7 @@ async function currentPriceState(client: ClickHouseClient): Promise<CurrentPrice
   }
   const shareSnapshot = snapshot && snapshot.blockHeight > 0 && Date.now() - Date.parse(snapshot.timestamp) <= SHARE_POOL_MAX_AGE_SECONDS * 1000 ? snapshot : null
   const pools = shareSnapshot ? [...shareSnapshot.stableswap.values()] : null
-  // Pool shares at what they redeem for and strategy shares (jETH, uBIL, BIL) at their
+  // Pool shares at what they redeem for and strategy shares (jETH, jBTC, uBIL, BIL) at their
   // vault's rate, in the one shared order (strategySharePrice.ts withDerivedSharePrices).
   const fresh = withDerivedSharePrices(feeds, pools, await loadStrategyShareRates(client).catch(() => []), assetDecimalsOrNull, isStableswapShareToken)
   return { prices, head: status.indexedHead, fresh, shareSnapshot }

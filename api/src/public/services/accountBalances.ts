@@ -365,7 +365,7 @@ export function currentPrices(client: ClickHouseClient): Promise<PriceMap> {
     // prices (lpMath.stableswapSharePrices over the newest pool snapshot), the one
     // definition the explorer and the Data API state too — never an underlying's
     // price, and nothing when a leg is unpriced.
-    // A strategy share (jETH, uBIL and BIL) is at its vault's exchange rate in its
+    // A strategy share (jETH, jBTC, uBIL and BIL) is at its vault's exchange rate in its
     // underlying; both derivations run in the one shared order (withDerivedSharePrices).
     const [pools, rates] = await Promise.all([currentStableswapSharePools(client), loadStrategyShareRates(client).catch(() => [])])
     return withDerivedSharePrices(feeds, pools, rates, assetDecimalsOrNull, isStableswapShareToken)

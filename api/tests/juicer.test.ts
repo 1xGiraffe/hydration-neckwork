@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { JUICER_ACTION_SLUGS, JUICER_ACTIONS, decodeJuicerLog, juicerActionSlug, juicerBeneficialBalances, juicerEstimatedApyPct, juicerRequestStatus, juicerRequests, juicerRunRateApyPct, rebalanceBandBps, targetLoopLeverage, type JuicerEvent, type JuicerLogRow, type JuicerRequest } from '../src/services/juicer.ts'
+import { JUICER_ACTION_SLUGS, JUICER_ACTIONS, JUICER_CUSTODY_CONTRACTS, JUICER_VAULTS, decodeJuicerLog, juicerActionSlug, juicerBeneficialBalances, juicerEstimatedApyPct, juicerRequestStatus, juicerRequests, juicerRunRateApyPct, juicerVaultByShare, juicerVaultLaunched, rebalanceBandBps, targetLoopLeverage, type JuicerEvent, type JuicerLogRow, type JuicerRequest } from '../src/services/juicer.ts'
 import { juicerDays, mainBreakdown } from '../src/services/juicerService.ts'
 import type { ActivityRow } from '../src/services/explorerService.ts'
 
@@ -186,5 +186,42 @@ describe('juicerDays', () => {
     expect(days[0]).toMatchObject({ deposits: 2, depositsUsd: 100, rebalances: 1 })
     expect(days[1]).toMatchObject({ deposits: 0, withdrawals: 0 })
     expect(days[2]).toMatchObject({ withdrawals: 1, withdrawShares: '5' })
+  })
+})
+
+describe('the jBTC vault (money-market pr #105)', () => {
+  const jbtc = juicerVaultByShare(5552)!
+  const jeth = juicerVaultByShare(5551)!
+  it('is a second CollateralVault + Main ledger pair on tBTC, sharing the synthetic', () => {
+    expect(jbtc).toMatchObject({
+      vault: '0x507b64e0f1b2044be9971bb3112349f79e796ee9', mainDebt: '0x7301602ac355c580fdfca60aca59248ec37a19b0',
+      yieldAccounting: '0x1228461466c730e7dd008e6f3da9143fa4e73395', collateralAssetId: 1000765, name: 'Juicer BTC',
+    })
+    expect(jbtc.synthetic).toBe(jeth.synthetic)
+    expect(jbtc.yieldAccounting).not.toBe(jeth.yieldAccounting)
+    for (const v of JUICER_VAULTS) for (const h of [v.vault, v.mainDebt, v.yieldAccounting, v.synthetic]) expect(h).toBe(h.toLowerCase())
+    expect(JUICER_CUSTODY_CONTRACTS).toEqual(expect.arrayContaining([jbtc.vault, jbtc.yieldAccounting, jeth.yieldAccounting]))
+  })
+
+  it('is launched by a log of its own, its ledger\'s, or one naming it — not by the deploy', () => {
+    const subLoopLog = { contract: SUBLOOP, vault: jeth.vault }
+    expect(juicerVaultLaunched(jbtc, [subLoopLog])).toBe(false)
+    expect(juicerVaultLaunched(jbtc, [])).toBe(false)
+    expect(juicerVaultLaunched(jbtc, [{ contract: jbtc.vault, vault: jbtc.vault }])).toBe(true)
+    expect(juicerVaultLaunched(jbtc, [{ contract: jbtc.mainDebt, vault: jbtc.vault }])).toBe(true)
+    // the fee controller's ProtocolFeeUpdated (or the SubLoop's band) naming the vault
+    expect(juicerVaultLaunched(jbtc, [{ contract: '0x9e9e273df28b4f54a4b7227517fe56d7ffa24843', vault: jbtc.vault }])).toBe(true)
+    expect(juicerVaultLaunched(jeth, [subLoopLog])).toBe(true)
+  })
+
+  it('attributes custody against its own yield fund, never jETH\'s', () => {
+    const A = '0xaaaa000000000000000000000000000000000001'
+    const wallet = new Map([[jbtc.vault, 10n], [jbtc.yieldAccounting, 5n], [jeth.yieldAccounting, 1000n], [A, 50n]])
+    const out = juicerBeneficialBalances({ vault: jbtc.vault, wallet, funded: new Map([[A, 5n]]), requests: [], exchangeRateWad: 10n ** 18n })!
+    expect(out.get(A)).toBe(55n)
+    expect((out.get(jbtc.vault) ?? 0n) + (out.get(jbtc.yieldAccounting) ?? 0n)).toBe(10n)
+    expect(out.get(jeth.yieldAccounting)).toBe(1000n) // another vault's fund is a wallet like any other here: untouched
+    // more funded earnings than its own custody holds is refused, whatever jETH's fund holds
+    expect(juicerBeneficialBalances({ vault: jbtc.vault, wallet, funded: new Map([[A, 16n]]), requests: [], exchangeRateWad: 10n ** 18n })).toBeNull()
   })
 })

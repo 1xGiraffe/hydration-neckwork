@@ -9,7 +9,7 @@ import {
 import { getExplorerYields } from './positionYield.ts'
 import {
   DEAD_ADDRESS, JUICER_CUSTODY_CONTRACTS, JUICER_DISCOUNT, JUICER_EXECUTION_CONTROLLER, JUICER_FEE_CONTROLLER, JUICER_HARVESTER, JUICER_KEEPERS,
-  JUICER_SUBLOOP, JUICER_VAULTS, JUICER_YIELD_ACCOUNTING, PRIME_ATOKEN_ASSET_ID,
+  JUICER_SUBLOOP, JUICER_VAULTS, PRIME_ATOKEN_ASSET_ID,
   juicerEstimatedApyPct, juicerRequestStatus, juicerRunRateApyPct, rebalanceBandBps, targetLoopLeverage,
   type JuicerAction, type JuicerRequest, type JuicerRequestStatus, type JuicerVaultDef,
 } from './juicer.ts'
@@ -336,8 +336,14 @@ export const getJuicerDashboard = (): Promise<JuicerDashboard> => dashboard.get(
 
 async function buildJuicerDashboard(snap: JuicerSnapshot | null): Promise<JuicerDashboard> {
   const [ctx, rowsValued] = await Promise.all([vaultCtx(), juicerRowsValued()])
-  const vaults = JUICER_VAULTS.map(v => vaultView(v, snap?.vaults.find(x => x.vault === v.vault) ?? null, snap, ctx))
   const rows = rowsValued.map(x => x.row)
+  // The launched vaults: the ones the snapshot read (it reads only those), or — while it
+  // is stale — the ones with an act in the feed. A vault deployed ahead of its referendum
+  // is on neither.
+  const listed = JUICER_VAULTS.filter(v => snap
+    ? snap.vaults.some(x => x.vault === v.vault)
+    : rows.some(r => r.assetRefs?.includes(v.shareAssetId)))
+  const vaults = listed.map(v => vaultView(v, snap?.vaults.find(x => x.vault === v.vault) ?? null, snap, ctx))
   const totals = {
     tvlUsd: vaults.every(v => v.tvlUsd != null) ? vaults.reduce((s, v) => s + (v.tvlUsd ?? 0), 0) : null,
     depositors: new Set(rowsValued.filter(x => x.row.juicerAction === 'Deposit' && x.party && x.party !== '0xaa7e0000000000000000000000000000000aa7e0').map(x => x.party)).size,
@@ -354,16 +360,17 @@ async function buildJuicerDashboard(snap: JuicerSnapshot | null): Promise<Juicer
   const launch = rows.length ? Math.min(...rows.map(r => r.blockHeight)) : null
   const firstDay = rows.length ? rows.map(r => r.timestamp.slice(0, 10)).sort()[0] : null
   const contracts: Array<{ role: string; account: AccountRef }> = [
-    ...JUICER_VAULTS.flatMap(v => [
+    ...listed.flatMap(v => [
       { role: `${v.name} vault (CollateralVault, the ${asset(v.shareAssetId).symbol} token)`, account: h160Account(v.vault) },
       { role: `${v.name} Main debt ledger (JuicerMainDebt)`, account: h160Account(v.mainDebt) },
-      { role: `${v.name} synthetic collateral (SyntheticToken)`, account: h160Account(v.synthetic) },
+      { role: `${v.name} yield accounting (JuicerYieldAccounting)`, account: h160Account(v.yieldAccounting) },
     ]),
+    // One SyntheticToken backs every vault's Main.
+    ...[...new Set(listed.map(v => v.synthetic))].map(h => ({ role: 'Synthetic collateral (SyntheticToken)', account: h160Account(h) })),
     { role: 'PRIME loop (SubLoop)', account: h160Account(JUICER_SUBLOOP) },
     { role: 'Harvester', account: h160Account(JUICER_HARVESTER) },
     { role: 'Fee controller (JuicerFeeController)', account: h160Account(JUICER_FEE_CONTROLLER) },
     { role: 'HOLLAR discount (JuicerDiscount)', account: h160Account(JUICER_DISCOUNT) },
-    { role: 'Yield accounting (JuicerYieldAccounting)', account: h160Account(JUICER_YIELD_ACCOUNTING) },
     { role: 'Execution controller', account: h160Account(JUICER_EXECUTION_CONTROLLER) },
     ...JUICER_KEEPERS.map((k, i) => ({ role: `Keeper ${i + 1}`, account: h160Account(k) })),
   ]

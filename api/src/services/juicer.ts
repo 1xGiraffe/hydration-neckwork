@@ -5,7 +5,7 @@
 // How it works (the contracts' own model, and the terms the official UI uses):
 //  - A CollateralVault per collateral asset takes deposits of that asset, supplies
 //    them to Hydration's primary money market (its "Main" position) and mints vault
-//    SHARES (jETH for the GETH vault). A deposit makes no trade and borrows nothing.
+//    SHARES (jETH for the GETH vault, jBTC for tBTC). A deposit makes no trade and borrows nothing.
 //  - Keepers REBALANCE: borrow HOLLAR against Main within a band under the
 //    collateral's max LTV (synthetic collateral holds Main's health factor without
 //    adding borrowing power), and hand it to the shared SubLoop, which loops PRIME
@@ -23,19 +23,27 @@
 //
 // The deployment is governance's (referendum enacted at block 16,683,445; the
 // contracts were created at 16,630,305–16,630,310). A further vault is a new
-// CollateralVault + JuicerMainDebt pair: it joins JUICER_VAULTS here and the
-// juicer_logs MV's contract set (018_juicer.sql, pinned by juicerSchema.test.ts).
+// CollateralVault + JuicerMainDebt pair (its ledger creates its own
+// JuicerYieldAccounting) sharing everything else — the loop, the harvester, the fee,
+// discount and execution controllers and the synthetic: it joins JUICER_VAULTS here and
+// juicer_logs through a view of its own over the pair (018_juicer.sql, pinned by
+// juicerSchema.test.ts), so no live view's definition changes under a deployment.
+// jBTC (on tBTC) is the second: created at 17,681,010–17,681,011 and wired by its
+// launch referendum (galacticcouncil/money-market JBTC-MAINNET-LAUNCH.md). Until that
+// is enacted it has no log here, and juicerVaultLaunched keeps it off every surface.
 
 export interface JuicerVaultDef {
   /** The CollateralVault proxy — also the share token's ERC-20 contract. */
   vault: string
   /** Its JuicerMainDebt ledger. */
   mainDebt: string
-  /** Its SyntheticToken: the non-cash collateral the vault supplies to Main beside the deposits. */
+  /** Its JuicerYieldAccounting (created by the ledger): the fund holding the vault's funded earnings in its shares. */
+  yieldAccounting: string
+  /** The SyntheticToken (shared by every vault): the non-cash collateral the vault supplies to Main beside the deposits. */
   synthetic: string
-  /** Registry id of the share token (jETH). */
+  /** Registry id of the share token (jETH, jBTC). */
   shareAssetId: number
-  /** Registry id of the deposited collateral (2-Pool-GETH, shown as GETH). */
+  /** Registry id of the deposited collateral (2-Pool-GETH, shown as GETH; tBTC). */
   collateralAssetId: number
   /** The asset the official UI denominates amounts in (the collateral tracks it). */
   baseAssetId: number
@@ -47,11 +55,22 @@ export const JUICER_VAULTS: readonly JuicerVaultDef[] = [
   {
     vault: '0x98db179d65b8abc53946bd89b3433a4fd3bfb60c',
     mainDebt: '0x4b1f2fc264986a7d792af4c4fc1c878cb98f1518',
+    yieldAccounting: '0x3f4b16860c15a0ea7596c0b4218f5e45a1a8e53d',
     synthetic: '0xb94025f14fdc01f8e3b0c34311bcbae0febd1a4a',
     shareAssetId: 5551,
     collateralAssetId: 4200,
     baseAssetId: 34,
     name: 'Juicer ETH',
+  },
+  {
+    vault: '0x507b64e0f1b2044be9971bb3112349f79e796ee9',
+    mainDebt: '0x7301602ac355c580fdfca60aca59248ec37a19b0',
+    yieldAccounting: '0x1228461466c730e7dd008e6f3da9143fa4e73395',
+    synthetic: '0xb94025f14fdc01f8e3b0c34311bcbae0febd1a4a',
+    shareAssetId: 5552,
+    collateralAssetId: 1000765,
+    baseAssetId: 1000765,
+    name: 'Juicer BTC',
   },
 ]
 
@@ -60,7 +79,8 @@ export const JUICER_SUBLOOP = '0x2df1d70f413b5edd16bb794791117948a7436a45'
 export const JUICER_HARVESTER = '0x91454e38b5ec11f3e9d6c23ca631e0f65388daf9'
 export const JUICER_FEE_CONTROLLER = '0x9e9e273df28b4f54a4b7227517fe56d7ffa24843'
 export const JUICER_DISCOUNT = '0x6a00bd956908bccdbac3523f862740ae9de38550'
-export const JUICER_YIELD_ACCOUNTING = '0x3f4b16860c15a0ea7596c0b4218f5e45a1a8e53d'
+/** Every vault's yield accounting (one per Main ledger). */
+export const JUICER_YIELD_ACCOUNTINGS: readonly string[] = JUICER_VAULTS.map(v => v.yieldAccounting)
 export const JUICER_EXECUTION_CONTROLLER = '0x13deb9ef055328cf0daf88d4e44160b4e4a398f0'
 /** The keepers the launch proposal named (pr #46): they rebalance, harvest, unwind and deliver claims. */
 export const JUICER_KEEPERS: readonly string[] = [
@@ -85,18 +105,18 @@ export const JUICER_LOG_CONTRACTS: readonly string[] = [
 ]
 /** Every Juicer contract — the tag's members and the set whose plumbing a Juicer row owns. */
 export const JUICER_CONTRACTS: readonly string[] = [
-  ...JUICER_LOG_CONTRACTS, JUICER_YIELD_ACCOUNTING, JUICER_EXECUTION_CONTROLLER,
+  ...JUICER_LOG_CONTRACTS, ...JUICER_YIELD_ACCOUNTINGS, JUICER_EXECUTION_CONTROLLER,
 ]
 const CONTRACT_SET = new Set(JUICER_CONTRACTS)
 /**
- * The CUSTODY accounts: their holdings are what the jETH holders' shares restate, so
- * none of them is the account's own value — the vault (Main's collateral and debt, the
- * synthetic, the escrowed shares), the SubLoop (the PRIME loop the Main debt funded)
- * and the yield accounting (the funded earnings fund). The fee controller's collected
- * fees and the Main debt ledger's protocol reserve are the protocol's money, not
- * restated by a share, so they stay counted.
+ * The CUSTODY accounts: their holdings are what the share holders' jETH and jBTC
+ * restate, so none of them is the account's own value — each vault (Main's collateral
+ * and debt, the synthetic, the escrowed shares), the SubLoop (the PRIME loop the Main
+ * debts funded) and each vault's yield accounting (its funded earnings fund). The fee
+ * controller's collected fees and each Main debt ledger's protocol reserve are the
+ * protocol's money, not restated by a share, so they stay counted.
  */
-export const JUICER_CUSTODY_CONTRACTS: readonly string[] = [...JUICER_VAULTS.map(v => v.vault), JUICER_SUBLOOP, JUICER_YIELD_ACCOUNTING]
+export const JUICER_CUSTODY_CONTRACTS: readonly string[] = [...JUICER_VAULTS.map(v => v.vault), JUICER_SUBLOOP, ...JUICER_YIELD_ACCOUNTINGS]
 export function isJuicerContract(h160: string | null | undefined): boolean {
   return h160 != null && CONTRACT_SET.has(h160.toLowerCase())
 }
@@ -115,6 +135,15 @@ export function isJuicerSynthetic(reserve: string | null | undefined): boolean {
 }
 export function juicerVaultByShare(assetId: number): JuicerVaultDef | null {
   return JUICER_VAULTS.find(v => v.shareAssetId === assetId) ?? null
+}
+/**
+ * Whether governance has launched the vault: a log of its own, its ledger's, or one a
+ * shared contract writes about it (the launch call's withdrawal delay, fee and band
+ * all log). A vault deployed ahead of its referendum has none, answers every read
+ * with an empty state and is no product yet, so no surface lists it.
+ */
+export function juicerVaultLaunched(v: JuicerVaultDef, events: ReadonlyArray<Pick<JuicerEvent, 'contract' | 'vault'>>): boolean {
+  return events.some(e => e.contract === v.vault || e.contract === v.mainDebt || e.vault === v.vault)
 }
 
 // topic0 of every log juicer_logs keeps (keccak256 of the deployed ABI's signature).
@@ -590,13 +619,15 @@ export function juicerBeneficialBalances(input: {
     add(r.owner, eq)
     fromCustody += eq
   }
-  const custody = (input.wallet.get(input.vault) ?? 0n) + (input.wallet.get(JUICER_YIELD_ACCOUNTING) ?? 0n)
+  // The vault's own yield fund (each ledger has one); a vault outside the deployment has none.
+  const fund = juicerVaultByAddress(input.vault)?.yieldAccounting ?? null
+  const custody = (input.wallet.get(input.vault) ?? 0n) + (fund ? input.wallet.get(fund) ?? 0n : 0n)
   if (fromCustody > custody) return null
   // The custody accounts keep their remainder, split back in proportion to what each held.
   const remainder = custody - fromCustody
   const vaultHeld = input.wallet.get(input.vault) ?? 0n
   const vaultShare = custody > 0n ? remainder * vaultHeld / custody : 0n
   out.set(input.vault, vaultShare)
-  out.set(JUICER_YIELD_ACCOUNTING, remainder - vaultShare)
+  if (fund) out.set(fund, remainder - vaultShare)
   return out
 }

@@ -210,7 +210,7 @@ const MAX_REVENUE_ASSETS = 4
 const accountInputShape = {
   address: addressParam,
   include: z.array(z.enum(ACCOUNT_SECTIONS)).optional().describe(
-    `Sections. Default: ${DEFAULT_ACCOUNT_SECTIONS.join(', ')}. 'counts', 'revenue', 'juicer', 'bil', 'bonds' cost one read each and are off by default. 'juicer': vault shares, worth now, open withdrawals (jETH is NOT in Value). 'bil': BIL/uBIL held and queued at NAV, HOLLAR to claim, when the queue pays (in Value). 'bonds': held, maturity, worth (in Value).`,
+    `Sections. Default: ${DEFAULT_ACCOUNT_SECTIONS.join(', ')}. 'counts', 'revenue', 'juicer', 'bil', 'bonds' cost one read each and are off by default. 'juicer': vault shares, worth now, open withdrawals (jETH and jBTC are NOT in Value). 'bil': BIL/uBIL held and queued at NAV, HOLLAR to claim, when the queue pays (in Value). 'bonds': held, maturity, worth (in Value).`,
   ),
   format: formatParam,
 }

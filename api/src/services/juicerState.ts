@@ -3,8 +3,8 @@ import { loadPinnedBlock } from './pinnedBlock.ts'
 import { makeTolerantEthCall, type TolerantEthCall } from './mmOraclePrices.ts'
 import { addressWord as addr, abiArg as arg, createStrategyRefresher, loadErc20Wallet as loadWallet, loadReserveBorrowRate, selectRows as select, strategyChangeMark, word } from './strategyRefresher.ts'
 import {
-  DEAD_ADDRESS, HOLLAR_CONTRACT, JUICER_POOL, JUICER_SUBLOOP, JUICER_VAULTS, JUICER_YIELD_ACCOUNTING, PRIME_RESERVE,
-  decodeJuicerLog, juicerBeneficialBalances, juicerRequests,
+  DEAD_ADDRESS, HOLLAR_CONTRACT, JUICER_POOL, JUICER_SUBLOOP, JUICER_VAULTS, PRIME_RESERVE,
+  decodeJuicerLog, juicerBeneficialBalances, juicerRequests, juicerVaultLaunched,
   type JuicerEvent, type JuicerLogRow, type JuicerRequest, type JuicerVaultDef,
 } from './juicer.ts'
 
@@ -160,7 +160,7 @@ async function readVault(ch: ClickHouseClient, call: TolerantEthCall, v: JuicerV
   const wallet = await loadWallet(ch, to, block)
   // Funded earnings, for the accounts that hold shares now (the custody accounts and
   // the locked bootstrap at the burn address hold none of their own).
-  const holders = [...wallet.keys()].filter(h => (wallet.get(h) ?? 0n) > 0n && h !== to && h !== JUICER_YIELD_ACCOUNTING && h !== DEAD_ADDRESS)
+  const holders = [...wallet.keys()].filter(h => (wallet.get(h) ?? 0n) > 0n && h !== to && h !== v.yieldAccounting && h !== DEAD_ADDRESS)
   const reads = holders.length ? await call(holders.flatMap(h => [{ to, data: SEL.balanceOf + arg(h) }, { to, data: SEL.walletOf + arg(h) }])) : []
   const funded = new Map<string, bigint>()
   for (let i = 0; i < holders.length; i++) {
@@ -193,28 +193,31 @@ export async function readJuicerSnapshot(ch: ClickHouseClient): Promise<JuicerSn
   const pin = await loadPinnedBlock(ch, undefined, 'juicer:pin')
   const call = makeTolerantEthCall({ blockHash: pin.ethBlockHash })
   const events = await loadJuicerEvents(ch, pin.block)
+  // Only the vaults governance has launched: one deployed ahead of its referendum is no product yet.
+  const live = JUICER_VAULTS.filter(v => juicerVaultLaunched(v, events))
   const [accounts, rate, loopReads] = await Promise.all([
-    loadAccountData(ch, [...JUICER_VAULTS.map(v => v.vault), JUICER_SUBLOOP], pin.block),
+    loadAccountData(ch, [...live.map(v => v.vault), JUICER_SUBLOOP], pin.block),
     loadReserveBorrowRate(ch, JUICER_POOL, HOLLAR_CONTRACT, pin.block),
     call([
       { to: JUICER_SUBLOOP, data: SEL.targetHf }, { to: JUICER_POOL, data: SEL.getConfiguration + arg(PRIME_RESERVE) },
-      { to: JUICER_SUBLOOP, data: SEL.totalShares }, ...JUICER_VAULTS.map(v => ({ to: JUICER_SUBLOOP, data: SEL.sharesOf + arg(v.vault) })),
+      { to: JUICER_SUBLOOP, data: SEL.totalShares }, ...live.map(v => ({ to: JUICER_SUBLOOP, data: SEL.sharesOf + arg(v.vault) })),
     ]),
   ])
   const targetHf = word(loopReads[0], 0), primeConfig = word(loopReads[1], 0), totalShares = word(loopReads[2], 0)
   if (targetHf == null || primeConfig == null || totalShares == null) return null
   const sharesOf = new Map<string, bigint>()
-  for (const [i, v] of JUICER_VAULTS.entries()) {
+  for (const [i, v] of live.entries()) {
     const shares = word(loopReads[3 + i], 0)
     if (shares == null) return null
     sharesOf.set(v.vault, shares)
   }
   const vaults: JuicerVaultState[] = []
-  for (const v of JUICER_VAULTS) {
+  for (const v of live) {
     const state = await readVault(ch, call, v, pin.block, events, accounts)
     if (!state) return null
     vaults.push(state)
   }
+  // The loop's settings (its emergency pause, its discount) are no vault's: any vault reads them the same.
   const settings = juicerSettings(events, JUICER_VAULTS[0].vault)
   return {
     block: pin.block, readAt: Date.now(), vaults, events,

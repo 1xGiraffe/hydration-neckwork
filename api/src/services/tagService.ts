@@ -348,11 +348,12 @@ export const DEFAULT_TAGS: { tagId: string; name: string; color: string; note: s
   {
     // Juicer (galacticcouncil/money-market `juicer-vault`): the leveraged PRIME-loop
     // strategy app.hydration.net offers under Strategies. Its contracts hold the
-    // deposited GETH on Main, the PRIME loop and the jETH shares in escrow; untagged
-    // they read as anonymous contracts holding six figures. The members are the
-    // launch deployment (services/juicer.ts JUICER_CONTRACTS, one list).
+    // deposited GETH and tBTC on Main, the PRIME loop and the jETH and jBTC shares in
+    // escrow; untagged they read as anonymous contracts holding six figures. The members
+    // are every deployed vault and the shared contracts (services/juicer.ts
+    // JUICER_CONTRACTS, one list).
     tagId: 'juicer', name: 'Juicer', color: '#9bbf2f',
-    note: 'Juicer strategy contracts: the jETH CollateralVault (deposits supplied to the money market as Main), the shared SubLoop PRIME loop, the Harvester, the Main debt ledger, the fee and discount controllers, the yield accounting and the execution controller',
+    note: 'Juicer strategy contracts: the jETH and jBTC CollateralVaults (deposits supplied to the money market as Main), each vault\'s Main debt ledger and yield accounting, the shared SubLoop PRIME loop, the Harvester, the fee and discount controllers and the execution controller',
     icon: '🧃',
     addresses: [...JUICER_CONTRACTS],
   },

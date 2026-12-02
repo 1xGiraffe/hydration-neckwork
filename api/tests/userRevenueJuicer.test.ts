@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEAD_ADDRESS, JUICER_FEE_CONTROLLER, JUICER_SUBLOOP, JUICER_TOPIC, JUICER_VAULTS, JUICER_YIELD_ACCOUNTING, decodeJuicerLog, type JuicerEvent, type JuicerLogRow } from '../src/services/juicer.ts'
+import { DEAD_ADDRESS, JUICER_FEE_CONTROLLER, JUICER_SUBLOOP, JUICER_TOPIC, JUICER_VAULTS, decodeJuicerLog, type JuicerEvent, type JuicerLogRow } from '../src/services/juicer.ts'
 import {
   JUICER_FEE_VIA, JUICER_LOOP_UNSPLIT_VIA, JUICER_LOOP_VIA, JUICER_REMAINDER_VIA,
   juicerFeeBpsAt, juicerLoopSplitAt, juicerRequestSpans, juicerVaultClaimants, juicerVaultVia, loadJuicerCustody,
@@ -31,7 +31,7 @@ describe('a vault\'s claimants', () => {
   const requests = juicerRequestSpans(decode(LOGS))
 
   it('are the share holders and every request still earning, never the custody accounts', () => {
-    const wallet = new Map([[ALICE, 60n], [BOB, 30n], [DEAD_ADDRESS, 10n], [JUICER_YIELD_ACCOUNTING, 0n], [VAULT.vault, 20n]])
+    const wallet = new Map([[ALICE, 60n], [BOB, 30n], [DEAD_ADDRESS, 10n], [VAULT.yieldAccounting, 0n], [VAULT.vault, 20n]])
     // At 200 Carol's 20 shares sit in the vault's escrow, her request in its cooldown: hers.
     expect(juicerVaultClaimants(VAULT.vault, wallet, requests, 200)).toEqual({ claimants: [[ALICE, 60n], [BOB, 30n], [CAROL, 20n]], outstanding: 120n })
     // At 300 its unwind has started: the collateral owed is fixed, the escrowed shares earn for no one.

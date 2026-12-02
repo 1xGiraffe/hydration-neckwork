@@ -1,6 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import {
-  DEAD_ADDRESS, JUICER_FEE_CONTROLLER, JUICER_SUBLOOP, JUICER_VAULTS, JUICER_YIELD_ACCOUNTING, decodeJuicerLog,
+  DEAD_ADDRESS, JUICER_FEE_CONTROLLER, JUICER_SUBLOOP, JUICER_VAULTS, JUICER_YIELD_ACCOUNTINGS, decodeJuicerLog,
   type JuicerEvent, type JuicerLogRow, type JuicerVaultDef,
 } from './juicer.ts'
 import { joinVia, userRevenueRows as rows, type CustodyResolution, type CustodyResolver, type FoldWindow, type Ledger } from './userRevenueFold.ts'
@@ -49,7 +49,7 @@ export const JUICER_REMAINDER_VIA = 'custody:juicer-remainder'
 export const JUICER_LOOP_UNSPLIT_VIA = 'custody:juicer-loop-unsplit'
 
 /** Share token holders that are custody, not a holder's own position. */
-const NOT_HOLDERS = new Set<string>([DEAD_ADDRESS, JUICER_YIELD_ACCOUNTING, '0x0000000000000000000000000000000000000000'])
+const NOT_HOLDERS = new Set<string>([DEAD_ADDRESS, ...JUICER_YIELD_ACCOUNTINGS, '0x0000000000000000000000000000000000000000'])
 
 /** One withdrawal request's life: requested at a block, earning until its unwind starts. */
 export interface JuicerRequestSpan { vault: string; id: number; owner: string; shares: bigint; requested: number; started: number | null }

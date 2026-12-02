@@ -257,7 +257,7 @@ const HUBS: Record<string, { title: string; description: string }> = {
   '/liquidity': { title: 'Liquidity', description: 'Liquidity across the Omnipool, stableswap and XYK pools on Hydration, with each pool\u2019s TVL and 24-hour volume.' },
   '/hdx': { title: 'HDX', description: 'HDX price, supply, staking, treasury buybacks and Omnipool position.' },
   '/hollar': { title: 'HOLLAR', description: 'HOLLAR supply, the stability module, collateral and peg behaviour.' },
-  '/juicer': { title: 'Juicer', description: 'Juicer, Hydration\u2019s leveraged PRIME-loop strategy: deposit GETH, earn in it. TVL and capacity, the estimated APY, the vault\u2019s money-market position, the PRIME loop, positions, withdrawal requests and every deposit, withdrawal, harvest and rebalance.' },
+  '/juicer': { title: 'Juicer', description: 'Juicer, Hydration\u2019s leveraged PRIME-loop strategy: deposit an asset (GETH, tBTC), earn in it. TVL and capacity, the estimated APY, the vault\u2019s money-market position, the PRIME loop, positions, withdrawal requests and every deposit, withdrawal, harvest and rebalance.' },
   '/bil': { title: 'Brazilian Invoice Loans', description: 'Brazilian Invoice Loans (BIL) on Hydration: HOLLAR lent to fixed-rate 60-day Decentral invoice-receivable positions at 18% APY. NAV and realized APY, TVL and capacity, the maturity ladder, the redemption queue and its wait, the BIL/HOLLAR pool\u2019s premium or discount to NAV, holders and every deposit, redemption, settlement and claim.' },
   // One hub per bond family (bonds.ts BOND_FAMILIES): /hollar-bonds, …
   ...Object.fromEntries(BOND_FAMILIES.map(f => [bondFamilyPath(f.key), { title: f.title, description: f.description }])),
