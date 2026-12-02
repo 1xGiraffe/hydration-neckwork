@@ -48,6 +48,7 @@ const STRATEGY_OF_ASSET: Record<number, { label: string; to: string; note: strin
   55: { label: 'Brazilian Invoice Loans', to: paths.bil(), note: 'valued at the vault’s NAV in HOLLAR' },
   550: { label: 'Brazilian Invoice Loans', to: paths.bil(), note: 'the vault share BIL wraps 1:1, valued at its NAV in HOLLAR. Its TVL counts the same uBIL as BIL’s (most uBIL is supplied as BIL), so the two are the same money, never to be summed; its price history below is BIL’s BIL/HOLLAR pool series, as uBIL has no market of its own' },
   5551: { label: 'Juicer', to: paths.juicer(), note: 'valued at the vault’s exchange rate in its collateral' },
+  5552: { label: 'Juicer', to: paths.juicer(), note: 'valued at the vault’s exchange rate in its collateral' },
 }
 
 export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: number; initialTab?: 'holders' | 'activity' }) {

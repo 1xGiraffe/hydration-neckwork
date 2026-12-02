@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { Fragment, useEffect, type ReactNode } from 'react'
 import { useActivity, useActivityCount, useJuicerDashboard } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -110,7 +110,7 @@ function Intro({ narrow }: { narrow: boolean }) {
         <summary>Terms on this page</summary>
         <dl>
           <dt>Est. APY · run-rate</dt><dd>The estimate is the official app’s: the loop at its TARGET leverage. The run-rate is the same arithmetic at the loop’s LIVE leverage and Main’s live LTV — what holders accrue now, negative while the loop is still being built and its carry does not yet cover Main’s interest.</dd>
-          <dt>Vault shares</dt><dd>What a deposit mints (jETH for the GETH vault). Funded earnings are added to every holder’s balance, so a share’s exchange rate stays near 1 while balances grow.</dd>
+          <dt>Vault shares</dt><dd>What a deposit mints — each vault its own token (jETH for the GETH vault). Funded earnings are added to every holder’s balance, so a share’s exchange rate stays near 1 while balances grow.</dd>
           <dt>Main</dt><dd>The vault’s own position on the money market: the deposited collateral and the HOLLAR borrowed against it, kept inside a band under the collateral’s max LTV.</dd>
           <dt>Synthetic backing</dt><dd>Non-cash collateral the vault supplies beside the deposits to hold Main’s health factor. It adds no borrowing power and cannot repay debt.</dd>
           <dt>PRIME loop</dt><dd>One shared position (the SubLoop) that supplies PRIME, borrows HOLLAR against it and buys more PRIME, up to a target health factor. Its leverage earns the yield, and it can be liquidated; deposits are not in it.</dd>
@@ -130,16 +130,28 @@ function Intro({ narrow }: { narrow: boolean }) {
 
 // 1. headline strip
 function Ribbon({ d }: { d: JuicerDashboard }) {
-  const v = d.vaults[0]
   const holders = d.vaults.reduce((s, x) => s + (x.holders ?? 0), 0)
-  const cells: { k: string; v: ReactNode; s?: ReactNode }[] = [
-    { k: 'TVL', v: <Usd v={d.totals.tvlUsd} />, s: v?.tvl != null ? <><span className="mono">{F.amount(v.tvl, v.collateral.decimals)}</span> {v.collateral.symbol}</> : 'state unavailable' },
-    { k: 'Est. APY', v: pctOf(v?.apyPct), s: <>at target leverage · {v?.runRateApyPct != null ? <>earning <span style={{ color: v.runRateApyPct < 0 ? 'var(--red)' : 'var(--green)' }}>{pctOf(v.runRateApyPct)}</span> now</> : 'run-rate unknown'}</> },
-    { k: 'Capacity', v: v?.status === 'full' ? 'Full' : v?.status === 'deploying' ? 'Deploying' : v?.remaining != null ? <><span className="mono">{F.amount(v.remaining, v.collateral.decimals)}</span> {v.collateral.symbol}</> : '—', s: v?.cap != null ? <>of a <span className="mono">{F.amount(v.cap, v.collateral.decimals)}</span> {v.collateral.symbol} cap</> : undefined },
+  // Several vaults: each figure per vault, its own asset, side by side.
+  const each = (f: (x: JuicerVault) => ReactNode) => d.vaults.map((x, i) => <Fragment key={x.vault.accountId}>{i > 0 && ' · '}{f(x)}</Fragment>)
+  const amt = (raw: string | null, x: JuicerVault) => <><span className="mono">{F.amount(raw, x.collateral.decimals)}</span> {x.collateral.symbol}</>
+  const v = d.vaults.length === 1 ? d.vaults[0] : null
+  const apys = d.vaults.map(x => x.apyPct).filter((x): x is number => x != null)
+  const lo = apys.length ? Math.min(...apys) : null, hi = apys.length ? Math.max(...apys) : null
+  const open = d.vaults.filter(x => x.status === 'open').length
+  const cells: { k: string; v: ReactNode; s?: ReactNode }[] = v ? [
+    { k: 'TVL', v: <Usd v={d.totals.tvlUsd} />, s: v.tvl != null ? amt(v.tvl, v) : 'state unavailable' },
+    { k: 'Est. APY', v: pctOf(v.apyPct), s: <>at target leverage · {v.runRateApyPct != null ? <>earning <span style={{ color: v.runRateApyPct < 0 ? 'var(--red)' : 'var(--green)' }}>{pctOf(v.runRateApyPct)}</span> now</> : 'run-rate unknown'}</> },
+    { k: 'Capacity', v: v.status === 'full' ? 'Full' : v.status === 'deploying' ? 'Deploying' : v.remaining != null ? amt(v.remaining, v) : '—', s: v.cap != null ? <>of a {amt(v.cap, v)} cap</> : undefined },
+  ] : [
+    { k: 'TVL', v: <Usd v={d.totals.tvlUsd} />, s: each(x => x.tvl != null ? amt(x.tvl, x) : <>{x.collateral.symbol} unavailable</>) },
+    { k: 'Est. APY', v: lo == null || hi == null ? '—' : lo === hi ? pctOf(lo) : <>{pctOf(lo)} – {pctOf(hi)}</>, s: <>at target leverage · {each(x => <>{x.shareAsset.symbol} {pctOf(x.apyPct)}</>)}</> },
+    { k: 'Capacity', v: <>{F.int(open)} of {F.int(d.vaults.length)} open</>, s: <>{each(x => x.status === 'full' ? <>{x.collateral.symbol} full</> : x.remaining != null ? <>{amt(x.remaining, x)} left</> : <>{x.collateral.symbol} —</>)}</> },
+  ]
+  cells.push(
     { k: 'Holders', v: F.int(holders), s: <>{F.int(d.totals.depositors)} ever deposited</> },
     { k: 'Deposited', v: <Usd v={d.totals.depositsUsd} />, s: <>{F.int(d.totals.deposits)} deposits, valued when made</> },
     { k: 'Withdrawals', v: F.int(d.totals.withdrawals), s: <>requests · {F.int(d.totals.claims)} claimed</> },
-  ]
+  )
   return (
     <div className="ribbon standalone">
       {cells.map((c, i) => (
@@ -270,15 +282,17 @@ function FlowsSection({ d, narrow }: { d: JuicerDashboard; narrow: boolean }) {
 }
 
 // 5. who is in it, and who is on the way out
-function PositionsSection({ v }: { v: JuicerVault }) {
+function PositionsSection({ v, index, several }: { v: JuicerVault; index: number; several: boolean }) {
   const now = useNow()
-  const page = Number(useQueryValue('ppage', '0')) || 0
+  // Each vault pages on its own; the first keeps the plain key, so an old link still opens its page.
+  const pageKey = index === 0 ? 'ppage' : `ppage-${v.shareAsset.symbol.toLowerCase()}`
+  const page = Number(useQueryValue(pageKey, '0')) || 0
   const pages = Math.max(1, Math.ceil(v.positions.length / POSITIONS_SHOWN))
   const shown = v.positions.slice(page * POSITIONS_SHOWN, (page + 1) * POSITIONS_SHOWN)
   return (
     <div className="rev-grid juicer-grid">
       <div>
-        <SecTitle title="Positions" subtitle={<>largest first · held plus on its way out, funded earnings included</>} />
+        <SecTitle title={several ? `${v.shareAsset.symbol} positions` : 'Positions'} subtitle={<>largest first · held plus on its way out, funded earnings included</>} />
         <div className="panel">
           <table className="tbl ice-rank">
             <thead><tr><th>Holder</th><th className="r">Position</th><th className="r">Shares</th><th className="r">Share</th></tr></thead>
@@ -300,10 +314,10 @@ function PositionsSection({ v }: { v: JuicerVault }) {
             </tbody>
           </table>
         </div>
-        {pages > 1 && <Pager page={page} totalPages={pages} onPage={p => setQuery({ ppage: p > 0 ? String(p) : null })} />}
+        {pages > 1 && <Pager page={page} totalPages={pages} onPage={p => setQuery({ [pageKey]: p > 0 ? String(p) : null })} />}
       </div>
       <div>
-        <SecTitle title="Withdrawals" subtitle="every request, newest first · live" />
+        <SecTitle title={several ? `${v.shareAsset.symbol} withdrawals` : 'Withdrawals'} subtitle="every request, newest first · live" />
         <div className="panel">
           <table className="tbl ice-rank">
             <thead><tr><th>Request</th><th>Owner</th><th className="r">Shares</th><th>State</th></tr></thead>
@@ -419,12 +433,12 @@ export function Juicer() {
               {data.asOfBlock != null
                 ? <>Vault state at <Link to={paths.block(data.asOfBlock)} className="hash">block {F.int(data.asOfBlock)}</Link> · <Ago ts={data.generatedAt} now={now} /></>
                 : 'The vault’s current state is unavailable right now; its history below still holds.'}
-              {data.vaults[0] && <> · <AssetChip asset={data.vaults[0].shareAsset} /> over <AssetChip asset={data.vaults[0].collateral} /></>}
+              {data.vaults.map(v => <Fragment key={v.vault.accountId}> · <AssetChip asset={v.shareAsset} /> over <AssetChip asset={v.collateral} /></Fragment>)}
             </div>
             {data.vaults.map(v => <VaultSection key={v.vault.accountId} v={v} />)}
             {data.loop && <LoopSection l={data.loop} />}
             <FlowsSection d={data} narrow={narrow} />
-            {data.vaults.map(v => <PositionsSection key={v.vault.accountId} v={v} />)}
+            {data.vaults.map((v, i) => <PositionsSection key={v.vault.accountId} v={v} index={i} several={data.vaults.length > 1} />)}
             <ActivitySection narrow={narrow} />
             <ContractsSection d={data} />
           </>
