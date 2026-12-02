@@ -862,6 +862,9 @@ export interface ValueEvent {
   assetOut?: AssetRef | null
   // Raw token amount in `asset` decimals — only on single-event markers.
   amount?: string
+  // A liquidation marker's two legs with the price of ONE unit of each at the hourly
+  // close when it happened (null when unpriced).
+  liquidation?: { collateral: { asset: AssetRef; amount: string; priceUsd: number | null }; debt: { asset: AssetRef; amount: string; priceUsd: number | null } }
 }
 
 export type CloseAccountReason =
@@ -3299,8 +3302,9 @@ export interface MoneyMarketLiquidation {
   eventIndex: number
   timestamp: string
   i: number | null
-  collateral: { asset: AssetRef | null; amount: string; valueUsd: number | null }
-  debt: { asset: AssetRef | null; amount: string | null; valueUsd: number | null }
+  // priceUsd: one unit at the liquidation's hourly close, from the exact value (valueUsd is rounded to the cent).
+  collateral: { asset: AssetRef | null; amount: string; valueUsd: number | null; priceUsd?: number | null }
+  debt: { asset: AssetRef | null; amount: string | null; valueUsd: number | null; priceUsd?: number | null }
 }
 export interface MoneyMarketHistoryMarket {
   marketKey: string

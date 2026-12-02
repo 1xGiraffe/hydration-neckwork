@@ -19,6 +19,7 @@ import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheInstall, c
 import { allocateFundingPools } from './dcaFunding.ts'
 import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } from './dcaRetirement.ts'
 import { hourlyLegsFrom, loadAchievedUsd, type AchievedUsd } from './achievedUsdPrice.ts'
+import { loadHourlyFlowPricer, unitUsdFromExact } from './eventTimeCloses.ts'
 import { NOMINAL_BLOCKS_PER_HOUR, blocksPerHour, measuredParaBlockMs, newestBlockTimestampsSql, paraBlockMs } from './blockTime.ts'
 import { RareEventLedger } from './rareEventLedger.ts'
 import { referendumTitleFor, referendumTitleKey } from './referendumTitleService.ts'
@@ -5688,8 +5689,10 @@ export interface MoneyMarketHistoryMarketView {
    */
   liquidations: Array<{
     blockHeight: number; eventIndex: number; timestamp: string; i: number | null
-    collateral: { asset: AssetRef | null; amount: string; valueUsd: number | null }
-    debt: { asset: AssetRef | null; amount: string | null; valueUsd: number | null }
+    // priceUsd: one unit of the leg at that close, from the exact value — `valueUsd`
+    // is rounded to the cent, too coarse to divide back for a cents-sized liquidation.
+    collateral: { asset: AssetRef | null; amount: string; valueUsd: number | null; priceUsd: number | null }
+    debt: { asset: AssetRef | null; amount: string | null; valueUsd: number | null; priceUsd: number | null }
   }>
 }
 export interface AddressMoneyMarketHistory {
@@ -5739,6 +5742,9 @@ export async function buildMoneyMarketHistory(accounts: string[], window?: { fro
   }
   const indexOf = new Map(keep.map((b, i) => [b, i]))
   const usd = (v: bigint | null) => (v == null ? null : Number(renderUsd(v)))
+  // One unit's USD from an exact 1e-12 USD value and its raw amount (null when either is missing).
+  const unitUsd = (v: bigint | null, raw: bigint | null, assetId: number | null): number | null =>
+    assetId == null ? null : unitUsdFromExact(v, raw, asset(assetId).decimals)
   const time = (h: number) => { const t = mm.blockTimes.get(h); return t == null ? null : formatUtcSeconds(t) }
   const interest = (x: MmHistoryInterest): MoneyMarketHistoryInterestView => ({
     interestEarned: x.interestEarned.toString(), interestPaid: x.interestPaid.toString(),
@@ -5788,8 +5794,8 @@ export async function buildMoneyMarketHistory(accounts: string[], window?: { fro
         })),
         liquidations: liquidations.filter(l => l.marketKey === m.marketKey).map(l => ({
           blockHeight: l.blockHeight, eventIndex: l.eventIndex, timestamp: formatUtcSeconds(l.ts), i: bucketOfHeight(l.blockHeight),
-          collateral: { asset: l.collateralAssetId == null ? null : asset(l.collateralAssetId), amount: l.collateralAmount.toString(), valueUsd: usd(l.collateralUsd) },
-          debt: { asset: l.debtAssetId == null ? null : asset(l.debtAssetId), amount: l.debtAmount?.toString() ?? null, valueUsd: usd(l.debtUsd) },
+          collateral: { asset: l.collateralAssetId == null ? null : asset(l.collateralAssetId), amount: l.collateralAmount.toString(), valueUsd: usd(l.collateralUsd), priceUsd: unitUsd(l.collateralUsd, l.collateralAmount, l.collateralAssetId) },
+          debt: { asset: l.debtAssetId == null ? null : asset(l.debtAssetId), amount: l.debtAmount?.toString() ?? null, valueUsd: usd(l.debtUsd), priceUsd: unitUsd(l.debtUsd, l.debtAmount, l.debtAssetId) },
         })),
       }
     }),
@@ -30473,6 +30479,58 @@ export interface ValueEvent {
   // Raw token amount in `asset` decimals — only on markers whose USD value is
   // exactly one event's leg (summed markers would pair a total with one leg).
   amount?: string
+  // A liquidation's two legs (its LiquidationCall), each with the price of ONE unit
+  // at the hourly close when it happened (null when unpriced) — what the hover card
+  // states as "1 DOT = $x" and the price the liquidator paid per unit seized.
+  liquidation?: { collateral: LiquidationLegPrice; debt: LiquidationLegPrice }
+}
+export interface LiquidationLegPrice { asset: AssetRef; amount: string; priceUsd: number | null }
+
+/** One liquidation's two legs, as its LiquidationCall states them (raw amounts). */
+interface LiquidationCallLegs { coll: number; collRaw: string; debt: number; debtRaw: string }
+
+/** Both legs from a LiquidationCall's decoded args, or null when either is unreadable. */
+function liquidationCallLegs(args: Record<string, unknown>): LiquidationCallLegs | null {
+  const coll = assetIdFromMmAddress(typeof args.collateralAsset === 'string' ? args.collateralAsset : '')
+  const debt = assetIdFromMmAddress(typeof args.debtAsset === 'string' ? args.debtAsset : '')
+  // Both amounts are decimal strings; the digit test below rejects anything else.
+  const collRaw = String(args.liquidatedCollateralAmount ?? '')
+  const debtRaw = String(args.debtToCover ?? '')
+  if (coll == null || debt == null || !/^\d+$/.test(collRaw) || !/^\d+$/.test(debtRaw)) return null
+  return { coll, collRaw, debt, debtRaw }
+}
+
+/**
+ * Fills `liquidation` on liquidation markers from their legs (read once with the
+ * page's other LiquidationCall needs): the price of one unit of each leg at the
+ * hourly close when it happened, the event-time rule every money-market liquidation
+ * is valued by (mmLiquidations.ts). Never throws: a marker without them still charts.
+ */
+async function attachLiquidationLegs(events: ValueEvent[], legs: ReadonlyMap<string, LiquidationCallLegs>): Promise<void> {
+  try {
+    const hourOf = (ts: string) => Math.floor(Date.parse(ts.replace(' ', 'T') + 'Z') / 3_600_000) * 3_600
+    const flows = events.flatMap(e => {
+      const l = legs.get(`${e.blockHeight}:${e.eventIndex}`)
+      return l ? [{ assetId: l.coll, hourSec: hourOf(e.timestamp) }, { assetId: l.debt, hourSec: hourOf(e.timestamp) }] : []
+    })
+    if (!flows.length) return
+    const pricer = await loadHourlyFlowPricer(client, flows)
+    const unit = (assetId: number, hour: number): number | null => {
+      const usd = pricer.usd(assetId, 10n ** BigInt(asset(assetId).decimals), hour)
+      return usd == null ? null : Number(usd) / 1e12
+    }
+    for (const e of events) {
+      const l = legs.get(`${e.blockHeight}:${e.eventIndex}`)
+      if (!l) continue
+      const h = hourOf(e.timestamp)
+      e.liquidation = {
+        collateral: { asset: asset(l.coll), amount: l.collRaw, priceUsd: unit(l.coll, h) },
+        debt: { asset: asset(l.debt), amount: l.debtRaw, priceUsd: unit(l.debt, h) },
+      }
+    }
+  } catch (err) {
+    console.warn(`[value-events] liquidation unit prices: ${(err as Error).message}`)
+  }
 }
 
 const VALUE_EVENT_TRANSFER_NAMES = ['Balances.Transfer', 'Tokens.Transfer', 'Currencies.Transferred']
@@ -30940,25 +30998,32 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
     // Share-token collateral (2-Pool-*) has no historical NAV, valuing those
     // seizures at 0. Fall back to the DEBT side (debtToCover at the debt
     // asset's close) — for GigaHDX liquidations that's HOLLAR, which prices.
-    const unpricedLiq = liqRows.filter(r => !(Number(r.value_usd) > 0))
-    const liqDebtValue = new Map<string, { assetId: number; valueUsd: number }>()
-    if (unpricedLiq.length) {
-      const tuples = unpricedLiq.map(r => `(${r.block_height},${r.event_index})`).join(',')
-      const debtRes = await client.query({
+    // Every liquidation's two legs (its LiquidationCall), read once for the page's
+    // tuples: the debt side is the fallback value below, and both legs give the
+    // markers their unit prices (attachLiquidationLegs).
+    const liqLegs = new Map<string, LiquidationCallLegs>()
+    if (liqRows.length) {
+      const tuples = liqRows.map(r => `(${Number(r.block_height)},${Number(r.event_index)})`).join(',')
+      const legRes = await client.query({
         query: `SELECT block_height, event_index, any(decoded_args_json) AS args
                 FROM price_data.raw_money_market_events
                 WHERE (block_height, event_index) IN (${tuples}) AND event_name = 'LiquidationCall'
                 GROUP BY block_height, event_index`,
         format: 'JSONEachRow',
       })
-      const debtLegs = (await debtRes.json<{ block_height: number; event_index: number; args: string }>())
-        .flatMap(r => {
-          const args = (safeJson(r.args) ?? {}) as Record<string, unknown>
-          const assetId = assetIdFromMmAddress(typeof args.debtAsset === 'string' ? args.debtAsset : '')
-          const raw = typeof args.debtToCover === 'string' ? args.debtToCover : ''
-          const row = unpricedLiq.find(l => l.block_height === r.block_height && l.event_index === r.event_index)
-          return assetId != null && raw && row ? [{ key: `${r.block_height}:${r.event_index}`, assetId, raw, ts: row.ts }] : []
-        })
+      for (const r of await legRes.json<{ block_height: number; event_index: number; args: string }>()) {
+        const legs = liquidationCallLegs((safeJson(r.args) ?? {}) as Record<string, unknown>)
+        if (legs) liqLegs.set(`${r.block_height}:${r.event_index}`, legs)
+      }
+    }
+    const unpricedLiq = liqRows.filter(r => !(Number(r.value_usd) > 0))
+    const liqDebtValue = new Map<string, { assetId: number; valueUsd: number }>()
+    if (unpricedLiq.length) {
+      const debtLegs = unpricedLiq.flatMap(row => {
+        const key = `${row.block_height}:${row.event_index}`
+        const l = liqLegs.get(key)
+        return l ? [{ key, assetId: l.debt, raw: l.debtRaw, ts: row.ts }] : []
+      })
       const closes = await historicalCloses(debtLegs.map(leg => ({ assetId: leg.assetId, ts: leg.ts })))
       for (const leg of debtLegs) {
         const close = closes.get(historicalPriceKey(leg.assetId, leg.ts))
@@ -30979,6 +31044,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
         asset: asset(fallback ? fallback.assetId : r.asset_id), counterparty: null,
       })
     }
+    await attachLiquidationLegs(liqEvents, liqLegs)
     out.push(...liqEvents)
 
     // Jump attribution: score every window candidate under its cause (mirror-

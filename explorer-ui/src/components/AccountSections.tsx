@@ -21,6 +21,7 @@ import { UNCOUNTED_REASON } from '../types'
 import type { ListCount } from '../api/explorer'
 import type { ReactNode } from 'react'
 import { PROTOCOL_REVENUE, PROTOCOL_REVENUE_HINT, PROTOCOL_REVENUE_SHORT, USER_REVENUE, USER_REVENUE_HINT, USER_REVENUE_SHORT } from '../utils/revenueNames'
+import { LiquidationPriceRows, LiquidationSeized } from './positions/LiquidationPriceRows'
 
 // Render helpers shared by the Account and Tag detail pages so both surface the
 // same on-chain data (balances, DCA orders, LP positions, portfolio chart,
@@ -114,12 +115,14 @@ function valueEventTip(ev: ValueEvent): ReactNode {
         {ev.kind === 'dca' && ev.dcaTrades != null && <span className="muted">{F.int(ev.dcaTrades)} trades</span>}
       </div>
     )}
+    {ev.liquidation && <LiquidationPriceRows collateral={ev.liquidation.collateral} debt={ev.liquidation.debt} />}
   </>
 }
 // Compact asset context for a cluster row: the traded pair for swap/DCA
 // markers, else the (amount +) symbol of the value-bearing asset. Price-move
 // markers have no asset and stay bare.
 function valueEventDetail(ev: ValueEvent): ReactNode | undefined {
+  if (ev.liquidation) return <LiquidationSeized asset={ev.liquidation.collateral.asset} amount={ev.liquidation.collateral.amount} priceUsd={ev.liquidation.collateral.priceUsd} />
   if (ev.assetIn && ev.assetOut) {
     return <span className="trade-leg">
       <AssetIcon assetId={ev.assetIn.assetId} iconAssetId={ev.assetIn.iconAssetId} iconAssetIds={ev.assetIn.iconAssetIds} symbol={ev.assetIn.symbol} size={13} parachainId={ev.assetIn.parachainId} origin={ev.assetIn.origin} />

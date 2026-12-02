@@ -9,6 +9,7 @@ import type { FloorZone, RefinedGrid, SecondaryScale } from '../HdxCharts'
 import type { AssetRef, MoneyMarketHistory, MoneyMarketHistoryMarket, MoneyMarketLiquidation } from '../../types'
 import { HF_CAP, exposureLines, healthFactorLines, marketSeries, windowedMarketSeries } from './borrowMath'
 import type { BorrowChartColours, BorrowSeries } from './borrowMath'
+import { LiquidationPriceRows, LiquidationSeized } from './LiquidationPriceRows'
 
 // Series colours: the supply and the debt side keep one hue each. Tokens live on
 // .bw-card with a light and a dark step each (validated for CVD separation
@@ -55,7 +56,7 @@ function liquidationMarker(l: MoneyMarketLiquidation): ChartMarker {
     label: 'Liquidation',
     valueUsd,
     href: paths.activityDetail('liquidate', `${l.blockHeight}-e${l.eventIndex}`),
-    detail: l.collateral.asset ? <span className="mono">{F.amount(l.collateral.amount, l.collateral.asset.decimals)} {l.collateral.asset.symbol} seized</span> : undefined,
+    detail: l.collateral.asset ? <LiquidationSeized asset={l.collateral.asset} amount={l.collateral.amount} priceUsd={l.collateral.priceUsd} /> : undefined,
     tip: <>
       <div className="apx-mark-row">
         <span className="t-d">{l.timestamp.slice(0, 16)}</span>
@@ -64,6 +65,9 @@ function liquidationMarker(l: MoneyMarketLiquidation): ChartMarker {
       </div>
       <LegLine label="Debt repaid" asset={l.debt.asset} amount={l.debt.amount} />
       <LegLine label="Collateral seized" asset={l.collateral.asset} amount={l.collateral.amount} />
+      <LiquidationPriceRows
+        collateral={{ asset: l.collateral.asset, amount: l.collateral.amount, priceUsd: l.collateral.priceUsd ?? null }}
+        debt={{ asset: l.debt.asset, amount: l.debt.amount, priceUsd: l.debt.priceUsd ?? null }} />
     </>,
   }
 }

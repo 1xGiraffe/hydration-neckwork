@@ -62,9 +62,11 @@ describe('liquidation volume reads the LiquidationCall projection', () => {
   // stop meaning anything. Five extract the collateral amount inside the five-event
   // money-market activity family (Supply/Borrow/Repay/Withdraw/LiquidationCall), which
   // this LiquidationCall-only projection cannot serve; the sixth is the value-events
-  // debt-side fallback, already bounded to a page's (block_height, event_index) tuples.
+  // leg reader (liquidationCallLegs: both legs, for the debt-side fallback and the
+  // markers' unit prices), reading the one read bounded to a page's
+  // (block_height, event_index) tuples.
   it('leaves exactly the money-market reads a LiquidationCall-only projection cannot serve', () => {
-    expect(occurrences(explorerService, 'liquidatedCollateralAmount')).toBe(5)
+    expect(occurrences(explorerService, 'liquidatedCollateralAmount')).toBe(6)
     expect(occurrences(explorerService, `if(event_name='LiquidationCall', JSONExtractString(decoded_args_json,'liquidatedCollateralAmount'), amount)`)).toBe(5)
     expect(occurrences(explorerService, `WHERE (block_height, event_index) IN (\${tuples}) AND event_name = 'LiquidationCall'`)).toBe(1)
   })

@@ -24,6 +24,17 @@ export interface HourlyFlowPricer {
   usd(assetId: number, amount: bigint, hourSec: number): bigint | null
 }
 
+/**
+ * One unit's USD from an exact event-time value (1e-12 USD integer) and the raw amount it
+ * values: value × 10^decimals ÷ amount, still integer until the last step. Null when either
+ * is missing or the amount is not positive. A value rounded to the cent cannot stand in
+ * for `usd` here: a cents-sized flow divided back gives a price off by whole percent.
+ */
+export function unitUsdFromExact(usd: bigint | null, raw: bigint | null, decimals: number): number | null {
+  if (usd == null || raw == null || raw <= 0n) return null
+  return Number((usd * 10n ** BigInt(decimals)) / raw) / 1e12
+}
+
 export interface MatchedClose { closedAt: number; close: bigint }
 export const flowCloseKey = (feedId: number, hourSec: number): string => `${feedId}:${hourSec}`
 
