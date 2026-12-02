@@ -18,6 +18,7 @@ import { headSingleFlight } from './headSingleFlight.ts'
 import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
 import { allocateFundingPools } from './dcaFunding.ts'
 import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } from './dcaRetirement.ts'
+import { hourlyLegsFrom, loadAchievedUsd, type AchievedUsd } from './achievedUsdPrice.ts'
 import { NOMINAL_BLOCKS_PER_HOUR, blocksPerHour, measuredParaBlockMs, newestBlockTimestampsSql, paraBlockMs } from './blockTime.ts'
 import { RareEventLedger } from './rareEventLedger.ts'
 import { referendumTitleFor, referendumTitleKey } from './referendumTitleService.ts'
@@ -19421,6 +19422,8 @@ export type IntentOrderStatus = 'open' | 'partially-filled' | 'filled' | 'comple
 export interface IntentOrderDetail {
   order: IntentOrder; owner: AccountRef | null; assetIn: AssetRef; assetOut: AssetRef; status: IntentOrderStatus
   filledIn: string; filledOut: string; fills: ActivityRow[]; fillsTotal: number
+  /** The fills' average price in dollars, at event time (achievedUsdPrice.ts); null when no fill hour is priced. */
+  achievedUsd: AchievedUsd | null
   dca: { remainingBudget: string | null; lastExecutionBlock: number | null; nextEligibleBlock: number | null } | null
   callbacks: { queueId: string; queuedAt: { block: number; extrinsicIndex: number | null; timestamp: string }; fees: string | null; executed: { block: number; result: 'ok' | 'error'; error: string | null } | null }[]
   migratedFrom: number | null
@@ -19515,7 +19518,7 @@ export async function getIntentOrder(intentId: string, offset = 0, limit = 25): 
     // an order can precede its placement block, so `block_height >= sb` is what
     // prunes each read to the order's own stretch of the table.
     const idParam = { id: intentId, sb: order.blockHeight }
-    const [lifeRes, fillRes, totalRes, solRes, doneRes] = await Promise.all([
+    const [lifeRes, fillRes, totalRes, solRes, doneRes, hourRes] = await Promise.all([
       // Everything but the fills: placement, cancel/expiry, the Forward callbacks
       // queued for this intent, and the DCA.Migrated row (the MV keys it by the new
       // intent's id). Short by construction.
@@ -19568,6 +19571,15 @@ export async function getIntentOrder(intentId: string, offset = 0, limit = 25): 
                 ORDER BY block_height DESC, event_index DESC LIMIT 1`,
         query_params: idParam, format: 'JSONEachRow',
       }),
+      // The fills summed per hour, for the achieved price in dollars (achievedUsdPrice.ts).
+      client.query({
+        query: `SELECT toUInt32(toUnixTimestamp(toStartOfHour(block_timestamp))) AS h,
+                       toString(sum(toUInt256OrZero(amount_in))) AS tin, toString(sum(toUInt256OrZero(amount_out))) AS tout
+                FROM price_data.intent_events FINAL
+                WHERE block_height >= {sb:UInt32} AND intent_id = toUInt128({id:String}) AND event_name IN (${fillNames})
+                GROUP BY h`,
+        query_params: idParam, format: 'JSONEachRow',
+      }),
     ])
     const life = await lifeRes.json<RawIntentLifecycleRow>()
     const fillRows = await fillRes.json<RawIntentEvent>()
@@ -19586,6 +19598,13 @@ export async function getIntentOrder(intentId: string, offset = 0, limit = 25): 
     const fills = fillRows.map(e => intentRowFromEvent(e, prices, orders, { settlements })?.row).filter((r): r is ActivityRow => r != null)
     await applyHistoricalUsd(fills, activityHistPick)
     const done = doneRows[0] ? settlements.get(`${doneRows[0].block_height}:${doneRows[0].event_index}`) : undefined
+    // The completion's legs live in its settlement, outside the hourly sums: its own hour.
+    const hours = hourlyLegsFrom(await hourRes.json<{ h: number; tin: string; tout: string }>())
+    if (doneRows[0] && done) {
+      const at = Math.floor(Date.parse(doneRows[0].ts.replace(' ', 'T') + 'Z') / 3_600_000) * 3_600
+      const big = (v: string | null | undefined): bigint => (/^\d+$/.test(v ?? '') ? BigInt(v!) : 0n)
+      if (Number.isFinite(at)) hours.push({ hourSec: at, amountIn: big(done.amountIn), amountOut: big(done.amountOut) })
+    }
     const plus = (total: string | undefined, extra: string | null | undefined): string =>
       (BigInt(/^\d+$/.test(total ?? '') ? total! : '0') + BigInt(/^\d+$/.test(extra ?? '') ? extra! : '0')).toString()
 
@@ -19627,6 +19646,7 @@ export async function getIntentOrder(intentId: string, offset = 0, limit = 25): 
     const lastBlock = Number(totals?.last_block ?? 0) || null
     const lastRemaining = totals?.last_rb && /^\d+$/.test(totals.last_rb) ? totals.last_rb : null
     const aIn = asset(order.assetIn), aOut = asset(order.assetOut)
+    const achieved = await loadAchievedUsd(client, hours, aIn, aOut)
     const priceLimit = intentLimitPrice(
       order.amountIn, assetDecimalsOrNull(order.assetIn),
       order.amountOut, assetDecimalsOrNull(order.assetOut),
@@ -19639,6 +19659,7 @@ export async function getIntentOrder(intentId: string, offset = 0, limit = 25): 
       status,
       filledIn: plus(totals?.tin, done?.amountIn), filledOut: plus(totals?.tout, done?.amountOut),
       fills, fillsTotal: Number(totals?.n ?? 0),
+      achievedUsd: achieved,
       // Before its first trade the order's budget is untouched and the pallet has
       // not stated a slot yet — the next eligible block is unknown, not "now". After
       // the completion nothing is left: the pallet unreserved the remainder.
@@ -22318,6 +22339,8 @@ export interface DcaScheduleDetail {
   migrationReason?: string | null
   migrationRefunded?: string | null
   executions: { count: number; failed: number; attempts: number; totalIn: string; totalOut: string }
+  /** The executions' average price in dollars, at event time (achievedUsdPrice.ts); null when no execution hour is priced. */
+  achievedUsd: AchievedUsd | null
   rows: ActivityRow[]
 }
 // Resolve a legacy per-execution DCA reference to its schedule. Extrinsic-form
@@ -22927,7 +22950,7 @@ async function dcaMigrationRefund(row: { bh: number; ei: number } | undefined): 
 export async function getDcaSchedule(scheduleId: number, offset = 0, limit = 25): Promise<DcaScheduleDetail | null> {
   return cachedFound(`explorer:dca-schedule:${scheduleId}:${offset}:${limit}`, 8000, async () => {
     const prices = await ensurePrices()
-    const [schedRes, lifeRes, totalRes, exRes, planRes, cadenceRes] = await Promise.all([
+    const [schedRes, lifeRes, totalRes, exRes, planRes, cadenceRes, hourRes] = await Promise.all([
       client.query({
         query: `SELECT block_height, toString(block_timestamp) AS ts, extrinsic_index, who, asset_in, asset_out, direction,
                        toString(amount_per) AS amount_per, toString(total_amount) AS total_amount, period, max_retries
@@ -22987,6 +23010,20 @@ export async function getDcaSchedule(scheduleId: number, offset = 0, limit = 25)
         query_params: { sid: scheduleId }, format: 'JSONEachRow',
       }),
       client.query({ query: dcaCadenceQuery('id = {sid:UInt64}', false), query_params: { sid: scheduleId }, format: 'JSONEachRow' }),
+      // The executions summed per hour, for the achieved price in dollars
+      // (achievedUsdPrice.ts); LIMIT 1 BY collapses a re-inserted range as the totals do.
+      client.query({
+        query: `SELECT toUInt32(toUnixTimestamp(toStartOfHour(block_timestamp))) AS h,
+                       toString(sum(toUInt256OrZero(amount_in))) AS tin, toString(sum(toUInt256OrZero(amount_out))) AS tout
+                FROM (
+                  SELECT event_name, block_height, block_timestamp, event_index, id, amount_in, amount_out
+                  FROM price_data.dca_events
+                  WHERE id = {sid:UInt64} AND event_name = 'DCA.TradeExecuted'
+                  LIMIT 1 BY event_name, block_height, event_index, id
+                )
+                GROUP BY h`,
+        query_params: { sid: scheduleId }, format: 'JSONEachRow',
+      }),
     ])
     const sched = (await schedRes.json<{ block_height: number; ts: string; extrinsic_index: number | null; who: string; asset_in: number; asset_out: number; direction: string; amount_per: string; total_amount: string; period: number; max_retries: number }>())[0]
     if (!sched) return null
@@ -23120,6 +23157,7 @@ export async function getDcaSchedule(scheduleId: number, offset = 0, limit = 25)
         count: Number(totals?.n ?? 0), failed: Number(totals?.failed ?? 0), attempts: Number(totals?.attempts ?? 0),
         totalIn: totals?.tin ?? '0', totalOut: totals?.tout ?? '0',
       },
+      achievedUsd: await loadAchievedUsd(client, hourlyLegsFrom(await hourRes.json<{ h: number; tin: string; tout: string }>()), aIn, aOut),
       rows,
     }
   })

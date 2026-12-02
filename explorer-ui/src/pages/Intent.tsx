@@ -12,6 +12,7 @@ import { intentLabel } from '../components/activityColors'
 import { estimateBlockCountdown } from '../utils/blockCountdown'
 import { blockSeconds, blockSpanSeconds, fmtDuration, fmtPermill } from '../utils/dca'
 import type { IntentOrderDetail, IntentOrderStatus } from '../types'
+import { AchievedUsdPrice } from '../components/AchievedUsdPrice'
 
 const PAGE = 25
 // A resting order the solver nibbles at re-settles every block — one order here had
@@ -265,6 +266,7 @@ export function Intent({ intentId }: { intentId: string }) {
                   <span className="muted mono"> · {F.int(data.fillsTotal)} {data.fillsTotal === 1 ? 'fill' : 'fills'}</span>
                   <AvgFillPrice data={data} />
                 </div>
+                <AchievedUsdPrice a={data.achievedUsd} assetIn={data.assetIn} assetOut={data.assetOut} />
                 {data.dca?.lastExecutionBlock != null && <>
                   <div className="dt">Last trade</div>
                   <div className="dd mono">block <Link to={paths.block(data.dca.lastExecutionBlock)} className="hash">{F.int(data.dca.lastExecutionBlock)}</Link></div>

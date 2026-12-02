@@ -11,6 +11,7 @@ import { ActivityTable } from '../components/ActivityTable'
 import { estimateBlockCountdown } from '../utils/blockCountdown'
 import { blockSeconds, dcaAmountLeft, dcaCadence, dcaLeftUsd, dcaProgress, dcaRunway, dcaUnspentBudget, fmtDuration, fmtPermill } from '../utils/dca'
 import type { DcaScheduleDetail } from '../types'
+import { AchievedUsdPrice } from '../components/AchievedUsdPrice'
 
 const PAGE = 25
 
@@ -258,6 +259,7 @@ export function DcaSchedule({ scheduleId }: { scheduleId: number }) {
                   <span className="muted mono"> · {F.int(data.executions.count)} {data.executions.count === 1 ? 'trade' : 'trades'}</span>
                   {data.executions.failed > 0 && <span style={{ color: 'var(--red-text)' }} className="mono"> · {F.int(data.executions.failed)} failed</span>}
                 </div>
+                <AchievedUsdPrice a={data.achievedUsd} assetIn={data.assetIn} assetOut={data.assetOut} />
                 {unspent && <>
                   <div className="dt">Unspent</div>
                   <div className="dd"><AssetAmount asset={data.assetIn} raw={unspent} />

@@ -484,6 +484,7 @@ export interface IntentOrder { intentId: string; seq: number; owner: string; kin
 export interface IntentOrderDetail {
   order: IntentOrder; owner: AccountRef | null; assetIn: AssetRef; assetOut: AssetRef; status: IntentOrderStatus
   filledIn: string; filledOut: string; fills: ActivityRow[]; fillsTotal: number
+  achievedUsd?: AchievedUsd | null
   dca: { remainingBudget: string | null; lastExecutionBlock: number | null; nextEligibleBlock: number | null } | null
   callbacks: { queueId: string; queuedAt: { block: number; extrinsicIndex: number | null; timestamp: string }; fees: string | null; executed: { block: number; result: 'ok' | 'error'; error: string | null } | null }[]
   migratedFrom: number | null
@@ -2033,6 +2034,11 @@ export interface TagDetail {
 // other venues are a single pool each.
 export interface DcaRouteHop { pool: string; poolId: number | null; feeTier?: number; poolAddress?: string; assetIn: AssetRef; assetOut: AssetRef }
 
+// A DCA's average price in dollars (api achievedUsdPrice.ts): every trade valued at the
+// hourly close when it happened. perOutUsd is dollars spent per 1 asset_out received,
+// perInUsd dollars received per 1 asset_in sold, both over the hours where both legs
+// have a price; pricedShare is how much of the traded asset_in those hours hold.
+export interface AchievedUsd { perOutUsd: number | null; perInUsd: number | null; spentUsd: number; receivedUsd: number; pricedShare: number }
 export interface DcaScheduleDetail {
   scheduleId: number
   who: AccountRef | null
@@ -2090,6 +2096,7 @@ export interface DcaScheduleDetail {
   migrationRefunded?: string | null
   executions: { count: number; failed: number; attempts: number; totalIn: string; totalOut: string }
   rows: ActivityRow[]
+  achievedUsd?: AchievedUsd | null
 }
 
 // A single DCA execution attempt (one row on the schedule page), addressed by
