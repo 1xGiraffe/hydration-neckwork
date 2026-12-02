@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { collapseShortTimers } from './support/shortTimers.ts'
 import type { ClickHouseClient } from '../src/db/client.ts'
 import {
   base58Decode,
@@ -66,6 +67,10 @@ const {
   refreshWormholeBacking, runWormholeBackingConfirmation, cancelWormholeBackingConfirmation,
   getWormholeBridgeDetail, getWormholeSummary, initWormholeNttService, resetWormholeDiscoveryForTests,
 } = await import('../src/services/wormholeNttService.ts')
+
+// The service spaces its Hydration RPC calls 100 ms apart; against the fake
+// fetch that is idle wall time no assertion reads.
+collapseShortTimers()
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 

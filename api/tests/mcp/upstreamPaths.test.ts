@@ -578,7 +578,8 @@ describe('upstream client behaviour', () => {
   // of silently spending someone else's minute in a queue, and never waits past
   // its own budget.
   it('sheds a queued call rather than waiting past its budget', async () => {
-    const slow = slowFetch(2_000)
+    // Held past the 600 ms bound below, so the permits cannot free in time.
+    const slow = slowFetch(800)
     const client = createUpstreamClient({
       baseUrl: 'http://upstream.invalid',
       maxConcurrency: 2,
@@ -599,7 +600,7 @@ describe('upstream client behaviour', () => {
   })
 
   it('bounds the queue instead of growing it under a burst', async () => {
-    const slow = slowFetch(500)
+    const slow = slowFetch(100)
     const client = createUpstreamClient({
       baseUrl: 'http://upstream.invalid',
       maxConcurrency: 2,

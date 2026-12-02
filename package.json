@@ -16,7 +16,7 @@
     "snapshot:identities": "tsx src/scripts/snapshot-identities.ts",
     "snapshot:lm-entries": "tsx src/scripts/snapshot-lm-entries.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile node_modules/.tmp/tsconfig.tsbuildinfo",
     "check": "npm run typecheck && npm test",
     "check:all": "npm run check && npm --prefix api run check && npm --prefix explorer-ui run check && npm --prefix preis-ui run check"
   },
