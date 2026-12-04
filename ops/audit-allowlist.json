@@ -10,5 +10,17 @@
     "advisory": "GHSA-m6qr-m48x-3xhh",
     "reason": "Windows-only (argument injection via backslashes before a double quote); reached only through @modelcontextprotocol/sdk's stdio client, which the Linux api never loads. Fixed by the same 7.1.0 (published 2026-11-28), inside the 14-day release cooldown; update with `npm update cross-spawn --before=<14 days ago>` once it clears",
     "expires": "2026-12-12"
+  },
+  {
+    "package": "dompurify",
+    "advisory": "GHSA-hrxw-jjj6-2g2j",
+    "reason": "explorer-ui: the bypass needs the SAFE_FOR_TEMPLATES option, which the forum renderer never sets. Fixed in 3.5.0 (published 2026-11-22), inside the 14-day release cooldown; move the pinned dompurify to it once the cooldown clears",
+    "expires": "2026-12-06"
+  },
+  {
+    "package": "ws",
+    "advisory": "GHSA-37g9-w4hg-h9qr",
+    "reason": "explorer-ui: ws is pulled in only as viem's exactly pinned 8.21.0; the browser bundle uses the native WebSocket and ships none of ws's server code, and the image is static nginx with no Node runtime, so the automatic pong responses never run. The api already runs the fixed 8.23.0. Fixing it here needs a viem release that moves its pin, or an override",
+    "expires": "2026-12-18"
   }
 ]
