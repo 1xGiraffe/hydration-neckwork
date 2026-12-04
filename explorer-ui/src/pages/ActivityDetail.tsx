@@ -3,7 +3,7 @@ import { useBlockActivity, useEventAt, useExtrinsic, useStats } from '../hooks/u
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { Link, paths, redirect, ACTIVITY_SLUG_TAB, type ActivitySlug } from '../router'
-import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName } from '../components/ActivityTable'
+import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, bilPositionsLabel, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName } from '../components/ActivityTable'
 import { BIL_LABELS, BOND_LABELS, JUICER_LABELS, LIQ_LABELS, MM_LABELS, bondSaleLabel, intentLabel } from '../components/activityColors'
 import { bondFamilyUi } from '../bondFamilies'
 import { bondDate } from '../components/positions/bondStatus'
@@ -206,7 +206,10 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
               {/* A settlement names the request's controller, but the vault's keeper signs
                   it: say who did, so the row is not read as the controller's own act. */}
               {row.bilAction === 'Settle' && ext?.signer && row.who && ext.signer.accountId !== row.who.accountId && <><div className="dt">Signed by</div><div className="dd"><AddrPill account={ext.signer} /> <span className="muted">· settled for the controller</span></div></>}
-              {row.bilTokenId != null && <><div className="dt">Decentral position</div><div className="dd mono">#{row.bilTokenId}</div></>}
+              {(() => {
+                const pos = bilPositionsLabel(row)
+                return pos && <><div className="dt">{pos.count > 1 ? `Decentral positions (${pos.count})` : 'Decentral position'}</div><div className="dd mono">{pos.label}</div></>
+              })()}
             </>}
             {row.type === 'vote' && <>
               {/* The subtitle carries these too, but a subtitle is scenery: a reader

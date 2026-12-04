@@ -1120,7 +1120,10 @@ export interface ActivityRow {
   bilShares?: string | null
   bilRequestId?: number | null
   bilPartial?: boolean | null
+  /** The Decentral position NFT the log names (a split reinvestment's last). */
   bilTokenId?: string | null
+  /** Every Decentral position NFT the act opened or paid: a split reinvestment's pieces. */
+  bilTokenIds?: string[] | null
   votePallet?: string
   voteRefPallet?: 'opengov' | 'democracy' | null
   voteRefTitle?: string | null

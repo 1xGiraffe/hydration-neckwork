@@ -443,7 +443,8 @@ function qualifiers(r: ActivityRow): string[] {
     case 'bil':
       if (r.bilRequestId != null) out.push(`request #${r.bilRequestId}`)
       if (r.bilShareAsset && r.bilShares != null) out.push(`${formatAmount(r.bilShares, r.bilShareAsset.decimals, assetLabel(r.bilShareAsset))} ${({ Deposit: 'minted', Redeem: 'queued', Cancel: 'returned', Settle: 'rate-locked', Claim: 'burned' } as Record<string, string>)[r.bilAction ?? ''] ?? 'moved'}`)
-      if (r.bilTokenId != null) out.push(`Decentral position #${r.bilTokenId}`)
+      if (r.bilTokenIds && r.bilTokenIds.length > 1) out.push(`Decentral positions ${r.bilTokenIds.map(id => `#${id}`).join(', ')}`)
+      else if (r.bilTokenId != null) out.push(`Decentral position #${r.bilTokenId}`)
       break
     case 'staking':
     case 'transfer':

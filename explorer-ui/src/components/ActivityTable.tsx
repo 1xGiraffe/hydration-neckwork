@@ -396,6 +396,16 @@ function JuicerFlow({ r, headed }: { r: ActivityRow; headed?: boolean }) {
   )
 }
 
+// The Decentral positions a BIL act opened or paid, as "#533–535" for a consecutive run
+// (a split reinvestment's pieces) or "#531, #533" otherwise; the logged NFT alone for a
+// row without the list.
+export function bilPositionsLabel(r: Pick<ActivityRow, 'bilTokenId' | 'bilTokenIds'>): { label: string; count: number } | null {
+  const ids = r.bilTokenIds?.length ? r.bilTokenIds : r.bilTokenId != null ? [r.bilTokenId] : []
+  if (!ids.length) return null
+  const run = ids.length > 1 && ids.every((id, i) => i === 0 || BigInt(id) === BigInt(ids[i - 1]) + 1n)
+  return { label: run ? `#${ids[0]}–${ids[ids.length - 1]}` : ids.map(id => `#${id}`).join(', '), count: ids.length }
+}
+
 // A BIL act's phrase: a deposit's HOLLAR and the BIL it minted, a request's or
 // cancellation's uBIL, a settlement's HOLLAR fixed for the uBIL it settled, a claim's
 // HOLLAR, and the strategy's own HOLLAR flows with the Decentral position they belong to.
@@ -406,7 +416,8 @@ function BilFlow({ r, headed }: { r: ActivityRow; headed?: boolean }) {
   if (r.bilAction === 'Deposit') return <span className="asset-flow">{amount}{shares && <> → {shares}</>}</span>
   if (r.bilAction === 'Settle') return <span className="asset-flow">{shares}{shares && amount && <> → </>}{amount}{req}</span>
   if (r.bilAction === 'Reinvest' || r.bilAction === 'Interest' || r.bilAction === 'Principal') {
-    return <span className="asset-flow">{amount}{!headed && r.bilTokenId != null && <span className="muted mono">position #{r.bilTokenId}</span>}</span>
+    const pos = headed ? null : bilPositionsLabel(r)
+    return <span className="asset-flow">{amount}{pos && <span className="muted mono">{pos.count > 1 ? 'positions' : 'position'} {pos.label}</span>}</span>
   }
   return <span className="asset-flow">{amount}{req}</span>
 }

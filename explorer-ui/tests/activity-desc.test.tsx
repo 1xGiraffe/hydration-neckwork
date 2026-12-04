@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { ActivityDesc } from '../src/components/ActivityTable'
+import { ActivityDesc, bilPositionsLabel } from '../src/components/ActivityTable'
 import type { ActivityRow, AssetRef } from '../src/types'
 
 // A detail page states the row's context in its own header; a list row has nothing
@@ -154,5 +154,28 @@ describe('ActivityDesc — fast relay settlement', () => {
   it('names no recipient on an ordinary arrival', () => {
     const plain = { ...settlement, fastRelay: undefined } as ActivityRow
     expect(renderToStaticMarkup(<ActivityDesc now={0} r={plain} />)).not.toContain('0xa140')
+  })
+})
+
+describe('ActivityDesc — BIL reinvestment', () => {
+  const hollar: AssetRef = { assetId: 222, symbol: 'HOLLAR', name: 'Hollar', decimals: 18, parachainId: null }
+  // The vault splits a reinvestment into positions of at most 100k but logs ONE Reinvested
+  // with the total and the last NFT: the row must name every piece, not one 298k position.
+  const reinvest: ActivityRow = { ...base, type: 'bil', bilAction: 'Reinvest', asset: hollar, amount: '298193000000000000000000', bilTokenId: '535', bilTokenIds: ['533', '534', '535'] }
+  const html = (r: ActivityRow, headed?: boolean) => renderToStaticMarkup(<ActivityDesc r={r} headed={headed} now={0} />)
+
+  it('names a split reinvestment\'s positions as one run', () => {
+    expect(html(reinvest)).toContain('positions #533–535')
+    expect(html(reinvest)).not.toContain('position #535<')
+  })
+
+  it('lists positions that are no run, and keeps the logged NFT for a row without the list', () => {
+    expect(bilPositionsLabel({ bilTokenId: '533', bilTokenIds: ['531', '533'] })).toEqual({ label: '#531, #533', count: 2 })
+    expect(html({ ...reinvest, bilTokenIds: undefined })).toContain('position #535')
+    expect(bilPositionsLabel({ bilTokenId: null, bilTokenIds: null })).toBeNull()
+  })
+
+  it('leaves the positions to the detail page\'s own field', () => {
+    expect(html(reinvest, true)).not.toContain('#53')
   })
 })

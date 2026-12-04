@@ -4,7 +4,7 @@ import {
   BIL_ACTIONS, BIL_ACTION_ASSETS, BIL_ACTION_RULES, BIL_ASSET_ID, BIL_HOLLAR_ASSET_ID, UBIL_ASSET_ID,
   bilAccruingShares, bilActionOf, bilActionRowSql, bilBeneficialBalances, bilControllerClaims, bilExpectedWindow, bilFirstInvestmentBlock,
   bilHoldingHollar, bilHoldings, bilPositionPayout, bilPositions, bilProcessingDelays, bilProcessingStats, bilQueueCoverage, bilRateObservations,
-  bilRealizedApyPct, bilRequestStatus, bilRequests, bilRowAssets, bilYieldRateSum, decentralBorrowers, decodeBilLog, withPositionTerms,
+  bilRealizedApyPct, bilReinvestPieces, bilEventKey, bilRequestStatus, bilRequests, bilRowAssets, bilYieldRateSum, decentralBorrowers, decodeBilLog, withPositionTerms,
   type BilEvent, type BilLogRow, type BilPosition,
 } from '../src/services/bil.ts'
 import { checkChainRequests, openRequestIds } from '../src/services/bilState.ts'
@@ -137,6 +137,24 @@ describe('the Decentral positions', () => {
     expect(positions.map(p => [p.index, p.tokenId, p.state])).toEqual([[0, '12', 'redeemed'], [1, '13', 'active']])
     expect(positions[0].maturityTime - positions[0].depositTime).toBe(60 * day)
     expect(positions[0].interestPaid).toBe((5n * WAD).toString())
+  })
+
+  it('files every position a split reinvestment opened under its one Reinvested log', () => {
+    const at = (block: number, extrinsic: number) => ({ block, extrinsic })
+    const pd = (tok: number, amt: bigint, p = at(20, 2)) => dec(log(DECENTRAL_POOL, BIL_TOPIC.PoolDeposited, [addrTopic(BIL_VAULT), numTopic(tok)], [amt], p.block, p.extrinsic))
+    const ri = (tok: number, amt: bigint, p = at(20, 2)) => dec(log(BIL_VAULT, BIL_TOPIC.Reinvested, [], [amt, tok], p.block, p.extrinsic))
+    const evs = [
+      // A user's deposit in the same extrinsic opens its own position, not the reinvestment's.
+      pd(30, 5n * WAD), dec(log(BIL_VAULT, BIL_TOPIC.Deposited, [addrTopic(ALICE)], [5n * WAD, 5n * WAD, 30], 20, 2)),
+      pd(31, 75n * WAD), pd(32, 75n * WAD), ri(32, 150n * WAD),
+      pd(33, 10n * WAD), ri(33, 10n * WAD),
+      // Pieces that do not add up to the logged total: the log's own NFT alone.
+      pd(40, 3n * WAD, at(21, 1)), pd(41, 3n * WAD, at(21, 1)), ri(41, 7n * WAD, at(21, 1)),
+      // A reinvestment with no piece in its extrinsic.
+      ri(50, 4n * WAD, at(22, 1)),
+    ]
+    const keys = evs.filter(e => e.name === 'Reinvested').map(e => bilReinvestPieces(evs).get(bilEventKey(e)))
+    expect(keys).toEqual([['31', '32'], ['33'], ['41'], ['50']])
   })
 
   it('pays principal plus fixed simple interest over the term', () => {

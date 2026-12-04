@@ -90,7 +90,7 @@ import { loadForeignCandles } from './foreignCandles.ts'
 import { intentLimitPrice } from './intentLimitPrice.ts'
 import { loadStrategyShareRates, withDerivedSharePrices, type StrategyShareRate } from './strategySharePrice.ts'
 import { BONDS_POT_ACCOUNT, BOND_WAD, bondValueFactorWad, fillPaidFace, fillYield, netPriceWad, paysInFaceUnits, primaryOtcSaleKind, wadNumber, type BondSale, type BondSaleKind, type BondSaleVenue, type BondTerms } from './bonds.ts'
-import { BIL_ACTIONS, BIL_ACTION_SLUGS, BIL_ASSET_ID, BIL_CONTRACTS, BIL_HOLLAR_ASSET_ID, BIL_MM_POOL, BIL_TOPIC, BIL_VAULT, DECENTRAL_POOL, UBIL_ASSET_ID, UBIL_RESERVE, BIL_ACTION_ASSETS, bilActionOf, bilActionRowSql, bilFirstInvestmentBlock, bilRowAssets, decentralBorrowers, decodeBilLog, type BilAction, type BilEvent, type BilLogRow } from './bil.ts'
+import { BIL_ACTIONS, BIL_ACTION_SLUGS, BIL_ASSET_ID, BIL_CONTRACTS, BIL_HOLLAR_ASSET_ID, BIL_MM_POOL, BIL_TOPIC, BIL_VAULT, DECENTRAL_POOL, UBIL_ASSET_ID, UBIL_RESERVE, BIL_ACTION_ASSETS, bilActionOf, bilActionRowSql, bilEventKey, bilFirstInvestmentBlock, bilReinvestPieces, bilRowAssets, decentralBorrowers, decodeBilLog, type BilAction, type BilEvent, type BilLogRow } from './bil.ts'
 import { TREASURY_POT, XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, liquidityLegAssetIds, matchLiquidityAmounts, missingLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg } from './liquidityLegs.ts'
 import { HOLLAR_ASSET_ID as JUICER_HOLLAR_ASSET_ID, JUICER_ACTION_SLUGS, JUICER_CONTRACTS, LOOP_INTENT_ENTRY, PRIME_ASSET_ID, JUICER_ACTION_TOPIC, JUICER_SUBLOOP, JUICER_TOPIC, JUICER_VAULTS, decodeJuicerLog, isJuicerSynthetic, juicerVaultByAddress, type JuicerAction, type JuicerEvent, type JuicerLogRow } from './juicer.ts'
 export { XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, matchLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg }
@@ -12902,8 +12902,10 @@ export interface ActivityRow {
   bilRequestId?: number | null
   /** Settle: a partial settlement (the queue ran out of HOLLAR mid-request). */
   bilPartial?: boolean | null
-  /** Reinvest / Interest / Principal: the Decentral position NFT. */
+  /** Reinvest / Interest / Principal: the Decentral position NFT the log names (a split reinvestment's last). */
   bilTokenId?: string | null
+  /** Reinvest / Interest / Principal: every Decentral position NFT the act opened or paid, in order (bilReinvestPieces). */
+  bilTokenIds?: string[] | null
   // ICE intents (limit orders and DCA intents). `intentId` is the u128 as a decimal
   // string; `intentSeq` is its low 64 bits — the short "#n" handle the UI shows.
   intentId?: string
@@ -18408,6 +18410,7 @@ async function bilRowsAll(): Promise<StrategyBuiltRow[]> {
     const [prices, parties, events] = await Promise.all([ensurePrices(), bilPartyAccounts(), bilEventsAll()])
     const borrowers = decentralBorrowers(events)
     const since = bilFirstInvestmentBlock(events)
+    const pieces = bilReinvestPieces(events)
     const controllers = new Map<number, string>()
     for (const e of events) if (e.name === 'RedeemRequest' && e.requestId != null && e.controller) controllers.set(e.requestId, e.controller)
     const accountOf = (h: string) => accountRef(parties.get(h) ?? accountIdFromH160(h) ?? h)
@@ -18443,6 +18446,8 @@ async function bilRowsAll(): Promise<StrategyBuiltRow[]> {
         bilRequestId: e.requestId ?? null,
         bilPartial: action === 'Settle' ? e.partial === true : null,
         bilTokenId: action === 'Reinvest' || action === 'Interest' || action === 'Principal' ? e.tokenId ?? null : null,
+        bilTokenIds: action === 'Reinvest' ? pieces.get(bilEventKey(e)) ?? (e.tokenId != null ? [e.tokenId] : null)
+          : action === 'Interest' || action === 'Principal' ? (e.tokenId != null ? [e.tokenId] : null) : null,
         linkBlock: e.blockHeight, linkIndex: e.extrinsicIndex,
       }
       out.push({ row, party: party ?? (action === 'Reinvest' || action === 'Interest' || action === 'Principal' ? BIL_VAULT : null) })

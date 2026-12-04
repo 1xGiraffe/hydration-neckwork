@@ -538,6 +538,36 @@ export function bilPositions(events: readonly BilEvent[], periodSec: number): Bi
   return out
 }
 
+/** The key bilReinvestPieces files a `Reinvested` log under. */
+export const bilEventKey = (e: Pick<BilEvent, 'blockHeight' | 'eventIndex'>) => `${e.blockHeight}:${e.eventIndex}`
+
+/**
+ * The Decentral positions each reinvestment opened, keyed by its `Reinvested` log
+ * (bilEventKey). The vault may split a reinvestment into several positions (none over
+ * its per-position maximum) yet emits ONE `Reinvested`, carrying the total and only the
+ * LAST position's NFT. Its pieces are the vault's Decentral
+ * `Deposited` logs in the same extrinsic after the previous `Reinvested` (or the
+ * vault's own `Deposited`) and before it. A reinvestment is filed only when those pieces
+ * end at its NFT and sum to its amount exactly; otherwise it keeps its own NFT alone.
+ */
+export function bilReinvestPieces(events: readonly BilEvent[]): Map<string, string[]> {
+  const sorted = [...events].sort((a, b) => a.blockHeight - b.blockHeight || a.eventIndex - b.eventIndex)
+  const out = new Map<string, string[]>()
+  let tx = '', pending: BilEvent[] = []
+  for (const e of sorted) {
+    const k = `${e.blockHeight}:${e.extrinsicIndex ?? -1}`
+    if (k !== tx) { tx = k; pending = [] }
+    if (e.name === 'PoolDeposited' && e.user === BIL_VAULT && e.tokenId != null) { pending.push(e); continue }
+    if (e.name === 'Deposited' && e.contract === BIL_VAULT) { pending = []; continue }
+    if (e.name !== 'Reinvested' || e.tokenId == null) continue
+    const sum = pending.reduce((s, p) => s + BigInt(p.hollar ?? '0'), 0n)
+    const last = pending[pending.length - 1]
+    out.set(bilEventKey(e), last?.tokenId === e.tokenId && sum.toString() === (e.hollar ?? '') ? pending.map(p => p.tokenId!) : [e.tokenId])
+    pending = []
+  }
+  return out
+}
+
 /**
  * The positions with the vault's own stored terms (deposit time, maturity, rate) in place
  * of the logs' block-time estimates, or null — publish no ladder — when a stored position

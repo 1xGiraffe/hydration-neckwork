@@ -396,6 +396,7 @@ export interface ActivityRow {
   bilRequestId?: number | null
   bilPartial?: boolean | null
   bilTokenId?: string | null
+  bilTokenIds?: string[] | null
 
   // governance votes
   votePallet?: string
