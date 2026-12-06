@@ -3,6 +3,7 @@ import type { ClickHouseClient } from '../../db/client.ts'
 import { cached } from '../../services/cache.ts'
 import { iso } from '../schemas/common.ts'
 import { resolveSingleAccountForms } from './accountBalances.ts'
+import { createLimiter } from '../../db/admission.ts'
 
 // Market swaps for GET /v1/trades and GET /v1/trades/routed. Public-owned: it
 // reads the same swap models the explorer's trade feed reads, but never imports
@@ -206,6 +207,8 @@ const ASSETS_FILTER_SQL = ' AND (asset_in IN {assets:Array(UInt32)} OR asset_out
 const ASSET_PROJECTION_FILTER_SQL = ' AND asset_id IN {assets:Array(UInt32)}'
 
 /** Trades matching the filter, newest first, plus the count of the whole filter. */
+const countLimiter = createLimiter(2, 15_000, 100)
+
 export async function queryTrades(client: ClickHouseClient, options: TradesOptions): Promise<{ items: TradeRow[]; totalCount: number }> {
   const assets = options.assets.map(Number).filter(Number.isInteger)
   const assetFilter = assets.length ? ASSETS_FILTER_SQL : ''
@@ -293,18 +296,25 @@ async function globalRows(
     })(),
     // One count per filter, shared by every page of it: the predicate spans the
     // whole table, so it is the one read worth holding longer than the page cache.
-    cached(`pub:trades-count:global:${assets.join(',')}`, 30_000, async () => {
-      const res = await client.query({
-        // uniqExact over the replacement key, not count(): a replayed row must not
-        // inflate the total the pager sizes itself on.
-        query: `-- pub:trades:global-count
-            SELECT toString(uniqExact(bitOr(bitShiftLeft(toUInt64(block_height), 32), toUInt64(event_index)))) AS total
-            FROM ${source}
-            WHERE ${GLOBAL_NET_ROWS_SQL}${sourceAssetFilter}`,
-        query_params: params,
-        format: 'JSONEachRow',
-      })
-      return Number((await res.json<{ total: string }>())[0]?.total ?? 0)
+    cached(`pub:trades-count:global:${[...assets].sort().join(',')}`, 30_000, async () => {
+      // A whole-table scan per distinct asset set: at most two run at once, so a
+      // stream of fresh sets queues here instead of taking the process's sockets.
+      const release = await countLimiter.acquire()
+      try {
+        const res = await client.query({
+          // uniqExact over the replacement key, not count(): a replayed row must not
+          // inflate the total the pager sizes itself on.
+          query: `-- pub:trades:global-count
+              SELECT toString(uniqExact(bitOr(bitShiftLeft(toUInt64(block_height), 32), toUInt64(event_index)))) AS total
+              FROM ${source}
+              WHERE ${GLOBAL_NET_ROWS_SQL}${sourceAssetFilter}`,
+          query_params: params,
+          format: 'JSONEachRow',
+        })
+        return Number((await res.json<{ total: string }>())[0]?.total ?? 0)
+      } finally {
+        release()
+      }
     }),
   ])
   return { rows, totalCount }

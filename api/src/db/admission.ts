@@ -1,0 +1,92 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { FastifyInstance } from 'fastify'
+
+// Admission control for the ClickHouse reads a request starts.
+//
+// One process shares one connection pool (10 sockets) between its request paths,
+// its background refreshers and the live head. Without a bound, a burst of
+// expensive uncached reads — each up to the 20 s execution cap — takes every
+// socket, and everything else in the process waits behind them. So the queries a
+// request starts (directly, or through a cache fill it triggered) share a smaller
+// number of slots; background work, which runs outside any request, keeps the rest.
+// A query that finds every request slot taken waits its turn; one that would wait
+// longer than `maxWaitMs`, or join a queue already `maxQueue` long, is refused with
+// a 503 the caller can retry, rather than holding a request open with no end.
+
+export class AdmissionError extends Error {
+  readonly statusCode = 503
+  readonly code = 'API_BUSY'
+  constructor() {
+    super('The explorer is busy with other requests — try again in a few seconds')
+    this.name = 'AdmissionError'
+  }
+}
+
+export interface Limiter {
+  acquire(): Promise<() => void>
+  readonly active: number
+  readonly waiting: number
+}
+
+export function createLimiter(max: number, maxWaitMs: number, maxQueue: number): Limiter {
+  let active = 0
+  const queue: Array<{ grant: () => void; timer: NodeJS.Timeout }> = []
+  const release = () => {
+    const next = queue.shift()
+    if (next) { clearTimeout(next.timer); next.grant() } else active--
+  }
+  const releaser = () => { let done = false; return () => { if (!done) { done = true; release() } } }
+  return {
+    get active() { return active },
+    get waiting() { return queue.length },
+    acquire() {
+      if (active < max) { active++; return Promise.resolve(releaser()) }
+      if (queue.length >= maxQueue) return Promise.reject(new AdmissionError())
+      return new Promise((resolve, reject) => {
+        const entry = {
+          grant: () => resolve(releaser()),
+          timer: setTimeout(() => {
+            const at = queue.indexOf(entry)
+            if (at >= 0) queue.splice(at, 1)
+            reject(new AdmissionError())
+          }, maxWaitMs),
+        }
+        entry.timer.unref?.()
+        queue.push(entry)
+      })
+    },
+  }
+}
+
+const scope = new AsyncLocalStorage<Limiter>()
+
+/** The request limiter the current call runs under, or undefined outside a request. */
+export function currentRequestLimiter(): Limiter | undefined {
+  return scope.getStore()
+}
+
+/** Runs `fn` outside any request scope: what it starts is background work. */
+export function asBackground<T>(fn: () => T): T {
+  return scope.exit(fn)
+}
+
+/**
+ * Puts every request this server handles in a request scope, so the queries it
+ * starts take a slot from `limiter`. Answers a refusal with Retry-After.
+ */
+export function registerRequestAdmission(fastify: FastifyInstance, limiter: Limiter): void {
+  fastify.addHook('onRequest', (_req, _reply, done) => { scope.run(limiter, done) })
+  fastify.addHook('onSend', async (_req, reply, payload) => {
+    if (reply.statusCode === 503 && !reply.hasHeader('retry-after')) reply.header('retry-after', '5')
+    return payload
+  })
+}
+
+/** Request slots, the longest a query waits for one, and the longest queue. */
+export function limiterFromEnv(prefix: string, defaults: { max: number; waitMs: number; queue: number }): Limiter {
+  const int = (name: string, def: number) => {
+    const v = Number(process.env[`${prefix}_${name}`])
+    return Number.isInteger(v) && v > 0 ? v : def
+  }
+  return createLimiter(int('SLOTS', defaults.max), int('WAIT_MS', defaults.waitMs), int('QUEUE', defaults.queue))
+}

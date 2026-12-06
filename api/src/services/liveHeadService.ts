@@ -3,6 +3,7 @@ import type { ServerResponse } from 'node:http'
 import { ensurePriceState, publishIndexedRawHead, publishPriceHead } from './explorerService.ts'
 import { mempoolGeneration, pendingBestHeight } from './pendingHeadService.ts'
 import { publishRouteTailHead } from './pairPriceSource.ts'
+import { asBackground } from '../db/admission.ts'
 
 // Server-sent head events: one shared ClickHouse poller fans two watermarks
 // out to every connected tab, so live surfaces refetch the moment their data
@@ -147,10 +148,15 @@ function pushMemoryWatermarks(): void {
   for (const c of clients.keys()) c.write(sseHeadFrame(lastHead, lastMain, lastBest, lastPool, lastPrice))
 }
 
+// Started by the first stream's request, but the work is the process's own: the
+// timers run outside that request's scope, so their reads never wait for or take
+// a request slot (db/admission.ts).
 function ensureTimers(): void {
-  pollTimer ??= setInterval(() => { void pollOnce() }, POLL_MS)
-  poolTimer ??= setInterval(pushMemoryWatermarks, POOL_PUSH_MS)
-  keepaliveTimer ??= setInterval(() => { for (const c of clients.keys()) c.write(': ka\n\n') }, KEEPALIVE_MS)
+  asBackground(() => {
+    pollTimer ??= setInterval(() => { void pollOnce() }, POLL_MS)
+    poolTimer ??= setInterval(pushMemoryWatermarks, POOL_PUSH_MS)
+    keepaliveTimer ??= setInterval(() => { for (const c of clients.keys()) c.write(': ka\n\n') }, KEEPALIVE_MS)
+  })
 }
 
 function stopTimers(): void {

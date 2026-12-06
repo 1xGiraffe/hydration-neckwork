@@ -3,6 +3,7 @@ import { createClient, ResultSet, type ClickHouseClient } from '@clickhouse/clie
 import { config } from '../config.ts'
 import { assertQueryParamsFit } from './queryParams.ts'
 import { queryTag } from '../services/queryTag.ts'
+import { currentRequestLimiter } from './admission.ts'
 
 // The per-query settings every API read runs under. Exported so a test can pin
 // the limits the request paths depend on.
@@ -101,8 +102,17 @@ export function drainQueryResponses(client: ClickHouseClient): ClickHouseClient 
   const query = client.query.bind(client)
   client.query = (async (params: Parameters<ClickHouseClient['query']>[0]) => {
     assertQueryParamsFit(params.query_params)
-    const live = await query(withLogComment(params))
-    const text = await live.text()
+    // A read a request started takes one of the request slots (db/admission.ts)
+    // for as long as its socket is busy, which is until the body is drained.
+    const release = await currentRequestLimiter()?.acquire()
+    let text: string
+    let live: Awaited<ReturnType<typeof query>>
+    try {
+      live = await query(withLogComment(params))
+      text = await live.text()
+    } finally {
+      release?.()
+    }
     return ResultSet.instance({
       stream: Readable.from([Buffer.from(text, 'utf8')]),
       format: params.format ?? 'JSON',

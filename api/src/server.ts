@@ -3,6 +3,7 @@ import cors from '@fastify/cors'
 import compress from '@fastify/compress'
 import { config } from './config.ts'
 import { createClickHouseClient, createLongOpClickHouseClient } from './db/client.ts'
+import { limiterFromEnv, registerRequestAdmission } from './db/admission.ts'
 import {
   drainAccountSwapActivityQueue,
   startAccountSwapActivityQueueDrain,
@@ -146,6 +147,10 @@ const client = createClickHouseClient()
 // (routes/errorPolicy.ts). Set before any route is registered: a route keeps the
 // error handler its context had when it was added.
 registerErrorPolicy(fastify)
+
+// The reads a request starts share 7 of the pool's 10 sockets, so background
+// refreshers and the live head always keep some (db/admission.ts).
+registerRequestAdmission(fastify, limiterFromEnv('API_REQUEST_QUERY', { max: 7, waitMs: 10_000, queue: 400 }))
 
 // CORS: anonymous reads for every origin (a fixed '*', so no Vary: Origin), the
 // private /user/ surface for none (routes/corsPolicy.ts).

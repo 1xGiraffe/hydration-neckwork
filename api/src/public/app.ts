@@ -27,6 +27,7 @@ import { dexscreenerRoutes } from './routes/dexscreener.ts'
 import { statsRoutes } from './routes/stats.ts'
 import { coingeckoRoutes } from './routes/coingecko.ts'
 import { defillamaRoutes } from './routes/defillama.ts'
+import { limiterFromEnv, registerRequestAdmission } from '../db/admission.ts'
 
 // Every public route plugin, registered in order. A new endpoint group is added
 // here and nowhere else, so the app's composition stays one readable list.
@@ -93,6 +94,8 @@ export async function buildPublicApp({ client, logger = true, onRoute }: PublicA
 
   // All routes are anonymous reads. A fixed wildcard avoids reflecting arbitrary
   // origins (and the resulting Vary: Origin fragmentation in shared caches).
+  // The reads a request starts share 7 of the pool's 10 sockets (db/admission.ts).
+  registerRequestAdmission(app, limiterFromEnv('API_REQUEST_QUERY', { max: 7, waitMs: 10_000, queue: 400 }))
   await app.register(cors, { origin: '*' })
   // Strong ETag over the response body, so the sidecar's
   // `proxy_cache_revalidate on` and browsers can revalidate an expired entry for
@@ -141,6 +144,12 @@ export async function buildPublicApp({ client, logger = true, onRoute }: PublicA
   // rather than being mislabelled as an internal fault.
   app.setErrorHandler((err: FastifyError, req, reply) => {
     const status = err.statusCode ?? 500
+    // A read refused for lack of a request slot (db/admission.ts) is load, not a
+    // fault: it says so, and when to retry (the admission hook sets Retry-After).
+    if (err.code === 'API_BUSY') {
+      req.log.warn({ code: err.code }, 'request refused: busy')
+      return reply.code(503).send(errorEnvelope('upstream_error', 'the API is busy; retry after the Retry-After seconds'))
+    }
     if (status >= 500) req.log.error(err)
     const code = status >= 500 ? 'internal'
       : status === 404 ? 'not_found'

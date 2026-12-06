@@ -13,6 +13,9 @@ const PUBLIC_DIR = 'public/'
 // Shared modules api/src/public/** may import, as paths relative to api/src.
 const ALLOWED_SHARED = new Set([
   'db/client.ts',
+  // Request admission: the slots a request's ClickHouse reads share (db/client.ts
+  // takes them, so the public app registers the same scope).
+  'db/admission.ts',
   'config.ts',
   'types.ts',
   'services/cache.ts',

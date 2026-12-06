@@ -1,0 +1,91 @@
+import { describe, expect, it, vi } from 'vitest'
+import Fastify from 'fastify'
+import type { ClickHouseClient } from '@clickhouse/client'
+import { AdmissionError, asBackground, createLimiter, registerRequestAdmission } from '../src/db/admission.ts'
+import { drainQueryResponses } from '../src/db/client.ts'
+import { registerErrorPolicy } from '../src/routes/errorPolicy.ts'
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+
+// A client whose queries stay open until the test releases them.
+function heldClient() {
+  const open: Array<() => void> = []
+  const sent = vi.fn(() => new Promise(resolve => {
+    open.push(() => resolve({ text: async () => '{"n":1}\n', query_id: 'q', response_headers: {} }))
+  }))
+  const client = drainQueryResponses({ query: sent } as unknown as ClickHouseClient)
+  return { client, raw: { query: sent }, open }
+}
+
+describe('createLimiter', () => {
+  it('admits up to its slots, queues the rest in order, and refuses past the wait or the queue', async () => {
+    vi.useFakeTimers()
+    try {
+      const limiter = createLimiter(2, 1_000, 1)
+      const a = await limiter.acquire()
+      await limiter.acquire()
+      const queued = limiter.acquire()
+      await expect(limiter.acquire()).rejects.toBeInstanceOf(AdmissionError)
+      expect(limiter.waiting).toBe(1)
+      a()
+      a()
+      const c = await queued
+      expect(limiter.active).toBe(2)
+      const late = limiter.acquire()
+      vi.advanceTimersByTime(1_001)
+      await expect(late).rejects.toMatchObject({ statusCode: 503, code: 'API_BUSY' })
+      c()
+      expect(limiter.active).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('request admission', () => {
+  it('holds the reads requests start to the request slots, and leaves background reads alone', async () => {
+    const { client, raw, open } = heldClient()
+    const app = Fastify()
+    registerErrorPolicy(app)
+    registerRequestAdmission(app, createLimiter(2, 60_000, 10))
+    app.get('/read', async () => (await client.query({ query: 'SELECT 1', format: 'JSONEachRow' })).json())
+    await app.ready()
+
+    const requests = [1, 2, 3].map(() => app.inject('/read'))
+    await vi.waitFor(() => expect(raw.query).toHaveBeenCalledTimes(2))
+    await tick()
+    expect(raw.query).toHaveBeenCalledTimes(2)
+
+    // Outside a request nothing waits for a slot.
+    const background = asBackground(() => client.query({ query: 'SELECT 2', format: 'JSONEachRow' }))
+    await vi.waitFor(() => expect(raw.query).toHaveBeenCalledTimes(3))
+
+    open.shift()!()
+    await vi.waitFor(() => expect(raw.query).toHaveBeenCalledTimes(4))
+    while (open.length) open.shift()!()
+    await vi.waitFor(() => expect(open.length).toBe(0))
+    while (open.length) open.shift()!()
+    const done = await Promise.all(requests)
+    expect(done.map(r => r.statusCode)).toEqual([200, 200, 200])
+    await background
+    await app.close()
+  })
+
+  it('answers a refused read with a 503 that names itself and says when to retry', async () => {
+    const { client, open } = heldClient()
+    const app = Fastify()
+    registerErrorPolicy(app)
+    registerRequestAdmission(app, createLimiter(1, 60_000, 0))
+    app.get('/read', async () => (await client.query({ query: 'SELECT 1', format: 'JSONEachRow' })).json())
+    await app.ready()
+    const first = app.inject('/read')
+    await vi.waitFor(() => expect(open.length).toBe(1))
+    const refused = await app.inject('/read')
+    expect(refused.statusCode).toBe(503)
+    expect(refused.json()).toMatchObject({ code: 'API_BUSY' })
+    expect(refused.headers['retry-after']).toBe('5')
+    open.shift()!()
+    expect((await first).statusCode).toBe(200)
+    await app.close()
+  })
+})
