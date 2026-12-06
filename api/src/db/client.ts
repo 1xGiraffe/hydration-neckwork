@@ -28,6 +28,7 @@ export function createClickHouseClient() {
   return drainQueryResponses(createClient({
     url: config.clickhouse.url,
     database: config.clickhouse.database,
+    username: config.clickhouse.user,
     password: config.clickhouse.password,
     request_timeout: 25_000,
     clickhouse_settings: { ...API_CLICKHOUSE_SETTINGS },
@@ -42,6 +43,7 @@ export function createLongOpClickHouseClient() {
   return drainQueryResponses(createClient({
     url: config.clickhouse.url,
     database: config.clickhouse.database,
+    username: config.clickhouse.user,
     password: config.clickhouse.password,
     request_timeout: 3_600_000,
     clickhouse_settings: {
@@ -63,6 +65,7 @@ export function createDefaultDatabaseClickHouseClient() {
   return drainQueryResponses(createClient({
     url: config.clickhouse.url,
     database: 'default',
+    username: config.clickhouse.user,
     password: config.clickhouse.password,
   }))
 }

@@ -16,6 +16,10 @@ export const config = {
   clickhouse: {
     url: process.env.CLICKHOUSE_HOST?.trim() || 'http://localhost:18123',
     database: 'price_data',
+    // The account the process connects as. Services run as an application user
+    // without access management (CLICKHOUSE_USER in compose); schema bootstrap and
+    // operators connect as `default`.
+    user: process.env.CLICKHOUSE_USER?.trim() || 'default',
     password: process.env.CLICKHOUSE_PASSWORD ?? '',
   },
   // Defuse 1Click, which resolves the destination leg of a cross-chain swap
