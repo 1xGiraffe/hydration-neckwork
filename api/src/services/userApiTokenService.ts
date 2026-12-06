@@ -125,15 +125,15 @@ export interface CreatedApiToken extends ApiTokenInfo {
 // insert, and two parallel mints would both read the last free slot.
 const mintQueues = new Map<string, Promise<unknown>>()
 
-export function createApiToken(accountId: string, label: string): Promise<CreatedApiToken> {
+export function createApiToken(accountId: string, label: string, createdSession = ''): Promise<CreatedApiToken> {
   const previous = mintQueues.get(accountId) ?? Promise.resolve()
-  const run = previous.catch(() => {}).then(() => mintApiToken(accountId, label))
+  const run = previous.catch(() => {}).then(() => mintApiToken(accountId, label, createdSession))
   mintQueues.set(accountId, run)
   void run.catch(() => {}).finally(() => { if (mintQueues.get(accountId) === run) mintQueues.delete(accountId) })
   return run
 }
 
-async function mintApiToken(accountId: string, label: string): Promise<CreatedApiToken> {
+async function mintApiToken(accountId: string, label: string, createdSession: string): Promise<CreatedApiToken> {
   const trimmed = label.trim()
   if (trimmed.length > MAX_LABEL_LEN) throw new UserDataError(422, `Label must be at most ${MAX_LABEL_LEN} characters`)
   const existing = await activeTokenRows(accountId)
@@ -149,6 +149,7 @@ async function mintApiToken(accountId: string, label: string): Promise<CreatedAp
     token_prefix: token.slice(0, TOKEN_PREFIX_LEN),
     created_at: chTimestampMs(now),
     last_used_at: EPOCH,
+    created_session: createdSession,
     deleted: 0,
   }
   await client.insert({ table: 'price_data.user_api_tokens', values: [row], format: 'JSONEachRow' })
@@ -176,6 +177,19 @@ export async function revokeApiToken(callerAccountId: string, tokenHash: string,
     }],
     format: 'JSONEachRow',
   })
+}
+
+// Revokes the tokens a revoked session minted.
+export async function revokeApiTokensOfSession(sessionHash: string, accountId: string): Promise<void> {
+  if (!sessionHash) return
+  const res = await client.query({
+    query: `
+      SELECT token_hash FROM price_data.user_api_tokens FINAL
+      WHERE account_id = {account:String} AND created_session = {session:String} AND deleted = 0`,
+    query_params: { account: accountId, session: sessionHash },
+    format: 'JSONEachRow',
+  })
+  for (const { token_hash } of await res.json<{ token_hash: string }>()) await revokeApiToken(accountId, token_hash)
 }
 
 // ---------------------------------------------------------------------------

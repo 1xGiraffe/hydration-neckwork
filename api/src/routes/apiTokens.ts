@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import rateLimit from '@fastify/rate-limit'
 import { z } from 'zod'
-import { sessionUser } from '../services/userAuthService.ts'
+import { requestSessionHash, sessionUser } from '../services/userAuthService.ts'
 import { privateUserHooks, withUserErrors } from './user.ts'
 import {
   MAX_ACTIVE_TOKENS, MAX_LABEL_LEN, adminApiUsers, adminClearLimits, adminSetLimits, apiLimitDefaults,
@@ -92,7 +92,7 @@ export async function apiTokenRoutes(fastify: FastifyInstance) {
     }
     // The response carries the raw token — the only time it ever leaves the
     // service. The UI shows it once with a copy button.
-    return withUserErrors(reply, () => createApiToken(accountId, body.data.label ?? ''))
+    return withUserErrors(reply, () => createApiToken(accountId, body.data.label ?? '', requestSessionHash(req)))
   })
 
   fastify.delete('/user/api-tokens/:tokenHash', async (req, reply) => {

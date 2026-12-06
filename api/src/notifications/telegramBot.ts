@@ -4,6 +4,7 @@ import { escapeHtml, explorerUrl, shortAddress } from './render.ts'
 import { upsertTelegramChannel, telegramChannelForChat, removeChannelById } from './notificationStore.ts'
 import { accountRef } from '../services/explorerService.ts'
 import { UserDataError } from '../services/userProfileService.ts'
+import { sessionHashLive } from '../services/userAuthService.ts'
 
 // The Telegram side of channel setup: a logged-in account mints a short-lived
 // link code, opens `https://t.me/<bot>?start=<code>`, and the bot's long-poll
@@ -29,7 +30,7 @@ const MAX_PENDING_LINKS_PER_ACCOUNT = 5
 // answers when a token is configured, and the link must render either way).
 const DEFAULT_BOT_USERNAME = 'hydration_explorer_bot'
 
-interface PendingLink { linkId: string; accountId: string; expiresAtMs: number; claimed: boolean; confirmChat: string | null }
+interface PendingLink { linkId: string; accountId: string; sessionHash: string; expiresAtMs: number; claimed: boolean; confirmChat: string | null }
 const linksByCode = new Map<string, PendingLink>()
 const codeByLinkId = new Map<string, string>()
 // chat → the code it was last asked to confirm.
@@ -55,7 +56,7 @@ function sweepLinks(): void {
 // token it must be readable back to build the URL the user taps — it is
 // single-use, expires in ten minutes, and only ever travels to the account
 // that minted it. `linkId` is what that account polls with.
-export function createTelegramLink(accountId: string): { code: string; linkId: string; url: string; expiresAt: string } | null {
+export function createTelegramLink(accountId: string, sessionHash = ''): { code: string; linkId: string; url: string; expiresAt: string } | null {
   sweepLinks()
   if (linksByCode.size >= MAX_PENDING_LINKS) return null
   let mine = 0
@@ -64,7 +65,7 @@ export function createTelegramLink(accountId: string): { code: string; linkId: s
   const code = randomBytes(12).toString('hex')
   const linkId = randomUUID()
   const expiresAtMs = Date.now() + LINK_TTL_MS
-  linksByCode.set(code, { linkId, accountId, expiresAtMs, claimed: false, confirmChat: null })
+  linksByCode.set(code, { linkId, accountId, sessionHash, expiresAtMs, claimed: false, confirmChat: null })
   codeByLinkId.set(linkId, code)
   return { code, linkId, url: `https://t.me/${botUsername}?start=${code}`, expiresAt: new Date(expiresAtMs).toISOString() }
 }
@@ -158,6 +159,18 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
   await sendChatMessage(chat, `Link this chat to the Hydration Explorer account <b>${escapeHtml(accountLabel(link.accountId))}</b>? Check that it is the account you are signed in with, then send /confirm. If you did not just press Link in the explorer yourself, ignore this message.`)
 }
 
+function dropLink(link: PendingLink): void {
+  const code = codeByLinkId.get(link.linkId)
+  if (code) linksByCode.delete(code)
+  codeByLinkId.delete(link.linkId)
+}
+
+// The pending links a signed-out session minted (see onSessionRevoked).
+export async function dropTelegramLinksOfSession(sessionHash: string): Promise<void> {
+  if (!sessionHash) return
+  for (const link of [...linksByCode.values()]) if (link.sessionHash === sessionHash) dropLink(link)
+}
+
 function isCommand(text: string, command: string): boolean {
   return text === command || text.startsWith(`${command} `) || text.startsWith(`${command}@`)
 }
@@ -166,9 +179,15 @@ function isCommand(text: string, command: string): boolean {
 // linked to another account, which also covers one linked between the prompt
 // and its confirmation.
 async function linkChat(chat: string, username: string, link: PendingLink): Promise<void> {
+  // A link minted by a session that has since been signed out links nothing.
+  if (link.sessionHash && !sessionHashLive(link.sessionHash)) {
+    dropLink(link)
+    await sendChatMessage(chat, 'This link code is no longer valid. Press Link in the explorer again.')
+    return
+  }
   link.claimed = true
   try {
-    await upsertTelegramChannel(link.accountId, { chatId: chat, username })
+    await upsertTelegramChannel(link.accountId, { chatId: chat, username }, '', link.sessionHash)
   } catch (err) {
     link.claimed = false
     if (!(err instanceof UserDataError)) throw err

@@ -15,7 +15,20 @@ const schemaDir = join(dirname(fileURLToPath(import.meta.url)), '../../clickhous
 // soft-delete idiom the write-through services depend on.
 describe('004_user.sql', () => {
   const sql = readFileSync(join(schemaDir, '004_user.sql'), 'utf8')
-  const statements = splitSqlStatements(sql)
+  // Columns added after a table was first declared come as ALTER … ADD COLUMN
+  // IF NOT EXISTS statements, which schema bootstrap applies to deployed and
+  // fresh databases alike; every other statement declares one table.
+  const all = splitSqlStatements(sql)
+  const statements = all.filter(s => !/^ALTER TABLE /.test(s.trim()))
+  const alters = all.filter(s => /^ALTER TABLE /.test(s.trim()))
+
+  it('adds columns only additively, to declared user tables', () => {
+    for (const a of alters) {
+      expect(a).toMatch(/^ALTER TABLE price_data\.(user_\w+) ADD COLUMN IF NOT EXISTS \w+ [^;]+ DEFAULT /)
+      const table = /price_data\.(user_\w+)/.exec(a)![1]
+      expect(statements.some(s => s.includes(`CREATE TABLE IF NOT EXISTS price_data.${table} `)), table).toBe(true)
+    }
+  })
 
   it('is selected by schema bootstrap in numeric order', () => {
     const files = selectSchemaFiles(['000_database.sql', '001_tables.sql', '002_views.sql', '003_materialized_views.sql', '004_user.sql'])

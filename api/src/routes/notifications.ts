@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import rateLimit from '@fastify/rate-limit'
 import { z } from 'zod'
-import { sessionUser } from '../services/userAuthService.ts'
+import { requestSessionHash, sessionUser } from '../services/userAuthService.ts'
 import { privateUserHooks, withUserErrors } from './user.ts'
 import {
   channelsFor, getChannel, createWebPushChannel, deleteChannel,
@@ -181,6 +181,7 @@ export async function notificationRoutes(fastify: FastifyInstance) {
         accountId,
         { endpoint: body.data.subscription.endpoint, p256dh: body.data.subscription.keys.p256dh, auth: body.data.subscription.keys.auth },
         body.data.label ?? '',
+        requestSessionHash(req),
       )
       return channelRef(channel)
     })
@@ -189,7 +190,7 @@ export async function notificationRoutes(fastify: FastifyInstance) {
   fastify.post('/user/notifications/channels/telegram/link', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
     const accountId = sessionUser(req)
     if (!telegramConfigured()) return reply.status(503).send({ error: 'Telegram is not configured on this deployment' })
-    const link = createTelegramLink(accountId)
+    const link = createTelegramLink(accountId, requestSessionHash(req))
     if (!link) return reply.status(503).send({ error: 'Too many pending link codes — try again shortly' })
     return link
   })

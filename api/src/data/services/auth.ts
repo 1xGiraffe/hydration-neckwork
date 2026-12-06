@@ -162,8 +162,8 @@ function touchLastUsed(hash: string, entry: TokenCacheEntry, now: number): void 
   entry.lastUsedPersistedMs = now
   void client.command({
     query: `
-      INSERT INTO price_data.user_api_tokens (token_hash, account_id, label, token_prefix, created_at, last_used_at, deleted, updated_at)
-      SELECT token_hash, account_id, label, token_prefix, created_at, toDateTime({now:UInt32}) AS last_used_at, deleted, now64(3)
+      INSERT INTO price_data.user_api_tokens (token_hash, account_id, label, token_prefix, created_at, last_used_at, created_session, deleted, updated_at)
+      SELECT token_hash, account_id, label, token_prefix, created_at, toDateTime({now:UInt32}) AS last_used_at, created_session, deleted, now64(3)
       FROM price_data.user_api_tokens FINAL
       WHERE token_hash = {hash:String} AND deleted = 0
     `,

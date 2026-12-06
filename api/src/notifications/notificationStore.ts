@@ -28,6 +28,8 @@ export interface NotificationChannel {
   config: WebPushConfig | TelegramConfig
   label: string
   verified: boolean
+  // The hash of the session that created the channel ('' when unknown).
+  createdSession?: string
 }
 
 export interface NotificationRule {
@@ -149,7 +151,7 @@ export async function loadNotifications(): Promise<void> {
   lastPruneMs = Date.now()
 
   const channelRes = await client.query({
-    query: `SELECT channel_id, account_id, kind, config, label, verified FROM ${TABLES.channels} FINAL WHERE deleted = 0`,
+    query: `SELECT channel_id, account_id, kind, config, label, verified, created_session FROM ${TABLES.channels} FINAL WHERE deleted = 0`,
     format: 'JSONEachRow',
   })
   const ruleRes = await client.query({
@@ -171,7 +173,7 @@ export async function loadNotifications(): Promise<void> {
   })
 
   let refusedEndpoints = 0
-  for (const r of await channelRes.json<{ channel_id: string; account_id: string; kind: string; config: string; label?: string; verified?: number }>()) {
+  for (const r of await channelRes.json<{ channel_id: string; account_id: string; kind: string; config: string; label?: string; verified?: number; created_session?: string }>()) {
     if (r.kind !== 'webpush' && r.kind !== 'telegram') continue
     const config = parseConfig(r.kind, r.config ?? '')
     if (!config) continue
@@ -182,7 +184,7 @@ export async function loadNotifications(): Promise<void> {
     if (r.kind === 'webpush' && !isAllowedPushEndpoint((config as WebPushConfig).endpoint)) { refusedEndpoints++; continue }
     indexChannel({
       channelId: r.channel_id, accountId: r.account_id, kind: r.kind, config,
-      label: r.label ?? '', verified: Number(r.verified) === 1,
+      label: r.label ?? '', verified: Number(r.verified) === 1, createdSession: r.created_session ?? '',
     })
   }
   if (refusedEndpoints) console.warn(`[notifications] ${refusedEndpoints} push channel(s) skipped: endpoint is not a recognised push service`)
@@ -238,7 +240,7 @@ async function persistChannel(c: NotificationChannel, deleted = 0): Promise<void
     table: TABLES.channels,
     values: [{
       channel_id: c.channelId, account_id: c.accountId, kind: c.kind,
-      config: JSON.stringify(c.config), label: c.label, verified: c.verified ? 1 : 0, deleted,
+      config: JSON.stringify(c.config), label: c.label, verified: c.verified ? 1 : 0, created_session: c.createdSession ?? '', deleted,
     }],
     format: 'JSONEachRow',
   })
@@ -264,12 +266,12 @@ function checkLabel(label: string): string {
 // A re-registered browser (same endpoint) updates its existing channel instead
 // of accumulating duplicates — push subscriptions are renewed silently by the
 // browser, and the endpoint is their identity.
-export async function createWebPushChannel(accountId: string, config: WebPushConfig, label = ''): Promise<NotificationChannel> {
+export async function createWebPushChannel(accountId: string, config: WebPushConfig, label = '', createdSession = ''): Promise<NotificationChannel> {
   if (!isAllowedPushEndpoint(config.endpoint)) throw new UserDataError(422, 'This push service is not supported')
   const existing = channelsFor(accountId).find(c => c.kind === 'webpush' && (c.config as WebPushConfig).endpoint === config.endpoint)
   const channel: NotificationChannel = existing
     ? { ...existing, config, label: checkLabel(label) || existing.label, verified: true }
-    : { channelId: randomUUID(), accountId, kind: 'webpush', config, label: checkLabel(label), verified: true }
+    : { channelId: randomUUID(), accountId, kind: 'webpush', config, label: checkLabel(label), verified: true, createdSession }
   if (!existing && (channelsByAccount.get(accountId)?.size ?? 0) >= NOTIFICATION_LIMITS.channelsPerAccount) {
     throw new UserDataError(422, `Limited to ${NOTIFICATION_LIMITS.channelsPerAccount} notification channels`)
   }
@@ -281,7 +283,7 @@ export async function createWebPushChannel(accountId: string, config: WebPushCon
 // One channel per chat, and a linked chat is never moved to another account:
 // the chat has to unlink itself (/stop) first, so a link code passed to
 // somebody else cannot take over a chat that already receives alerts.
-export async function upsertTelegramChannel(accountId: string, config: TelegramConfig, label = ''): Promise<NotificationChannel> {
+export async function upsertTelegramChannel(accountId: string, config: TelegramConfig, label = '', createdSession = ''): Promise<NotificationChannel> {
   const existing = telegramChannelForChat(config.chatId)
   if (existing && existing.accountId !== accountId) {
     throw new UserDataError(409, 'This chat is linked to another account — send /stop first')
@@ -293,11 +295,17 @@ export async function upsertTelegramChannel(accountId: string, config: TelegramC
   const channel: NotificationChannel = {
     channelId: keep?.channelId ?? randomUUID(), accountId, kind: 'telegram', config,
     label: checkLabel(label) || keep?.label || (config.username ? `@${config.username}` : 'Telegram'),
-    verified: true,
+    verified: true, createdSession: keep ? keep.createdSession : createdSession,
   }
   indexChannel(channel)
   await persistChannel(channel)
   return channel
+}
+
+// Removes the channels a revoked session created.
+export async function removeChannelsOfSession(sessionHash: string, accountId: string): Promise<void> {
+  if (!sessionHash) return
+  for (const c of channelsFor(accountId)) if (c.createdSession === sessionHash) await removeChannel(c)
 }
 
 export async function setChannelVerified(channelId: string, verified: boolean): Promise<void> {

@@ -25,7 +25,7 @@ import { initPendingHeadService, startPendingHeadService, stopPendingHeadService
 import { tagRoutes } from './routes/tags.ts'
 import { userRoutes } from './routes/user.ts'
 import { apiTokenRoutes } from './routes/apiTokens.ts'
-import { initUserApiTokenService } from './services/userApiTokenService.ts'
+import { initUserApiTokenService, revokeApiTokensOfSession } from './services/userApiTokenService.ts'
 import { listsRoutes } from './routes/lists.ts'
 import { seoRoutes } from './routes/seo.ts'
 import { sitemapRoutes } from './routes/sitemap.ts'
@@ -110,12 +110,12 @@ import { getRevenueDashboard, getStakerDistributions } from './services/revenueS
 import { initAccountAffinityService } from './services/accountAffinityService.ts'
 import { ensureSnakewatchEmojiSourceLoaded } from './services/omniwatchIdentity.ts'
 import { initXcmJourneyService } from './services/xcmJourneyService.ts'
-import { initUserAuthService, loadUserSessions, ensureSessionDeviceColumns } from './services/userAuthService.ts'
+import { initUserAuthService, loadUserSessions, ensureSessionDeviceColumns, onSessionRevoked } from './services/userAuthService.ts'
 import { initUserProfileService, loadUserProfiles } from './services/userProfileService.ts'
 import { initUserListService, loadUserLists, ensureTagMemberPositionColumn } from './services/userListService.ts'
 import { notificationRoutes } from './routes/notifications.ts'
-import { initNotifications, loadNotifications } from './notifications/notificationStore.ts'
-import { startTelegramBot, stopTelegramBot } from './notifications/telegramBot.ts'
+import { initNotifications, loadNotifications, removeChannelsOfSession } from './notifications/notificationStore.ts'
+import { startTelegramBot, stopTelegramBot, dropTelegramLinksOfSession } from './notifications/telegramBot.ts'
 import { initEvaluator, startNotificationEvaluator, stopNotificationEvaluator } from './notifications/evaluator.ts'
 import { telegramConfigured } from './notifications/delivery.ts'
 
@@ -400,6 +400,9 @@ async function start() {
     initUserListService(client)
     initNotifications(client)
     initEvaluator(client)
+    onSessionRevoked(removeChannelsOfSession)
+    onSessionRevoked(revokeApiTokensOfSession)
+    onSessionRevoked(dropTelegramLinksOfSession)
     // Additive columns on an existing deployment (see the guards' own comments
     // in userListService.ts / userAuthService.ts) — must land before
     // loadUserLists()/loadUserSessions() below first SELECT them.

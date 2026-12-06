@@ -6,6 +6,7 @@ import { hexToU8a, u8aConcat, stringToU8a, u8aWrapBytes } from '@polkadot/util'
 import type { ClickHouseClient } from '../db/client.ts'
 import { normalizeAddress } from './addressIdentity.ts'
 import { chTimestampMs } from './clickhouseTime.ts'
+import { asBackground } from '../db/admission.ts'
 
 // Wallet login: the user proves control of an address by signing a plain-text
 // statement (no transaction, no fee). Substrate extensions sign via signRaw
@@ -417,6 +418,35 @@ async function revokeStoredSession(hash: string, s: Session): Promise<void> {
   sessionsByHash.delete(hash)
 }
 
+// What a session set up (notification channels, Data API tokens, a pending
+// Telegram link) records the session's hash. Signing ANOTHER device out from the
+// devices list removes what was created from it too, so a session someone else
+// obtained leaves nothing behind that keeps working; signing out of the current
+// session keeps everything, since that is the owner leaving their own device.
+// Things created before this record existed carry no hash and stay. The cleanup
+// is background work (db/admission.ts): it must not be refused for lack of a
+// request slot.
+async function runRevokeListeners(hash: string, accountId: string): Promise<void> {
+  await asBackground(async () => {
+    for (const listener of revokeListeners) {
+      try { await listener(hash, accountId) } catch (err) {
+        console.error(`[user-auth] cleanup after a session revocation failed: ${(err as Error)?.name ?? 'error'}`)
+      }
+    }
+  })
+}
+
+/** Whether a session hash names a live session ('' never does). */
+export function sessionHashLive(hash: string): boolean {
+  const s = hash ? sessionsByHash.get(hash) : undefined
+  return !!s && !s.revoked && s.expiresAtMs >= Date.now()
+}
+type RevokeListener = (sessionHash: string, accountId: string) => Promise<void>
+const revokeListeners: RevokeListener[] = []
+export function onSessionRevoked(listener: RevokeListener): void {
+  if (!revokeListeners.includes(listener)) revokeListeners.push(listener)
+}
+
 export async function revokeSession(token: string): Promise<void> {
   const hash = sha256(token)
   const s = sessionsByHash.get(hash)
@@ -449,6 +479,7 @@ export async function revokeSessionByHash(accountId: string, hash: string): Prom
   const s = sessionsByHash.get(hash)
   if (!s || s.accountId !== accountId) return false
   await revokeStoredSession(hash, s)
+  await runRevokeListeners(hash, accountId)
   return true
 }
 
@@ -478,6 +509,13 @@ export function deviceLabelFromUserAgent(ua: string | undefined): string {
 // plugin-wide auth hook reads it without re-hashing the bearer token or
 // sliding the expiry a second time.
 const requestAccounts = new WeakMap<FastifyRequest, string>()
+
+// The hash of the session a private request authenticated with ('' when the
+// request carries none), so what it creates can be tied to that session.
+export function requestSessionHash(req: FastifyRequest): string {
+  const auth = req.headers.authorization
+  return auth?.startsWith('Bearer ') ? sha256(auth.slice(7)) : ''
+}
 
 // Route guard: resolves the bearer token or answers 401 itself. Callers bail on null.
 export function requireUser(req: FastifyRequest, reply: FastifyReply): string | null {
