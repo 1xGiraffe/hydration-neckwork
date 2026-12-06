@@ -54,12 +54,35 @@
     </asynchronous_metric_log>
 
     <!-- 7 days: at 2026-10 traffic 14 days of query_log was 132 GiB, a third of
-         the deployment's disk; a week still covers the profiling windows. -->
+         the deployment's disk; a week still covers the profiling windows.
+
+         Tiered. Measured 2026-12-05 at a flat 7-day TTL: 59 GiB
+         on disk, ~8M rows/day (QueryFinish and failures only, see
+         users.d/profile-logging.xml). 93% of the rows are fast (< 1 s)
+         successful SELECTs by the app user `default`; only ~3.7% are what a
+         diagnosis comes back for days later (exceptions, DDL, ALTER, DROP,
+         RENAME, SYSTEM, the other users' queries, anything >= 1 s).
+
+         So the routine rows — QueryFinish, under 1 s, by `default` or by
+         nobody (an AsyncInsertFlush row carries user ''), of kind Select,
+         Insert or AsyncInsertFlush — keep 2 days, enough for a profiling
+         window. Everything else keeps 30 days: failures sort as
+         ExceptionBeforeStart / ExceptionWhileProcessing and DDL is not one of
+         the three kinds, so neither ever matches the first rule.
+
+         This string must stay byte-for-byte what ALTER TABLE system.query_log
+         MODIFY TTL was given on the live table: at startup ClickHouse compares
+         the stored definition with the one generated from here and, if they
+         differ, renames the old table to query_log_N and starts an empty one.
+         Change it with the ALTER first, then here, then recreate. -->
     <query_log>
-        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+        <ttl>event_date + INTERVAL 2 DAY DELETE WHERE type = 'QueryFinish' AND query_duration_ms &lt; 1000 AND user IN ('default', '') AND query_kind IN ('Select', 'Insert', 'AsyncInsertFlush'), event_date + INTERVAL 30 DAY DELETE</ttl>
     </query_log>
+    <!-- 3 days: 3.9 GiB at 14 days (measured 2026-12-05), read by nobody
+         between investigations; log_query_views stays on so a view's cost is
+         still there for a recent window. Same TTL-string rule as query_log. -->
     <query_views_log>
-        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+        <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
     </query_views_log>
     <query_metric_log>
         <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>

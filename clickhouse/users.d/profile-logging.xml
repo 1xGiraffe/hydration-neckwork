@@ -44,6 +44,20 @@
         <default>
             <log_processors_profiles>0</log_processors_profiles>
             <log_queries_min_type>QUERY_FINISH</log_queries_min_type>
+            <!--
+              The logged query text is cut at 4096 characters (stock: 100000).
+              Measured 2026-12-05: the query column was 44 GiB of query_log's
+              59 GiB, and 3% of the queries (over 10 KB: long IN lists and
+              enumerated literals) held 71% of that text. 4096 keeps ~30% of
+              the text, every query's shape and its log_comment, which is what
+              names a read (api/src/services/queryTag.ts); the literal lists
+              past it are what a diagnosis never reads. normalized_query_hash
+              is computed from the cut text, so two long queries sharing their
+              first 4 KB share a hash; log_comment tells them apart. The
+              default profile is the base of every user, defisim's
+              readonly_analyst included.
+            -->
+            <log_queries_cut_to_length>4096</log_queries_cut_to_length>
             <!-- Both profiler periods must be 0; either one alone still samples. -->
             <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
             <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>

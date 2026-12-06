@@ -9,8 +9,19 @@
       Volume: every HTTP query is its own login and logout, so this is two rows
       per HTTP query, about 9.5M rows/day at 4.75M HTTP queries a day.
       Measured at ~18.5 bytes/row on disk, so roughly 0.2 to 0.4 GiB/day and
-      a few GiB at the 14-day TTL below; the TTL keeps it from growing without
+      a few GiB at a 14-day TTL; a TTL keeps it from growing without
       bound, as the stock system logs do without one (see logging.xml).
+
+      Measured 2026-12-05: 2.3 GiB, 126M rows at a 14-day TTL, ~7.7M
+      LoginSuccess plus ~7.7M Logout a day. Every user is limited to the stack's
+      own networks (users.d/user-networks.xml), so a success is one of the
+      stack's services connecting; the row that matters is LoginFailure. So
+      successes and logouts keep 2 days and failures 90: the audit trail
+      outlives an investigation and the routine rows stop costing disk.
+
+      The TTL string must match what ALTER TABLE system.session_log MODIFY TTL
+      was given on the live table, or ClickHouse renames the old table to
+      session_log_N at the next start (see the query_log note in logging.xml).
 
       NOT hot-reloadable: system logs are created at server start, so SYSTEM
       RELOAD CONFIG does not create system.session_log. It takes effect on the
@@ -20,7 +31,7 @@
         <database>system</database>
         <table>session_log</table>
         <partition_by>toYYYYMM(event_date)</partition_by>
-        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+        <ttl>event_date + INTERVAL 2 DAY DELETE WHERE type != 'LoginFailure', event_date + INTERVAL 90 DAY DELETE</ttl>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     </session_log>
 </clickhouse>
