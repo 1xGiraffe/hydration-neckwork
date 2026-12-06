@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { FastifyInstance } from 'fastify'
+import Fastify, { type FastifyInstance } from 'fastify'
+import cors from '@fastify/cors'
 import { buildPublicApp } from '../src/public/app.ts'
 import { buildDataApp } from '../src/data/app.ts'
 import { v3HistoryWindow } from '../src/public/routes/pools.ts'
 import { krakenPairFor, platformForOneClickAsset } from '../src/services/foreignCandles.ts'
 import { pageMeta } from '../src/routes/seo.ts'
+import { stripCorsFromPrivate } from '../src/routes/corsPolicy.ts'
 import type { ClickHouseClient } from '../src/db/client.ts'
 import { AUTH, fakeDataClient } from './data/helpers.ts'
 
@@ -67,5 +69,24 @@ describe('data api', () => {
   it('refuses an OTC order id past u32 instead of wrapping onto another order', async () => {
     const res = await app.inject({ url: '/v1/otc/orders/4294967297', headers: AUTH })
     expect(res.statusCode).toBe(400)
+  })
+})
+
+describe('private paths answer no CORS', () => {
+  it('strips CORS from a percent-encoded /user/ path the router decodes', async () => {
+    const app = Fastify()
+    await app.register(cors, { origin: '*' })
+    stripCorsFromPrivate(app)
+    app.get('/user/me', async () => ({ ok: true }))
+    app.get('/explorer/stats', async () => ({ ok: true }))
+    await app.ready()
+    const encoded = await app.inject({ url: '/%75ser/me', headers: { origin: 'https://example.org' } })
+    expect(encoded.statusCode).toBe(200)
+    expect(encoded.headers['access-control-allow-origin']).toBeUndefined()
+    const plain = await app.inject({ url: '/user/me', headers: { origin: 'https://example.org' } })
+    expect(plain.headers['access-control-allow-origin']).toBeUndefined()
+    const open = await app.inject({ url: '/explorer/stats', headers: { origin: 'https://example.org' } })
+    expect(open.headers['access-control-allow-origin']).toBe('*')
+    await app.close()
   })
 })
