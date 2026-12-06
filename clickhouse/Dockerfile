@@ -1,4 +1,4 @@
-FROM clickhouse/clickhouse-server:26.3.62.3@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a
+FROM clickhouse/clickhouse-server:26.3.69.4@sha256:7b3e407d2ca6f7ce9461905ae5dad5ce6c123987665f385968d5d4bae82109ab
 # System-log retention. Without this the stock image logs at `trace` with no
 # TTL on any system table — measured at 461 GiB (~6 GiB/day) against 158 GiB of actual data. See config.d/logging.xml.
 COPY config.d/ /etc/clickhouse-server/config.d/
