@@ -59,6 +59,8 @@ export function errClass(err: unknown): string {
   return typeof code === 'string' || typeof code === 'number' ? `${err.name}:${code}` : err.name
 }
 
+const isOctetStream = (type: string | undefined): boolean => (type ?? '').split(';')[0].trim().toLowerCase() === 'application/octet-stream'
+
 const bodyObj = (b: unknown): Record<string, unknown> => (b && typeof b === 'object' && !Array.isArray(b) ? b as Record<string, unknown> : {})
 
 export async function forumRoutes(fastify: FastifyInstance): Promise<void> {
@@ -66,9 +68,14 @@ export async function forumRoutes(fastify: FastifyInstance): Promise<void> {
   await fastify.register(rateLimit, { max: 120, timeWindow: '1 minute' })
   // An image upload is refused before its body is read when it carries no live
   // session: onRequest runs before the body parser, so an anonymous 5 MiB body is
-  // never buffered.
+  // never buffered. Raw bytes are taken on the upload route only; any other route
+  // here refuses an octet-stream body before reading it.
   fastify.addHook('onRequest', async (req, reply) => {
-    if (req.routeOptions.url === '/user/forum/media' && !requireUser(req, reply)) return reply
+    if (req.routeOptions.url === '/user/forum/media') {
+      if (!requireUser(req, reply)) return reply
+    } else if (isOctetStream(req.headers['content-type'])) {
+      return reply.status(415).send({ error: 'Unsupported content type' })
+    }
   })
   privateUserHooks(fastify)
 

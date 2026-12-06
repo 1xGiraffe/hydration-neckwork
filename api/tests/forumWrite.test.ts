@@ -708,6 +708,17 @@ describe('routes', () => {
     expect(res.json()).toMatchObject({ canComment: true, canPost: false, gate: { reason: 'no-stake-post' } })
   })
 
+  it('takes raw bytes on the upload route only, refusing them elsewhere before the body is read', async () => {
+    for (const headers of [{}, { authorization: `Bearer ${bob}` }]) {
+      const res = await app.inject({
+        method: 'POST', url: '/user/forum/discussions',
+        headers: { ...headers, 'content-type': 'application/octet-stream' },
+        payload: Buffer.alloc(1024),
+      })
+      expect(res.statusCode).toBe(415)
+    }
+  })
+
   it('refuses an SVG upload before anything reaches the IPFS node', async () => {
     const res = await app.inject({
       method: 'POST', url: '/user/forum/media',

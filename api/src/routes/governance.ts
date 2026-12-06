@@ -17,6 +17,7 @@ import { convictionSnapshotReady } from '../services/convictionState.ts'
 import { tagMembers } from '../services/explorerService.ts'
 import { getTreasury } from '../services/governanceTreasury.ts'
 import { getGovernanceStats } from '../services/governanceStats.ts'
+import { readBytesCapped } from '../services/cappedBody.ts'
 
 // Governance and forum read routes (all anonymous, under /explorer/), plus the forum
 // image route the explorer's nginx maps /ipfs/<cid> onto.
@@ -299,9 +300,11 @@ export async function governanceRoutes(fastify: FastifyInstance): Promise<void> 
     if (!servable) return reply.status(404).send({ error: 'Not found' })
     let bytes: Buffer
     try {
-      const res = await fetch(`${IPFS_GATEWAY_URL}/ipfs/${cid}`, { signal: AbortSignal.timeout(15_000) })
+      const res = await fetch(`${IPFS_GATEWAY_URL}/ipfs/${cid}`, { signal: AbortSignal.timeout(15_000), redirect: 'error' })
       if (!res.ok) return reply.status(502).send({ error: 'Image unavailable' })
-      bytes = Buffer.from(await res.arrayBuffer())
+      const read = await readBytesCapped(res, MEDIA_MAX_BYTES)
+      if (!read) return reply.status(502).send({ error: 'Image unavailable' })
+      bytes = read
     } catch {
       return reply.status(502).send({ error: 'Image unavailable' })
     }

@@ -252,6 +252,18 @@ describe('/forum/media/:cid', () => {
     expect((await app.inject({ method: 'GET', url: `/forum/media/${cid}` })).statusCode).toBe(404)
   })
 
+  it('reads no further than the size cap and never follows a redirect', async () => {
+    let pulled = 0
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) { pulled++; controller.enqueue(new Uint8Array(1024 * 1024)) },
+    })
+    const fetchSpy = vi.fn(async (_url: string, _init?: RequestInit) => new Response(endless, { status: 200 }))
+    vi.stubGlobal('fetch', fetchSpy)
+    expect((await app.inject({ method: 'GET', url: `/forum/media/${cid}` })).statusCode).toBe(502)
+    expect(pulled).toBeLessThan(64)
+    expect(fetchSpy.mock.calls[0][1]?.redirect).toBe('error')
+  })
+
   it('refuses bytes that do not match the pinned size', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(Buffer.from('much longer than four'), { status: 200 })))
     expect((await app.inject({ method: 'GET', url: `/forum/media/${cid}` })).statusCode).toBe(502)
