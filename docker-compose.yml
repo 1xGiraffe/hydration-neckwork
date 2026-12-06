@@ -760,6 +760,7 @@ services:
     # through its RPC (services/forumMedia.ts).
     networks:
       - neckwork
+      - ui
       - ipfs-internal
       - verifier
     depends_on:
@@ -920,6 +921,10 @@ services:
       dockerfile: Dockerfile
     image: hydration-neckwork-api
     container_name: hydration-neckwork-api-public
+    # `public` carries its nginx's requests; `neckwork` reaches ClickHouse.
+    networks:
+      - neckwork
+      - public
     mem_limit: 2g
     memswap_limit: 2g
     pids_limit: 256
@@ -1029,6 +1034,10 @@ services:
       dockerfile: Dockerfile
     image: hydration-neckwork-api
     container_name: hydration-neckwork-api-mcp
+    # The explorer api's callers reach it over `ui`; they are not on `neckwork`, so
+    # they reach nothing else of the stack, ClickHouse included.
+    networks:
+      - ui
     mem_limit: 512m
     memswap_limit: 512m
     pids_limit: 256
@@ -1100,6 +1109,9 @@ services:
       context: ./public-nginx
       dockerfile: Dockerfile
     container_name: hydration-neckwork-api-public-nginx
+    # Its one upstream is the public api, over `public`; it is not on `neckwork`.
+    networks:
+      - public
     # nginx plus its 256m cache tmpfs.
     mem_limit: 768m
     memswap_limit: 768m
@@ -1125,6 +1137,10 @@ services:
         # (Vite). Set VITE_EXPLORER_URL in .env, then rebuild preis-ui.
         VITE_EXPLORER_URL: ${VITE_EXPLORER_URL:-}
     container_name: hydration-neckwork-preis-ui
+    # The explorer api's callers reach it over `ui`; they are not on `neckwork`, so
+    # they reach nothing else of the stack, ClickHouse included.
+    networks:
+      - ui
     # nginx plus its 64m cache tmpfs.
     mem_limit: 256m
     memswap_limit: 256m
@@ -1152,6 +1168,10 @@ services:
         # Browser-side EVM JSON-RPC for the contract tab (bytecode, eth_call).
         VITE_EVM_RPC_URL: ${VITE_EVM_RPC_URL:-}
     container_name: hydration-neckwork-explorer-ui
+    # The explorer api's callers reach it over `ui`; they are not on `neckwork`, so
+    # they reach nothing else of the stack, ClickHouse included.
+    networks:
+      - ui
     # nginx plus its 1300m cache tmpfs.
     mem_limit: 2g
     memswap_limit: 2g
@@ -1173,6 +1193,14 @@ volumes:
 networks:
   neckwork:
     name: hydration-neckwork-network
+    driver: bridge
+  # The explorer api and its callers (the explorer and Preis nginx, the MCP server).
+  ui:
+    name: hydration-neckwork-ui
+    driver: bridge
+  # The public API's nginx and the public api behind it.
+  public:
+    name: hydration-neckwork-public
     driver: bridge
   # The contract verifier's only link to the stack: joined by it and the api alone.
   verifier:
