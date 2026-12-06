@@ -46,6 +46,7 @@ const MIN_POOL_IDS = 300
 describe('public edge request-size limits', () => {
   it('refuses bodies and every method the read-only api never serves', async () => {
     expect(directive(nginxConf, 'client_max_body_size')).toEqual(['4k'])
+    expect(directive(nginxConf, 'limit_conn')).toEqual(['public_api_conn 64'])
     expect(nginxConf).toMatch(/if \(\$request_method !~ \^\(GET\|HEAD\|OPTIONS\)\$\) \{ return 405; \}/)
     // The edge rule holds only while the app registers no route taking a body.
     const { buildPublicApp } = await import('../../src/public/app.ts')
