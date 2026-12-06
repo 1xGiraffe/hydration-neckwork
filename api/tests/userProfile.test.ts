@@ -2,14 +2,15 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import {
   initUserProfileService, loadUserProfiles, profileForAccount,
   setProfileName, setProfileAvatar, clearProfileAvatar, validateAvatarBytes, UserDataError,
+  normalizeDisplayName, sanitizeAvatar,
 } from '../src/services/userProfileService.ts'
 import { fakeClient, insertedRows } from './helpers/userFakes.ts'
+import { jpeg, png, pngChunk, u32be, webp } from './helpers/images.ts'
 
 const ACC = '0x' + 'cd'.repeat(32)
-// Tiny valid magic-byte fixtures (headers only — validation reads magic bytes, not full decode).
-const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)])
-const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(64)])
-const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64)])
+const PNG = png(128, 128)
+const WEBP = webp(128, 128)
+const JPEG = jpeg(128, 128)
 
 describe('profiles', () => {
   let client: ReturnType<typeof fakeClient>
@@ -93,6 +94,31 @@ describe('profiles', () => {
     // URL.
     expect(insertedRows(failing, 'user_profiles').at(-1)).toMatchObject({ avatar_version: 1 })
     expect(insertedRows(failing, 'user_avatars')).toEqual([])
+  })
+
+  it('keeps only the image data of an avatar and refuses an oversized or animated one', async () => {
+    const exif = Buffer.concat([Buffer.from([0xff, 0xe1, 0x00, 0x0c]), Buffer.from('Exif\0\0GPS!', 'latin1')])
+    const clean = sanitizeAvatar(jpeg(128, 128, [exif]))!
+    expect(clean.includes(Buffer.from('GPS!'))).toBe(false)
+    const text = pngChunk('tEXt', [...Buffer.from('Comment\0secret', 'latin1')])
+    expect(sanitizeAvatar(png(128, 128, [text]))!.includes(Buffer.from('secret'))).toBe(false)
+    expect(sanitizeAvatar(png(513, 128))).toBeNull()
+    expect(sanitizeAvatar(jpeg(65_500, 65_500))).toBeNull()
+    expect(sanitizeAvatar(png(128, 128, [pngChunk('acTL', [...u32be(2), ...u32be(0)])]))).toBeNull()
+    await expect(setProfileAvatar(ACC, jpeg(4000, 4000).toString('base64'))).rejects.toMatchObject({ status: 422 })
+    await setProfileAvatar(ACC, jpeg(128, 128, [exif]).toString('base64'))
+    const stored = Buffer.from(String(insertedRows(client, 'user_avatars').at(-1)!.image), 'base64')
+    expect(stored.includes(Buffer.from('GPS!'))).toBe(false)
+  })
+
+  it('normalizes a display name to what it reads as', async () => {
+    expect(normalizeDisplayName('Hydration\u202eyrusaerT')).toBe('HydrationyrusaerT')
+    expect(normalizeDisplayName('a\u200bl\u2066i\u2069ce\u0000')).toBe('alice')
+    expect(normalizeDisplayName('  Ｈｙｄｒａ\n\t  tion  ')).toBe('Hydra tion')
+    expect(normalizeDisplayName('👨\u200d👩\u200d👧')).toBe('👨\u200d👩\u200d👧')
+    expect(normalizeDisplayName('می\u200cخواهم')).toBe('می\u200cخواهم')
+    expect(normalizeDisplayName('q\u0301\u0302\u0303\u0304\u0305')).toBe('q\u0301\u0302\u0303')
+    expect((await setProfileName(ACC, ' Bob\u202e ')).name).toBe('Bob')
   })
 
   it('validates magic bytes and size', () => {

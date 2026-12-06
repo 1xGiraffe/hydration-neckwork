@@ -3,6 +3,7 @@ import { tagDisplayIcon } from '../src/services/userListService.ts'
 import { accountIcon } from '../src/services/omniwatchIdentity.ts'
 import { initUserProfileService, setProfileAvatar, clearProfileAvatar } from '../src/services/userProfileService.ts'
 import { fakeClient } from './helpers/userFakes.ts'
+import { png } from './helpers/images.ts'
 
 // tagDisplayIcon is the small pure helper behind B2: mirrors tagService.ts's
 // iconFor (SYSTEM tags) for user tags, plus one extra precedence step user
@@ -11,7 +12,7 @@ import { fakeClient } from './helpers/userFakes.ts'
 // user's account than a system tag is.
 const M1 = '0x' + '11'.repeat(32)
 const M2 = '0x' + '22'.repeat(32)
-const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)])
+const PNG = png(128, 128)
 
 describe('tagDisplayIcon', () => {
   it('keeps an explicit icon regardless of members', () => {

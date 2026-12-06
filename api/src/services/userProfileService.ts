@@ -1,4 +1,5 @@
 import type { ClickHouseClient } from '../db/client.ts'
+import { ImageError, sanitizeImage } from './imageSanitize.ts'
 
 // User profiles: a display name and an avatar the account owner sets after
 // wallet login. Names live in an in-memory map (plugged into accountRef like
@@ -70,8 +71,24 @@ async function persistProfile(accountId: string, name: string): Promise<void> {
   })
 }
 
+// A display name is shown beside the account on public pages, so it must read
+// as what it says. Compatibility forms fold to their plain letters (NFKC); control
+// and format characters go — bidi overrides and isolates, zero-width spaces, soft
+// hyphens — except the zero-width joiner and non-joiner (emoji sequences, and
+// scripts such as Persian and the Indic ones, spell with them) and the tag
+// characters emoji flags are built from; any run of spacing becomes one space,
+// and a stack of more than three combining marks on one letter is cut to three.
+const NAME_DROPPED = /[\p{Cc}\p{Cs}\p{Co}]|(?![\u200c\u200d\u{e0020}-\u{e007f}])\p{Cf}/gu
+export function normalizeDisplayName(name: string): string {
+  return name.normalize('NFKC')
+    .replace(NAME_DROPPED, '')
+    .replace(/[\p{Z}\s]+/gu, ' ')
+    .replace(/(\p{M}{3})\p{M}+/gu, '$1')
+    .trim()
+}
+
 export async function setProfileName(accountId: string, name: string): Promise<UserProfile> {
-  const trimmed = name.trim()
+  const trimmed = normalizeDisplayName(name)
   if (trimmed.length > MAX_NAME_LEN) throw new UserDataError(422, `Display name is limited to ${MAX_NAME_LEN} characters`)
   const acc = accountId.toLowerCase()
   const next: UserProfile = { name: trimmed, avatarVersion: byAccount.get(acc)?.avatarVersion ?? 0 }
@@ -80,10 +97,28 @@ export async function setProfileName(accountId: string, name: string): Promise<U
   return next
 }
 
-// Magic-byte + size validation only. The client resizes/re-encodes before
-// upload; the server never decodes images (no image dependency, no decoder
-// attack surface) — it only ever serves them back with an image/* type and
-// nosniff, to be rendered via <img>.
+// The explorer crops and re-encodes a picture to 128×128 before upload; the
+// server never decodes pixels. It walks the container (imageSanitize.ts), keeps
+// only the image data — no EXIF, GPS or text chunks — and refuses an animation or
+// a header declaring more than MAX_AVATAR_SIDE on a side, so what a viewer's
+// browser decodes stays small. Served back with an image/* type and nosniff, to be
+// rendered via <img>.
+export const MAX_AVATAR_SIDE = 512
+const AVATAR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+
+export function sanitizeAvatar(buf: Buffer): Buffer | null {
+  if (!validateAvatarBytes(buf)) return null
+  try {
+    const img = sanitizeImage(buf)
+    if (!AVATAR_TYPES.has(img.mime) || img.animated || img.width > MAX_AVATAR_SIDE || img.height > MAX_AVATAR_SIDE) return null
+    return Buffer.from(img.bytes)
+  } catch (err) {
+    if (err instanceof ImageError) return null
+    throw err
+  }
+}
+
+// Magic-byte + size check, the first gate before the structural walk above.
 export function validateAvatarBytes(buf: Buffer): string | null {
   if (buf.length === 0 || buf.length > MAX_AVATAR_BYTES) return null
   if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png'
@@ -95,7 +130,8 @@ export function validateAvatarBytes(buf: Buffer): string | null {
 export async function setProfileAvatar(accountId: string, base64: string): Promise<UserProfile> {
   let bytes: Buffer
   try { bytes = Buffer.from(base64, 'base64') } catch { throw new UserDataError(422, 'Avatar is not valid base64') }
-  if (!validateAvatarBytes(bytes)) throw new UserDataError(422, 'Avatar must be webp, png, or jpeg and at most 64 KiB')
+  const clean = sanitizeAvatar(bytes)
+  if (!clean) throw new UserDataError(422, `Avatar must be a still webp, png, or jpeg of at most 64 KiB and ${MAX_AVATAR_SIDE}×${MAX_AVATAR_SIDE} pixels`)
   const acc = accountId.toLowerCase()
   const prev = byAccount.get(acc) ?? { name: '', avatarVersion: 0 }
   // Bump the monotonic counter, not prev.avatarVersion — after a clear the
@@ -112,7 +148,7 @@ export async function setProfileAvatar(accountId: string, base64: string): Promi
   // browser that had already fetched it would show the old image forever.
   avatarCounter.set(acc, nextCounter)
   await persistProfile(acc, prev.name)
-  await client.insert({ table: 'price_data.user_avatars', values: [{ account_id: acc, image: bytes.toString('base64'), deleted: 0 }], format: 'JSONEachRow' })
+  await client.insert({ table: 'price_data.user_avatars', values: [{ account_id: acc, image: clean.toString('base64'), deleted: 0 }], format: 'JSONEachRow' })
   byAccount.set(acc, next)
   return next
 }

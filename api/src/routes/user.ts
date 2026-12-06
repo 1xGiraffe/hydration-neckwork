@@ -13,7 +13,8 @@ import {
   type ValueListFilters,
   getHolders, getHoldersForViewerFold,
 } from '../services/explorerService.ts'
-import { setProfileName, setProfileAvatar, clearProfileAvatar, profileForAccount, UserDataError } from '../services/userProfileService.ts'
+import { setProfileName, setProfileAvatar, clearProfileAvatar, profileForAccount, normalizeDisplayName, UserDataError } from '../services/userProfileService.ts'
+import { forumHoldingsUsd, forumMinWriteUsd, usdWords } from '../services/forumWrite.ts'
 import { isApiAdmin } from '../services/userApiTokenService.ts'
 import { normalizeAddress } from '../services/addressIdentity.ts'
 import {
@@ -283,10 +284,29 @@ export async function userRoutes(fastify: FastifyInstance) {
   const nameBody = z.object({ name: z.string().max(200) })
   const avatarBody = z.object({ data: z.string().min(4).max(120_000) })  // 64 KiB binary ≈ 87 KiB base64
 
+  // A name or picture is shown beside the account on public pages, so setting one
+  // takes the same holdings the forum's writes take (more than FORUM_MIN_WRITE_USD;
+  // admins exempt). Clearing either is always allowed.
+  async function profileWriteRefused(accountId: string, reply: FastifyReply): Promise<boolean> {
+    if (isApiAdmin(accountId)) return false
+    const usd = await forumHoldingsUsd(accountId)
+    if (usd == null) {
+      void reply.status(503).send({ error: 'Your account’s value can’t be read right now — try again shortly', reason: 'valuation-unavailable' })
+      return true
+    }
+    if (usd > forumMinWriteUsd()) return false
+    void reply.status(403).send({
+      error: `Setting a profile name or picture needs an account holding more than ${usdWords(forumMinWriteUsd())} in total, counting every asset at current prices.`,
+      reason: 'low-holdings',
+    })
+    return true
+  }
+
   fastify.put('/user/profile', async (req, reply) => {
     const accountId = sessionUser(req)
     const body = nameBody.safeParse(req.body)
     if (!body.success) return reply.status(400).send({ error: 'Invalid profile payload' })
+    if (normalizeDisplayName(body.data.name) !== '' && await profileWriteRefused(accountId, reply)) return reply
     return withUserErrors(reply, () => setProfileName(accountId, body.data.name))
   })
 
@@ -294,6 +314,7 @@ export async function userRoutes(fastify: FastifyInstance) {
     const accountId = sessionUser(req)
     const body = avatarBody.safeParse(req.body)
     if (!body.success) return reply.status(400).send({ error: 'Invalid avatar payload' })
+    if (await profileWriteRefused(accountId, reply)) return reply
     return withUserErrors(reply, () => setProfileAvatar(accountId, body.data.data))
   })
 
