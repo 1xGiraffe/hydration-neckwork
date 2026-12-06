@@ -8,6 +8,8 @@ import { krakenPairFor, platformForOneClickAsset } from '../src/services/foreign
 import { pageMeta } from '../src/routes/seo.ts'
 import { stripCorsFromPrivate } from '../src/routes/corsPolicy.ts'
 import type { ClickHouseClient } from '../src/db/client.ts'
+import { sqlList } from '../src/services/wormholeNttService.ts'
+import { toolErrorFromUpstream } from '../src/mcp/errors.ts'
 import { AUTH, fakeDataClient } from './data/helpers.ts'
 
 // Inputs a caller can type that used to reach a lookup or a ClickHouse bind they
@@ -88,5 +90,16 @@ describe('private paths answer no CORS', () => {
     const open = await app.inject({ url: '/explorer/stats', headers: { origin: 'https://example.org' } })
     expect(open.headers['access-control-allow-origin']).toBe('*')
     await app.close()
+  })
+})
+
+describe('values that reach SQL text or a client message', () => {
+  it('quotes a SQL list value so neither a quote nor a backslash ends the literal', () => {
+    expect(sqlList(['0xab', "a'b", 'c\\'])).toBe("'0xab','a\\'b','c\\\\'")
+  })
+
+  it('never repeats the message of an MCP fault of its own', () => {
+    const err = toolErrorFromUpstream(new TypeError("Cannot read properties of undefined (reading 'rows')"), 'The pool')
+    expect(JSON.stringify(err)).not.toMatch(/Cannot read|rows/)
   })
 })

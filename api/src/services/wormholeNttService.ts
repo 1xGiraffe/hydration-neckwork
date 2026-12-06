@@ -802,8 +802,14 @@ interface LogRow {
   data: string
 }
 
+const SCAN_EMITTER_RE = /^(0x)?[0-9a-fA-F]{64}$/
+const SCAN_SEQUENCE_RE = /^\d{1,20}$/
+const isScanChainId = (v: unknown): boolean => /^\d{1,5}$/.test(String(v))
+
 const parseChTimestamp = (value: string): number => Date.parse(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')) || 0
-const sqlList = (values: readonly string[]): string => values.map(v => `'${v.replace(/'/g, '')}'`).join(',')
+// A ClickHouse string literal per value: the backslash is the literal's escape
+// character, so it is escaped first, then the quote.
+export const sqlList = (values: readonly string[]): string => values.map(v => `'${v.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`).join(',')
 
 // The block the whole cycle is stated at: the newest block raw ingestion has
 // written, which is the same watermark the response reports as `indexedThrough`.
@@ -2321,6 +2327,9 @@ async function loadScanOperations(hydrationChainId: number, redeemedInbound: Rea
 
   for (const op of ops) {
     if (op.emitterChain === hydrationChainId || !op.emitterChain || !op.emitterAddress) continue
+    // These fields come back from Wormholescan and go into its request paths, so
+    // they must have the shape the path expects: a chain id, a 32-byte emitter.
+    if (!isScanChainId(op.emitterChain) || !SCAN_EMITTER_RE.test(op.emitterAddress)) continue
     originEmitters.set(`${op.emitterChain}:${op.emitterAddress}`, { chainId: op.emitterChain, address: op.emitterAddress })
   }
 
@@ -2334,7 +2343,7 @@ async function loadScanOperations(hydrationChainId: number, redeemedInbound: Rea
     for (const item of list) {
       if (budget <= 0) break
       const sequence = String((item as { sequence?: unknown })?.sequence ?? '')
-      if (!sequence) continue
+      if (!SCAN_SEQUENCE_RE.test(sequence)) continue
       const key = vaaKey(emitter.chainId, emitter.address, sequence)
       if (known.has(key) || redeemedInbound.has(key) || resolvedScanOps.has(key)) continue
       budget -= 1

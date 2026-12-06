@@ -280,6 +280,13 @@ describe('isAllowedUpstreamPath', () => {
   // The shapes a caller reaches for when it is probing a path guard rather than
   // asking a question. Each must be refused on the evidence the guard has
   // before it opens a socket, not on a downstream service's behaviour.
+  it('refuses a path holding characters a path segment never carries unencoded', () => {
+    for (const path of ['/explorer/tag/a b', '/explorer/tag/a\u0000', '/explorer/tag/a"b', '/explorer/tag/a<b>', '/explorer/tag/é']) {
+      expect(isAllowedUpstreamPath(path), path).toBe(false)
+    }
+    expect(isAllowedUpstreamPath(`/explorer/tag/${encodeURIComponent('a b é')}`)).toBe(true)
+  })
+
   it('refuses every traversal shape, however it is spelled', () => {
     for (const path of [
       '/explorer/address/..%2F..%2F..%2Fexplorer%2F..%2Fuser%2Ftags',   // encoded slash

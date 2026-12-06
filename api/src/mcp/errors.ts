@@ -190,18 +190,18 @@ export function toolErrorFromUpstream(err: unknown, what: string, ctx?: Upstream
     // the allow-list, and this must not reconstruct either.
     return invalidArgument(`${what} could not be read: ${err.message}. Check the identifier — an address, hash, symbol or number, not a URL or path.`)
   }
+  // A fault of this server's own is never described: its message is whatever the
+  // code that threw chose (a TypeError names internals), not a sentence written
+  // for a client. The log keeps the detail.
   if (!(err instanceof UpstreamError)) {
-    const detail = safeDetail(err instanceof Error ? err.message : String(err))
-    return internalError(detail
-      ? `${what} could not be read: ${detail}`
-      : `${what} could not be read: this MCP server hit an unexpected fault while asking.`)
+    return internalError(`${what} could not be read: this MCP server hit an unexpected fault while asking.`)
   }
   if (err instanceof UpstreamBusyError) {
     return upstreamUnavailable(`${what} could not be read: this MCP server is at its limit of in-flight reads against the Hydration explorer API and shed the request rather than queue it. Nothing is wrong with the data — retry in a few seconds, or ask for less at once.`)
   }
   if (err.status === 0) {
-    const transport = safeDetail(err.message)
-    return upstreamUnavailable(`${what} could not be read: the Hydration explorer API did not answer${transport ? ` (${transport})` : ''}.`)
+    const timedOut = /timeout|timed out|aborted/i.test(err.message)
+    return upstreamUnavailable(`${what} could not be read: the Hydration explorer API did not answer${timedOut ? ' in time' : ''}.`)
   }
   if (err.status === 404) return lookupMiss(err, what, ctx)
   // The governance vote state and the forum are served from snapshots the

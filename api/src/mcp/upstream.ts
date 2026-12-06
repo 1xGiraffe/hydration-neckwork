@@ -42,6 +42,9 @@ export function isAllowedUpstreamPath(path: string): boolean {
   if (!path.startsWith('/') || path.startsWith('//')) return false
   if (path.includes('\\')) return false
   const pathname = path.split(/[?#]/, 1)[0]
+  // The path itself holds path characters only (RFC 3986 pchar and '/'): an id
+  // written in unencoded cannot carry a space, a control character or a quote.
+  if (!/^[A-Za-z0-9\-._~!$&'()*+,;=:@%/]+$/.test(pathname)) return false
   const forms = decodedForms(pathname)
   if (!forms) return false
   for (const form of forms) {

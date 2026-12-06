@@ -845,7 +845,7 @@ async function renderPool(target: string, ctx: ToolContext, candidates: SearchHi
 async function renderTag(tagId: string, ctx: ToolContext, candidates: SearchHitView[]): Promise<ToolOutput> {
   const base = ctx.explorerBaseUrl
   // ALWAYS summary=1: the full tag record reaches 1.5 MB for `treasury`.
-  const detail = await settle(ctx.upstream.get<TagDetail>(`/explorer/tag/${tagId}`, { summary: 1 }), `tag ${tagId}`)
+  const detail = await settle(ctx.upstream.get<TagDetail>(`/explorer/tag/${encodeURIComponent(tagId)}`, { summary: 1 }), `tag ${tagId}`)
   if (!detail.value) return failure(detail.error!)
   const t = detail.value
   // `topAssets` carries only the dominant asset; the balance sheet is what a
