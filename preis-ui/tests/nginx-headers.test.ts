@@ -91,3 +91,17 @@ describe('upstream requests', () => {
     expect(live.body).toMatch(/limit_conn preis_live_conn 8;/)
   })
 })
+describe('the api surface', () => {
+  it('serves only the routes preis calls and refuses the rest of the explorer api', () => {
+    const allowed = locations(conf).find(l => l.pattern.startsWith('^/api/('))!
+    const re = new RegExp(allowed.pattern)
+    for (const path of ['/api/assets', '/api/candles', '/api/candles/price-source', '/api/candles/volume-details', '/api/indexer', '/api/market-stats']) {
+      expect(re.test(path), path).toBe(true)
+    }
+    for (const path of ['/api/explorer/stats', '/api/explorer/activity', '/api/v2/verify/1/0x00', '/api/candlesx', '/api/assets/1']) {
+      expect(re.test(path), path).toBe(false)
+    }
+    expect(allowed.body).toMatch(/limit_except GET HEAD \{ deny all; \}/)
+    expect(locations(conf).find(l => l.pattern === '/api/')!.body).toMatch(/return 404;/)
+  })
+})
