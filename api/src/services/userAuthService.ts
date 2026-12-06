@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { isIP } from 'node:net'
 import type { FastifyReply, FastifyRequest } from 'fastify'
-import { signatureVerify, keccakAsU8a, secp256k1Recover, ethereumEncode, cryptoWaitReady, blake2AsU8a } from '@polkadot/util-crypto'
+import { signatureVerify, keccakAsU8a, secp256k1Recover, ethereumEncode, cryptoWaitReady, blake2AsU8a, decodeAddress, ed25519Verify, sr25519Verify, secp256k1Verify } from '@polkadot/util-crypto'
 import { hexToU8a, u8aConcat, stringToU8a, u8aWrapBytes } from '@polkadot/util'
 import type { ClickHouseClient } from '../db/client.ts'
 import { normalizeAddress } from './addressIdentity.ts'
@@ -34,6 +34,30 @@ export function buildLoginMessage(host: string, address: string, ss58Polkadot: s
 }
 
 const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/
+
+// Hydration's EVM chain id, named in the EVM statement.
+export const HYDRATION_EVM_CHAIN_ID = 222222
+
+// The statement an EVM wallet signs, in the Sign-In with Ethereum format
+// (EIP-4361). Wallets that recognise it compare its domain with the site that
+// asked for the signature and warn on a mismatch, which a free-form statement
+// never gets. The format is exact: the address is EIP-55 checksummed, the
+// statement is one line of ASCII, and the fields come in this order.
+export function buildEvmLoginMessage(host: string, address: string, ss58Polkadot: string, nonce: string, issuedAt: string, expiresAt: string): string {
+  return [
+    `${host} wants you to sign in with your Ethereum account:`,
+    ethereumEncode(address),
+    '',
+    `Sign in to the Hydration Explorer (governance forum, lists, notifications) as ${ss58Polkadot}. This only proves account ownership: no transaction is sent and no fee is paid.`,
+    '',
+    `URI: https://${host}`,
+    'Version: 1',
+    `Chain ID: ${HYDRATION_EVM_CHAIN_ID}`,
+    `Nonce: ${nonce}`,
+    `Issued At: ${issuedAt}`,
+    `Expiration Time: ${expiresAt}`,
+  ].join('\n')
+}
 
 // personal_sign recovery: hash the EIP-191 envelope, recover the secp256k1
 // pubkey from the 65-byte r||s||v signature, derive the H160. Wallets emit
@@ -78,28 +102,41 @@ export function evmRecoverAddress(message: string, signature: string): string | 
 // are offered because the wrapping is the extension's, not the device's, and a
 // signer that hashes what IT was handed may have been handed either.
 //
-// What it does weaken is what the person SEES. A signature over the digest is
-// accepted from any signer, not only a hardware one, and a digest is 32 opaque
-// bytes: a page that requests a challenge for someone's address can ask their
-// wallet to sign that digest directly (signRaw of a 32-byte hex payload, which
-// wallets show as hex, or a device asked to sign a raw hash), and the person
-// approves a blob that never names this domain, the purpose or the expiry —
-// yet the signature logs that page in as them. The readable statement protects
-// only people whose wallet showed it; the digest path relies on them refusing
-// to sign hex they cannot read. The challenge is still single-use, bound to
-// one address and expires, so a captured signature is good for one login
-// within NONCE_TTL_MS.
+// The digest is checked exactly as given, never wrapped. signatureVerify also
+// accepts a signature over `<Bytes>digest</Bytes>`, which is what an extension
+// produces when a page asks it to sign the digest as raw hex: the person would
+// approve 32 opaque bytes that never name this domain, the purpose or the
+// expiry. A hardware signer signs the digest itself, so only that form passes.
 const HARDWARE_DIGEST_OVER_BYTES = 256
 
-function loginPayloads(message: string): Uint8Array[] {
+const SCHEME_VERIFIERS: Array<(m: Uint8Array, s: Uint8Array, p: Uint8Array) => boolean> = [
+  ed25519Verify,
+  sr25519Verify,
+  (m, s, p) => secp256k1Verify(m, s, p, 'blake2', true),
+]
+
+// A signature over exactly `payload`, in any of the shapes signatureVerify
+// accepts (64 bytes bare, or 65/66 with the scheme prefix), without its
+// wrap-and-retry.
+function verifyExact(payload: Uint8Array, signature: string, address: string): boolean {
+  let sig: Uint8Array
+  let publicKey: Uint8Array
+  try { sig = hexToU8a(signature); publicKey = decodeAddress(address) } catch { return false }
+  const candidates = [0, 1, 2].includes(sig[0]) && (sig.length === 65 || sig.length === 66)
+    ? (sig.length === 66 ? [sig.subarray(1)] : [sig.subarray(1), sig])
+    : (sig.length === 64 || sig.length === 65 ? [sig] : [])
+  return candidates.some(candidate => SCHEME_VERIFIERS.some(verify => {
+    try { return verify(payload, candidate, publicKey) } catch { return false }
+  }))
+}
+
+function loginDigests(message: string): Uint8Array[] {
   const raw = stringToU8a(message)
-  // signatureVerify itself already retries `u8aWrapBytes(raw)`, so the plain
-  // and <Bytes>-wrapped forms are both covered by the first entry.
-  const payloads: Uint8Array[] = [raw]
   const wrapped = u8aWrapBytes(raw)
-  if (wrapped.length > HARDWARE_DIGEST_OVER_BYTES) payloads.push(blake2AsU8a(wrapped, 256))
-  if (raw.length > HARDWARE_DIGEST_OVER_BYTES) payloads.push(blake2AsU8a(raw, 256))
-  return payloads
+  const digests: Uint8Array[] = []
+  if (wrapped.length > HARDWARE_DIGEST_OVER_BYTES) digests.push(blake2AsU8a(wrapped, 256))
+  if (raw.length > HARDWARE_DIGEST_OVER_BYTES) digests.push(blake2AsU8a(raw, 256))
+  return digests
 }
 
 // One verifier for both worlds, keyed on the address SHAPE the wallet reported.
@@ -107,11 +144,11 @@ export function verifySignedLogin(message: string, address: string, signature: s
   if (EVM_ADDR_RE.test(address)) {
     return evmRecoverAddress(message, signature) === address.toLowerCase()
   }
-  return loginPayloads(message).some(payload => {
-    try {
-      return signatureVerify(payload, signature, address).isValid
-    } catch { return false }
-  })
+  // The readable statement, plain or <Bytes>-wrapped (signatureVerify tries both).
+  try {
+    if (signatureVerify(stringToU8a(message), signature, address).isValid) return true
+  } catch { /* fall through to the digests */ }
+  return loginDigests(message).some(digest => verifyExact(digest, signature, address))
 }
 
 // ---- nonce challenges (in-memory only: a lost nonce just means re-requesting
@@ -218,7 +255,12 @@ export function createChallenge(host: string, address: string, client = ''): Log
   if (!n) return null
   const nonce = randomBytes(16).toString('hex')
   const issued = Date.now()
-  const message = buildLoginMessage(host, address.trim(), n.ss58Polkadot ?? n.accountId, nonce, new Date(issued).toISOString(), new Date(issued + NONCE_TTL_MS).toISOString())
+  const issuedAt = new Date(issued).toISOString()
+  const expiresAt = new Date(issued + NONCE_TTL_MS).toISOString()
+  const account = n.ss58Polkadot ?? n.accountId
+  const message = EVM_ADDR_RE.test(address.trim())
+    ? buildEvmLoginMessage(host, address.trim(), account, nonce, issuedAt, expiresAt)
+    : buildLoginMessage(host, address.trim(), account, nonce, issuedAt, expiresAt)
   while ((pendingByClient.get(client)?.length ?? 0) >= MAX_PENDING_PER_CLIENT) dropChallenge(pendingByClient.get(client)![0])
   if (pendingChallenges.size >= MAX_PENDING_CHALLENGES) {
     for (const [k, v] of pendingChallenges) if (v.expiresAt < issued) dropChallenge(k)
