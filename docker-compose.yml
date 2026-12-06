@@ -480,6 +480,15 @@ services:
     memswap_limit: 4g
     pids_limit: 512
     cpus: 2
+    # Only the api calls it, so it sits on a network of its own with the api and
+    # nothing else: code that escaped solc reaches no database, indexer or other
+    # service. Not internal — it downloads compilers on first use.
+    networks:
+      - verifier
+    # Nothing it writes to /tmp is a program (its compilers run from the volume
+    # below), so code that escaped solc cannot drop a binary there and run it.
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev
     environment:
       # Its 2 MiB default is below a real project's standard-json input; the api's
       # own 1 MiB request limit binds first, and its call wraps the input as a JSON
@@ -730,6 +739,7 @@ services:
     networks:
       - neckwork
       - ipfs-internal
+      - verifier
     depends_on:
       clickhouse:
         condition: service_healthy
@@ -1130,6 +1140,10 @@ volumes:
 networks:
   neckwork:
     name: hydration-neckwork-network
+    driver: bridge
+  # The contract verifier's only link to the stack: joined by it and the api alone.
+  verifier:
+    name: hydration-neckwork-verifier
     driver: bridge
   # The forum IPFS node's RPC and gateway: internal (no route out), joined only by
   # ipfs, api, governance-content-sync and forum-backup.

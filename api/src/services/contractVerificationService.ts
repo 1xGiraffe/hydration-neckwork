@@ -553,7 +553,62 @@ export const MAX_WAITING_VERIFICATIONS = 8
 const verifierQueue = createSerialQueue(MAX_WAITING_VERIFICATIONS)
 const BUSY_MESSAGE = 'The verifier is busy with other verifications; retry in a minute'
 
+// What reaches the verifier, and through it solc, is narrowed here first:
+//   - the compiler version is a release or prerelease build id and nothing else
+//     (`0.8.20+commit.a1b79de6`, `v0.9.0-pre.1+commit.91c99213`) — the verifier
+//     resolves it to a compiler on disk, so no path, URL or shell text gets that far;
+//   - the language is one solc compiles here (Vyper is off in the verifier);
+//   - every source carries its text inline: `urls` would ask solc to read files;
+//   - `settings.modelChecker` is dropped: the SMT checker can start external solver
+//     programs and runs until the timeout, and it never changes the bytecode.
+// Everything else in the settings shapes the bytecode and passes unchanged.
+const COMPILER_VERSION = /^v?\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\+commit\.[0-9a-f]{8}$/
+const LANGUAGES = new Set(['Solidity', 'Yul'])
+
+export type NormalizedVerificationInput =
+  | { ok: true; compilerVersion: string; stdJsonInput: Record<string, unknown> }
+  | { ok: false; message: string }
+
+export function normalizeVerificationInput(compilerVersion: string, stdJsonInput: unknown): NormalizedVerificationInput {
+  if (!COMPILER_VERSION.test(compilerVersion)) {
+    return { ok: false, message: 'compilerVersion must be a solc build id such as 0.8.20+commit.a1b79de6' }
+  }
+  if (typeof stdJsonInput !== 'object' || stdJsonInput === null || Array.isArray(stdJsonInput)) {
+    return { ok: false, message: 'stdJsonInput must be a standard-json object' }
+  }
+  const input = stdJsonInput as Record<string, unknown>
+  if (typeof input.language !== 'string' || !LANGUAGES.has(input.language)) {
+    return { ok: false, message: 'stdJsonInput.language must be Solidity or Yul' }
+  }
+  const sources = input.sources
+  if (typeof sources !== 'object' || sources === null || Array.isArray(sources) || Object.keys(sources).length === 0) {
+    return { ok: false, message: 'stdJsonInput.sources must name at least one source' }
+  }
+  const inline: Record<string, { content: string }> = {}
+  for (const [path, source] of Object.entries(sources as Record<string, unknown>)) {
+    const content = typeof source === 'object' && source !== null ? (source as Record<string, unknown>).content : undefined
+    if (typeof content !== 'string') {
+      return { ok: false, message: `Source ${path} must carry its content inline (urls are not read)` }
+    }
+    inline[path] = { content }
+  }
+  const settings = input.settings
+  if (settings !== undefined && (typeof settings !== 'object' || settings === null || Array.isArray(settings))) {
+    return { ok: false, message: 'stdJsonInput.settings must be an object' }
+  }
+  const { modelChecker: _dropped, ...kept } = (settings ?? {}) as Record<string, unknown>
+  return {
+    ok: true,
+    compilerVersion,
+    stdJsonInput: { language: input.language, sources: inline, ...(settings !== undefined ? { settings: kept } : {}) },
+  }
+}
+
 export async function submitVerification(input: SubmitInput): Promise<SubmitOutcome> {
+  const normalized = normalizeVerificationInput(input.compilerVersion, input.stdJsonInput)
+  if (!normalized.ok) return { ok: false, code: 'invalid_parameter', message: normalized.message }
+  input = { ...input, compilerVersion: normalized.compilerVersion, stdJsonInput: normalized.stdJsonInput }
+
   if (verifierQueue.full) return { ok: false, code: 'verifier_busy', message: BUSY_MESSAGE }
 
   const existing = await getVerifiedContract(input.address)
