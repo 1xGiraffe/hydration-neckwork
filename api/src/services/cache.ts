@@ -31,6 +31,9 @@ const maxBytes = (() => {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_BYTES
 })()
 let storedBytes = 0
+// The share of the store held by stale-while-revalidate entries (see prune).
+let swrBytes = 0
+let swrEntries = 0
 
 /* ---------------- hit/miss counters ---------------- */
 
@@ -130,6 +133,7 @@ function storeWrite(key: string, entry: Omit<Entry<unknown>, 'bytes'>): void {
   const bytes = key.length + approxBytes(entry.value)
   store.set(key, { ...entry, bytes })
   storedBytes += bytes
+  if (entry.freshUntil != null) { swrBytes += bytes; swrEntries += 1 }
 }
 
 function storeRemove(key: string): void {
@@ -137,6 +141,7 @@ function storeRemove(key: string): void {
   if (!entry) return
   store.delete(key)
   storedBytes -= entry.bytes
+  if (entry.freshUntil != null) { swrBytes -= entry.bytes; swrEntries -= 1 }
 }
 
 /* ---------------- size estimate ---------------- */
@@ -224,14 +229,31 @@ function prune(now: number): void {
     }
   }
 
-  // Least recently used first. The entry just written (the newest) is kept even
-  // when it alone exceeds the byte budget: dropping it would only turn its key
-  // into a recompute per request.
+  // Least recently used first, and plain TTL entries before stale-while-revalidate
+  // ones: an SWR entry (freshUntil set) is a whole model a background pass or a
+  // reader paid seconds of ClickHouse for, while a plain entry is one request's
+  // answer, so a run of cheap unique keys must not push the models out. An SWR
+  // entry goes only once no plain one is left. The entry just written (the newest)
+  // is kept even when it alone exceeds the byte budget: dropping it would only
+  // turn its key into a recompute per request.
   while (overBudget() && store.size > 1) {
-    const oldest = store.keys().next()
-    if (oldest.done) return
-    storeRemove(oldest.value)
+    const victim = oldestPlainKey() ?? store.keys().next().value
+    if (victim === undefined) return
+    storeRemove(victim)
   }
+}
+
+// The least recently used entry without an SWR window, never the newest entry.
+// Once SWR entries hold most of the budget, preferring plain entries would shrink
+// the plain cache to nothing, so eviction is plain LRU again until they shrink.
+function oldestPlainKey(): string | undefined {
+  if (swrBytes > maxBytes * 0.75 || swrEntries > maxEntries * 0.75) return undefined
+  let left = store.size - 1
+  for (const [key, entry] of store) {
+    if (left-- <= 0) return undefined
+    if (entry.freshUntil == null) return key
+  }
+  return undefined
 }
 
 // `ttlOf`, when given, replaces `staleMs` with a lifetime the load decided (cachedFor).
@@ -275,6 +297,8 @@ function loadAndCache<T>(key: string, freshMs: number | undefined, staleMs: numb
 export function resetCacheForTests(): void {
   store.clear()
   storedBytes = 0
+  swrBytes = 0
+  swrEntries = 0
   inflight.clear()
   installEpochs.clear()
   familyCounts.clear()

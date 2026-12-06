@@ -55,6 +55,17 @@ describe('cached', () => {
     expect(load.mock.calls.map(([value]) => value)).toEqual(['a1', 'b1', 'c1', 'b2'])
   })
 
+  it('evicts plain entries before a stale-while-revalidate model, however recently used', async () => {
+    vi.stubEnv('API_CACHE_MAX_ENTRIES', '3')
+    const { cached, cachedSwr } = await import('../src/services/cache.ts')
+    const model = vi.fn(async () => 'model')
+    await cachedSwr('model', 60_000, 600_000, model)
+    for (let i = 0; i < 20; i++) await cached(`search:${i}`, 10_000, async () => i)
+    await expect(cachedSwr('model', 60_000, 600_000, model)).resolves.toBe('model')
+    expect(model).toHaveBeenCalledTimes(1)
+    await expect(cached('search:19', 10_000, async () => -1)).resolves.toBe(19)
+  })
+
   it('serves stale data while sharing one background refresh', async () => {
     vi.useFakeTimers()
     const { cachedSwr } = await import('../src/services/cache.ts')
