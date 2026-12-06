@@ -916,6 +916,10 @@ services:
       # alongside in public-nginx/nginx.conf). 32 kB carries ~485 ids. Set only for
       # this service: the explorer API takes no such list.
       - NODE_OPTIONS=--max-http-header-size=32768
+      # In-process cache budget (cache.ts; 256 MiB by default). This service's
+      # heap is about 1 GiB and its cache holds a few MiB, so 256 MiB of distinct
+      # request keys could take a quarter of the heap before eviction starts.
+      - API_CACHE_MAX_BYTES=${API_PUBLIC_CACHE_MAX_BYTES:-134217728}
       # Pair candles' price source, the same value as api's (services/pairPriceSource.ts).
       - PAIR_PRICE_SOURCE=${PAIR_PRICE_SOURCE:-usd-ratio}
       - CLICKHOUSE_HOST=http://clickhouse:8123
@@ -969,6 +973,9 @@ services:
       - CLICKHOUSE_HOST=http://clickhouse:8123
       - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
       - DATA_API_PORT=3000
+      # In-process cache budget (cache.ts; 256 MiB by default), against a heap of
+      # about 512 MiB: distinct request keys must not be able to fill half of it.
+      - API_CACHE_MAX_BYTES=${API_DATA_CACHE_MAX_BYTES:-67108864}
       # Admin wallet accounts (comma-separated 0x-64-hex): exempt from rate
       # limits here; the same list gates the admin routes on `api`.
       - ADMIN_ACCOUNT_IDS=${ADMIN_ACCOUNT_IDS:-}
