@@ -12,6 +12,12 @@
     "expires": "2026-12-12"
   },
   {
+    "package": "cross-spawn",
+    "advisory": "GHSA-w3gc-668g-rf8f",
+    "reason": "Windows-only (command injection when the command is not a plain program name or path); reached only through @modelcontextprotocol/sdk's stdio client, which the Linux api never loads. Fixed in 7.1.1 (published 2026-11-28 23:09 UTC), inside the 14-day release cooldown; update with `npm update cross-spawn --before=<14 days ago>` once it clears",
+    "expires": "2026-12-13"
+  },
+  {
     "package": "dompurify",
     "advisory": "GHSA-hrxw-jjj6-2g2j",
     "reason": "explorer-ui: the bypass needs the SAFE_FOR_TEMPLATES option, which the forum renderer never sets. Fixed in 3.5.0 (published 2026-11-22), inside the 14-day release cooldown; move the pinned dompurify to it once the cooldown clears",
