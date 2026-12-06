@@ -18,7 +18,8 @@ x-service: &service
 # chain): if a dependency were ever compromised, it runs as a non-root user with no
 # Linux capabilities, cannot gain any (no-new-privileges), and cannot rewrite the
 # code it runs or plant files — the root filesystem is read-only;
-# only /tmp (tsx's compile cache) is writable, in memory. Nothing in these processes
+# only /tmp (tsx's compile cache) is writable, in memory, and nothing on it can be
+# executed (every tmpfs here is noexec, nosuid, nodev). Nothing in these processes
 # writes elsewhere (verified 2026-11-01).
 # Runs as UID 10001, reserved for these containers: an ID no host account is expected to
 # use, so a container escape does not land in a real user's account.
@@ -26,7 +27,7 @@ x-hardened: &hardened
   user: "10001:10001"
   read_only: true
   tmpfs:
-    - /tmp
+    - /tmp:noexec,nosuid,nodev
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
 
@@ -265,8 +266,8 @@ services:
     # The ClickHouse image declares /var/lib/clickhouse a VOLUME; the client writes
     # nothing there, so a small tmpfs takes its place instead of an anonymous volume.
     tmpfs:
-      - /tmp
-      - /var/lib/clickhouse:size=16m,uid=10001,gid=10001,mode=0700
+      - /tmp:noexec,nosuid,nodev
+      - /var/lib/clickhouse:noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
     mem_limit: 2g
     memswap_limit: 2g
     pids_limit: 128
@@ -549,8 +550,8 @@ services:
     # The ClickHouse image declares /var/lib/clickhouse a VOLUME; the client writes
     # nothing there, so a small tmpfs takes its place instead of an anonymous volume.
     tmpfs:
-      - /tmp
-      - /var/lib/clickhouse:size=16m,uid=10001,gid=10001,mode=0700
+      - /tmp:noexec,nosuid,nodev
+      - /var/lib/clickhouse:noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
     mem_limit: 2g
     memswap_limit: 2g
     pids_limit: 128
@@ -588,6 +589,8 @@ services:
     # UID 10001, like the hardened services (see x-hardened).
     user: "10001:10001"
     read_only: true
+    # The one tmpfs left executable: kubo's `--migrate` can fetch a repo-migration
+    # binary into its temp directory and run it from there.
     tmpfs:
       - /tmp
     cap_drop: [ALL]
@@ -709,8 +712,8 @@ services:
     # The ClickHouse image declares /var/lib/clickhouse a VOLUME; the client writes
     # nothing there, so a small tmpfs takes its place instead of an anonymous volume.
     tmpfs:
-      - /tmp
-      - /var/lib/clickhouse:size=16m,uid=10001,gid=10001,mode=0700
+      - /tmp:noexec,nosuid,nodev
+      - /var/lib/clickhouse:noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
     mem_limit: 2g
     memswap_limit: 2g
     pids_limit: 128
@@ -1090,9 +1093,9 @@ services:
     # Unprivileged nginx (UID 10001, its Dockerfile): read-only root; the pid file and the
     # proxy cache and temp dirs live in memory, owned by that UID (cache sized to its max_size).
     tmpfs:
-      - /tmp
-      - /run:size=1m,uid=10001,gid=10001,mode=0755
-      - /var/cache/nginx:size=256m,uid=10001,gid=10001,mode=0700
+      - /tmp:noexec,nosuid,nodev
+      - /run:noexec,nosuid,nodev,size=1m,uid=10001,gid=10001,mode=0755
+      - /var/cache/nginx:noexec,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700
     build:
       context: ./public-nginx
       dockerfile: Dockerfile
@@ -1111,9 +1114,9 @@ services:
     # Unprivileged nginx (UID 10001, its Dockerfile): read-only root; the pid file and the
     # proxy cache and temp dirs live in memory, owned by that UID (cache sized to its max_size).
     tmpfs:
-      - /tmp
-      - /run:size=1m,uid=10001,gid=10001,mode=0755
-      - /var/cache/nginx:size=64m,uid=10001,gid=10001,mode=0700
+      - /tmp:noexec,nosuid,nodev
+      - /run:noexec,nosuid,nodev,size=1m,uid=10001,gid=10001,mode=0755
+      - /var/cache/nginx:noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
     build:
       context: ./preis-ui
       dockerfile: Dockerfile
@@ -1136,9 +1139,9 @@ services:
     # Unprivileged nginx (UID 10001, its Dockerfile): read-only root; the pid file and the
     # proxy cache and temp dirs live in memory, owned by that UID (cache sized to its max_size).
     tmpfs:
-      - /tmp
-      - /run:size=1m,uid=10001,gid=10001,mode=0755
-      - /var/cache/nginx:size=1300m,uid=10001,gid=10001,mode=0700
+      - /tmp:noexec,nosuid,nodev
+      - /run:noexec,nosuid,nodev,size=1m,uid=10001,gid=10001,mode=0755
+      - /var/cache/nginx:noexec,nosuid,nodev,size=1300m,uid=10001,gid=10001,mode=0700
     build:
       context: ./explorer-ui
       dockerfile: Dockerfile
