@@ -3,7 +3,10 @@
 // and supply chain). Runs `npm audit --omit=dev` in the given package directory and
 // fails on any HIGH or CRITICAL advisory that ops/audit-allowlist.json does not
 // acknowledge — or acknowledges past its `expires` date, so an exception lapses on
-// its own instead of hiding a finding forever. Fails CLOSED when the audit itself
+// its own instead of hiding a finding forever. An entry names the `workspace` (the
+// package directory relative to the repository root, `.` for the root) whose
+// reason it states: unreachable in one workspace is no argument for another, so it
+// acknowledges the advisory there only. Fails CLOSED when the audit itself
 // cannot run (registry unreachable, bad JSON): DEPLOY_SKIP_AUDIT=1 is the explicit,
 // logged way past an outage.
 //
@@ -14,6 +17,7 @@
 //   node ops/audit-gate.mjs explorer-ui   before shipping a UI (likewise preis-ui)
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const dir = process.argv[2]
@@ -21,6 +25,8 @@ if (!dir) { console.error('usage: audit-gate.mjs <package-dir>'); process.exit(2
 const allowlistPath = fileURLToPath(new URL('./audit-allowlist.json', import.meta.url))
 const allowlist = JSON.parse(readFileSync(allowlistPath, 'utf8'))
 const today = new Date().toISOString().slice(0, 10)
+const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+const workspace = relative(repoRoot, resolve(dir)) || '.'
 
 let report
 try {
@@ -41,7 +47,7 @@ for (const [pkg, v] of Object.entries(report.vulnerabilities)) {
   for (const via of v.via) {
     if (typeof via !== 'object' || !['high', 'critical'].includes(via.severity)) continue
     const id = String(via.url ?? '').split('/').pop()
-    const entry = allowlist.find(a => a.advisory === id && a.package === pkg)
+    const entry = allowlist.find(a => a.advisory === id && a.package === pkg && a.workspace === workspace)
     if (entry && entry.expires >= today) acknowledged.push(`${via.severity} ${pkg} ${id} (until ${entry.expires}: ${entry.reason})`)
     else blocking.push(`${via.severity} ${pkg} ${id}${entry ? ` — allowlist entry EXPIRED ${entry.expires}` : ''}: ${via.title}`)
   }
