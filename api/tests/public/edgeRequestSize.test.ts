@@ -44,6 +44,20 @@ const MAX_BALANCE_ACCOUNTS = 50
 const MIN_POOL_IDS = 300
 
 describe('public edge request-size limits', () => {
+  it('refuses bodies and every method the read-only api never serves', async () => {
+    expect(directive(nginxConf, 'client_max_body_size')).toEqual(['4k'])
+    expect(nginxConf).toMatch(/if \(\$request_method !~ \^\(GET\|HEAD\|OPTIONS\)\$\) \{ return 405; \}/)
+    // The edge rule holds only while the app registers no route taking a body.
+    const { buildPublicApp } = await import('../../src/public/app.ts')
+    const app = await buildPublicApp({ client: { query: async () => ({ json: async () => [] }) } as never, logger: false })
+    await app.ready()
+    // printRoutes lists each route's methods, e.g. `/v1/assets (GET, HEAD)`.
+    const printed = app.printRoutes({ commonPrefix: false })
+    expect(printed).toMatch(/\(GET/)
+    await app.close()
+    for (const verb of ['POST', 'PUT', 'PATCH', 'DELETE']) expect(printed.includes(verb), verb).toBe(false)
+  })
+
   it('lets the whole request line of a documented batch through nginx', () => {
     const buffers = directive(nginxConf, 'large_client_header_buffers')
     expect(buffers).toHaveLength(1)
