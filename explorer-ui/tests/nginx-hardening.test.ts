@@ -106,10 +106,42 @@ describe('the per-user api surface', () => {
 })
 
 describe('the shared /api/ cache', () => {
-  it('neither serves nor stores a request that carries credentials', () => {
+  it('drops credentials outside the per-user surface, so they cannot skip the cache', () => {
     const api = code(byPattern('/api/').body)
-    expect(api).toMatch(/proxy_no_cache \$http_authorization;/)
-    expect(api).toMatch(/proxy_cache_bypass \$http_authorization;/)
+    expect(api).toMatch(/proxy_set_header Authorization "";/)
+    expect(api).not.toMatch(/\$http_authorization/)
+    expect(code(byPattern('/api/user/').body)).not.toMatch(/Authorization/)
+  })
+
+  it('holds each client to a bounded number of open requests and a bounded wait', () => {
+    const api = code(byPattern('/api/').body)
+    expect(api).toMatch(/limit_conn explorer_api_conn \d+;/)
+    expect(api).toMatch(/proxy_read_timeout 120s;/)
+  })
+})
+
+describe('the broad per-client brake', () => {
+  const map = conf.slice(conf.indexOf('map "$api_client_exempt:$uri" $explorer_api_key {'))
+  const body = map.slice(0, map.indexOf('}'))
+  const rules = [...body.matchAll(/"(~[^"]+)" ("[^"]*"|\$api_client);/g)].map(m => ({ re: new RegExp(m[1].slice(1)), keyed: m[2] === '$api_client' }))
+  const counted = (key: string) => rules.find(r => r.re.test(key))?.keyed ?? false
+
+  it('counts every explorer read by default, and leaves out polled and shared reads', () => {
+    expect(counted('0:/explorer/pool/12/activity')).toBe(true)
+    expect(counted('0:/api/explorer/address/0xab/juicer')).toBe(true)
+    expect(counted('0:/explorer/some-future-route')).toBe(true)
+    expect(counted('0:/v2/verify/222222/0xab')).toBe(true)
+    for (const polled of ['stats', 'live', 'blocks', 'assets', 'governance/clock', 'security']) {
+      expect(counted(`0:/explorer/${polled}`), polled).toBe(false)
+    }
+    expect(counted('1:/explorer/pool/12/activity')).toBe(false)
+    expect(code(byPattern('/api/').body)).toMatch(/limit_req zone=explorer_api_sustained burst=\d+ nodelay;/)
+  })
+})
+
+describe('window isolation', () => {
+  it('sends Cross-Origin-Opener-Policy that still lets the explorer’s own popups reach it', () => {
+    expect(code(conf)).toMatch(/add_header Cross-Origin-Opener-Policy "same-origin-allow-popups" always;/)
   })
 })
 
