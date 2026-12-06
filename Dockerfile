@@ -7,11 +7,17 @@ WORKDIR /app
 # Copy package files for dependency installation
 COPY package.json package-lock.json ./
 
-# Install production dependencies. Gate them first: `node ops/audit-gate.mjs .` must
-# pass before this image is built (AGENTS.md, Dependencies and supply chain).
-# The package manager is needed only for this install: removing it leaves the
-# running process no npm, npx or corepack to fetch and run a package with.
+# Install production dependencies.
+# The audit gate (ops/audit-gate.mjs) runs inside the build: no image is built over
+# a high or critical production advisory that ops/audit-allowlist.json does not
+# acknowledge. SKIP_AUDIT=1 (a build arg) is for a registry outage only.
+ARG SKIP_AUDIT=0
+COPY ops/audit-gate.mjs ops/audit-allowlist.json /ops/
+# The package manager is needed only for this install and the audit: removing it
+# leaves the running process no npm, npx or corepack to fetch and run a package with.
 RUN npm ci --omit=dev --ignore-scripts \
+ && SKIP_AUDIT=$SKIP_AUDIT AUDIT_WORKSPACE=. node /ops/audit-gate.mjs . \
+ && rm -rf /ops \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 

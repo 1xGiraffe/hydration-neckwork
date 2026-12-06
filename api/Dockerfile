@@ -5,9 +5,16 @@ FROM node:26.13.1-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8e
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-# The package manager is needed only for this install: removing it leaves the
-# running process no npm, npx or corepack to fetch and run a package with.
+# The audit gate (ops/audit-gate.mjs) runs inside the build: no image is built over
+# a high or critical production advisory that ops/audit-allowlist.json does not
+# acknowledge. SKIP_AUDIT=1 (a build arg) is for a registry outage only.
+ARG SKIP_AUDIT=0
+COPY --from=ops audit-gate.mjs audit-allowlist.json /ops/
+# The package manager is needed only for this install and the audit: removing it
+# leaves the running process no npm, npx or corepack to fetch and run a package with.
 RUN npm ci --omit=dev --ignore-scripts \
+ && SKIP_AUDIT=$SKIP_AUDIT AUDIT_WORKSPACE=api node /ops/audit-gate.mjs . \
+ && rm -rf /ops \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 

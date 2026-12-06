@@ -131,6 +131,8 @@ services:
     build:
       context: ./api
       dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
     image: hydration-neckwork-api
     container_name: hydration-neckwork-schema-bootstrap
     restart: "no"
@@ -745,6 +747,8 @@ services:
     build:
       context: ./api
       dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
     # Pinned, like every other service on this image. Without it the tag is
     # `${COMPOSE_PROJECT_NAME}-api`, so under any project name but the default a
     # rebuild of `api` leaves derivations/api-public/api-data on the stale tag.
@@ -880,6 +884,8 @@ services:
     build:
       context: ./api
       dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
     image: hydration-neckwork-api
     container_name: hydration-neckwork-derivations
     # A cycle's heaviest job peaks at a few GiB: today's heap, stated (NODE_OPTIONS below).
@@ -919,6 +925,8 @@ services:
     build:
       context: ./api
       dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
     image: hydration-neckwork-api
     container_name: hydration-neckwork-api-public
     # `public` carries its nginx's requests; `neckwork` reaches ClickHouse.
@@ -986,6 +994,8 @@ services:
     build:
       context: ./api
       dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
     image: hydration-neckwork-api
     container_name: hydration-neckwork-api-data
     mem_limit: 1g
@@ -1032,6 +1042,8 @@ services:
     build:
       context: ./api
       dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
     image: hydration-neckwork-api
     container_name: hydration-neckwork-api-mcp
     # The explorer api's callers reach it over `ui`; they are not on `neckwork`, so
@@ -1132,6 +1144,8 @@ services:
     build:
       context: ./preis-ui
       dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
       args:
         # Public URL of the Explorer UI, baked into the bundle at build time
         # (Vite). Set VITE_EXPLORER_URL in .env, then rebuild preis-ui.
@@ -1161,6 +1175,8 @@ services:
     build:
       context: ./explorer-ui
       dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
       args:
         # Public URL of the Preis price-chart UI, baked into the bundle at build time
         # (Vite). Set VITE_PREIS_URL in .env, then rebuild explorer-ui.

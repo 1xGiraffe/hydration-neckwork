@@ -6,6 +6,12 @@ WORKDIR /app
 
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
+# The audit gate (ops/audit-gate.mjs) runs inside the build: no image is built over
+# a high or critical production advisory that ops/audit-allowlist.json does not
+# acknowledge. SKIP_AUDIT=1 (a build arg) is for a registry outage only.
+ARG SKIP_AUDIT=0
+COPY --from=ops audit-gate.mjs audit-allowlist.json /ops/
+RUN SKIP_AUDIT=$SKIP_AUDIT AUDIT_WORKSPACE=preis-ui node /ops/audit-gate.mjs .
 
 COPY . .
 # Build-time URL of the sibling Explorer UI, inlined by Vite into the bundle

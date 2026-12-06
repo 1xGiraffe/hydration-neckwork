@@ -15,6 +15,9 @@
 //                                         Dockerfile: raw and price pipelines, snapshot
 //                                         services, the governance sync and fetcher)
 //   node ops/audit-gate.mjs explorer-ui   before shipping a UI (likewise preis-ui)
+//
+// Every node image build runs it too (the Dockerfiles, with AUDIT_WORKSPACE set),
+// so an image is never built over an unacknowledged advisory.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
@@ -26,7 +29,13 @@ const allowlistPath = fileURLToPath(new URL('./audit-allowlist.json', import.met
 const allowlist = JSON.parse(readFileSync(allowlistPath, 'utf8'))
 const today = new Date().toISOString().slice(0, 10)
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
-const workspace = relative(repoRoot, resolve(dir)) || '.'
+// Inside an image build the script is not in the repository, so the build names
+// the workspace it gates (AUDIT_WORKSPACE).
+const workspace = process.env.AUDIT_WORKSPACE?.trim() || relative(repoRoot, resolve(dir)) || '.'
+if (process.env.SKIP_AUDIT === '1') {
+  console.error(`audit-gate: SKIPPED for ${workspace} (SKIP_AUDIT=1, for a registry outage only)`)
+  process.exit(0)
+}
 
 let report
 try {
