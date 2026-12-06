@@ -3,6 +3,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AddrPill, UserTagPill } from '../src/components/ui'
+import { TagScope } from '../src/components/tagScope'
 import { ListsSection, TaggedInHint } from '../src/pages/Account'
 import { Lists } from '../src/pages/Lists'
 import { Tags } from '../src/pages/Tags'
@@ -68,6 +69,20 @@ describe('AddrPill precedence with profiles and user tags', () => {
     // not the list management page (/list/:listId).
     expect(hrefOf(html, 'Mine')).toBe('/tag/t1')
     expect(html).not.toContain('Kraken')
+  })
+
+  it('inside its own tag (the tag page, or a member\'s page) a tagged pill opens the member', () => {
+    setTagMap({ lists: [
+      { listId: 'lib1', name: 'Personal', tags: [{ tagId: 't1', name: 'Mine', color: '#0f0', icon: '', members: [ACC, '15yy'] }] },
+      { listId: 'system', name: 'Hydration', tags: [] },
+    ] })
+    const inside = renderToStaticMarkup(<TagScope tagIds={['t1']}><AddrPill account={{ ...base }} /></TagScope>)
+    expect(hrefOf(inside, 'Mine')).toBe(paths.account(base.address))
+    // Another tag's scope, or none, still opens the group.
+    const elsewhere = renderToStaticMarkup(<TagScope tagIds={['kraken']}><AddrPill account={{ ...base }} /></TagScope>)
+    expect(hrefOf(elsewhere, 'Mine')).toBe('/tag/t1')
+    const system = renderToStaticMarkup(<TagScope tagIds={['kraken']}><AddrPill account={{ ...base, accountId: '0x' + 'cd'.repeat(32), tag: { id: 'kraken', name: 'Kraken', color: '#a78bfa', icon: '🦑' } }} noCopy /></TagScope>)
+    expect(hrefOf(system, 'Kraken')).toBe(paths.account(base.address))
   })
 
   it('identity still wins over the bare address when no profile exists', () => {

@@ -12,6 +12,7 @@ import { ZoomReset, ZoomSelection, bracketToView, fracOfTime, useChartZoom, useZ
 import type { RefinedSeries } from './chartZoom'
 import { resolveTag, useTagMapVersion } from '../userTags'
 import type { ResolvedTag } from '../userTags'
+import { useTagScope } from './tagScopeContext'
 
 /* ============ shared formatters ============ */
 const SUBSCRIPT = '₀₁₂₃₄₅₆₇₈₉'
@@ -928,6 +929,8 @@ export function ContractGlyph({ show }: { show?: boolean }) {
 
 export function AddrPill({ account, full, noCopy, noTag, noFocus, tagToAccount }: { account: AccountRef; full?: boolean; noCopy?: boolean; noTag?: boolean; noFocus?: boolean; tagToAccount?: boolean }) {
   useTagMapVersion()   // re-render when the viewer's tag map changes
+  // Inside the tag already (its page, or a member's page): the member opens itself.
+  const tagScope = useTagScope()
   // See UserTagPill: -1 keeps aria-hidden hosts (the revenue river) out of the tab order.
   const tabIndex = noFocus ? -1 : undefined
   // Priority-resolved tag (the viewer's own lists, in priority order, with
@@ -935,14 +938,15 @@ export function AddrPill({ account, full, noCopy, noTag, noFocus, tagToAccount }
   // the Accounts list. `noTag` skips this on tag member lists, where the page
   // context already supplies the group and each row should show the member itself.
   // `tagToAccount` keeps the name but points the link at the account — for a surface
-  // that is about this one account rather than the company it keeps.
+  // that is about this one account rather than the company it keeps. The same
+  // happens inside a TagScope of the pill's own tag.
   const resolved = noTag ? null : resolveTag(account)
   // A system account with its own name inside a generic system tag (the Bonds pot in
   // Pallet Pot) wears the tag's face under its own name and opens the account itself.
   if (resolved && resolved.kind === 'system' && account.displayName) {
     return <UserTagPill tag={{ ...resolved, name: account.displayName, memberCount: undefined }} address={account.address} noCopy={noCopy} noFocus={noFocus} to={accountHref(account)} isContract={account.isContract} />
   }
-  if (resolved) return <UserTagPill tag={resolved} address={account.address} noCopy={noCopy} noFocus={noFocus} to={tagToAccount ? accountHref(account) : undefined} isContract={account.isContract} />
+  if (resolved) return <UserTagPill tag={resolved} address={account.address} noCopy={noCopy} noFocus={noFocus} to={tagToAccount || tagScope.has(resolved.id) ? accountHref(account) : undefined} isContract={account.isContract} />
   const mod = moduleName(account.accountId)
   if (mod) {
     return (

@@ -25,6 +25,7 @@ import { BalancesTreemap } from '../components/BalancesTreemap'
 import { NotifyButton } from '../components/NotifyButton'
 import { listForTag, looksLikeUserTagId, tagMapStatus, useTagMapVersion } from '../userTags'
 import { ListTagDetail } from './ListTagDetail'
+import { TagScope } from '../components/tagScope'
 import { usePublicListTagList } from '../hooks/useUser'
 
 const ConnectDialog = lazyWithReload(() => import('../components/ConnectDialog').then(m => ({ default: m.ConnectDialog })))
@@ -91,6 +92,11 @@ function LoginToViewTag() {
 //     found" panel — the one thing that must never happen is waiting on
 //     'loading' forever.
 export function TagDetail({ tagId }: { tagId: string }) {
+  // On the tag's own page its members' pills open the members (TagScope).
+  return <TagScope tagIds={[tagId]}><TagDetailRoute tagId={tagId} /></TagScope>
+}
+
+function TagDetailRoute({ tagId }: { tagId: string }) {
   useTagMapVersion()   // re-render once the viewer's tag map loads/changes
   const isUserTagId = looksLikeUserTagId(tagId)
   const status = tagMapStatus()

@@ -27,6 +27,7 @@ import { useSession } from '../session'
 import { requestConnect } from '../connectDialog'
 import { useAddressLists, useAddressTaggedIn, useMe } from '../hooks/useUser'
 import { allAssociations, useTagMapVersion } from '../userTags'
+import { TagScope } from '../components/tagScope'
 import { UNTRUSTED_REL, untrustedEmailHref, untrustedWebHref, xHandle } from '../utils/untrustedLinks'
 import type { ListSummaryRef } from '../types'
 
@@ -119,7 +120,12 @@ export function Account({ address }: { address: string }) {
     if (canonical && address !== canonical) redirect(`${paths.account(canonical)}${window.location.search}`)
   }, [data, address])
 
+  // Fellow members of this account's tags open their own pages from here, not
+  // the tag's combined view (TagScope).
+  const scopeTagIds = data ? allAssociations(data).map(a => a.id) : []
+
   return (
+    <TagScope tagIds={scopeTagIds}>
     <div className="wrap">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Accounts', to: paths.accounts() }, { label: data ? F.shortAddr(data.evmAddress ?? data.ss58Polkadot) : '…' }]} />
@@ -341,6 +347,7 @@ export function Account({ address }: { address: string }) {
         </Suspense>
       )}
     </div>
+    </TagScope>
   )
 }
 
