@@ -420,7 +420,9 @@ hydration-mcp.neckwork.net) serves LLM agents a Model Context Protocol surface o
 - The tools/list ceiling is 64,000 bytes (`tests/mcp/protocol.test.ts`). New surface is paid for by cutting descriptions to their traps, not by raising it.
 - Load discipline: agent traffic must never out-compete the live UI on the shared explorer `api`.
   The upstream client bounds in-flight requests, de-duplicates concurrent identical reads, and
-  caches responses per URL; the edge adds its own per-IP zones. Heavy explorer routes are called
+  caches responses per URL; `/mcp` holds each client (its access key when it sends one, its address otherwise) to `MCP_PER_CLIENT_PER_MINUTE` (120)
+  messages a minute and `MCP_PER_CLIENT_IN_FLIGHT` (3) at once, answering a JSON-RPC 429 beyond
+  either, and the edge adds its own per-IP zones. Heavy explorer routes are called
   in their cheap form (`summary=1` on a tag is 56 KB against 1.5 MB) and every list is trimmed
   before rendering rather than after.
 

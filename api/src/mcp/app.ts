@@ -1,8 +1,9 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Readable } from 'node:stream'
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import cors from '@fastify/cors'
 import compress from '@fastify/compress'
+import rateLimit from '@fastify/rate-limit'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { mcpConfig } from './config.ts'
 import { createMcpServer } from './mcpServer.ts'
@@ -30,6 +31,11 @@ export interface McpAppOptions {
 // allowed to send and read (spec § 2 "Transport").
 const CORS_ALLOW_HEADERS = 'Authorization, Content-Type, mcp-session-id, mcp-protocol-version, Last-Event-ID'
 const CORS_EXPOSE_HEADERS = 'mcp-session-id, mcp-protocol-version'
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const v = Number(process.env[name])
+  return Number.isInteger(v) && v > 0 ? v : fallback
+}
 
 function jsonRpcError(code: number, message: string, id: unknown = null): Record<string, unknown> {
   return { jsonrpc: '2.0', error: { code, message }, id: id ?? null }
@@ -279,6 +285,46 @@ export async function buildMcpApp({ logger = true, onRoute, upstream }: McpAppOp
     await reply.code(401).type('application/json').send(jsonRpcError(-32001, 'this Hydration MCP endpoint requires an access key: send it as `Authorization: Bearer <key>`'))
   })
 
+  // Per client address: at most MCP_PER_CLIENT_PER_MINUTE messages a minute and
+  // MCP_PER_CLIENT_IN_FLIGHT at once. The upstream's concurrency is shared by
+  // every client, so without a per-client bound one client's parallel calls take
+  // all of it.
+  // A client is its access key when it presents one (several users of one hosted
+  // connector can share an address), its address otherwise.
+  const clientKey = (req: FastifyRequest): string => {
+    const header = req.headers.authorization
+    const key = header?.startsWith('Bearer ') ? header.slice(7).trim() : ''
+    return key ? `key:${createHash('sha256').update(key).digest('hex').slice(0, 32)}` : `ip:${req.ip}`
+  }
+  const perClientInFlight = new Map<string, number>()
+  await app.register(rateLimit, {
+    max: positiveIntEnv('MCP_PER_CLIENT_PER_MINUTE', 120),
+    timeWindow: '1 minute',
+    keyGenerator: clientKey,
+    allowList: req => req.routeOptions.url !== '/mcp' || req.method !== 'POST',
+    errorResponseBuilder: (_req, ctx) => Object.assign(
+      new Error(`rate limited: at most ${ctx.max} messages a minute per client — retry in ${Math.ceil(ctx.ttl / 1000)} s`),
+      { statusCode: 429, code: 'MCP_RATE_LIMITED' },
+    ),
+  })
+  const inFlightLimit = positiveIntEnv('MCP_PER_CLIENT_IN_FLIGHT', 3)
+  app.addHook('preHandler', async (req, reply) => {
+    if (req.routeOptions.url !== '/mcp' || req.method !== 'POST') return
+    const client = clientKey(req)
+    const held = perClientInFlight.get(client) ?? 0
+    if (held >= inFlightLimit) {
+      return await reply.code(429).header('retry-after', '2').type('application/json')
+        .send(jsonRpcError(-32000, `rate limited: at most ${inFlightLimit} requests in flight per client — wait for one to finish`))
+    }
+    perClientInFlight.set(client, held + 1)
+    const done = () => {
+      const left = (perClientInFlight.get(client) ?? 1) - 1
+      if (left > 0) perClientInFlight.set(client, left)
+      else perClientInFlight.delete(client)
+    }
+    reply.raw.once('close', done)
+  })
+
   app.post('/mcp', async (req, reply) => {
     let parsedBody = req.body
     let nullIds: ReadonlySet<string> = new Set()
@@ -413,6 +459,9 @@ export async function buildMcpApp({ logger = true, onRoute, upstream }: McpAppOp
     // content-type — must answer in the same envelope the transport uses for
     // them rather than in fastify's `{error}` shape, which an MCP client cannot
     // read as a protocol error.
+    if (err.code === 'MCP_RATE_LIMITED') {
+      return await reply.code(429).type('application/json').send(jsonRpcError(-32000, err.message))
+    }
     if (req.method === 'POST' && req.url.split('?')[0] === '/mcp' && err.code?.startsWith('FST_ERR_CTP')) {
       const body = status === 415
         ? jsonRpcError(-32000, 'Unsupported Media Type: Content-Type must be application/json')
