@@ -168,7 +168,10 @@ The `api-public` service (`api/src/public/`, same image as `api`, own process be
   to the exact registered path so a neighbouring future route cannot inherit its TTL — unmatched
   routes deliberately ship `no-store`. The one exception is `/proxy/*`, which has no entry on
   purpose: those responses are cached in-process per upstream and must stay out of any shared
-  cache, so they take the `no-store` default.
+  cache, so they take the `no-store` default. A passthrough forwards only the query keys its
+  upstream entry names (`query` in `proxyUpstreams.ts`, values matched whole, sorted) and reads an
+  upstream body up to `UPSTREAM_MAX_BYTES`; anything else in the query is dropped, so an arbitrary
+  parameter can neither miss the cache nor reach the third party.
 - `api/src/public/**` may import only the allow-list pinned by
   `api/tests/public/isolation.test.ts` — that test is the enforced contract, and this
   sentence must follow it: today `db/client`, `config`, `types`, the

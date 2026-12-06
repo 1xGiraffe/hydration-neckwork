@@ -16,6 +16,8 @@ const ALLOWED_SHARED = new Set([
   // Request admission: the slots a request's ClickHouse reads share (db/client.ts
   // takes them, so the public app registers the same scope).
   'db/admission.ts',
+  // The capped response-body reader the proxy reads upstream bodies through.
+  'services/cappedBody.ts',
   'config.ts',
   'types.ts',
   'services/cache.ts',

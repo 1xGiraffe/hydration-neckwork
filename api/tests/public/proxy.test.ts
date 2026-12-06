@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { FastifyInstance } from 'fastify'
 import type { ClickHouseClient } from '../../src/db/client.ts'
 import { buildPublicApp } from '../../src/public/app.ts'
+import { UPSTREAM_MAX_BYTES } from '../../src/public/routes/proxy.ts'
 import {
   PROXY_UPSTREAMS,
   UPSTREAM_TIMEOUT_MS,
@@ -21,11 +22,13 @@ function fakeClient() {
   return { query: vi.fn(() => { throw new Error('the proxy must not touch ClickHouse') }) } as unknown as ClickHouseClient
 }
 
-function upstreamReply(status: number, body: string, contentType: string | null = 'application/json') {
+function upstreamReply(status: number, payload: string, contentType: string | null = 'application/json') {
+  const body = payload
   return {
     status,
     headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? contentType : null) },
     text: async () => body,
+    get body() { return new Response(body).body },
   }
 }
 
@@ -101,13 +104,20 @@ describe('proxy upstream mapping', () => {
     expect(proxyTargetUrl(proxyUpstream(name)!, path, '')).toBeNull()
   })
 
-  it('forwards the query string and nothing that could rewrite the target', () => {
+  it('forwards only the allow-listed query keys, sorted, and nothing that could rewrite the target', () => {
     const defillama = proxyUpstream('defillama')!
     expect(proxyTargetUrl(defillama, 'api/summary/dexs/hydration-dex', 'excludeTotalDataChart=true'))
       .toBe('https://api.llama.fi/summary/dexs/hydration-dex?excludeTotalDataChart=true')
+    expect(proxyTargetUrl(defillama, 'api/summary/dexs/hydration-dex', 'excludeTotalDataChartBreakdown=true&x=1&excludeTotalDataChart=false'))
+      .toBe('https://api.llama.fi/summary/dexs/hydration-dex?excludeTotalDataChart=false&excludeTotalDataChartBreakdown=true')
+    // An unknown key or a value off its pattern is dropped.
+    expect(proxyTargetUrl(defillama, 'api/summary/dexs/hydration-dex', 'cachebust=1&excludeTotalDataChart=yes'))
+      .toBe('https://api.llama.fi/summary/dexs/hydration-dex')
     // A '#' in the query cannot open a fragment that hides the real path.
-    expect(proxyTargetUrl(defillama, 'api/summary/dexs/hydration-dex', 'a=1#@evil.example/'))
-      .toBe('https://api.llama.fi/summary/dexs/hydration-dex?a=1')
+    expect(proxyTargetUrl(defillama, 'api/summary/dexs/hydration-dex', 'excludeTotalDataChart=true#@evil.example/'))
+      .toBe('https://api.llama.fi/summary/dexs/hydration-dex?excludeTotalDataChart=true')
+    expect(proxyTargetUrl(proxyUpstream('subsquare')!, 'gov2/referendums', 'page_size=50&page=2&page=3'))
+      .toBe('https://hydration-api.subsquare.io/gov2/referendums?page=2&page_size=50')
   })
 
   it('fills every base template placeholder from its allow rule', () => {
@@ -160,13 +170,20 @@ describe('proxy passthrough route', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('keys the cache on the query string', async () => {
-    const id = uuid()
+  it('keys the cache on the forwarded query, so an unknown parameter is a cache hit', async () => {
     const fetchMock = stubFetch(upstreamReply(200, '{"data":2}'))
-    await app.inject(`/proxy/defillama/yields/chart/${id}`)
-    await app.inject(`/proxy/defillama/yields/chart/${id}?span=30`)
+    await app.inject('/proxy/subsquare/gov2/referendums')
+    await app.inject('/proxy/subsquare/gov2/referendums?x=1')
+    await app.inject('/proxy/subsquare/gov2/referendums?x=2')
+    await app.inject('/proxy/subsquare/gov2/referendums?page=2')
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock.mock.calls[1][0]).toBe(`https://yields.llama.fi/chart/${id}?span=30`)
+    expect(fetchMock.mock.calls[1][0]).toBe('https://hydration-api.subsquare.io/gov2/referendums?page=2')
+  })
+
+  it('answers 502 to an upstream body over the size limit', async () => {
+    stubFetch(upstreamReply(200, 'x'.repeat(UPSTREAM_MAX_BYTES + 1)))
+    const res = await app.inject('/proxy/subsquare/users/oversized/referenda/votes')
+    expect(res.statusCode).toBe(502)
   })
 
   it('answers a path off the allow-list with 404 and never calls the upstream', async () => {

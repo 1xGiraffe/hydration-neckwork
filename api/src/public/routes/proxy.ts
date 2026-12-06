@@ -4,12 +4,15 @@ import { z } from 'zod'
 import type { ClickHouseClient } from '../../db/client.ts'
 import { cached } from '../../services/cache.ts'
 import { errorEnvelope } from '../schemas/common.ts'
+import { readBytesCapped } from '../../services/cappedBody.ts'
 import {
   PROXY_UPSTREAMS,
   UPSTREAM_TIMEOUT_MS,
   proxyTargetUrl,
   type ProxyUpstream,
 } from '../services/proxyUpstreams.ts'
+
+export const UPSTREAM_MAX_BYTES = 16 * 1024 * 1024
 
 // Allow-listed passthrough to the third-party APIs the Hydration UI needs
 // alongside indexed data (spec: "Proxies (data-lake host compatibility)"). The
@@ -75,10 +78,15 @@ async function fetchUpstream(url: string): Promise<ProxyResult> {
     await res.body?.cancel().catch(() => undefined)
     throw new Error(`upstream responded ${res.status}`)
   }
+  // The body is cached, so it is read with a ceiling far above what any
+  // allow-listed endpoint answers: an upstream that streams without end costs
+  // one 502, not the process's memory.
+  const bytes = await readBytesCapped(res, UPSTREAM_MAX_BYTES)
+  if (!bytes) throw new Error('upstream body over the size limit')
   const result: ProxyResult = {
     status: res.status,
     contentType: passthroughContentType(res.headers.get('content-type')),
-    body: await res.text(),
+    body: bytes.toString('utf8'),
   }
   if (result.status >= 400) throw new UpstreamStatusError(result)
   return result

@@ -13,9 +13,12 @@
 //     can be extended, traversed out of, or used to move the target host. The
 //     upstream URL is BUILT from the pattern's capture groups rather than by
 //     concatenating caller-supplied text onto a base.
-//   * Nothing in the request except the path and the query string reaches the
-//     upstream. Every upstream here is read-only, keyless and called
+//   * Nothing in the request except the path and the allow-listed query keys
+//     reaches the upstream. Every upstream here is read-only, keyless and called
 //     anonymously — no credential of ours and none of the caller's is ever sent.
+//     A query key the entry does not name, or a value outside its pattern, is
+//     dropped, and the kept keys are sorted: an arbitrary parameter would make
+//     every request a fresh cache key and send each one to the third party.
 
 export type ProxyUpstreamName = 'defillama' | 'kamino' | 'subsquare'
 
@@ -32,6 +35,8 @@ export interface ProxyUpstream {
   // remaining path. Every pattern's capture-group count equals the template's
   // placeholder count (pinned by tests/public/proxy.test.ts).
   allow: RegExp[]
+  // Query keys passed through, each with the pattern its value must match whole.
+  query: Record<string, RegExp>
   ttlMs: number
   // One line for the published OpenAPI description.
   docs: string
@@ -54,6 +59,7 @@ export const PROXY_UPSTREAMS: ProxyUpstream[] = [
       /^(api)\/(v2\/historicalChainTvl\/HydraDX)$/,
       /^(api)\/(summary\/dexs\/hydration-dex)$/,
     ],
+    query: { excludeTotalDataChart: /^(true|false)$/, excludeTotalDataChartBreakdown: /^(true|false)$/ },
     ttlMs: 600_000,
     docs: 'DefiLlama yield charts for a pool uuid, Hydration chain TVL history, and the hydration-dex volume summary.',
   },
@@ -65,6 +71,7 @@ export const PROXY_UPSTREAMS: ProxyUpstream[] = [
     name: 'kamino',
     base: 'https://api.kamino.finance/{1}',
     allow: [/^(yields\/[0-9A-Za-z]+\/history)$/],
+    query: { start: /^\d{4}-\d\d-\d\d(T\d\d:\d\d(:\d\d(\.\d{1,3})?)?Z)?$/, end: /^\d{4}-\d\d-\d\d(T\d\d:\d\d(:\d\d(\.\d{1,3})?)?Z)?$/ },
     ttlMs: 600_000,
     docs: 'Kamino yield history for one yield source (`yields/<source>/history`).',
   },
@@ -80,6 +87,7 @@ export const PROXY_UPSTREAMS: ProxyUpstream[] = [
       /^(users\/[0-9A-Za-z]+\/referenda\/votes)$/,
       /^(gov2\/referendums)$/,
     ],
+    query: { page: /^[1-9]\d{0,3}$/, page_size: /^[1-9]\d{0,2}$/ },
     ttlMs: 60_000,
     docs: "A voter's OpenGov vote history and the referendum list from Subsquare's Hydration API.",
   },
@@ -90,9 +98,10 @@ export function proxyUpstream(name: string): ProxyUpstream | undefined {
 }
 
 // The upstream URL for a request path, or null when the path is not allow-listed.
-// `search` is the raw query string (with or without its leading '?'); it is
-// re-encoded through the URL parser, so it can neither open a fragment nor carry
-// anything that changes the target's origin or path.
+// `search` is the raw query string (with or without its leading '?'); only the
+// entry's query keys survive (the first value of each, when it matches), sorted,
+// and they are re-encoded through the URL parser, so they can neither open a
+// fragment nor carry anything that changes the target's origin or path.
 export function proxyTargetUrl(upstream: ProxyUpstream, relPath: string, search: string): string | null {
   const path = relPath.replace(/^\/+/, '')
   const match = matchAllow(upstream, path)
@@ -105,8 +114,11 @@ export function proxyTargetUrl(upstream: ProxyUpstream, relPath: string, search:
   if (target.includes('{') || !target.startsWith('https://')) return null
 
   const url = new URL(target)
-  const query = search.replace(/^\?/, '').split('#')[0]
-  if (query) url.search = query
+  const given = new URLSearchParams(search.replace(/^\?/, '').split('#')[0])
+  for (const key of Object.keys(upstream.query).sort()) {
+    const value = given.get(key)
+    if (value !== null && upstream.query[key].test(value)) url.searchParams.append(key, value)
+  }
   return url.toString()
 }
 
