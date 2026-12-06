@@ -121,7 +121,13 @@ export async function buildPublicApp({ client, logger = true, onRoute }: PublicA
     },
     transform: jsonSchemaTransform,
   })
-  await app.register(swaggerUi, { routePrefix: '/docs' })
+  // The docs page runs the Swagger UI's scripts, so it carries the plugin's
+  // hash-based CSP, and no other site may frame it.
+  await app.register(swaggerUi, {
+    routePrefix: '/docs',
+    staticCSP: true,
+    transformStaticCSP: header => header.replace("frame-ancestors 'self'", "frame-ancestors 'none'"),
+  })
   // The raw document, for codegen and contract tests.
   app.get('/openapi.json', { schema: { hide: true } }, async () => app.swagger())
 

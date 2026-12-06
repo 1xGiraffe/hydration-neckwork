@@ -40,6 +40,15 @@ describe('public api', () => {
   })
   afterAll(async () => { await app?.close() })
 
+  it('serves the docs page under a CSP that no other site may frame', async () => {
+    const res = await app.inject('/docs/')
+    expect(res.statusCode).toBe(200)
+    const csp = String(res.headers['content-security-policy'] ?? '')
+    expect(csp).toContain("frame-ancestors 'none'")
+    expect(csp).toContain("object-src 'none'")
+    expect((await app.inject('/v1/status')).headers['content-security-policy']).toBeUndefined()
+  })
+
   it('answers an inherited token name on the supply route with a 404, not a 500', async () => {
     const res = await app.inject('/coingecko/v1/totalsupply/constructor')
     expect(res.statusCode).toBe(404)
