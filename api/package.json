@@ -21,14 +21,14 @@
     "@fastify/swagger-ui": "^6.1.1",
     "@galacticcouncil/math-stableswap": "^2.5.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
-    "@polkadot/api": "^16.5.6",
-    "@polkadot/util": "^14.0.3",
-    "@polkadot/util-crypto": "^14.0.3",
+    "@polkadot/api": "16.5.6",
+    "@polkadot/util": "14.0.3",
+    "@polkadot/util-crypto": "14.0.3",
     "@scalar/fastify-api-reference": "^1.67.0",
     "fastify": "^5.8.2",
     "fastify-type-provider-zod": "^7.0.0",
     "tsx": "^4.23.0",
-    "web-push": "^3.6.7",
+    "web-push": "3.6.7",
     "zod": "^4.3.6"
   },
   "devDependencies": {
