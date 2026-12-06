@@ -157,10 +157,13 @@ async function sourcifyV2(fastify: FastifyInstance) {
     })
 
     if (!outcome.ok) {
+      // A busy verifier is a retryable refusal; forge retries a submit that is not 202.
+      if (outcome.code === 'verifier_busy') reply.header('retry-after', '60')
       const status =
         outcome.code === 'already_verified' ? 409
         : outcome.code === 'invalid_parameter' ? 400
         : outcome.code === 'internal_error' ? 500
+        : outcome.code === 'verifier_busy' ? 503
         : 404
       return reply.status(status).send(sourcifyError(outcome.code, outcome.message))
     }

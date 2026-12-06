@@ -264,6 +264,15 @@ describe('sourcify V2 route shapes', () => {
     await app.close()
   })
 
+  it('answers a busy verifier with a retryable 503', async () => {
+    const app = await buildApp({ submitVerification: vi.fn().mockResolvedValue({ ok: false, code: 'verifier_busy', message: 'busy' }) })
+    const res = await app.inject({ method: 'POST', url: `/v2/verify/222222/${ADDRESS}`, payload: validBody })
+    expect(res.statusCode).toBe(503)
+    expect(res.headers['retry-after']).toBe('60')
+    expect(res.json()).toMatchObject({ customCode: 'verifier_busy', message: 'busy' })
+    await app.close()
+  })
+
   it('polls a failed job as 200 with an error, and an unknown id as a 404 error envelope', async () => {
     const app = await buildApp({
       getJob: vi.fn(async (id: string) =>

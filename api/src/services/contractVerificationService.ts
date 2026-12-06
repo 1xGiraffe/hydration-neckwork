@@ -3,6 +3,7 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
 import { contractByH160 } from './contractRegistryService.ts'
 import { fetchDeployedBytecode, resolveCreationTransaction, verifyStandardJson, type CreationTransaction, type MatchType } from './verifierClient.ts'
+import { createSerialQueue } from './verifierQueue.ts'
 import { chDateTime as toClickHouseDateTime } from './clickhouseTime.ts'
 
 // Contract verification: owns the job lifecycle and the three ClickHouse tables
@@ -541,9 +542,20 @@ export type SubmitInput = {
 
 export type SubmitOutcome =
   | { ok: true; verificationId: string }
-  | { ok: false; code: 'already_verified' | 'cannot_fetch_bytecode' | 'invalid_parameter' | 'internal_error'; message: string }
+  | { ok: false; code: 'already_verified' | 'cannot_fetch_bytecode' | 'invalid_parameter' | 'internal_error' | 'verifier_busy'; message: string }
+
+// The verifier compiles everything in a project and holds the whole compiler output
+// in memory while it compares: a 0.9 MB, 232-file project emits 68 MB and the job
+// peaks near 1.8 GB. Its own compiler limit queues only solc, not that comparison,
+// so concurrent jobs add up past its container's memory. Jobs therefore reach it one
+// at a time, and a bounded number wait; a submit beyond that is refused as busy.
+export const MAX_WAITING_VERIFICATIONS = 8
+const verifierQueue = createSerialQueue(MAX_WAITING_VERIFICATIONS)
+const BUSY_MESSAGE = 'The verifier is busy with other verifications; retry in a minute'
 
 export async function submitVerification(input: SubmitInput): Promise<SubmitOutcome> {
+  if (verifierQueue.full) return { ok: false, code: 'verifier_busy', message: BUSY_MESSAGE }
+
   const existing = await getVerifiedContract(input.address)
   if (existing) {
     return { ok: false, code: 'already_verified', message: `Contract ${input.address} is already verified` }
@@ -584,12 +596,29 @@ export async function submitVerification(input: SubmitInput): Promise<SubmitOutc
     submittedAt: new Date(),
     completedAt: null,
   }
+  // Admitted before the job exists: the awaits above may have let other submits
+  // fill the queue since the check at the top. The task waits for the pending row,
+  // so a fast failure can never be overwritten by it, and runs only if it was stored.
+  let stored!: (ok: boolean) => void
+  const persisted = new Promise<boolean>(resolve => { stored = resolve })
+  const run = verifierQueue.tryRun(async () => {
+    if (await persisted) await runVerification(job, input, creation?.initCode ?? null)
+  })
+  if (!run) return { ok: false, code: 'verifier_busy', message: BUSY_MESSAGE }
+
   jobs.set(verificationId, job)
-  await persistJob(job)
+  try {
+    await persistJob(job)
+    stored(true)
+  } catch (err) {
+    stored(false)
+    jobs.delete(verificationId)
+    throw err
+  }
 
   // Fire and forget: the client polls. Any throw is captured onto the job so a
   // failure surfaces as a clean verification failure rather than a hung poll.
-  void runVerification(job, input, creation?.initCode ?? null).catch(async err => {
+  void run.catch(async err => {
     job.status = 'failed'
     job.errorCode = 'internal_error'
     job.errorMessage = err instanceof Error ? err.message : String(err)
@@ -601,29 +630,28 @@ export async function submitVerification(input: SubmitInput): Promise<SubmitOutc
 }
 
 // The runtime and creation comparisons are two verifier calls (its standard-json
-// route compares one bytecode per request), run side by side so a creation
-// transaction costs no extra wall time against the client's poll budget.
+// route compares one bytecode per request), one after the other: side by side they
+// would be two full compiles of the same project in the verifier at once. The
+// creation comparison only adds to a runtime match, so a runtime failure skips it.
 async function runVerification(job: JobState, input: SubmitInput, initCode: string | null): Promise<void> {
-  const [result, creationResult] = await Promise.all([
-    verifyStandardJson({
-      // `deployedBytecode` stays the verbatim eth_getCode answer wherever it is
-      // stored or read back; passing the address is what lets the client zero a
-      // library's call protection on the way out to the verifier.
-      address: job.address,
-      bytecode: job.deployedBytecode,
-      compilerVersion: input.compilerVersion,
-      stdJsonInput: input.stdJsonInput,
-    }),
-    initCode
-      ? verifyStandardJson({
-          address: job.address,
-          bytecode: initCode,
-          bytecodeType: 'CREATION_INPUT',
-          compilerVersion: input.compilerVersion,
-          stdJsonInput: input.stdJsonInput,
-        })
-      : Promise.resolve(null),
-  ])
+  const result = await verifyStandardJson({
+    // `deployedBytecode` stays the verbatim eth_getCode answer wherever it is
+    // stored or read back; passing the address is what lets the client zero a
+    // library's call protection on the way out to the verifier.
+    address: job.address,
+    bytecode: job.deployedBytecode,
+    compilerVersion: input.compilerVersion,
+    stdJsonInput: input.stdJsonInput,
+  })
+  const creationResult = result.ok && initCode
+    ? await verifyStandardJson({
+        address: job.address,
+        bytecode: initCode,
+        bytecodeType: 'CREATION_INPUT',
+        compilerVersion: input.compilerVersion,
+        stdJsonInput: input.stdJsonInput,
+      })
+    : null
 
   if (!result.ok) {
     job.status = 'failed'

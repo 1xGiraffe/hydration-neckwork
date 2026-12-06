@@ -467,23 +467,38 @@ services:
   smart-contract-verifier:
     <<: [*service, *hardened]
     # Pinned by version AND digest, like every image (AGENTS.md, Dependencies and supply chain).
-    image: ghcr.io/blockscout/smart-contract-verifier:v1.10.6@sha256:c9e4e022ba2b1cc24fe70e581d835e873c6c374545b3a0fd209e16ff03f93d78
+    image: ghcr.io/blockscout/smart-contract-verifier:v1.11.2@sha256:dccb08a56e47a7d7b9527ac81074465e0c00fa1b9321581344923a2e9ce2f396
     container_name: hydration-neckwork-smart-contract-verifier
     # It runs solc on source code anyone can submit: a pathological input must cost
-    # at most this container's share. solc's peak on a large viaIR project is a few
-    # GiB, and two CPUs keep a compile from taking the host's cores.
+    # at most this container's share, and two CPUs keep a compile from taking the
+    # host's cores. It compiles every file of a project with every output selected
+    # and holds the whole output while it compares: a 0.9 MB, 232-file project emits
+    # 68 MB, solc peaks at 1.1 GB and the job at 1.8 GB. Three such jobs at once
+    # reached 4.3 GB, because its compiler limit below queues solc but not the
+    # comparison — so the api sends it one job at a time (contractVerificationService).
     mem_limit: 4g
     memswap_limit: 4g
     pids_limit: 512
     cpus: 2
     environment:
-      # 2 MiB default is below a real project's standard-json input.
-      - SMART_CONTRACT_VERIFIER__SERVER__HTTP__MAX_BODY_SIZE=33554432
+      # Its 2 MiB default is below a real project's standard-json input; the api's
+      # own 1 MiB request limit binds first, and its call wraps the input as a JSON
+      # string beside the bytecode.
+      - SMART_CONTRACT_VERIFIER__SERVER__HTTP__MAX_BODY_SIZE=4194304
+      # Required since v1.11 (no default). `native` runs solc in this container —
+      # already the sandbox: non-root, read-only, capped by the limits above — in its
+      # own process group, killed on timeout; `docker` would need a Docker daemon.
+      - SMART_CONTRACT_VERIFIER__COMPILERS__EXECUTION__TYPE=native
+      # Below the api's 100 s per verifier call.
+      - SMART_CONTRACT_VERIFIER__COMPILERS__EXECUTION__EXECUTION_TIMEOUT_SECONDS=90
+      # Compiler output read per compile (stdout and stderr together), about twice
+      # the largest real project's 68 MB; a larger output fails that verification.
+      - SMART_CONTRACT_VERIFIER__COMPILERS__EXECUTION__MAX_OUTPUT_BYTES=134217728
+      # One solc at a time (default: one per CPU).
+      - SMART_CONTRACT_VERIFIER__COMPILERS__MAX_THREADS=1
       # Defaults to true and pulls two extra compiler lists on startup.
       - SMART_CONTRACT_VERIFIER__ZKSYNC_SOLIDITY__ENABLED=false
-      # Nothing here verifies Vyper, and v1.10.6 cannot parse the upstream Vyper
-      # list since it gained a prerelease ("0.5.0b1+commit…"): the fetcher's init
-      # error crash-looped the whole service (2026-11-01). Off = no Vyper list fetch.
+      # Nothing here verifies Vyper. Off = no Vyper list fetch at startup.
       - SMART_CONTRACT_VERIFIER__VYPER__ENABLED=false
       # sourcify.dev does not know chain 222222, so its sourcify route is
       # useless here; the api implements that protocol itself.
