@@ -460,7 +460,7 @@ services:
     volumes:
       # The raw Docker socket is full control of the Docker daemon, which is root on
       # the host. The supervisor needs a handful of its endpoints (list, inspect,
-      # create, start, restart and remove containers; exec into clickhouse; the
+      # create, start, restart and remove containers; the
       # networks and volumes compose resolves), so a production deployment puts
       # a filtering Docker API proxy that allows only those in front of the daemon and
       # points this service at it from its untracked override; the raw socket here is

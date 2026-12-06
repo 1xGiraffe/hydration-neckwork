@@ -80,13 +80,26 @@ if ! [[ "$RAW_BLOCKED_RETRY_AFTER_SECONDS" =~ ^[0-9]+$ ]]; then
   RAW_BLOCKED_RETRY_AFTER_SECONDS=21600
 fi
 
+# ClickHouse over HTTP, as the application account when one is configured (the
+# `default` account otherwise), so the supervisor needs no exec into the database
+# container. The credentials reach curl as a config read from a pipe: the host's
+# process list shows every argument, and printf is a shell builtin.
+CH_HTTP_URL="${CLICKHOUSE_HTTP_URL:-http://clickhouse:8123}"
+CH_USER="${CLICKHOUSE_APP_USER:-default}"
+CH_PASSWORD="${CLICKHOUSE_APP_PASSWORD:-${CLICKHOUSE_PASSWORD:-}}"
+
+curl_config_value() {
+  local v="${1//\\/\\\\}"
+  printf '"%s"' "${v//\"/\\\"}"
+}
+
 ch_query() {
-  # No --password: the docker CLI's command line is visible in the host's process
-  # list. clickhouse-client reads CLICKHOUSE_PASSWORD from the clickhouse container's
-  # own environment, which `exec` inherits.
-  docker compose exec -T clickhouse clickhouse-client \
-    --database "$CLICKHOUSE_DATABASE" \
-    --query "$1" </dev/null
+  curl -sS --fail-with-body --max-time 300 \
+    -K <(printf 'header = %s\nheader = %s\n' \
+      "$(curl_config_value "X-ClickHouse-User: $CH_USER")" \
+      "$(curl_config_value "X-ClickHouse-Key: $CH_PASSWORD")") \
+    --data-binary "$1" \
+    "$CH_HTTP_URL/?database=$CLICKHOUSE_DATABASE"
 }
 
 sql_escape() {
