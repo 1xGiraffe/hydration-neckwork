@@ -728,7 +728,7 @@ export function pageMeta(path: string): PageMeta {
 
   if (head === 'governance' && a) {
     const route = parts.length === 4 ? `${parts[1]}/${parts[2]}` : parts.length === 3 ? parts[1] : ''
-    const subject = SUBJECT_ROUTES[route]
+    const subject = Object.hasOwn(SUBJECT_ROUTES, route) ? SUBJECT_ROUTES[route] : undefined
     const id = parts[parts.length - 1]
     if (subject && id) {
       const crumbs: [string, string][] = [CRUMB_HOME, CRUMB_GOVERNANCE]

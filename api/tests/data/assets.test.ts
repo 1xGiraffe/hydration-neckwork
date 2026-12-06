@@ -99,6 +99,9 @@ describe('GET /v1/assets/:id/price', () => {
   it('rejects a garbage at=', async () => {
     app = await freshDataApp(marketsClient())
     expect((await app.inject({ url: '/v1/assets/0/price?at=yesterday', headers: AUTH })).statusCode).toBe(400)
+    // Outside the UInt32 seconds the as-of read binds: a 400, not a failed query.
+    expect((await app.inject({ url: '/v1/assets/0/price?at=1960-01-01T00:00:00Z', headers: AUTH })).statusCode).toBe(400)
+    expect((await app.inject({ url: '/v1/assets/0/price?at=2200-01-01T00:00:00Z', headers: AUTH })).statusCode).toBe(400)
   })
 })
 

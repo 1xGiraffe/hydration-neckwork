@@ -59,11 +59,11 @@ const KRAKEN_TIMEOUT_MS = 10_000
 // window older than that tail simply has no reference price. That bound is the
 // endpoint's, not a choice we make here.
 export function krakenPairFor(platform: string): string | undefined {
-  return KRAKEN_PAIRS[platform]
+  return Object.hasOwn(KRAKEN_PAIRS, platform) ? KRAKEN_PAIRS[platform] : undefined
 }
 
 export function platformForOneClickAsset(assetId: string): string | undefined {
-  return ONE_CLICK_PLATFORMS[assetId]
+  return Object.hasOwn(ONE_CLICK_PLATFORMS, assetId) ? ONE_CLICK_PLATFORMS[assetId] : undefined
 }
 
 // Kraken's candle tuple: [time, open, high, low, close, vwap, volume, count].

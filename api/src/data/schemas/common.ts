@@ -34,8 +34,11 @@ function assertValid(parsed: Date, input: Date | string | number): string {
 // A time filter accepts ISO-8601 (with or without milliseconds/zone) and is
 // carried into ClickHouse as epoch seconds, so a caller's zone can never shift
 // a window. Returned by zTimeFilter's transform.
+// The seconds bind as ClickHouse UInt32, so the instant must lie in 1970..2106:
+// earlier fails the query, later wraps into a different window.
 export const zTimeParam = z.string().max(40)
   .refine(value => !Number.isNaN(Date.parse(value)), 'expected an ISO-8601 timestamp')
+  .refine(value => !(Date.parse(value) < 0 || Date.parse(value) > 4_294_967_295_000), 'timestamp must lie between 1970 and 2106')
   .transform(value => Math.floor(Date.parse(value) / 1000))
 
 // Block heights bind into ClickHouse UInt32, which wraps MOD 2^32 silently —

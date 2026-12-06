@@ -29,7 +29,10 @@ const zOtcOrder = z.object({
 
 const zOtcOrderDetail = zOtcOrder.extend({ events: z.array(zOtcEvent) })
 
+// Binds as ClickHouse UInt32, which wraps silently: 4294967297 would read order 1.
+// Zod runs the refine even when the regex failed, so it guards itself.
 const zOrderId = z.string().regex(/^\d{1,10}$/, 'expected a decimal order id')
+  .refine(id => !/^\d{1,10}$/.test(id) || Number(id) <= 4_294_967_295, 'order id exceeds u32')
 
 const NOT_FOUND_HINT = 'list ids via /v1/otc/orders'
 

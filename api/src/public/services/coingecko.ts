@@ -771,7 +771,7 @@ async function readSupplyRaw(client: ClickHouseClient, token: string, source: Su
  * this very read in whole tokens — one definition of each supply on the surface.
  */
 export async function totalSupplyRaw(client: ClickHouseClient, token: string): Promise<string | null> {
-  const source = SUPPLY_SOURCES[token]
+  const source = Object.hasOwn(SUPPLY_SOURCES, token) ? SUPPLY_SOURCES[token] : undefined
   if (!source) return null
   return cachedSwr(`pub:supply:raw:${token}`, 300_000, 900_000, () => readSupplyRaw(client, token, source))
 }
@@ -782,7 +782,7 @@ export async function totalSupplyRaw(client: ClickHouseClient, token: string): P
  * SupplyUnresolvableError for a source this model could not read.
  */
 export async function coingeckoTotalSupply(client: ClickHouseClient, token: string): Promise<string | null> {
-  const source = SUPPLY_SOURCES[token]
+  const source = Object.hasOwn(SUPPLY_SOURCES, token) ? SUPPLY_SOURCES[token] : undefined
   if (!source) return null
   return cachedSwr(`pub:cg:supply:${token}`, 300_000, 900_000, async () => {
     // The amount read is in the SOURCE asset's units. For the receipt pair that

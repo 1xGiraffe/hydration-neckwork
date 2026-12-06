@@ -30,8 +30,13 @@ import {
  */
 const ZONED = /(?:[Zz]|[+-]\d{2}:?\d{2})$/
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+// ClickHouse DateTime covers 1970 to 2106; an expanded or negative year would
+// throw on formatting or name a window the column cannot hold.
+const MAX_DATETIME_MS = 4_294_967_295_000
 const zInstant = z.string()
+  .refine(v => /^\d{4}-/.test(v), 'expected an ISO-8601 timestamp with a four-digit year')
   .refine(v => Number.isFinite(Date.parse(v)), 'expected an ISO-8601 timestamp')
+  .refine(v => !(Date.parse(v) < 0 || Date.parse(v) > MAX_DATETIME_MS), 'timestamp must lie between 1970 and 2106')
   .refine(v => ZONED.test(v) || DATE_ONLY.test(v), 'timestamp must carry a UTC "Z" or a ±hh:mm offset')
 
 const querySchema = z.object({

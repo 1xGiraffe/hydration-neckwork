@@ -152,6 +152,9 @@ export function v3HistoryWindow(bucket: V3HistoryBucket, from: string | undefine
   // bucket would otherwise place the default start past it too, and the window
   // would come back inverted rather than holding the documented last buckets.
   const fromRaw = from ? Math.floor(Date.parse(from) / 1000) : period ? toGrid - V3_PERIOD_SEC[period] : toGrid - V3_HISTORY_DEFAULT_BUCKETS * step
+  // Both bind as ClickHouse UInt32 seconds: a pre-1970 instant would fail the
+  // query rather than read as the caller's error.
+  if (fromRaw < 0 || toRaw < 0) return { error: 'timestamps before 1970-01-01 are not supported' }
   if (!(fromRaw < toRaw)) return { error: '`from` must be before `to`' }
   const toSec = toGrid
   const fromSec = Math.floor(fromRaw / step) * step

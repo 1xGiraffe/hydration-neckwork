@@ -122,6 +122,7 @@ export const assetsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
     }
     const parsed = Date.parse(at)
     if (Number.isNaN(parsed)) throw badRequest('at= must be a block height or an ISO-8601 timestamp')
+    if (parsed < 0 || parsed > 4_294_967_295_000) throw badRequest('at= timestamp must lie between 1970 and 2106')
     const epoch = Math.floor(parsed / 1000)
     return cached(`data:asset:price-at-t:${id}:${epoch}`, 60_000, () => priceAtTime(opts.client, id, epoch))
   })

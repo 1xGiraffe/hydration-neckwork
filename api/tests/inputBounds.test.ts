@@ -1,0 +1,71 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { FastifyInstance } from 'fastify'
+import { buildPublicApp } from '../src/public/app.ts'
+import { buildDataApp } from '../src/data/app.ts'
+import { v3HistoryWindow } from '../src/public/routes/pools.ts'
+import { krakenPairFor, platformForOneClickAsset } from '../src/services/foreignCandles.ts'
+import { pageMeta } from '../src/routes/seo.ts'
+import type { ClickHouseClient } from '../src/db/client.ts'
+import { AUTH, fakeDataClient } from './data/helpers.ts'
+
+// Inputs a caller can type that used to reach a lookup or a ClickHouse bind they
+// do not fit: each must be the caller's 400 (or a clean miss), never a 500 or a
+// silently different answer.
+
+describe('request-keyed lookups read own properties only', () => {
+  it('misses on inherited names instead of resolving to Object.prototype', () => {
+    for (const key of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(krakenPairFor(key), key).toBeUndefined()
+      expect(platformForOneClickAsset(key), key).toBeUndefined()
+      expect(() => pageMeta(`/governance/${key}/1`), key).not.toThrow()
+    }
+  })
+})
+
+describe('time windows outside the UInt32 seconds a bind can hold', () => {
+  it('refuses a pre-1970 v3 history window', () => {
+    const res = v3HistoryWindow('1h', '1969-12-31T00:00:00Z', '1969-12-31T23:00:00Z', 1_800_000_000)
+    expect(res).toMatchObject({ error: expect.stringMatching(/1970/) })
+  })
+})
+
+describe('public api', () => {
+  let app: FastifyInstance
+  beforeAll(async () => {
+    app = await buildPublicApp({ client: { query: async () => ({ json: async () => [] }) } as never, logger: false })
+  })
+  afterAll(async () => { await app?.close() })
+
+  it('answers an inherited token name on the supply route with a 404, not a 500', async () => {
+    const res = await app.inject('/coingecko/v1/totalsupply/constructor')
+    expect(res.statusCode).toBe(404)
+  })
+
+  it('refuses fee-chart instants with an expanded, negative or out-of-range year', async () => {
+    for (const t of ['+275760-09-10T00:00:00Z', '-000001-01-01T00:00:00Z', '1969-12-31T00:00:00Z', '2200-01-01T00:00:00Z']) {
+      const res = await app.inject(`/api/v1/fees/charts?productType=omnipool&startTime=${encodeURIComponent(t)}`)
+      expect(res.statusCode, t).toBe(400)
+    }
+  })
+})
+
+describe('data api', () => {
+  let app: FastifyInstance
+  beforeAll(async () => {
+    app = await buildDataApp({ client: fakeDataClient() as unknown as ClickHouseClient, logger: false })
+    await app.ready()
+  })
+  afterAll(async () => { await app?.close() })
+
+  it('refuses a feed window outside 1970..2106', async () => {
+    for (const t of ['1960-01-01T00:00:00Z', '2200-01-01T00:00:00Z']) {
+      const res = await app.inject({ url: `/v1/trades?fromTime=${encodeURIComponent(t)}`, headers: AUTH })
+      expect(res.statusCode, t).toBe(400)
+    }
+  })
+
+  it('refuses an OTC order id past u32 instead of wrapping onto another order', async () => {
+    const res = await app.inject({ url: '/v1/otc/orders/4294967297', headers: AUTH })
+    expect(res.statusCode).toBe(400)
+  })
+})

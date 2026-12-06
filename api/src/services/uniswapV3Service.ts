@@ -681,7 +681,7 @@ export async function v3FeedActivities(registry: V3Registry, opts: V3FeedOptions
   const bound = opts.bound ?? '1'
   const where: string[] = [bound]
   let unnamedChunks: string[][] = []
-  const actionAnchor = opts.kind === 'liquidity' && opts.action ? ACTION_ANCHOR_EVENTS[opts.action] : undefined
+  const actionAnchor = opts.kind === 'liquidity' && opts.action && Object.hasOwn(ACTION_ANCHOR_EVENTS, opts.action) ? ACTION_ANCHOR_EVENTS[opts.action] : undefined
   const anchor = actionAnchor ?? (opts.kind === 'all' ? `(${ANCHOR_EVENTS.swap} OR ${ANCHOR_EVENTS.liquidity})` : ANCHOR_EVENTS[opts.kind])
   where.push(anchor)
   // A pool Mint/Burn/Collect owned by a manager or a vault is that contract's plumbing
