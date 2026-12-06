@@ -14,8 +14,10 @@ import { optionalAddress } from './accountsShared.ts'
 import { INTENT_NOTE, INTENT_STATUS_NOTE, zIntent, zIntentDetail, zIntentEvent, zIntentKind } from './intentsShared.ts'
 
 // A u128 in decimal is at most 39 digits.
+// Zod still runs the refine when the regex has failed, and BigInt throws on what
+// the regex refused (`1'`, `null`, `1e5`) — so it only judges a decimal id.
 const zIntentId = z.string().regex(/^\d{1,39}$/, 'expected a decimal intent id')
-  .refine(id => BigInt(id) <= 2n ** 128n - 1n, 'intent id exceeds u128')
+  .refine(id => !/^\d{1,39}$/.test(id) || BigInt(id) <= 2n ** 128n - 1n, 'intent id exceeds u128')
 
 const NOT_FOUND_HINT = 'list ids via /v1/intents'
 

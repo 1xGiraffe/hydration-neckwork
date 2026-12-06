@@ -63,9 +63,11 @@ const zIntentEventRow = z.object({
 
 // A u128 in decimal is at most 39 digits. Bounded at the edge so a caller's typo
 // reads as a 400 rather than a ClickHouse parse failure surfacing as a 500.
+// Zod still runs the refine when the regex has failed, and BigInt throws on what
+// the regex refused (`1'`, `null`, `1e5`) — so it only judges a decimal id.
 const zIntentId = z.string()
   .regex(/^\d{1,39}$/, 'expected a decimal intent id')
-  .refine(id => BigInt(id) <= 2n ** 128n - 1n, 'intent id exceeds u128')
+  .refine(id => !/^\d{1,39}$/.test(id) || BigInt(id) <= 2n ** 128n - 1n, 'intent id exceeds u128')
 
 const zIntentFilters = z.object({
   owner: zHexAddress.describe('REQUIRED. The intent owner, as a lowercase hex account id.'),

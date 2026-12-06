@@ -436,6 +436,13 @@ describe('the per-id intent routes', () => {
     expect((await app.inject('/v1/intents/0xdeadbeef')).statusCode).toBe(400)
     expect((await app.inject(`/v1/intents/${'9'.repeat(40)}`)).statusCode).toBe(400)
     expect((await app.inject('/v1/intents/340282366920938463463374607431768211456')).statusCode).toBe(400)
+    // Ids BigInt cannot even parse: the u128 bound must not throw on them.
+    for (const id of ["1'", 'null', '1e5', 'abc', '1.5', ' 1']) {
+      const res = await app.inject(`/v1/intents/${encodeURIComponent(id)}`)
+      expect(res.statusCode, id).toBe(400)
+      expect(res.json().error.code, id).toBe('bad_request')
+      expect((await app.inject(`/v1/intents/${encodeURIComponent(id)}/events`)).statusCode, id).toBe(400)
+    }
   })
 
   it('declares the same freshness the listing does, and hands none to a sibling', async () => {
