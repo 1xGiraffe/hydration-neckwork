@@ -124,6 +124,12 @@ describe('the heavy-read brake', () => {
     expect(heavy('/user/list-tag/list-1/tag-1/events')).toBe(true)
     expect(heavy('/user/lists')).toBe(false)
     expect(heavy('/explorer/stats')).toBe(false)
+    // A tag's history reads fold every member, like a list tag's.
+    expect(heavy('/explorer/tag/kraken/activity')).toBe(true)
+    expect(heavy('/api/explorer/tag/kraken/value-events')).toBe(true)
+    expect(heavy('/explorer/tag/kraken/votes')).toBe(true)
+    expect(heavy('/explorer/tag/kraken')).toBe(false)
+    expect(heavy('/explorer/tag/kraken/members')).toBe(false)
   })
 
   it('applies on the per-user surface, where the owner’s list-tag reads go', () => {
