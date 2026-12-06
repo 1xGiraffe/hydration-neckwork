@@ -21,13 +21,6 @@
     "expires": "2026-12-13"
   },
   {
-    "package": "dompurify",
-    "workspace": "explorer-ui",
-    "advisory": "GHSA-hrxw-jjj6-2g2j",
-    "reason": "explorer-ui: the bypass needs the SAFE_FOR_TEMPLATES option, which the forum renderer never sets. Fixed in 3.5.0 (published 2026-11-22), inside the 14-day release cooldown; move the pinned dompurify to it once the cooldown clears",
-    "expires": "2026-12-06"
-  },
-  {
     "package": "ws",
     "workspace": "explorer-ui",
     "advisory": "GHSA-37g9-w4hg-h9qr",
