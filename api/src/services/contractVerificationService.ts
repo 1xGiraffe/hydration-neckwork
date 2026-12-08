@@ -46,6 +46,10 @@ export function overallMatchLevel(runtime: MatchType | '' | undefined, creation:
   return r === 'exact_match' || toMatchLevel(creation) === 'exact_match' ? 'exact_match' : 'match'
 }
 
+function verifiedLevel(contract: VerifiedContract): MatchLevel {
+  return overallMatchLevel(contract.matchType, contract.creationMatchType)
+}
+
 function parseMatchType(raw: string | undefined): MatchType | '' {
   return raw === 'FULL' ? 'FULL' : raw === 'PARTIAL' ? 'PARTIAL' : ''
 }
@@ -611,8 +615,10 @@ export async function submitVerification(input: SubmitInput): Promise<SubmitOutc
 
   if (verifierQueue.full) return { ok: false, code: 'verifier_busy', message: BUSY_MESSAGE }
 
+  // Only an exact match is final. A partial match takes a resubmission, as on
+  // Sourcify, and the job replaces it only with an exact match (`runVerification`).
   const existing = await getVerifiedContract(input.address)
-  if (existing) {
+  if (existing && verifiedLevel(existing) === 'exact_match') {
     return { ok: false, code: 'already_verified', message: `Contract ${input.address} is already verified` }
   }
 
@@ -717,12 +723,28 @@ async function runVerification(job: JobState, input: SubmitInput, initCode: stri
     return
   }
 
-  job.status = 'verified'
-  job.matchType = result.matchType
-  job.creationMatchType = creationResult?.ok ? creationResult.matchType : ''
+  const creationMatchType = creationResult?.ok ? creationResult.matchType : ''
   if (creationResult && !creationResult.ok) {
     console.warn(`[verification] ${job.address}: runtime matched, creation transaction ${job.creationTxHash} did not (${creationResult.code}: ${creationResult.message})`)
   }
+
+  // A verified record only moves up, from a partial to an exact match. Read when
+  // the job ends, not at submit: a job ahead in the queue may have upgraded it.
+  const current = await getVerifiedContract(job.address)
+  if (current && !(verifiedLevel(current) === 'match' && overallMatchLevel(result.matchType, creationMatchType) === 'exact_match')) {
+    job.status = 'failed'
+    job.errorCode = 'already_verified'
+    job.errorMessage = verifiedLevel(current) === 'exact_match'
+      ? `Contract ${job.address} is already verified`
+      : `Contract ${job.address} is already verified with a partial match, and this submission is not an exact match, so the verified sources stay as they are`
+    job.completedAt = new Date()
+    await persistJob(job)
+    return
+  }
+
+  job.status = 'verified'
+  job.matchType = result.matchType
+  job.creationMatchType = creationMatchType
   job.completedAt = new Date()
   // A creation match is what proves the constructor arguments: they are the
   // creation input's remainder after the compiled init code, which a runtime
