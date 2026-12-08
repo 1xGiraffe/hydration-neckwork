@@ -96,7 +96,8 @@ describe('images and containment', () => {
 
   it('mounts a tmpfs over the ClickHouse image\'s data VOLUME in the backup jobs', () => {
     for (const name of ['user-backup', 'contract-backup', 'forum-backup']) {
-      expect(service(name), name).toMatch(/- \/var\/lib\/clickhouse:size=/)
+      const mount = service(name).match(/- \/var\/lib\/clickhouse:(\S+)/)?.[1] ?? ''
+      expect(mount.split(','), name).toEqual(expect.arrayContaining(['noexec', 'nosuid', 'nodev', expect.stringMatching(/^size=/)]))
     }
   })
 

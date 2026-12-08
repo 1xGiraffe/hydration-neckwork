@@ -21,11 +21,11 @@ interface Scenario {
 
 /**
  * Runs heal_live_raw_reorg against stubbed `docker` and `curl` binaries, so the
- * real ch_query and rpc_block_hash code paths execute. ch_query shells out to
- * `docker compose exec clickhouse clickhouse-client`, so the docker stub answers
- * queries and records the compose subcommands; curl only ever serves the
- * chain_getBlockHash probe. Returns the supervisor's log output plus every SQL
- * statement and docker subcommand it issued.
+ * real ch_query and rpc_block_hash code paths execute. Both go through curl:
+ * ch_query posts SQL to ClickHouse's HTTP interface and rpc_block_hash posts the
+ * chain_getBlockHash probe, so the curl stub answers both; the docker stub only
+ * records the compose subcommands. Returns the supervisor's log output plus every
+ * SQL statement and docker subcommand it issued.
  */
 function runHeal(scenario: Scenario) {
   const dir = mkdtempSync(join(tmpdir(), 'reorg-heal-'))
@@ -47,43 +47,41 @@ function runHeal(scenario: Scenario) {
     (wrap ? `JSON.stringify({jsonrpc:'2.0',id:1,result:v})` : `v`) +
     `)"`
 
-  // stub docker: records every invocation, answers clickhouse-client queries
-  writeFileSync(
-    join(bin, 'docker'),
-    `#!/usr/bin/env bash
+  // stub docker: records every invocation (the supervisor restarts raw-live through compose)
+  writeFileSync(join(bin, 'docker'), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> ${dockerLog}
-query=""
-while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "--query" ]]; then query="$2"; fi
-  shift
-done
-[[ -z "$query" ]] && exit 0
-printf '%s\\n---\\n' "$query" >> ${sqlLog}
-${scenario.clickhouseDown ? 'printf \'%s\\n\' "clickhouse unreachable" >&2\nexit 1' : ''}
-case "$query" in
-  *"FROM raw_ingestion_state"*)
-    cat ${checkpointFile}
-    ;;
-  *"FROM raw_blocks"*)
-    height="$(printf '%s' "$query" | grep -oE 'block_height = [0-9]+' | grep -oE '[0-9]+')"
-    ${lookup(storedFile, false)} "$height"
-    ;;
-esac
 exit 0
-`,
-    { mode: 0o755 }
-  )
+`, { mode: 0o755 })
   chmodSync(join(bin, 'docker'), 0o755)
 
-  // stub curl: answers chain_getBlockHash from the chain fixture
+  // stub curl: ch_query posts SQL to ClickHouse's HTTP interface with --data-binary;
+  // rpc_block_hash posts the chain_getBlockHash probe with -d
   writeFileSync(
     join(bin, 'curl'),
     `#!/usr/bin/env bash
+query=""
 payload=""
 while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "-d" ]]; then payload="$2"; fi
+  case "$1" in
+    --data-binary) query="$2"; shift ;;
+    -d) payload="$2"; shift ;;
+  esac
   shift
 done
+if [[ -n "$query" ]]; then
+  printf '%s\\n---\\n' "$query" >> ${sqlLog}
+  ${scenario.clickhouseDown ? 'printf \'%s\\n\' "curl: (7) Failed to connect to clickhouse" >&2\n  exit 7' : ''}
+  case "$query" in
+    *"FROM raw_ingestion_state"*)
+      cat ${checkpointFile}
+      ;;
+    *"FROM raw_blocks"*)
+      height="$(printf '%s' "$query" | grep -oE 'block_height = [0-9]+' | grep -oE '[0-9]+')"
+      ${lookup(storedFile, false)} "$height"
+      ;;
+  esac
+  exit 0
+fi
 height="$(printf '%s' "$payload" | grep -oE 'params":\\[[0-9]+' | grep -oE '[0-9]+')"
 ${lookup(chainFile, true)} "$height"
 `,
