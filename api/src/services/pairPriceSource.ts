@@ -28,7 +28,8 @@ import { cached } from './cache.ts'
 import { assetDescriptor } from './explorerAssets.ts'
 // The fold is loaded on first use (the tail only): it pulls the route search and
 // the stableswap math, which no 'usd-ratio' read needs.
-import type { FoldHourInputs, PairRouteRow } from './pairRouteFold.ts'
+import type { FoldHistorySources, FoldHourInputs, PairRouteRow, V3EventLog } from './pairRouteFold.ts'
+import { RareEventLedger } from './rareEventLedger.ts'
 const fold = () => import('./pairRouteFold.ts')
 
 export type PairPriceSource = 'usd-ratio' | 'route'
@@ -350,6 +351,7 @@ let tailBuilding: { head: number; promise: Promise<TailInputs | null> } | null =
 export function resetRouteTailForTests(): void {
   tailBuilt = null
   tailBuilding = null
+  tailHistories = null
   pushedRawHead = 0
 }
 
@@ -381,6 +383,41 @@ export async function tailInputsAt(client: ClickHouseClient, floor = 0, build: (
     if (tailBuilt) return tailBuilt.value
     throw error
   }
+}
+
+/**
+ * The tail's histories up to its head, held in process: every tail build (one per
+ * raw head) would otherwise re-read each from the chain's start — all ~72k v3 pool
+ * logs (pair-route:v3) and two rare Omnipool event families from raw_events
+ * (pair-route:slip-fee, pair-route:slip-level), ~0.6 CPU-s a build together. The
+ * v3 logs keep a prefix only while its fingerprint holds (V3EventLog); the slip
+ * events are read by the rare-event ledger, which asks only about the blocks above
+ * a settled floor trailing the raw head. Each answers the same rows the statements
+ * would, so the tail's prices still reach the head it was built at. One set per
+ * client (a process holds one).
+ */
+interface TailHistories { client: ClickHouseClient; v3: V3EventLog; sources: FoldHistorySources }
+let tailHistories: TailHistories | null = null
+interface SlipFeeEvent { block_height: number; event_index: number; permill: number }
+interface SlipLevelEvent { block_height: number; event_index: number; asset: number; level: number }
+async function tailHistorySources(client: ClickHouseClient): Promise<FoldHistorySources> {
+  if (tailHistories?.client === client) return tailHistories.sources
+  const v3 = new (await fold()).V3EventLog()
+  const ledger = <T extends { block_height: number; event_index: number }>(eventNames: string[], columnsSql: string) =>
+    new RareEventLedger<T>({ eventNames, columnsSql, head: () => rawHead(client), client: () => client })
+  const slipFee = ledger<SlipFeeEvent>(['Omnipool.SlipFeeSet'],
+    `block_height, event_index, toUInt32(JSONExtractUInt(args_json, 'slipFee', 'maxSlipFee')) AS permill`)
+  const slipLevel = ledger<SlipLevelEvent>(['Omnipool.AssetSlipFeeLevelSet'],
+    `block_height, event_index, toUInt32(JSONExtractUInt(args_json, 'assetId')) AS asset, toUInt32(JSONExtractUInt(args_json, 'level')) AS level`)
+  const sources: FoldHistorySources = {
+    v3: b1 => v3.upTo(client, b1),
+    slipFee: async b1 => (await slipFee.rows()).filter(r => r.block_height <= b1)
+      .map(r => ({ b: r.block_height, ei: r.event_index, permill: Number(r.permill) })),
+    slipLevel: async b1 => (await slipLevel.rows()).filter(r => r.block_height <= b1)
+      .map(r => ({ b: r.block_height, ei: r.event_index, asset: Number(r.asset), level: Number(r.level) })),
+  }
+  tailHistories = { client, v3, sources }
+  return sources
 }
 
 /** The tail's inputs folded from the fold's coverage up to `keyHead` (never past it: blocks above are not fully flushed). */
@@ -424,7 +461,7 @@ async function buildTail(client: ClickHouseClient, keyHead: number): Promise<Tai
   const inputs = await (await fold()).loadFoldHourInputs(client, { hour: Math.floor(t / 3_600) * 3_600, minb: from, maxb: head }, {
     priced: [...usd.keys()], usd, decimals: id => assetDescriptor(id).decimals, reservePairs: new Set(reserves),
     computedAt: chTime(Math.floor(Date.now() / 1000)), v3: true,
-  })
+  }, await tailHistorySources(client))
   return { inputs, from, head }
 }
 

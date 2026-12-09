@@ -132,7 +132,9 @@ export function pairRouteBlocksSql(): string {
  * route candidate from its creation, once initialised and holding liquidity.
  * v3RouteChanges turns them into state changes.
  */
-export function pairRouteV3EventsSql(): string {
+export function pairRouteV3EventsSql(options: { above?: boolean } = {}): string {
+  // `above`: only the logs above block {after} (V3EventLog's delta and prefix reads).
+  const after = options.above ? ' AND block_height > {after:Int64}' : ''
   return `-- pair-route:v3
     WITH ${V3_TOKEN_ASSETS_CTE},
     pools AS (
@@ -149,7 +151,7 @@ export function pairRouteV3EventsSql(): string {
              argMax(event_name, ingested_at) AS name, argMax(sqrt_price_x96, ingested_at) AS sp, argMax(tick, ingested_at) AS tick,
              argMax(tick_lower, ingested_at) AS tl, argMax(tick_upper, ingested_at) AS tu, argMax(liquidity, ingested_at) AS liq
       FROM price_data.uniswap_v3_events
-      WHERE kind = 'pool' AND event_name IN ('Initialize', 'Swap', 'Mint', 'Burn') AND block_height <= {b1:UInt32}
+      WHERE kind = 'pool' AND event_name IN ('Initialize', 'Swap', 'Mint', 'Burn') AND block_height <= {b1:UInt32}${after}
         AND lower(contract_address) IN (SELECT pool FROM pools)
       GROUP BY pool, b, ei
     ) AS e
@@ -163,6 +165,70 @@ export function pairRouteV3EventsSql(): string {
 export interface V3EventRow {
   pool: string; b: number; ei: number; name: string; sp: string; tick: number
   tl: number; tu: number; liq: string; t0: number; t1: number; fee: number; spacing: number
+}
+
+/**
+ * Everything pairRouteV3EventsSql's answer up to block {settled} depends on: every
+ * stored v3 pool log it can read (each column, ingest time included, as a count
+ * and a wrapping sum of row hashes — a sum, so a duplicated row moves it where an
+ * XOR would cancel), the pools and the token → asset map. Equal fingerprints mean
+ * an equal answer.
+ */
+export const PAIR_ROUTE_V3_FINGERPRINT_SQL = `-- pair-route:v3-fingerprint
+  SELECT
+    (SELECT concat(toString(count()), ':', toString(sum(cityHash64(contract_address, kind, event_name, block_height, event_index, sqrt_price_x96, tick, tick_lower, tick_upper, liquidity, ingested_at))))
+       FROM price_data.uniswap_v3_events
+       WHERE kind = 'pool' AND event_name IN ('Initialize', 'Swap', 'Mint', 'Burn') AND block_height <= {settled:UInt32}) AS logs,
+    (SELECT concat(toString(count()), ':', toString(sum(cityHash64(pool_address, token0, token1, fee, tick_spacing, block_height))))
+       FROM price_data.uniswap_v3_pools) AS pools,
+    (SELECT concat(toString(count()), ':', toString(sum(cityHash64(evm_address, asset_id))))
+       FROM price_data.assets WHERE evm_address != '') AS tokens`
+
+/** Blocks per V3EventLog prefix: the prefix is re-read when the head crosses one of these steps. */
+export const V3_PREFIX_STEP_BLOCKS = 1_800
+
+/**
+ * pairRouteV3EventsSql's rows up to a block, for a caller asking at every new head
+ * (the live route tail): the logs at or below the last step boundary (the prefix)
+ * are held, and each call reads only the logs above it. Every v3 pool log since
+ * the first pool's creation is ~72k rows (~16 MB of JSON per read) while a step's
+ * logs are a handful, so the per-head read shrinks to the delta plus a
+ * fingerprint of the prefix's inputs (PAIR_ROUTE_V3_FINGERPRINT_SQL). The prefix
+ * is kept only while that fingerprint holds — a backfilled or replaced log below
+ * the step, a new pool, or a changed token mapping re-reads it on the same call —
+ * so the rows are exactly the single statement's, prices to the head included.
+ */
+export class V3EventLog {
+  private prefix: { settled: number; fp: string; rows: V3EventRow[] } | null = null
+  private loading: { settled: number; fp: string; promise: Promise<V3EventRow[]> } | null = null
+
+  constructor(private readonly step = V3_PREFIX_STEP_BLOCKS) {}
+
+  async upTo(client: ClickHouseClient, b1: number): Promise<V3EventRow[]> {
+    const settled = Math.floor(b1 / this.step) * this.step
+    const [fpRes, deltaRes] = await Promise.all([
+      client.query({ query: PAIR_ROUTE_V3_FINGERPRINT_SQL, query_params: { settled }, format: 'JSONEachRow' }),
+      client.query({ query: pairRouteV3EventsSql({ above: true }), query_params: { after: settled, b1 }, format: 'JSONEachRow' }),
+    ])
+    const f = (await fpRes.json<{ logs: string; pools: string; tokens: string }>())[0]
+    const fp = `${f?.logs}|${f?.pools}|${f?.tokens}`
+    const delta = await deltaRes.json<V3EventRow>()
+    return [...await this.prefixRows(client, settled, fp), ...delta]
+  }
+
+  private prefixRows(client: ClickHouseClient, settled: number, fp: string): Promise<V3EventRow[]> {
+    if (this.prefix && this.prefix.settled === settled && this.prefix.fp === fp) return Promise.resolve(this.prefix.rows)
+    if (this.loading && this.loading.settled === settled && this.loading.fp === fp) return this.loading.promise
+    const promise = client.query({ query: pairRouteV3EventsSql({ above: true }), query_params: { after: -1, b1: settled }, format: 'JSONEachRow' })
+      .then(res => res.json<V3EventRow>())
+      .then(rows => {
+        if (!this.prefix || this.prefix.settled <= settled) this.prefix = { settled, fp, rows }
+        return rows
+      })
+      .finally(() => { if (this.loading?.promise === promise) this.loading = null })
+    this.loading = { settled, fp, promise }
+    return promise
+  }
 }
 
 /**
@@ -728,30 +794,50 @@ export function foldHour(inp: FoldHourInputs): FoldHourResult {
 }
 
 /** Everything one hour's fold reads, from ClickHouse. */
+/**
+ * Where loadFoldHourInputs reads the histories up to the range's last block (the v3
+ * logs, the slip fee and the slip fee levels). Each must answer exactly what its
+ * statement would; omitted, the statement runs. The live tail, which asks at every
+ * new head, holds them in process (V3EventLog, the rare-event ledger).
+ */
+export interface FoldHistorySources {
+  v3?: (b1: number) => Promise<V3EventRow[]>
+  slipFee?: (b1: number) => Promise<SlipFeeRow[]>
+  slipLevel?: (b1: number) => Promise<SlipLevelRow[]>
+}
+export interface SlipFeeRow { b: number; ei: number; permill: number }
+export interface SlipLevelRow { b: number; ei: number; asset: number; level: number }
+
 export async function loadFoldHourInputs(
   client: ClickHouseClient,
   hour: { hour: number; minb: number; maxb: number },
   shared: { priced: readonly number[]; usd: ReadonlyMap<number, number>; decimals: Decimals; reservePairs: ReadonlySet<string>; computedAt: string; v3: boolean },
+  sources: FoldHistorySources = {},
 ): Promise<FoldHourInputs> {
   const ids = shared.priced.map(Number)
   const params = { b0: hour.minb, b1: hour.maxb, ids }
-  const [blocksRes, stateRes, v3Res, feeRes, slipRes, levelRes] = await Promise.all([
+  const rows = <T>(res: Promise<{ json: <R>() => Promise<R[]> }>) => res.then(r => r.json<T>())
+  const [blocksRes, stateRes, v3Rows, feeRes, slipRows, levelRows] = await Promise.all([
     client.query({ query: pairRouteBlocksSql(), query_params: params, format: 'JSONEachRow' }),
     client.query({ query: pairRouteStateChangesSql(), query_params: params, format: 'JSONEachRow' }),
-    shared.v3 ? client.query({ query: pairRouteV3EventsSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' }) : null,
+    !shared.v3 ? null
+      : sources.v3 ? sources.v3(hour.maxb)
+      : rows<V3EventRow>(client.query({ query: pairRouteV3EventsSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' })),
     client.query({
       query: pairRouteFeesSql(),
       query_params: { from: chTime(hour.hour - 24 * 3600), to: chTime(hour.hour) },
       format: 'JSONEachRow',
     }),
-    client.query({ query: pairRouteSlipFeeSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' }),
-    client.query({ query: pairRouteSlipLevelSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' }),
+    sources.slipFee ? sources.slipFee(hour.maxb)
+      : rows<SlipFeeRow>(client.query({ query: pairRouteSlipFeeSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' })),
+    sources.slipLevel ? sources.slipLevel(hour.maxb)
+      : rows<SlipLevelRow>(client.query({ query: pairRouteSlipLevelSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' })),
   ])
   const blocks = (await blocksRes.json<{ b: number; t: number }>()).map(r => ({ b: Number(r.b), t: Number(r.t) }))
   const changes = await stateRes.json<StateChange>()
-  if (v3Res) changes.push(...v3RouteChanges(await v3Res.json<V3EventRow>(), hour.minb))
-  changes.push(...slipFeeChanges(await slipRes.json<{ b: number; permill: number }>(), hour.minb))
-  changes.push(...slipLevelChanges(await levelRes.json<{ b: number; ei: number; asset: number; level: number }>(), hour.minb))
+  if (v3Rows) changes.push(...v3RouteChanges(v3Rows, hour.minb))
+  changes.push(...slipFeeChanges(slipRows, hour.minb))
+  changes.push(...slipLevelChanges(levelRows, hour.minb))
   const fees = feeModelFrom(await feeRes.json<{ side: string; asset: number; rate: number }>())
   return { hour: hour.hour, blocks, changes, priced: ids, usd: shared.usd, fees, decimals: shared.decimals, reservePairs: shared.reservePairs, computedAt: shared.computedAt }
 }
