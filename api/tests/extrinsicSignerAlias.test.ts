@@ -21,7 +21,7 @@ describe('the extrinsic lists filter the signer columns, not an alias over them'
       const body = fn(name)
       expect(body).not.toMatch(/coalesce\(signer, effective_signer\) AS signer\b/)
       expect(body).toContain('coalesce(signer, effective_signer) AS coalesced_signer')
-      expect(body).toContain('ext.coalesced_signer AS signer')
+      expect(body).toContain('.map(({ coalesced_signer, ...row }) => ({ ...row, signer: coalesced_signer }))')
     })
   }
 

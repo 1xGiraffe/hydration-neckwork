@@ -3473,6 +3473,31 @@ export async function getBlock(height: number): Promise<BlockDetail | null> {
   })
 }
 
+// A page of extrinsic rows with each one's block runtime spec version attached
+// (a failed extrinsic's error is named by the runtime that raised it), read by
+// one primary-key lookup over just the page's own blocks. Joined in the page's
+// statement, the block table was the hash join's right side and was read whole
+// for every page (18.7M rows, ~90 MiB, ~40 ms of a ~45 ms account page); nothing
+// in the page's WHERE narrows it. A height with no block row reads 0, as the
+// join's default did.
+async function withBlockSpecVersions<T extends { block_height: number }>(rows: T[]): Promise<(T & { spec_version: number })[]> {
+  const heights = [...new Set(rows.map(r => Number(r.block_height)))]
+  if (!heights.length) return attachBlockSpecVersions(rows, [])
+  const res = await client.query({
+    query: `SELECT block_height, any(spec_version) AS spec_version FROM price_data.blocks
+            WHERE block_height IN {heights:Array(UInt32)} GROUP BY block_height`,
+    query_params: { heights }, format: 'JSONEachRow',
+  })
+  return attachBlockSpecVersions(rows, await res.json<{ block_height: number | string; spec_version: number | string }>())
+}
+export function attachBlockSpecVersions<T extends { block_height: number }>(
+  rows: readonly T[],
+  blocks: readonly { block_height: number | string; spec_version: number | string }[],
+): (T & { spec_version: number })[] {
+  const spec = new Map(blocks.map(b => [Number(b.block_height), Number(b.spec_version)]))
+  return rows.map(r => ({ ...r, spec_version: spec.get(Number(r.block_height)) ?? 0 }))
+}
+
 // recent extrinsics
 export async function getRecentExtrinsics(limit: number, signedOnly: boolean, from?: string, to?: string, offset = 0, filters: ExtrinsicListFilters = {}): Promise<ExtrinsicSummary[]> {
   const tw = timeWindow(from, to)
@@ -3485,30 +3510,21 @@ export async function getRecentExtrinsics(limit: number, signedOnly: boolean, fr
     const resultFilter = filters.result === 'success' ? 'AND success = 1' : filters.result === 'failed' ? 'AND success = 0' : ''
     const rows = await withFeedWindow(tw, limit, offset + limit, async (bound) => {
       const res = await client.query({
-        // The extrinsics-only select below keeps `bound`/filters unqualified and
-        // ambiguity-free (single table in scope); the spec_version join happens
-        // one level up, against the already-paginated page, since `bound` may
-        // reference `block_height`/`block_timestamp` which also exist on
-        // price_data.blocks and would otherwise resolve ambiguously.
+        // The page's spec versions come from its own blocks (withBlockSpecVersions).
         query: `
-          SELECT ext.block_height AS block_height, ext.extrinsic_index AS extrinsic_index, ext.extrinsic_hash AS extrinsic_hash,
-                 ext.ts AS ts, ext.coalesced_signer AS signer, ext.success AS success, ext.call_name AS call_name, ext.fee AS fee,
-                 ext.error_json AS error_json, b.spec_version AS spec_version
-          FROM (
-            SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS coalesced_signer, success, call_name, fee, error_json
-            FROM price_data.raw_extrinsics
-            WHERE ${bound}
-              ${signedOnly ? 'AND coalesce(signer, effective_signer) IS NOT NULL' : ''}
-              ${callFilter}
-              ${resultFilter}
-            ORDER BY block_height DESC, extrinsic_index DESC
-            LIMIT {limit:UInt32} OFFSET {offset:UInt32}
-          ) AS ext
-          LEFT JOIN price_data.blocks b ON b.block_height = ext.block_height
-          ORDER BY ext.block_height DESC, ext.extrinsic_index DESC`,
+          SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS coalesced_signer, success, call_name, fee, error_json
+          FROM price_data.raw_extrinsics
+          WHERE ${bound}
+            ${signedOnly ? 'AND coalesce(signer, effective_signer) IS NOT NULL' : ''}
+            ${callFilter}
+            ${resultFilter}
+          ORDER BY block_height DESC, extrinsic_index DESC
+          LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
         query_params: { limit, offset, ...textNameParams('callName', filters.call) }, format: 'JSONEachRow',
       })
-      return res.json<ExtrinsicSummaryRow & { error_json: string | null; spec_version: number }>()
+      const page = (await res.json<Omit<ExtrinsicSummaryRow, 'signer'> & { coalesced_signer: string | null; error_json: string | null }>())
+        .map(({ coalesced_signer, ...row }) => ({ ...row, signer: coalesced_signer }))
+      return withBlockSpecVersions(page)
     })
     const finalizedRows = uniqueExtrinsicSummaries(rows)
     // Page 0 of the plain live feed leads with the unfinalized extrinsics.
@@ -31859,29 +31875,21 @@ async function getAccountExtrinsics(accounts: string[], limit = 25, offset = 0, 
 
     const signedRows: ExtrinsicSummaryRow[] = wantSigned ? await (async () => {
       const res = await client.query({
-        // The extrinsics-only inner select keeps bound/filters unqualified and
-        // ambiguity-free (single table in scope); the spec_version join for
-        // failure-reason decoding happens one level up, against the already
-        // bounded candidate set (signed display name/result == call_name/success).
-        // The coalesced signer is aliased apart from `signer`: WHERE resolves an
-        // alias before the column it shadows, and the account's `signer IN (…)`
-        // must reach the column for its bloom-filter index to prune.
+        // The signed display name/result are the call's own; the page's spec
+        // versions (for failure-reason decoding) come from its own blocks
+        // (withBlockSpecVersions). The coalesced signer is aliased apart from
+        // `signer`: WHERE resolves an alias before the column it shadows, and the
+        // account's `signer IN (…)` must reach the column for its bloom-filter
+        // index to prune.
         query: `
-          SELECT ext.block_height AS block_height, ext.extrinsic_index AS extrinsic_index, ext.extrinsic_hash AS extrinsic_hash,
-                 ext.ts AS ts, ext.coalesced_signer AS signer, ext.success AS success, ext.call_name AS call_name, ext.fee AS fee,
-                 ext.call_name AS display_call_name, toNullable(ext.success) AS display_success,
-                 ext.error_json AS error_json, b.spec_version AS spec_version
-          FROM (
-            SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS coalesced_signer, success, call_name, fee, error_json
-            FROM price_data.raw_extrinsics
-            WHERE ${bound}
-              ${signedExtrinsicPredicateSql(list, filters)}
-            ORDER BY block_height DESC, extrinsic_index DESC
-            LIMIT 1 BY block_height, extrinsic_index
-            LIMIT {branchLimit:UInt32} OFFSET {branchOffset:UInt32}
-          ) AS ext
-          LEFT JOIN price_data.blocks b ON b.block_height = ext.block_height
-          ORDER BY ext.block_height DESC, ext.extrinsic_index DESC`,
+          SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS coalesced_signer,
+                 success, call_name, fee, call_name AS display_call_name, toNullable(success) AS display_success, error_json
+          FROM price_data.raw_extrinsics
+          WHERE ${bound}
+            ${signedExtrinsicPredicateSql(list, filters)}
+          ORDER BY block_height DESC, extrinsic_index DESC
+          LIMIT 1 BY block_height, extrinsic_index
+          LIMIT {branchLimit:UInt32} OFFSET {branchOffset:UInt32}`,
         // LIMIT 1 BY drops replayed rows BEFORE the window, so a re-ingested
         // extrinsic cannot shift or shorten a page the way TS-side dedup would.
         query_params: {
@@ -31891,7 +31899,9 @@ async function getAccountExtrinsics(accounts: string[], limit = 25, offset = 0, 
         },
         format: 'JSONEachRow',
       })
-      return res.json<ExtrinsicSummaryRow>()
+      const page = (await res.json<Omit<ExtrinsicSummaryRow, 'signer'> & { coalesced_signer: string | null }>())
+        .map(({ coalesced_signer, ...row }) => ({ ...row, signer: coalesced_signer }))
+      return withBlockSpecVersions(page)
     })() : []
 
     // on-behalf rows first: a stable sort preserves their precedence over a
