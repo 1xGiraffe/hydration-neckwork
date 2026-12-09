@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createChunkReloader, isChunkLoadError } from '../src/lazyWithReload'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createElement, lazy, Suspense, type ReactNode } from 'react'
+import { renderToString } from 'react-dom/server'
+import { createChunkReloader, isChunkLoadError, lazyView } from '../src/lazyWithReload'
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial))
@@ -91,5 +96,92 @@ describe('createChunkReloader', () => {
     const load = createChunkReloader({ storage: () => memoryStorage(), reload })
     await expect(load(() => Promise.reject(new Error('boom')))).rejects.toThrow('boom')
     expect(reload).not.toHaveBeenCalled()
+  })
+})
+
+// React holds back the commit that replaces a SUSPENSE fallback until 300 ms
+// after that fallback appeared, so a chart or dialog that suspends on its first
+// mount shows its fallback for 300 ms however fast its chunk arrives. A lazyView
+// never suspends: its fallback is its own output (the boundary around it
+// completes, `<!--$-->`, where a suspended one is client-rendered, `<!--$!-->`),
+// so the chunk's arrival is an ordinary update with nothing to throttle.
+describe('lazyView', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>(r => { resolve = r })
+    return { promise, resolve }
+  }
+  const View1 = ({ n }: { n: number }) => createElement('b', null, `chart ${n}`)
+  const inBoundary = (node: ReactNode) => renderToString(createElement(Suspense, { fallback: 'suspended' }, node))
+
+  it('shows its own fallback without suspending, and starts the import once', () => {
+    const chunk = deferred<{ default: typeof View1 }>()
+    const importer = vi.fn(() => chunk.promise)
+    const View = lazyView(importer, createElement('i', null, 'loading'))
+
+    expect(inBoundary(createElement(View, { n: 1 }))).toBe('<!--$--><i>loading</i><!--/$-->')
+    expect(inBoundary(createElement(View, { n: 1 }))).toBe('<!--$--><i>loading</i><!--/$-->')
+    expect(importer).toHaveBeenCalledTimes(1)
+
+    // The control: lazy() suspends to the boundary for the same pending chunk.
+    const Lazy = lazy(() => deferred<{ default: typeof View1 }>().promise)
+    expect(inBoundary(createElement(Lazy, { n: 1 }))).toContain('<!--$!-->')
+  })
+
+  it('renders the component on the first render after the chunk arrives, and synchronously on every later mount', async () => {
+    const chunk = deferred<{ default: typeof View1 }>()
+    const importer = vi.fn(() => chunk.promise)
+    const View = lazyView(importer, 'loading')
+    expect(inBoundary(createElement(View, { n: 1 }))).toContain('loading')
+
+    chunk.resolve({ default: View1 })
+    await View.preload()
+    expect(inBoundary(createElement(View, { n: 2 }))).toBe('<!--$--><b>chart 2</b><!--/$-->')
+    expect(inBoundary(createElement(View, { n: 3 }))).toBe('<!--$--><b>chart 3</b><!--/$-->')
+    expect(importer).toHaveBeenCalledTimes(1)
+  })
+
+  it('preloads once, before any render', async () => {
+    const importer = vi.fn(() => Promise.resolve({ default: View1 }))
+    const View = lazyView(importer, 'loading')
+    await Promise.all([View.preload(), View.preload()])
+    expect(importer).toHaveBeenCalledTimes(1)
+    expect(renderToString(createElement(View, { n: 4 }))).toBe('<b>chart 4</b>')
+  })
+
+  it('rethrows a failed load on every render, as lazy() did', async () => {
+    const View = lazyView(() => Promise.reject(new Error('boom')), 'loading')
+    await expect(View.preload()).rejects.toThrow('boom')
+    expect(() => renderToString(createElement(View))).toThrow('boom')
+    expect(() => renderToString(createElement(View))).toThrow('boom')
+  })
+
+  // Without session storage (as here) the reload guard cannot hold, so a stale
+  // chunk is rethrown.
+  it('rethrows a chunk-load failure the reload guard does not take', async () => {
+    const View = lazyView(() => Promise.reject(chunkError()), 'loading')
+    renderToString(createElement(View))
+    const error = await View.preload().then(() => null, (e: unknown) => e)
+    expect(isChunkLoadError(error)).toBe(true)
+    let thrown: unknown = null
+    try { renderToString(createElement(View)) } catch (e) { thrown = e }
+    expect(thrown).toBe(error)
+  })
+})
+
+// Every lazily loaded component is a lazyView, which renders its own fallback
+// instead of suspending on its chunk.
+describe('lazily loaded components', () => {
+  const src = fileURLToPath(new URL('../src/', import.meta.url))
+  const files = readdirSync(src, { recursive: true, encoding: 'utf8' })
+    .filter(file => /\.tsx?$/.test(file))
+    .map(file => ({ file, text: readFileSync(join(src, file), 'utf8') }))
+
+  it('never suspend on their chunk', () => {
+    const suspending = files
+      .filter(({ text }) => /import\s*\{[^}]*\blazy\b[^}]*\}\s*from 'react'|React\.lazy\(|\blazyWithReload\(/.test(text))
+      .map(({ file }) => file)
+    expect(suspending).toEqual([])
+    expect(files.filter(({ text }) => /=\s*lazyView\(/.test(text)).map(({ file }) => file)).toEqual(['App.tsx'])
   })
 })

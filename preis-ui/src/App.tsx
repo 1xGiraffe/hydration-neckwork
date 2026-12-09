@@ -1,5 +1,5 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { lazyWithReload } from './lazyWithReload'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazyView } from './lazyWithReload'
 import Topbar from './components/Topbar'
 import ChartHeader from './components/ChartHeader'
 import Sidebar from './components/Sidebar'
@@ -38,14 +38,14 @@ const encodeLogScale = (logarithmic: boolean) => (logarithmic ? 'log' : 'linear'
 const decodeSidebarOpen = (raw: string | null) => raw !== 'false'
 const encodeSidebarOpen = (open: boolean) => (open ? 'true' : 'false')
 
-const AssetPickerDialog = lazyWithReload(() => import('./components/AssetPickerDialog'))
+const AssetPickerDialog = lazyView(() => import('./components/AssetPickerDialog'), null)
 
 // `Chart` pulls in lightweight-charts and the whole chart-tools layer, none of
 // which the shell needs to paint: the topbar, header and sidebar render from
 // /assets and /market-stats, while the chart cannot draw until /candles answers.
 // Splitting it keeps that code out of the entry chunk. `.chart-wrap` already has
-// its height from CSS, so the Suspense fallback swaps for the canvas in place.
-const Chart = lazyWithReload(() => import('./components/Chart'))
+// its height from CSS, so the fallback swaps for the canvas in place.
+const Chart = lazyView(() => import('./components/Chart'), <div className="chart-boot">Loading…</div>)
 
 function parseIntervalSlug(slug: string | undefined): OHLCVInterval {
   return INTERVALS.includes(slug as OHLCVInterval) ? (slug as OHLCVInterval) : '1h'
@@ -460,26 +460,24 @@ export default function App() {
             onToggleFavorite={() => favorites.toggle(currentPair)}
           />
           <div ref={chartContainerRef} className="chart-wrap">
-            <Suspense fallback={<div className="chart-boot">Loading…</div>}>
-              <Chart
-                key={`${baseId}-${quoteId}-${quoteIsAsset ? 'asset-' : ''}${orientationKey}`}
-                baseId={baseId}
-                quoteId={quoteId}
-                quoteAsset={quoteIsAsset}
-                interval={interval}
-                base={baseSymbol}
-                baseDecimals={baseAsset?.decimals ?? null}
-                showVolumeSource={quoteAsset ? !quoteAsset.isUsdPegged : false}
-                onVisibleRangeReady={handleVisibleRangeReady}
-                onDataChange={setChartData}
-                inspectionTime={inspectionTime}
-                onInspectionTimeChange={handleInspectionTimeChange}
-                theme={theme}
-                toolsEnabled={toolsEnabled}
-                logScale={logScale}
-                onLogScaleChange={setLogScale}
-              />
-            </Suspense>
+            <Chart
+              key={`${baseId}-${quoteId}-${quoteIsAsset ? 'asset-' : ''}${orientationKey}`}
+              baseId={baseId}
+              quoteId={quoteId}
+              quoteAsset={quoteIsAsset}
+              interval={interval}
+              base={baseSymbol}
+              baseDecimals={baseAsset?.decimals ?? null}
+              showVolumeSource={quoteAsset ? !quoteAsset.isUsdPegged : false}
+              onVisibleRangeReady={handleVisibleRangeReady}
+              onDataChange={setChartData}
+              inspectionTime={inspectionTime}
+              onInspectionTimeChange={handleInspectionTimeChange}
+              theme={theme}
+              toolsEnabled={toolsEnabled}
+              logScale={logScale}
+              onLogScaleChange={setLogScale}
+            />
           </div>
         </div>
         {!isMobile && desktopSidebarOpen && (
@@ -587,18 +585,16 @@ export default function App() {
           </div>
         </div>
       )}
-      <Suspense fallback={null}>
-        {modalOpen && <AssetPickerDialog
-          isOpen
-          onClose={() => setModalOpen(false)}
-          onSelect={handleSelect}
-          assets={assets}
-          current={currentPair}
-          keyBufferRef={keyBuffer}
-          marketStats={marketStatsQuery.data}
-          stableQuotes={priceSource === 'route'}
-        />}
-      </Suspense>
+      {modalOpen && <AssetPickerDialog
+        isOpen
+        onClose={() => setModalOpen(false)}
+        onSelect={handleSelect}
+        assets={assets}
+        current={currentPair}
+        keyBufferRef={keyBuffer}
+        marketStats={marketStatsQuery.data}
+        stableQuotes={priceSource === 'route'}
+      />}
       {toast && (
         <div key={toast} className="toast" role="status" aria-live="polite">
           {toast}
