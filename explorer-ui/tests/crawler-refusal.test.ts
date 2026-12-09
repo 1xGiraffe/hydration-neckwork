@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest'
 const conf = readFileSync(new URL('../nginx.conf', import.meta.url), 'utf8')
 const robots = readFileSync(new URL('../public/robots.txt', import.meta.url), 'utf8')
 
-const disallowed = robots.split('\n').filter(l => l.startsWith('Disallow:')).map(l => l.slice('Disallow:'.length).trim())
+// The `*` group's rules: the group runs from its `User-agent: *` line to the next
+// `User-agent` line. A group naming one other crawler closes more (account pages,
+// for a crawler that renders them) and is not this refusal's business.
+const starGroup = robots.slice(robots.indexOf('User-agent: *\n')).split(/\nUser-agent: /)[0]
+const disallowed = starGroup.split('\n').filter(l => l.startsWith('Disallow:')).map(l => l.slice('Disallow:'.length).trim())
 const mapBody = conf.slice(conf.indexOf('map "$robots_ignoring_crawler:$uri" $refuse_crawler {'))
 const pattern = mapBody.match(/"~\^1:(\/[^"]+)" 1;/)![1]
 // nginx matches `<flag>:<uri>`; the pattern after `1:` is the URI part.

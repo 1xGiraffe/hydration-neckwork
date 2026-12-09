@@ -194,7 +194,10 @@ async function rebuild(): Promise<void> {
 // rather than shipped as a file so the Sitemap line follows the configured host
 // instead of naming one host forever, and so a new activity slug closes itself
 // the moment it is added to UNBOUNDED_PREFIXES.
+const SESSION_ONLY = ['Disallow: /admin/', 'Disallow: /link-device']
+
 export function robotsTxt(): string {
+  const unbounded = [...UNBOUNDED_PREFIXES].map(prefix => `Disallow: /${prefix}/`)
   return [
     '# The entity pages — accounts, assets, tags, lists, referenda, pools and',
     '# every hub — are open, and the sitemap below advertises them.',
@@ -213,12 +216,21 @@ export function robotsTxt(): string {
     'User-agent: *',
     'Allow: /',
     '',
-    ...[...UNBOUNDED_PREFIXES].map(prefix => `Disallow: /${prefix}/`),
+    ...unbounded,
     '',
     '# Session-only surfaces: a crawler carries no session, so these can only ever',
     '# be the logged-out teaser.',
-    'Disallow: /admin/',
-    'Disallow: /link-device',
+    ...SESSION_ONLY,
+    '',
+    '# Exa\'s crawler renders every account page in a headless browser, so each',
+    '# visit fires the page\'s whole set of per-account API reads, and it returns to',
+    '# every account many times a day. Account pages are closed to it alone. A group',
+    '# naming a crawler replaces `*` for it, so this one restates every rule above.',
+    'User-agent: ExaSearchBot',
+    'Disallow: /account/',
+    ...unbounded,
+    ...SESSION_ONLY,
+    'Allow: /',
     '',
     `Sitemap: ${PUBLIC_URL}/sitemap.xml`,
     '',

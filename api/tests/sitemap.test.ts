@@ -6,6 +6,20 @@ import { UNBOUNDED_PREFIXES, pageMeta, renderHead, PUBLIC_URL } from '../src/rou
 const { paginate, renderUrlSet, renderIndex, w3c } = __testing
 const robots = readFileSync(new URL('../../explorer-ui/public/robots.txt', import.meta.url), 'utf8')
 
+// robots.txt as its groups: each `User-agent` line opens one, and the Allow and
+// Disallow lines after it are its rules. A crawler obeys only the group naming
+// it most specifically, so a rule means nothing outside its group.
+function robotsGroups(text: string): Map<string, string[]> {
+  const groups = new Map<string, string[]>()
+  let rules: string[] | null = null
+  for (const line of text.split('\n')) {
+    const agent = line.match(/^User-agent: (\S+)$/)
+    if (agent) { rules = []; groups.set(agent[1], rules); continue }
+    if (/^(?:Allow|Disallow): \S+$/.test(line)) rules!.push(line)
+  }
+  return groups
+}
+
 const urls = (n: number, prefix = '/account/a') => Array.from({ length: n }, (_, i) => ({ loc: `https://x/${prefix}${i}` }))
 
 describe('a sitemap file says only what the protocol reads', () => {
@@ -82,8 +96,27 @@ describe('robots.txt and the sitemap are written from one list', () => {
   // host. A fallback that disagrees would quietly open a space the live one
   // closes, so the two are pinned to the same rules.
   it('ships a fallback file that closes exactly what the generated one closes', () => {
-    const rules = (text: string) => [...text.matchAll(/^(?:Allow|Disallow): (\S+)$/gm)].map(m => m[0]).sort()
+    const rules = (text: string) => [...robotsGroups(text)].map(([agent, lines]) => [agent, [...lines].sort()])
     expect(rules(robots)).toEqual(rules(robotsTxt()))
+    expect(robots.match(/^(?:Allow|Disallow): /gm)!.length).toBe(robotsTxt().match(/^(?:Allow|Disallow): /gm)!.length)
+  })
+
+  // A crawler that renders every account page in a headless browser fires the
+  // page's whole fan-out of per-account API reads per visit. Account pages are
+  // closed to it alone. A group naming a crawler REPLACES the `*` group for it
+  // (RFC 9309 §2.2.1), so that group has to restate every `*` rule or it would
+  // reopen the per-row history to that crawler.
+  it('closes account pages to ExaSearchBot only, keeping every rule `*` has', () => {
+    for (const text of [robotsTxt(), robots]) {
+      const groups = robotsGroups(text)
+      expect([...groups.keys()]).toEqual(['*', 'ExaSearchBot'])
+      const all = groups.get('*')!
+      const exa = groups.get('ExaSearchBot')!
+      expect(all).not.toContain('Disallow: /account/')
+      expect(exa).toContain('Disallow: /account/')
+      for (const rule of all) expect(exa, rule).toContain(rule)
+      expect(exa.filter(rule => !all.includes(rule))).toEqual(['Disallow: /account/'])
+    }
   })
 
   it('builds the Sitemap line from the configured origin, never a fixed host', () => {
@@ -92,9 +125,9 @@ describe('robots.txt and the sitemap are written from one list', () => {
     expect(robotsTxt()).toContain(`Sitemap: ${PUBLIC_URL}/sitemap.xml`)
   })
 
-  it('disallows nothing the sitemap advertises', () => {
-    const disallowed = [...robots.matchAll(/^Disallow: (\S+)$/gm)].map(m => m[1])
-    for (const path of ['/accounts', '/assets', '/tag/kraken', '/asset/5', '/referendum/opengov/411', '/list/x', '/governance', '/']) {
+  it('disallows nothing the sitemap advertises to every crawler', () => {
+    const disallowed = robotsGroups(robots).get('*')!.filter(l => l.startsWith('Disallow: ')).map(l => l.slice('Disallow: '.length))
+    for (const path of ['/account/7L53bUTBbfuj14UpdCNPwmgzzHSsrsTWBHX5pys32mVWM3C1', '/accounts', '/assets', '/tag/kraken', '/asset/5', '/referendum/opengov/411', '/list/x', '/governance', '/']) {
       for (const rule of disallowed) {
         expect(path.startsWith(rule) && rule !== '/', `${path} vs ${rule}`).toBe(false)
       }

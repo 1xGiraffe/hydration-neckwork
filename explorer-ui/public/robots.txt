@@ -87,4 +87,69 @@ Disallow: /bil-repay/
 Disallow: /admin/
 Disallow: /link-device
 
+# Exa's crawler renders every account page in a headless browser, so each
+# visit fires the page's whole set of per-account API reads, and it returns to
+# every account many times a day. Account pages are closed to it alone. A group
+# naming a crawler replaces `*` for it, so this one restates every rule above.
+User-agent: ExaSearchBot
+Disallow: /account/
+Disallow: /block/
+Disallow: /extrinsic/
+Disallow: /event/
+Disallow: /dca/
+Disallow: /intent/
+Disallow: /swap/
+Disallow: /transfer/
+Disallow: /cross-chain/
+Disallow: /add-liquidity/
+Disallow: /remove-liquidity/
+Disallow: /create-pool/
+Disallow: /destroy-pool/
+Disallow: /claim-rewards/
+Disallow: /claim-referral-rewards/
+Disallow: /collect-fees/
+Disallow: /rebalance/
+Disallow: /compound/
+Disallow: /lend/
+Disallow: /withdraw/
+Disallow: /borrow/
+Disallow: /repay/
+Disallow: /liquidate/
+Disallow: /staking/
+Disallow: /vote/
+Disallow: /otc-place/
+Disallow: /otc-pull/
+Disallow: /otc-fill/
+Disallow: /bond-issue/
+Disallow: /bond-redeem/
+Disallow: /intent-place/
+Disallow: /intent-fill/
+Disallow: /intent-cancel/
+Disallow: /intent-expire/
+Disallow: /intent-dca-trade/
+Disallow: /juicer-deposit/
+Disallow: /juicer-withdraw/
+Disallow: /juicer-unwind/
+Disallow: /juicer-settle/
+Disallow: /juicer-claim/
+Disallow: /juicer-claim-surplus/
+Disallow: /juicer-harvest/
+Disallow: /juicer-rebalance/
+Disallow: /juicer-delever/
+Disallow: /juicer-lever/
+Disallow: /juicer-unlever/
+Disallow: /bil-deposit/
+Disallow: /bil-redeem/
+Disallow: /bil-cancel/
+Disallow: /bil-settle/
+Disallow: /bil-claim/
+Disallow: /bil-reinvest/
+Disallow: /bil-interest/
+Disallow: /bil-principal/
+Disallow: /bil-draw/
+Disallow: /bil-repay/
+Disallow: /admin/
+Disallow: /link-device
+Allow: /
+
 Sitemap: https://hydration-explorer.neckwork.net/sitemap.xml
