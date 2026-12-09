@@ -1,5 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
-import { cachedSwr } from './cache.ts'
+import { cacheRefresh, cachedSwr } from './cache.ts'
+import type { WarmedDashboard } from './dashboardWarmup.ts'
 import { bindCteSql, boundAccountSql, ensurePrices, getAtokenSuppliedHistory, getMoneyMarketReserves, mmMarkets, type AssetRef, type PriceInfo } from './explorerService.ts'
 import { displayDescriptor, priceAssetId } from './explorerAssets.ts'
 import { usdOfRaw } from './assetValue.ts'
@@ -210,6 +211,8 @@ export interface HollarDashboard {
   }
   pools: HollarPool[]
   trends: HollarTrends
+  /** When this build began (ISO): the payload is served from cache, so a reader is told its age. */
+  generatedAt: string
 }
 
 // ClickHouse loaders
@@ -1004,91 +1007,110 @@ export function getHollarChartWindow(chart: HollarWindowChart, req: ChartWindowR
 
 // dashboard payload
 
+// Fresh five minutes and rebuilt as that closes by the dashboard warm-up
+// (dashboardWarmup.ts), so a reader sees a build at most that old; the 48 h stale
+// window only covers failing builds, and `generatedAt` states the age either way.
+const HOLLAR_DASHBOARD_KEY = 'explorer:hollar-dashboard:model'
+export const HOLLAR_DASHBOARD_FRESH_MS = 300_000
+const HOLLAR_DASHBOARD_STALE_MS = 48 * 3_600_000
+
 export async function getHollarDashboard(): Promise<HollarDashboard> {
-  return cachedSwr(`explorer:hollar-dashboard:model`, 300_000, 48 * 3_600_000, async () => {
-    const reserveGrid = fullChartGrid(DAILY_GRAIN, hollarDayGrid())
-    const [prices, peg, supplyRaw, stablePools, collateralEvents, lastArbByAsset, arbitrageDaily, tradesDaily, trends, reserveSeries] = await Promise.all([
-      ensurePrices(), loadPeg(), loadSupply(), loadHollarStablePools(), loadHsmCollateralEvents(), loadLastArbByAsset(), loadArbitrageDaily(), loadTradesDaily(), loadHollarTrends(),
-      loadHsmReserveHistory(reserveGrid),
-    ])
-    const px = prices.get(HOLLAR_ASSET_ID)
+  return cachedSwr(HOLLAR_DASHBOARD_KEY, HOLLAR_DASHBOARD_FRESH_MS, HOLLAR_DASHBOARD_STALE_MS, buildHollarDashboard)
+}
 
-    const folded = foldHsmCollateralParams(collateralEvents)
-    const holdings = await loadHsmHoldings([...folded.keys()])
-    const collaterals: HollarCollateral[] = [...folded.values()]
-      .map(c => {
-        const a = asset(c.assetId)
-        const holdRaw = holdings.get(c.assetId) ?? '0'
-        const lastArb = lastArbByAsset.get(c.assetId)
-        return {
-          asset: a,
-          poolId: c.poolId ?? 0,
-          holdings: holdRaw,
-          holdingsUsd: usdOf(prices, c.assetId, holdRaw, a.decimals),
-          purchaseFeePct: c.purchaseFeePermill / 1e6 * 100,
-          buyBackFeePct: c.buyBackFeePermill / 1e6 * 100,
-          maxBuyPrice: Number(c.maxBuyPriceCoefficientRaw) / 1e18,
-          buybackRatePct: c.buybackRatePerbill / 1e9 * 100,
-          maxInHolding: c.maxInHoldingRaw,
-          lastArbTs: lastArb?.ts ?? null,
-          lastArbDirection: lastArb?.direction ?? null,
-        }
+/** Rebuild the dashboard now and install it (the warm-up). */
+export function refreshHollarDashboard(): Promise<HollarDashboard> {
+  return cacheRefresh(HOLLAR_DASHBOARD_KEY, HOLLAR_DASHBOARD_FRESH_MS, HOLLAR_DASHBOARD_STALE_MS, buildHollarDashboard)
+}
+
+export const hollarDashboardWarmup: WarmedDashboard = { name: 'hollar', key: HOLLAR_DASHBOARD_KEY, refresh: refreshHollarDashboard }
+
+async function buildHollarDashboard(): Promise<HollarDashboard> {
+  // When the build began: every section below is read at or after it.
+  const generatedAt = new Date().toISOString()
+  const reserveGrid = fullChartGrid(DAILY_GRAIN, hollarDayGrid())
+  const [prices, peg, supplyRaw, stablePools, collateralEvents, lastArbByAsset, arbitrageDaily, tradesDaily, trends, reserveSeries] = await Promise.all([
+    ensurePrices(), loadPeg(), loadSupply(), loadHollarStablePools(), loadHsmCollateralEvents(), loadLastArbByAsset(), loadArbitrageDaily(), loadTradesDaily(), loadHollarTrends(),
+    loadHsmReserveHistory(reserveGrid),
+  ])
+  const px = prices.get(HOLLAR_ASSET_ID)
+
+  const folded = foldHsmCollateralParams(collateralEvents)
+  const holdings = await loadHsmHoldings([...folded.keys()])
+  const collaterals: HollarCollateral[] = [...folded.values()]
+    .map(c => {
+      const a = asset(c.assetId)
+      const holdRaw = holdings.get(c.assetId) ?? '0'
+      const lastArb = lastArbByAsset.get(c.assetId)
+      return {
+        asset: a,
+        poolId: c.poolId ?? 0,
+        holdings: holdRaw,
+        holdingsUsd: usdOf(prices, c.assetId, holdRaw, a.decimals),
+        purchaseFeePct: c.purchaseFeePermill / 1e6 * 100,
+        buyBackFeePct: c.buyBackFeePermill / 1e6 * 100,
+        maxBuyPrice: Number(c.maxBuyPriceCoefficientRaw) / 1e18,
+        buybackRatePct: c.buybackRatePerbill / 1e9 * 100,
+        maxInHolding: c.maxInHoldingRaw,
+        lastArbTs: lastArb?.ts ?? null,
+        lastArbDirection: lastArb?.direction ?? null,
+      }
+    })
+    .sort((x, y) => x.poolId - y.poolId)
+  const totalHoldingsUsd = collaterals.reduce((s, c) => s + (c.holdingsUsd ?? 0), 0)
+
+  let lastArb: HollarDashboard['hsm']['lastArb'] = null
+  for (const [assetId, v] of lastArbByAsset) {
+    if (!lastArb || v.ts > lastArb.ts) lastArb = { ts: v.ts, direction: v.direction, asset: asset(assetId), hollarAmount: v.hollarAmount }
+  }
+
+  const inStablepools = stablePools.reduce((s, p) => s + Number(p.hollarRaw) / 1e18, 0)
+  // Clamp — the block-snapshot (pool reserves) and the erc20 balance snapshot
+  // (omnipool/total) refresh on independent cadences, so a few seconds of
+  // timing skew could otherwise show a small negative "other".
+  const other = Math.max(0, supplyRaw.total - inStablepools - supplyRaw.omnipool)
+
+  const pools: HollarPool[] = stablePools
+    .map(p => {
+      const hollarAmount = Number(p.hollarRaw) / 1e18
+      const hollarUsd = px ? hollarAmount * px.price : null
+      const partners = p.partners.map(pt => {
+        const partnerAsset = asset(pt.assetId)
+        const partnerAmount = Number(pt.raw) / 10 ** partnerAsset.decimals
+        const partnerPrice = prices.get(pt.assetId)?.price ?? null
+        const partnerUsd = partnerPrice != null ? partnerAmount * partnerPrice : null
+        return { asset: partnerAsset, amount: partnerAmount, usd: partnerUsd }
       })
-      .sort((x, y) => x.poolId - y.poolId)
-    const totalHoldingsUsd = collaterals.reduce((s, c) => s + (c.holdingsUsd ?? 0), 0)
+      // tvlUsd is only set when hollarUsd AND every partner side is priced,
+      // so hollarUsd is guaranteed non-null wherever tvlUsd is truthy (and
+      // tvlUsd > 0 rules out a division by zero).
+      const allPartnersPriced = partners.every(pt => pt.usd != null)
+      const partnersUsd = partners.reduce((s, pt) => s + (pt.usd ?? 0), 0)
+      const tvlUsd = hollarUsd != null && allPartnersPriced ? hollarUsd + partnersUsd : null
+      const hollarSharePct = tvlUsd && hollarUsd != null ? hollarUsd / tvlUsd * 100 : null
+      return {
+        poolId: p.poolId,
+        tvlUsd,
+        hollar: { amount: hollarAmount, usd: hollarUsd },
+        partners,
+        hollarSharePct,
+      }
+    })
+    .sort((x, y) => x.poolId - y.poolId)
 
-    let lastArb: HollarDashboard['hsm']['lastArb'] = null
-    for (const [assetId, v] of lastArbByAsset) {
-      if (!lastArb || v.ts > lastArb.ts) lastArb = { ts: v.ts, direction: v.direction, asset: asset(assetId), hollarAmount: v.hollarAmount }
-    }
-
-    const inStablepools = stablePools.reduce((s, p) => s + Number(p.hollarRaw) / 1e18, 0)
-    // Clamp — the block-snapshot (pool reserves) and the erc20 balance snapshot
-    // (omnipool/total) refresh on independent cadences, so a few seconds of
-    // timing skew could otherwise show a small negative "other".
-    const other = Math.max(0, supplyRaw.total - inStablepools - supplyRaw.omnipool)
-
-    const pools: HollarPool[] = stablePools
-      .map(p => {
-        const hollarAmount = Number(p.hollarRaw) / 1e18
-        const hollarUsd = px ? hollarAmount * px.price : null
-        const partners = p.partners.map(pt => {
-          const partnerAsset = asset(pt.assetId)
-          const partnerAmount = Number(pt.raw) / 10 ** partnerAsset.decimals
-          const partnerPrice = prices.get(pt.assetId)?.price ?? null
-          const partnerUsd = partnerPrice != null ? partnerAmount * partnerPrice : null
-          return { asset: partnerAsset, amount: partnerAmount, usd: partnerUsd }
-        })
-        // tvlUsd is only set when hollarUsd AND every partner side is priced,
-        // so hollarUsd is guaranteed non-null wherever tvlUsd is truthy (and
-        // tvlUsd > 0 rules out a division by zero).
-        const allPartnersPriced = partners.every(pt => pt.usd != null)
-        const partnersUsd = partners.reduce((s, pt) => s + (pt.usd ?? 0), 0)
-        const tvlUsd = hollarUsd != null && allPartnersPriced ? hollarUsd + partnersUsd : null
-        const hollarSharePct = tvlUsd && hollarUsd != null ? hollarUsd / tvlUsd * 100 : null
-        return {
-          poolId: p.poolId,
-          tvlUsd,
-          hollar: { amount: hollarAmount, usd: hollarUsd },
-          partners,
-          hollarSharePct,
-        }
-      })
-      .sort((x, y) => x.poolId - y.poolId)
-
-    return {
-      price: px?.price ?? null,
-      change24h: px?.change24h ?? null,
-      pegDeviationBps: px ? (px.price - 1) * 10000 : null,
-      peg,
-      supply: { total: supplyRaw.total, holders: supplyRaw.holders, inStablepools, inOmnipool: supplyRaw.omnipool, other },
-      hsm: {
-        totalHoldingsUsd, collaterals,
-        reserveHistory: { days: reserveGrid.keys, series: reserveSeries },
-        arbitrageDaily, tradesDaily, lastArb,
-      },
-      pools,
-      trends,
-    }
-  })
+  return {
+    price: px?.price ?? null,
+    change24h: px?.change24h ?? null,
+    pegDeviationBps: px ? (px.price - 1) * 10000 : null,
+    peg,
+    supply: { total: supplyRaw.total, holders: supplyRaw.holders, inStablepools, inOmnipool: supplyRaw.omnipool, other },
+    hsm: {
+      totalHoldingsUsd, collaterals,
+      reserveHistory: { days: reserveGrid.keys, series: reserveSeries },
+      arbitrageDaily, tradesDaily, lastArb,
+    },
+    pools,
+    trends,
+    generatedAt,
+  }
 }

@@ -42,6 +42,7 @@ interface HdxDashboard {
   churn: { weekly: { weekStart: string; newHolders: number; exitedHolders: number }[] }
   topMovers: { accumulators: HdxMover[]; distributors: HdxMover[] }
   gigaMarket: { asset: AssetRef; supplied: number; suppliedUsd: number; debt: number; debtUsd: number; suppliers: number; borrowers: number }[] | null
+  generatedAt?: string
 }
 interface HdxMover { account: AccountRef; balanceHdx: number; boughtHdx: number; soldHdx: number; netHdx: number }
 
@@ -62,6 +63,7 @@ interface HollarDashboard {
     lastArb: { ts: string; direction: string; asset: AssetRef; hollarAmount: number } | null
   }
   pools: { poolId: number; tvlUsd: number | null; hollar: { amount: number; usd: number }; partners: { asset: AssetRef; amount: number; usd: number }[]; hollarSharePct: number | null }[]
+  generatedAt?: string
 }
 
 interface IceBp { p10: number | null; p50: number | null; p90: number | null }
@@ -614,6 +616,7 @@ function renderHdx(d: HdxDashboard, ctx: ToolContext): string {
       ['Price × total supply', d.price != null && s
         ? `${formatUsd(d.price * s.totalHdx)} — priced on TOTAL supply, so this is the fully diluted figure, not the circulating market cap a listing site quotes${s.userHdx ? ` (price × user-held is ${formatUsd(d.price * s.userHdx)})` : ''}`
         : null],
+      ['Generated', d.generatedAt ? `${formatTime(d.generatedAt)} · ${relativeAge(d.generatedAt)}` : null],
     ]),
     h3('Holder cohorts'),
     table(['Cohort', 'Accounts', 'Holds', 'Threshold'], (d.cohorts ?? []).map(c => [
@@ -716,6 +719,7 @@ function renderHollar(d: HollarDashboard, ctx: ToolContext): string {
       ['Peg deviation', d.pegDeviationBps == null ? DASH : `${d.pegDeviationBps >= 0 ? '+' : ''}${d.pegDeviationBps.toFixed(1)} bps from $1.00`],
       ['Within 25 bps (30D)', d.peg ? formatPercent(d.peg.within25bpsPct) : null],
       ['Worst deviation (30D)', d.peg ? `${d.peg.maxDevBps.toFixed(1)} bps · range ${formatUsd(d.peg.min30d)} – ${formatUsd(d.peg.max30d)}` : null],
+      ['Generated', d.generatedAt ? `${formatTime(d.generatedAt)} · ${relativeAge(d.generatedAt)}` : null],
     ]),
     h3('Supply'),
     kv([

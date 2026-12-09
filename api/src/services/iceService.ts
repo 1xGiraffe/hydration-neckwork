@@ -1,5 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
-import { cacheInstall, cached, cachedSwr, peekCached } from './cache.ts'
+import { cacheInstall, cacheRefresh, cached, cachedSwr, peekCached } from './cache.ts'
+import type { WarmedDashboard } from './dashboardWarmup.ts'
 import { ICE_FEE_ACCOUNT, ICE_POT_ACCOUNT, accountRef, applyEventTimeUsd, dcaMigrationReason, ensurePrices, getOpenIntentLists, usdValue, type AccountRef, type ActiveDca, type AssetRef, type OpenLimitOrder, type PriceInfo } from './explorerService.ts'
 import { displayDescriptor } from './explorerAssets.ts'
 import { DCA_COMPLETED_EVENT, dcaFinalTradeIn } from './iceSettlement.ts'
@@ -922,31 +923,48 @@ export function foldQuality(row: QualityRow | undefined, secondsPerBlock: number
 
 // dashboard payload
 
+// Fresh five minutes and rebuilt as that closes by the dashboard warm-up
+// (dashboardWarmup.ts), so a reader sees a build at most that old (its open-book
+// summary and fee-pot holdings included); the 48 h stale window only covers failing
+// builds, and `generatedAt` states the age either way.
+const ICE_DASHBOARD_KEY = 'explorer:ice-dashboard:model'
+export const ICE_DASHBOARD_FRESH_MS = 300_000
+const ICE_DASHBOARD_STALE_MS = 48 * 3_600_000
+
 export async function getIceDashboard(): Promise<IceDashboard> {
-  return cachedSwr('explorer:ice-dashboard:model', 300_000, 48 * 3_600_000, async () => {
-    const days = dayGrid(WINDOW_DAYS)
-    const from = `${days[0]} 00:00:00`
-    const [prices, status, allTime, open, { ranges, headSec }, quality, bpSample, feePerDay, migration] = await Promise.all([
-      ensurePrices(), loadStatus(), loadAllTime(), getOpenIntents(), loadDayRanges(days),
-      loadQuality(from), loadBpSample(from), loadFeePerDay(from), loadMigration(),
-    ])
-    const win = foldWindow(days, await loadDays(ranges))
-    const potHoldings = await loadFeeAccountHoldings(prices)
-    return {
-      status: { ...status, routing: status.routing.map(routingEntry) },
-      allTime,
-      openOrders: open.summary,
-      fillsPerDay: win.series,
-      traders: win.traders,
-      unpricedFills: win.unpriced,
-      topTraders: win.topTraders.map(t => ({ account: accountRef(t.owner), fills: t.fills, usd: t.usd })),
-      quality: foldQuality(quality, secondsPerBlock(ranges, Date.parse(`${days[0]}T00:00:00Z`) / 1000, headSec), bpSample),
-      feeRevenue: { perDay: days.map(day => ({ day, usd: snapUsd(feePerDay.get(day) ?? 0) })), potHoldings },
-      migration: foldMigration(migration.rows, migration.remaining, days),
-      topPairs: win.topPairs.map(p => ({ assetIn: asset(p.assetIn), assetOut: asset(p.assetOut), fills: p.fills, usd: p.usd })),
-      generatedAt: new Date().toISOString(),
-    }
-  })
+  return cachedSwr(ICE_DASHBOARD_KEY, ICE_DASHBOARD_FRESH_MS, ICE_DASHBOARD_STALE_MS, buildIceDashboard)
+}
+
+/** Rebuild the dashboard now and install it (the warm-up). */
+export function refreshIceDashboard(): Promise<IceDashboard> {
+  return cacheRefresh(ICE_DASHBOARD_KEY, ICE_DASHBOARD_FRESH_MS, ICE_DASHBOARD_STALE_MS, buildIceDashboard)
+}
+
+export const iceDashboardWarmup: WarmedDashboard = { name: 'ice', key: ICE_DASHBOARD_KEY, refresh: refreshIceDashboard }
+
+async function buildIceDashboard(): Promise<IceDashboard> {
+  const days = dayGrid(WINDOW_DAYS)
+  const from = `${days[0]} 00:00:00`
+  const [prices, status, allTime, open, { ranges, headSec }, quality, bpSample, feePerDay, migration] = await Promise.all([
+    ensurePrices(), loadStatus(), loadAllTime(), getOpenIntents(), loadDayRanges(days),
+    loadQuality(from), loadBpSample(from), loadFeePerDay(from), loadMigration(),
+  ])
+  const win = foldWindow(days, await loadDays(ranges))
+  const potHoldings = await loadFeeAccountHoldings(prices)
+  return {
+    status: { ...status, routing: status.routing.map(routingEntry) },
+    allTime,
+    openOrders: open.summary,
+    fillsPerDay: win.series,
+    traders: win.traders,
+    unpricedFills: win.unpriced,
+    topTraders: win.topTraders.map(t => ({ account: accountRef(t.owner), fills: t.fills, usd: t.usd })),
+    quality: foldQuality(quality, secondsPerBlock(ranges, Date.parse(`${days[0]}T00:00:00Z`) / 1000, headSec), bpSample),
+    feeRevenue: { perDay: days.map(day => ({ day, usd: snapUsd(feePerDay.get(day) ?? 0) })), potHoldings },
+    migration: foldMigration(migration.rows, migration.remaining, days),
+    topPairs: win.topPairs.map(p => ({ assetIn: asset(p.assetIn), assetOut: asset(p.assetOut), fills: p.fills, usd: p.usd })),
+    generatedAt: new Date().toISOString(),
+  }
 }
 
 // The open book, live: every resting limit order and running DCA intent, in the

@@ -103,9 +103,10 @@ import { initMmIncentiveService } from './services/mmIncentiveService.ts'
 import { initWormholeNttService } from './services/wormholeNttService.ts'
 import { initXcswapSettlements } from './services/xcswapSettlements.ts'
 import { startBackgroundRefresh, stopBackgroundRefresh } from './services/backgroundRefresh.ts'
-import { getHdxDashboard, refreshHdxSnapshot } from './services/hdxService.ts'
-import { getHollarDashboard } from './services/hollarService.ts'
-import { getIceDashboard } from './services/iceService.ts'
+import { getHdxDashboard, hdxDashboardWarmup, refreshHdxSnapshot } from './services/hdxService.ts'
+import { getHollarDashboard, hollarDashboardWarmup } from './services/hollarService.ts'
+import { getIceDashboard, iceDashboardWarmup } from './services/iceService.ts'
+import { startDashboardWarmup } from './services/dashboardWarmup.ts'
 import { getRevenueDashboard, getStakerDistributions } from './services/revenueService.ts'
 import { initAccountAffinityService } from './services/accountAffinityService.ts'
 import { ensureSnakewatchEmojiSourceLoaded } from './services/omniwatchIdentity.ts'
@@ -257,6 +258,8 @@ fastify.get('/health', async () => {
   return { status: 'ok' }
 })
 
+let stopDashboardWarmup: (() => void) | null = null
+
 // Drain in-flight requests and close the ClickHouse keep-alive pool when Docker
 // replaces the API container. This prevents half-open requests during deploys.
 fastify.addHook('onClose', async () => {
@@ -267,6 +270,7 @@ fastify.addHook('onClose', async () => {
   stopRuntimeErrorNamesRefresh()
   stopIdentityRefresh()
   stopBackgroundRefresh()
+  stopDashboardWarmup?.()
   stopContractRegistryRefresh()
   stopVerifiedContractsRefresh()
   stopExplorerBackgroundTasks()
@@ -548,6 +552,10 @@ async function start() {
       ] as const) {
         try { await warm() } catch (err) { console.error(`[API] ${name} dashboard warmup failed`, err) }
       }
+      // Then keep the dashboards whose payload states current figures (price, supply,
+      // positions) fresh on their TTL, so a reader after a quiet stretch is not served
+      // the last build their stale window still holds (dashboardWarmup.ts).
+      stopDashboardWarmup = startDashboardWarmup([hdxDashboardWarmup, hollarDashboardWarmup, iceDashboardWarmup])
     })()
   } catch (err) {
     fastify.log.error(err)

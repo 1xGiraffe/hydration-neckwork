@@ -11,6 +11,7 @@ import { currentBondSnapshot } from './bondState.ts'
 import { decodeCompact } from './proxyMultisigService.ts'
 import { collectLockBreakdownRows, gigaUnbondingBlocks, persistLockSnapshot, unvestedByAccountRaw, type LockRow, type VestingScheduleRaw } from './lockBreakdownService.ts'
 import { cacheRefresh, cachedSwr } from './cache.ts'
+import type { WarmedDashboard } from './dashboardWarmup.ts'
 import { NOMINAL_RELAY_BLOCK_MS, paraBlockMs } from './blockTime.ts'
 import { allTags, economicModuleAccounts } from './tagService.ts'
 import { accountRef, bindCteSql, boundAccountSql, ensurePrices, cutoffHeightForWindow, getGigaMarketStats, getGigaLiquidationLevels, type AccountRef, type GigaMarketReserveStat, type GigaLiquidations } from './explorerService.ts'
@@ -683,6 +684,8 @@ export interface HdxDashboard {
   // Per-borrower liquidation levels for the stHDX collateral (price = HDX
   // price at which the position hits HF 1). Null when there are no borrowers.
   gigaLiquidations: GigaLiquidations | null
+  /** When this build began (ISO): the payload is served from cache, so a reader is told its age. */
+  generatedAt: string
 }
 
 const LOCK_LABELS: Record<string, { key: string; label: string }> = {
@@ -719,6 +722,11 @@ const iso = (ms: number) => new Date(ms).toISOString().replace('T', ' ').replace
 // rather than at the first request after the dashboard's five minutes.
 const HDX_HISTORY_WAIT_MS = 1_500
 const HDX_DASHBOARD_KEY = 'explorer:hdx-dashboard'
+// Fresh five minutes, and rebuilt as that closes by the dashboard warm-up
+// (dashboardWarmup.ts), so a reader sees a build at most that old; the 48 h stale
+// window only covers failing builds, and `generatedAt` states the age either way.
+export const HDX_DASHBOARD_FRESH_MS = 300_000
+const HDX_DASHBOARD_STALE_MS = 48 * 3_600_000
 let hdxHistoryReady = false
 // The last build published without its history.
 let lastBuildPending = false
@@ -740,7 +748,7 @@ function loadHistory(): Promise<[HdxStructure, HdxDashboard['churn']]> {
       historyFailures = 0
       hdxHistoryReady = true
       // A build still in flight is the one that gave up on the history: rebuild after it.
-      const rebuild = () => cacheRefresh(HDX_DASHBOARD_KEY, 300_000, 48 * 3_600_000, buildHdxDashboard, hdxDashboardGeneration())
+      const rebuild = refreshHdxDashboard
       void rebuild().then(d => (d.historyPending ? rebuild() : d))
         .catch(err => console.warn('[hdx] rebuilding the dashboard with its history failed', err instanceof Error ? err.message : err))
     }, err => {
@@ -762,10 +770,19 @@ const hdxDashboardGeneration = (): number => (snapshot ? 1 : 0) + (hdxHistoryRea
 export async function getHdxDashboard(): Promise<HdxDashboard> {
   // SWR: an expired entry serves instantly and revalidates in the background — a
   // request never blocks on the recompute.
-  return cachedSwr(HDX_DASHBOARD_KEY, 300_000, 48 * 3_600_000, buildHdxDashboard, hdxDashboardGeneration())
+  return cachedSwr(HDX_DASHBOARD_KEY, HDX_DASHBOARD_FRESH_MS, HDX_DASHBOARD_STALE_MS, buildHdxDashboard, hdxDashboardGeneration())
 }
 
+/** Rebuild the dashboard now and install it (the warm-up, the history's landing). */
+export function refreshHdxDashboard(): Promise<HdxDashboard> {
+  return cacheRefresh(HDX_DASHBOARD_KEY, HDX_DASHBOARD_FRESH_MS, HDX_DASHBOARD_STALE_MS, buildHdxDashboard, hdxDashboardGeneration())
+}
+
+export const hdxDashboardWarmup: WarmedDashboard = { name: 'hdx', key: HDX_DASHBOARD_KEY, generation: hdxDashboardGeneration, refresh: refreshHdxDashboard }
+
 async function buildHdxDashboard(): Promise<HdxDashboard> {
+  // When the build began: every section below is read at or after it.
+  const generatedAt = new Date().toISOString()
   const pending: unique symbol = Symbol('pending')
   // A failed history publishes the dashboard without it, never fails the rest.
   const history = loadHistory().catch((): typeof pending => pending)
@@ -918,6 +935,7 @@ async function buildHdxDashboard(): Promise<HdxDashboard> {
     topMovers: movers,
     gigaMarket,
     gigaLiquidations,
+    generatedAt,
   }
 }
 

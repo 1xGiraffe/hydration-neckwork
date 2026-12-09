@@ -526,6 +526,22 @@ export function cacheExpiry(key: string): number | null {
   return hit != null && hit.expiresAt > now ? hit.expiresAt : null
 }
 
+// When the value under `key` stops being FRESH: a stale-while-revalidate entry's fresh
+// window, a plain entry's expiry. A value of another `generation` than the one given
+// (superseded) and an in-flight computation count as due now; null when nothing is stored.
+//
+// For a background pass that keeps a key fresh on its TTL (dashboardWarmup.ts), so the
+// key is rebuilt as its fresh window closes rather than by the next reader to arrive,
+// who would otherwise be served whatever the stale window still holds.
+export function cacheFreshUntil(key: string, generation?: number): number | null {
+  const now = Date.now()
+  if (inflight.has(key)) return now
+  const hit = store.get(key)
+  if (hit == null || hit.expiresAt <= now) return null
+  if (generation != null && hit.generation !== generation) return now
+  return hit.freshUntil ?? hit.expiresAt
+}
+
 function occupied(key: string, now: number): boolean {
   if (inflight.has(key)) return true
   const hit = store.get(key)
