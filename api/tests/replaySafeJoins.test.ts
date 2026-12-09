@@ -100,36 +100,18 @@ describe('HOLLAR supply', () => {
   })
 })
 
-// pool_swap_legs replaces on (venue, pool_key, block_height, event_index, leg_kind,
-// leg_index), so a re-inserted raw range holds each leg twice until its parts merge.
-// Summing the amounts first and deduplicating afterwards is impossible, so the fold
-// onto the replacement key has to come FIRST — the same order pool_swap_hourly's job
-// uses. Without it a replayed month doubles HOLLAR's volume share.
+// The HOLLAR stable share reads the pair fold (pair_volume_5min), a
+// ReplacingMergeTree keyed (asset_lo, asset_hi, interval_start): a refolded hour
+// can sit beside the row it replaces until the parts merge, so the read resolves
+// the key with FINAL before anything is summed, and the USD sums come back as
+// decimal text for the exact integer fold rather than as floats.
 describe('HOLLAR stable-share volume', () => {
   const sql = hollarStableShareSql()
 
-  it('folds legs onto their replacement key before any amount is summed', () => {
-    const dedup = sql.indexOf('GROUP BY venue, pool_key, block_height, event_index, leg_kind, leg_index')
-    expect(dedup).toBeGreaterThan(-1)
-    // The only read of the source sits above that fold...
-    const reads = sql.match(/FROM price_data\.pool_swap_legs/g) ?? []
-    expect(reads.length).toBe(1)
-    expect(sql.indexOf('FROM price_data.pool_swap_legs')).toBeLessThan(dedup)
-    // ...and every sum of an amount sits below it, reading the folded rows.
-    for (const at of [...sql.matchAll(/sumIf\(/g)].map(m => m.index)) expect(at).toBeGreaterThan(dedup)
-    expect(sql).toContain('argMax(s.amount, s.ingested_at)')
-    // The filters read the TABLE's columns, not the `argMax(x, …) AS x` aliases.
-    expect(sql).toContain('WHERE s.leg_kind IN')
-    expect(sql).toContain('s.asset_id IN')
-  })
-
-  it('keeps the amounts integral, never routing an 18-decimal leg through a float', () => {
-    // Decimal256 over the raw u128 strings, divided by the asset's exact
-    // 10^decimals unit; only the finished percentage becomes a float.
-    expect(sql).toContain('toDecimal256(l.amount, 0)')
-    expect(sql).not.toContain('toFloat64(l.amount)')
-    expect(sql).not.toMatch(/pow\(10, /)
-    expect(sql).toContain("concat('1', repeat('0', toUInt32(any(d.decimals))))")
+  it('resolves the fold\'s replacement key before summing', () => {
+    expect(sql).toContain('FROM price_data.pair_volume_5min FINAL')
+    expect(sql).toContain('toString(sum(volume_usd))')
+    expect(sql).not.toContain('toFloat64')
   })
 })
 

@@ -1,10 +1,11 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { cachedSwr } from './cache.ts'
 import { bindCteSql, boundAccountSql, ensurePrices, getAtokenSuppliedHistory, getMoneyMarketReserves, mmMarkets, type AssetRef, type PriceInfo } from './explorerService.ts'
-import { displayDescriptor } from './explorerAssets.ts'
+import { displayDescriptor, priceAssetId } from './explorerAssets.ts'
 import { usdOfRaw } from './assetValue.ts'
 import { HOLLAR_ASSET_ID } from './revenueStreams.ts'
-import { CURRENCY_RESERVE_ACCOUNT, OMNIPOOL_ACCOUNT, erc20WalletPotSql } from './valuation.ts'
+import { CURRENCY_RESERVE_ACCOUNT, OMNIPOOL_ACCOUNT, erc20WalletPotSql, scaledUsd } from './valuation.ts'
+import { PAIR_VOLUME_5MIN_TABLE } from './pairVolume.ts'
 import { parsePoolAssetIds } from './stableswapSnapshot.ts'
 import { alignToGrid, carryForwardValues, fullChartGrid, serveChartWindow, sumCarriedStates, type ChartGrid, type ChartWindowRequest, type ChartWindowResponse } from './chartWindow.ts'
 import { DAILY_GRAIN, MONTHLY_GRAIN, WEEKLY_MONDAY_GRAIN, grainBucketEndSec } from './historyGrain.ts'
@@ -187,7 +188,7 @@ export interface HollarTrends {
   revenueCumUsd: (number | null)[]      // cumulative hollar_borrow revenue
   depth: { stableswap: (number | null)[]; omnipool: (number | null)[] } // HOLLAR in pools
   months: string[]
-  stableSharePct: (number | null)[]     // HOLLAR share of stable-vs-stable trade volume
+  stableSharePct: (number | null)[]     // % of stable-to-stable traded volume with HOLLAR as a side (each trade once)
   pegStats: { uptime50Pct: number; uptime25Pct: number; maxAbsDevBps: number } | null
   // Borrow-rate step history per market, ordered by market launch (core first).
   rates: { label: string; pct: number; prevPct: number | null; since: string }[]
@@ -483,9 +484,18 @@ const ZERO_H160 = '0x0000000000000000000000000000000000000000'
 /** The currency reserve's H160, the key its ERC-20 balance is indexed under. */
 const CURRENCY_RESERVE_H160 = CURRENCY_RESERVE_ACCOUNT.slice(0, 42)
 // The stable assets HOLLAR competes with (USDT/USDC/aUSD*/sUSD*/HUSD*
-// families, decimals-normalized in-query). LP share tokens are excluded so a
-// pool deposit doesn't double-count as volume.
+// families). Plain LP share tokens are not stables, so a deposit into a pool is
+// no stable-to-stable trade.
 const STABLE_SET = [7, 10, 21, 22, 23, 45, 46, 222, 1002, 1003, 1046, 1110, 1111, 1112, 1113, 1000625, 1000626, 1000745, 1000766, 1000767]
+
+/**
+ * The stable set as the pair fold keys a trade's endpoints: each id's price series
+ * (priceAssetId), so aUSDT is USDT and a Hydrated wrapper the share it wraps or is.
+ * Read at query time — the registry load completes the alias map.
+ */
+export function stableSeriesIds(): number[] {
+  return [...new Set(STABLE_SET.map(priceAssetId))].sort((a, b) => a - b)
+}
 
 // ── trend series: one builder per metric, over any ChartGrid ────────────────
 //
@@ -814,74 +824,73 @@ async function depthSeries(g: ChartGrid): Promise<{ stableswap: (number | null)[
 }
 
 /**
- * HOLLAR's share of stable-vs-stable trade volume per bucket, as (k, v) rows.
+ * HOLLAR's share of stable-vs-stable trading per bucket: of the trades that swap
+ * one stablecoin for another, the part in which HOLLAR is one of the two sides.
  *
- * `pool_swap_legs` is a ReplacingMergeTree, so a re-inserted raw range holds a
- * leg twice until its parts merge. The legs are therefore folded onto their
- * replacement key — the table's own ORDER BY — BEFORE any volume is summed, the
- * same dedup-then-sum shape the pool_swap_hourly fold uses; summing first would
- * double a replayed range's 18-decimal amounts.
+ * A trade is the pair fold's (pair_volume_5min, services/pairVolume.ts): the routed
+ * volume's netted trade — fills grouped into their Router operation, the
+ * Omnipool's hub hop folded into its partner, intermediates cancelled — belonging
+ * to the pair of its two net endpoints, valued once at event time (the larger of
+ * its two sides), whole-trade aToken wraps dropped. So a route through several
+ * pools counts once, at its boundaries, and a DOT → USDT → HOLLAR route is no
+ * stable trade at all. Both sides of the ratio are the same trades of the same
+ * window: the numerator the pairs with HOLLAR as an endpoint, the denominator
+ * every pair with both endpoints in the stable set — HOLLAR beside USDT, and
+ * USDT beside USDC, at equal size is 50 %. Summing each stable's own legs instead
+ * counts a HOLLAR → USDT trade for HOLLAR and again for USDT, so HOLLAR in every
+ * stable trade read 50 % (and any DOT → USDT trade padded the denominator).
  *
- * Amounts stay integral (Decimal256 over the raw u128 strings, divided by the
- * asset's exact 10^decimals unit) until the final percentage, which is
- * presentation. Legs with an empty op_key (non-routed swaps) get a synthetic
- * per-event key — grouping them together would collapse 23% of legs into one
- * op. Volume counts each op once at max(in, out). A FLOW: only the grid's own
- * legs are read (the whole-history grid reads from launch month on), bounded by
- * time — which prunes the monthly partitions — and by block height.
- *
- * The source columns the fold reads are table-qualified: `argMax(x, …) AS x`
- * next to a bare `x` in the WHERE would resolve the filter to the aggregate.
- *
- * Both divisions widen their DIVIDEND to scale 12 and then use the plain
- * operator. A decimal quotient takes the dividend's scale, so the raw-amount
- * division would otherwise answer in whole tokens; widened first, the operator
- * computes `a_raw × 10^12 ÷ b_raw`, the same integer expression
- * `divideDecimal(a, b, 12)` computes and truncated toward zero the same way — but
- * vectorised rather than per-row, MEASURED 20.7 → 8.0 CPU-seconds over this
- * fold's ~7 M op-groups, with byte-identical output across three runs of each
- * form. The widening is exact only because 12 is at or above both dividends' own
- * scales (0 for the raw sums, 12 for the volume shares).
+ * A FLOW: only the window's 5-minute rows are read, FINAL resolving the fold's
+ * replacement key. The fold runs hourly, so the hours it has not folded yet (an
+ * hour or two behind the head) are in no bucket: a ratio of the folded trades,
+ * and an unfolded hour reads as no share rather than as zero.
  */
-export function hollarStableShareSql(g: ChartGrid = hollarMonthChartGrid()): string {
+export function hollarStableShareSql(g: ChartGrid = hollarMonthChartGrid(), stableIds: readonly number[] = stableSeriesIds()): string {
+  const ids = stableIds.join(',')
   return `
-        WITH dec AS (
-          SELECT asset_id, decimals FROM price_data.assets
-          WHERE asset_id IN (${STABLE_SET.join(',')})
-        ),
-        legs AS (
-          SELECT s.venue AS venue, s.pool_key AS pool_key, s.block_height AS block_height,
-            s.event_index AS event_index, s.leg_kind AS leg_kind, s.leg_index AS leg_index,
-            argMax(s.asset_id, s.ingested_at) AS asset_id,
-            argMax(s.amount, s.ingested_at) AS amount,
-            argMax(s.op_key, s.ingested_at) AS op_key,
-            min(s.block_timestamp) AS leg_ts
-          FROM price_data.pool_swap_legs AS s
-          WHERE s.leg_kind IN ('in', 'out') AND s.asset_id IN (${STABLE_SET.join(',')})
-            AND s.block_timestamp >= toDateTime({from:UInt32}) AND s.block_timestamp < toDateTime({end:UInt32})
-            AND s.block_height >= {lo:UInt32} AND s.block_height <= {hi:UInt32}
-          GROUP BY venue, pool_key, block_height, event_index, leg_kind, leg_index
-        ),
-        ops AS (
-          SELECT ${g.grain.keySql('min(l.leg_ts)')} AS mo, l.asset_id AS aid,
-            toDecimal256(
-              greatest(sumIf(toDecimal256(l.amount, 0), l.leg_kind = 'in'),
-                       sumIf(toDecimal256(l.amount, 0), l.leg_kind = 'out')), 12)
-              / toDecimal256(concat('1', repeat('0', toUInt32(any(d.decimals)))), 0) AS vol
-          FROM legs l
-          INNER JOIN dec d ON l.asset_id = d.asset_id
-          GROUP BY if(l.op_key = '', concat('e', toString(l.block_height), ':', toString(l.event_index)), l.op_key), l.asset_id
-        )
-        SELECT mo AS m,
-          round(toFloat64(toDecimal256(sumIf(vol, aid = {id:UInt32}), 12)
-                          / if(sum(vol) > 0, sum(vol), toDecimal256(1, 12))) * 100, 1) AS v
-        FROM ops
-        GROUP BY mo ORDER BY mo`
+        SELECT ${g.grain.keySql('interval_start')} AS k, asset_lo AS lo, asset_hi AS hi, toString(sum(volume_usd)) AS usd
+        FROM ${PAIR_VOLUME_5MIN_TABLE} FINAL
+        WHERE asset_lo IN (${ids}) AND asset_hi IN (${ids})
+          AND interval_start >= toDateTime({from:UInt32}) AND interval_start < toDateTime({end:UInt32})
+        GROUP BY k, lo, hi`
+}
+
+/**
+ * The share per bucket from the pair rows: the volume of the stable-to-stable
+ * pairs with `hollarId` as an endpoint over the volume of every stable-to-stable
+ * pair, in percent to one decimal. Each row is a pair's trades, each trade in
+ * exactly one row, so no trade is counted twice. A bucket whose stable trades
+ * carry no value states no share.
+ */
+export function foldStableShare(
+  rows: readonly { k: string; lo: number | string; hi: number | string; usd: string }[],
+  stableIds: ReadonlySet<number>,
+  hollarId: number,
+): { k: string; v: number }[] {
+  const byKey = new Map<string, { hollar: bigint; all: bigint }>()
+  for (const r of rows) {
+    const lo = Number(r.lo), hi = Number(r.hi)
+    if (!stableIds.has(lo) || !stableIds.has(hi)) continue
+    const usd = scaledUsd(r.usd)
+    const acc = byKey.get(r.k) ?? { hollar: 0n, all: 0n }
+    acc.all += usd
+    if (lo === hollarId || hi === hollarId) acc.hollar += usd
+    byKey.set(r.k, acc)
+  }
+  const out: { k: string; v: number }[] = []
+  for (const [k, { hollar, all }] of byKey) {
+    if (all <= 0n) continue
+    // Exact to the 1e-6 percent, then rounded to the one decimal shown.
+    out.push({ k, v: Math.round(Number((hollar * 100_000_000n) / all) / 100_000) / 10 })
+  }
+  return out
 }
 
 async function stableShareSeries(g: ChartGrid): Promise<(number | null)[]> {
-  const res = await client.query({ query: hollarStableShareSql(g), query_params: { ...gridParams(g), id: HOLLAR_ASSET_ID }, format: 'JSONEachRow' })
-  return alignToGrid(g.keys, (await res.json<{ m: string; v: number }>()).map(r => ({ k: String(r.m), v: Number(r.v) })))
+  const ids = stableSeriesIds()
+  const res = await client.query({ query: hollarStableShareSql(g, ids), query_params: gridParams(g), format: 'JSONEachRow' })
+  const rows = await res.json<{ k: string; lo: number | string; hi: number | string; usd: string }>()
+  return alignToGrid(g.keys, foldStableShare(rows.map(r => ({ ...r, k: String(r.k) })), new Set(ids), priceAssetId(HOLLAR_ASSET_ID)))
 }
 
 async function loadHollarTrends(): Promise<HollarTrends> {
