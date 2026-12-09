@@ -13,6 +13,7 @@ import { estimateBlockCountdown } from '../utils/blockCountdown'
 import { blockSeconds, blockSpanSeconds, fmtDuration, fmtPermill } from '../utils/dca'
 import type { IntentOrderDetail, IntentOrderStatus } from '../types'
 import { AchievedUsdPrice } from '../components/AchievedUsdPrice'
+import '../styles/intent.css'
 
 const PAGE = 25
 // A resting order the solver nibbles at re-settles every block — one order here had

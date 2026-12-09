@@ -31,6 +31,7 @@ const SHEETS: Record<string, { importer: string; owners: string[] }> = {
   'styles/mcp.css': { importer: 'pages/Mcp.tsx', owners: ['pages/Mcp.tsx', 'mcpProbe.ts'] },
   'styles/governance.css': { importer: 'pages/Governance.tsx', owners: ['pages/Governance.tsx'] },
   'styles/notifications.css': { importer: 'pages/Notifications.tsx', owners: ['pages/Notifications.tsx', 'push.ts'] },
+  'styles/intent.css': { importer: 'pages/Intent.tsx', owners: ['pages/Intent.tsx', 'components/IntentPriceChart.tsx', 'utils/intentChart.ts'] },
 }
 
 function files(dir: string): string[] {
