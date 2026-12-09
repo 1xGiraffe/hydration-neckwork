@@ -599,6 +599,15 @@ const FEED_WINDOW_HOURS = 168
 export function feedWindowBoundSql(): string {
   return `block_height > (${cutoffWindowSql(FEED_WINDOW_HOURS)})`
 }
+// The earliest block_timestamp a row under feedWindowBoundSql can carry, as a SQL
+// DateTime (historicalClosesRelationSql's `since`): the bound admits the blocks
+// after the window's first block, and timestamps rise with height. When `blocks`
+// holds nothing in the window the bound's min() is 0 and admits everything, so
+// this falls back to a moment before the chain's genesis, which lets the closes
+// relation keep every hour.
+export function feedWindowSinceSql(): string {
+  return `(SELECT if(count() = 0, toDateTime('2000-01-01 00:00:00'), min(block_timestamp)) FROM price_data.blocks WHERE block_timestamp >= now() - INTERVAL ${FEED_WINDOW_HOURS} HOUR)`
+}
 
 // The block ranges a whole-history walk reads in turn, newest first: the feed window,
 // then ranges widening fourfold (a week, a month, a season, a year and a bit, five
@@ -1601,6 +1610,15 @@ const timeWindowSinceSql = (from?: string): string | undefined => {
   return lower ? `toDateTime('${lower}')` : undefined
 }
 
+// The price ids `assetIds` are valued by, as historicalClosesRelationSql's
+// `narrowTo`: what a source restricted to those assets can ask its closes for.
+// Undefined (no narrowing) for an unrestricted source, and for an empty set,
+// whose source selects nothing anyway.
+function closesNarrowedTo(assetIds?: readonly number[]): string | undefined {
+  if (!assetIds?.length) return undefined
+  return [...new Set(assetIds.map(historicalPriceAssetId))].join(',')
+}
+
 export interface EventValueFilterSql { joinSql: string; predicateSql: string }
 
 export function eventValueFilterSql(
@@ -1612,7 +1630,10 @@ export function eventValueFilterSql(
   alias: string,
   // `since`: a SQL DateTime every row's timestamp is at or after (the source's own
   // dated WHERE), which lets the closes relation skip the history no row can match.
-  options: { amountIsUInt256?: boolean; hasAmountExpr?: string; since?: string } = {},
+  // `narrowTo`: the price ids (a comma list) the rows' assets can resolve to, when
+  // the source already restricts its assets — every other asset's closes can never
+  // be matched, so the relation folds only these.
+  options: { amountIsUInt256?: boolean; hasAmountExpr?: string; since?: string; narrowTo?: string } = {},
 ): EventValueFilterSql {
   if (filters?.min == null) return { joinSql: '', predicateSql: '' }
   if (filters.unit === 'token') {
@@ -1621,15 +1642,15 @@ export function eventValueFilterSql(
   }
   const { thresholds, denominator } = historicalValueThresholds(filters.min)
   return {
-    joinSql: historicalCloseJoinSql(assetExpr, timestampExpr, alias, options.since),
+    joinSql: historicalCloseJoinSql(assetExpr, timestampExpr, alias, options.since, options.narrowTo),
     predicateSql: `AND ${exactHistoricalValuePredicateSql(assetExpr, rawAmountExpr, bondCloseSql(assetExpr, timestampExpr, `${alias}.close`), thresholds, denominator, options)}`,
   }
 }
 
 // The ASOF join that labels a row with `alias`.close — the last hourly close of
 // its leg's price feed completed at or before the row's own time.
-function historicalCloseJoinSql(assetExpr: string, timestampExpr: string, alias: string, since?: string): string {
-  return `ASOF LEFT JOIN ${historicalClosesRelationSql({ joinKey: true, since })} ${alias}
+function historicalCloseJoinSql(assetExpr: string, timestampExpr: string, alias: string, since?: string, narrowTo?: string): string {
+  return `ASOF LEFT JOIN ${historicalClosesRelationSql({ joinKey: true, since, narrowTo })} ${alias}
               ON ${alias}.asof_join_key = toUInt8(isNotNull(${timestampExpr}))
              AND ${alias}.asset_id = ${priceAliasIdSql(assetExpr)}
              AND ${alias}.price_time <= ${timestampExpr}`
@@ -15781,22 +15802,28 @@ export async function mapChunksConcurrently<T, R>(
   return out
 }
 
+// `fetchBlocks` is handed, beside each page's bound, the earliest timestamp a row
+// under that bound can carry (or undefined: no floor), which a value filter's
+// closes relation takes as its `since` — the windowed walks then fold only the
+// closes their rows can match instead of every asset's every hour. `baseSince` is
+// the caller's floor for its own `base` (a dated window's opening moment).
 async function fetchDecodedXcmDeep(
   base: string,
   want: number,
-  fetchBlocks: (bound: string, limit: number) => Promise<{ block_height: number }[]>,
+  fetchBlocks: (bound: string, limit: number, since: string | undefined) => Promise<{ block_height: number }[]>,
   decode: (blocks: number[]) => Promise<ActivityRow[]>,
   matches: (row: ActivityRow) => boolean,
   tailKey?: string,
+  baseSince?: string,
 ): Promise<ActivityRow[]> {
-  const walk = async (base: string): Promise<ActivityRow[]> => {
+  const walk = async (base: string, since: string | undefined): Promise<ActivityRow[]> => {
     const out: ActivityRow[] = []
     let cursor: number | null = null
     const initialPageSize = Math.min(Math.max(want * 2, 500), 5_000)
     for (let page = 0; ; page++) {
       const bound = cursor == null ? base : `(${base}) AND block_height < ${cursor}`
       const pageSize = Math.min(initialPageSize * 2 ** Math.min(page, 16), 5_000)
-      const candidates = await fetchBlocks(bound, pageSize)
+      const candidates = await fetchBlocks(bound, pageSize, since)
       const blocks = [...new Set(candidates.map(row => Number(row.block_height)).filter(Number.isSafeInteger))]
       const rows: ActivityRow[] = []
       for (const chunk of await mapChunksConcurrently(blocks, 1_000, CHUNK_QUERY_CONCURRENCY, decode)) rows.push(...chunk)
@@ -15816,10 +15843,10 @@ async function fetchDecodedXcmDeep(
   // short-circuit and one global activity page read 1.15 GiB / 17.2M rows. Try a
   // recency window first exactly like withFeedWindow, and fall back to full history
   // when it underfills, so no page ever sees only "an hour of chain".
-  if (base !== '1') return walk(base)
-  const recent = await walk(feedWindowBoundSql())
+  if (base !== '1') return walk(base, baseSince)
+  const recent = await walk(feedWindowBoundSql(), feedWindowSinceSql())
   if (recent.length >= want) return recent
-  if (!tailKey) return walk('1')
+  if (!tailKey) return walk('1', undefined)
   // A sparse arm underfills its recent window on EVERY live rebuild — its newest
   // matching rows are simply old — so under the head-keyed outer cache the
   // full-history walk would run once per ingested block (the xcm-out-remote arm
@@ -15828,7 +15855,7 @@ async function fetchDecodedXcmDeep(
   // on the shared window TTL and the LIVE recent rows are merged over it: a new
   // matching event still appears the block it lands, through `recent`.
   const full = await cachedSwr(
-    `explorer:xcm-deep-tail:${tailKey}:${want}`, ACTIVITY_WINDOW_FRESH_MS, ACTIVITY_WINDOW_STALE_MS, () => walk('1'))
+    `explorer:xcm-deep-tail:${tailKey}:${want}`, ACTIVITY_WINDOW_FRESH_MS, ACTIVITY_WINDOW_STALE_MS, () => walk('1', undefined))
   const seen = new Set(recent.map(row => `${row.blockHeight}:${row.eventIndex ?? ''}:${row.extrinsicIndex ?? ''}`))
   // Copies: the cached tail's rows are shared across requests, and downstream
   // enrichment writes to the rows it is handed.
@@ -15850,7 +15877,7 @@ async function getRecentXcmOutRemote(limit: number, from?: string, to?: string, 
     const candidateAsset = 'asset_id'
     const candidateAmount = 'amount'
     const candidateWho = 'who'
-    const candidateValue = eventValueFilterSql(candidateAsset, candidateAmount, 'block_timestamp', filters, prices, 'xcm_remote_price')
+    const candidateValueFor = (since: string | undefined) => eventValueFilterSql(candidateAsset, candidateAmount, 'block_timestamp', filters, prices, 'xcm_remote_price', { since, narrowTo: closesNarrowedTo(tokenIds) })
     const candidateToken = assetIdFilterSql(candidateAsset, tokenIds)
     // Account-scoped: the account-first table makes `who IN (…)` the sort-key
     // prefix, so `ORDER BY block_height DESC … LIMIT n` is a reverse primary-key
@@ -15861,7 +15888,8 @@ async function getRecentXcmOutRemote(limit: number, from?: string, to?: string, 
     // pallet account holds millions of hook-context rows and none of them can
     // become a row.
     const fetchBlocks = acctList
-      ? async (pageBound: string, pageLimit: number) => {
+      ? async (pageBound: string, pageLimit: number, since: string | undefined) => {
+        const candidateValue = candidateValueFor(since)
         const res = await client.query({
           query: `SELECT block_height FROM ${xcmEventActivityByAccountTable()}
                   ${candidateValue.joinSql}
@@ -15875,7 +15903,8 @@ async function getRecentXcmOutRemote(limit: number, from?: string, to?: string, 
         })
         return res.json<{ block_height: number }>()
       }
-      : async (pageBound: string, pageLimit: number) => {
+      : async (pageBound: string, pageLimit: number, since: string | undefined) => {
+        const candidateValue = candidateValueFor(since)
         const res = await client.query({
           query: `SELECT block_height FROM ${xcmEventActivityTable()}
                   ${candidateValue.joinSql}
@@ -15896,6 +15925,7 @@ async function getRecentXcmOutRemote(limit: number, from?: string, to?: string, 
       blocks => xcmOutRemoteRowsForBlocks(blocks, prices, whoIn),
       row => activityRowMatchesFilters(row, filters),
       `xcmoutr:${acctList ?? ''}:${filterKey(filters)}`,
+      timeWindowSinceSql(from),
     )
     return rows.slice(offset, offset + limit)
   })
@@ -16086,7 +16116,7 @@ async function getRecentXcmExecuted(limit: number, from?: string, to?: string, a
     const bound = tw ?? '1'
     const want = offset + limit
     const tokenIds = assetIdsForToken(filters.token)
-    const candidateValue = eventValueFilterSql('asset_id', 'amount', 'block_timestamp', filters, prices, 'xcm_executed_price')
+    const candidateValueFor = (since: string | undefined) => eventValueFilterSql('asset_id', 'amount', 'block_timestamp', filters, prices, 'xcm_executed_price', { since, narrowTo: closesNarrowedTo(tokenIds) })
     const candidateToken = assetIdFilterSql('asset_id', tokenIds)
     // Only ~2,974 extrinsics in all of history sent this way, so an unpruned candidate walk
     // would read every Currencies.Withdrawn row (11.6M) to find them. The semi-join makes
@@ -16127,22 +16157,24 @@ async function getRecentXcmExecuted(limit: number, from?: string, to?: string, a
     // exclusion is stated on both because admitsExecutedXcmWithdrawal drops those rows in
     // the decode anyway — carrying them as candidates could only cost work, and a
     // structural pot holds millions of withdrawals that can never become a row.
-    const candidateTail = (pageBound: string): string =>
-      `${candidateValue.joinSql}
+    const candidateTail = (pageBound: string, since: string | undefined): string => {
+      const candidateValue = candidateValueFor(since)
+      return `${candidateValue.joinSql}
        WHERE ${pageBound}
          AND event_name = 'Currencies.Withdrawn' AND extrinsic_index IS NOT NULL
          AND NOT match(who, '${RESERVED_ACCOUNT_RE.source}')
          AND ${markerBlocks(pageBound)}
          ${candidateToken} ${candidateValue.predicateSql}`
+    }
     const pageOrder = 'ORDER BY block_height DESC, event_index DESC LIMIT {limit:UInt32}'
-    const fetchBlocks = async (pageBound: string, pageLimit: number) => {
+    const fetchBlocks = async (pageBound: string, pageLimit: number, since: string | undefined) => {
       const res = await client.query({
         query: acctList
           ? `SELECT block_height FROM ${xcmEventActivityByAccountTable()}
-             ${candidateTail(pageBound)} AND who IN (${acctList})
+             ${candidateTail(pageBound, since)} AND who IN (${acctList})
              ${pageOrder}`
           : `SELECT block_height FROM ${xcmEventActivityTable()}
-             ${candidateTail(pageBound)}
+             ${candidateTail(pageBound, since)}
              ${pageOrder}`,
         query_params: { limit: pageLimit }, format: 'JSONEachRow',
       })
@@ -16156,6 +16188,7 @@ async function getRecentXcmExecuted(limit: number, from?: string, to?: string, a
       blocks => xcmExecutedRowsForBlocks(blocks, prices, whoIn),
       row => activityRowMatchesFilters(row, filters),
       `xcmexec:${acctList ?? ''}:${filterKey(filters)}`,
+      timeWindowSinceSql(from),
     )
     return rows.slice(offset, offset + limit)
   })
@@ -16176,14 +16209,15 @@ async function getRecentXcmIn(limit: number, from?: string, to?: string, account
     const candidateAsset = 'asset_id'
     const candidateAmount = 'amount'
     const candidateWho = 'who'
-    const candidateValue = eventValueFilterSql(candidateAsset, candidateAmount, 'block_timestamp', filters, prices, 'xcm_in_price')
+    const candidateValueFor = (since: string | undefined) => eventValueFilterSql(candidateAsset, candidateAmount, 'block_timestamp', filters, prices, 'xcm_in_price', { since, narrowTo: closesNarrowedTo(tokenIds) })
     const candidateToken = assetIdFilterSql(candidateAsset, tokenIds)
     // Candidate blocks: account-scoped from the account's own hook-context deposit
     // events, read account-first with the same reserved-account exclusion the global
     // arm carries (see getRecentXcmOutRemote for both); global from the newest
     // processed messages.
     const fetchBlocks = acctList
-      ? async (pageBound: string, pageLimit: number) => {
+      ? async (pageBound: string, pageLimit: number, since: string | undefined) => {
+        const candidateValue = candidateValueFor(since)
         const res = await client.query({
           query: `SELECT block_height FROM ${xcmEventActivityByAccountTable()}
                   ${candidateValue.joinSql}
@@ -16197,7 +16231,8 @@ async function getRecentXcmIn(limit: number, from?: string, to?: string, account
         })
         return res.json<{ block_height: number }>()
       }
-      : async (pageBound: string, pageLimit: number) => {
+      : async (pageBound: string, pageLimit: number, since: string | undefined) => {
+        const candidateValue = candidateValueFor(since)
         const res = await client.query({
           query: `SELECT block_height FROM ${xcmEventActivityTable()}
                   ${candidateValue.joinSql}
@@ -16218,6 +16253,7 @@ async function getRecentXcmIn(limit: number, from?: string, to?: string, account
       blocks => xcmInRowsForBlocks(blocks, prices, whoIn),
       row => activityRowMatchesFilters(row, filters),
       `xcmin:${acctList ?? ''}:${filterKey(filters)}`,
+      timeWindowSinceSql(from),
     )
     // Trapped arrivals credited nobody, so no candidate block above leads to them
     // unless a credit shares their block: merge every one in the window (a few per
