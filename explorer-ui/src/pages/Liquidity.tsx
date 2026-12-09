@@ -6,7 +6,7 @@ import { AssetIcon, Usd, Crumbs, Dash, EmptyRow, F, PoolBadge, rowNav, TableSkel
 import { useAssetColors } from '../utils/iconColor'
 import { fmtVolumeTvl } from '../utils/volume'
 import type { PoolCompositionEntry, PoolListEntry } from '../types'
-import { parsePoolType, POOL_TYPE_FILTERS, poolsOfType } from './liquidityFilter'
+import { parsePoolType, POOL_TYPE_FILTERS, pooledTotalUsd, poolsOfType } from './liquidityFilter'
 import { useYields } from '../hooks/usePositions'
 import { PoolApr } from '../components/positions/PoolApr'
 import { omnipoolAprSpan, omnipoolListingOf } from '../components/positions/liquidityModel'
@@ -118,7 +118,7 @@ export function Liquidity() {
   const type = parsePoolType(useQuery().get('type'))
 
   const pools = poolsOfType(data?.pools ?? [], type)
-  const pooledUsd = type === 'all' ? data?.totalTvlUsd : pools.reduce((s, p) => s + (p.tvlUsd ?? 0), 0)
+  const pooledUsd = type === 'all' ? data?.totalTvlUsd : pooledTotalUsd(pools)
   const held = pools.filter(p => (p.tvlUsd ?? 0) >= DUST_USD)
   const dust = pools.filter(p => (p.tvlUsd ?? 0) < DUST_USD)
   const dustUsd = dust.reduce((s, p) => s + (p.tvlUsd ?? 0), 0)
@@ -167,7 +167,9 @@ export function Liquidity() {
 
       <div className="liq-foot muted">
         Reserves come from the newest chain snapshot. A pool whose legs have no price shows no TVL —
-        it still holds tokens, they just have nothing to be worth. 24h volume counts every swap that executed in the
+        it still holds tokens, they just have nothing to be worth. A pool can hold another listed pool's
+        token (the Omnipool holds GETH, the GETH pool's): each row keeps what it holds, and the pooled
+        total counts that liquidity once. 24h volume counts every swap that executed in the
         pool once (a route through two pools counts in both); Volume/TVL is that over the pool's current TVL. APR is
         the pool's estimated rate — 30D fees at current TVL (concentrated liquidity: 7D), the legs' own and lending yield and
         live farms at full loyalty; hover it for the breakdown. The Omnipool row spans its assets' rates. <Link to={paths.omnipool()} className="hash">Open the Omnipool →</Link>

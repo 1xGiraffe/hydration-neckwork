@@ -1364,7 +1364,14 @@ export interface WormholeAssetBridge {
 // liquidity pools (asset Liquidity tab, pool detail, Omnipool page)
 
 export type PoolKind = 'omnipool' | 'stableswap' | 'xyk' | 'uniswapv3'
-export interface PoolCompositionEntry { asset: AssetRef; amount: string; usd: number | null; sharePct: number | null }
+export interface PoolCompositionEntry {
+  asset: AssetRef
+  amount: string
+  usd: number | null
+  sharePct: number | null
+  /** On a /liquidity leg that is another listed pool's share (or the aToken over it): a total over both counts `usd` of it once, in that pool. */
+  nested?: { poolId: number; usd: number }
+}
 // Every pool on the chain, largest first (the /liquidity index). A pool is a
 // mixture, so each entry carries its own composition and the page draws it.
 export interface PoolListEntry {
@@ -1383,7 +1390,10 @@ export interface PoolListEntry {
   volumeTvl24h?: number | null
 }
 export interface PoolsIndexResponse {
+  /** Every listed pool summed, each pool's liquidity once (the `nested` legs out). */
   totalTvlUsd: number | null
+  /** What the total leaves out as pool liquidity another listed pool holds. */
+  nestedTvlUsd?: number | null
   pools: PoolListEntry[]
   /** The hour the volume figures run to (the read models' cut). */
   volumeAsOf?: string | null
