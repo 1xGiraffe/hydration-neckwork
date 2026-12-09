@@ -533,7 +533,7 @@ describe('a page head preloads what its first render needs', () => {
     expect(renderPreloads('/omnipool', omni)).toEqual([
       '<link rel="modulepreload" crossorigin href="/assets/Omnipool-A.js" data-route />',
       '<link rel="modulepreload" crossorigin href="/assets/charts-B.js" data-route />',
-      '<link rel="preload" as="style" href="/assets/Omnipool-C.css" data-route />',
+      '<link rel="preload" as="style" crossorigin href="/assets/Omnipool-C.css" data-route />',
       '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/omnipool" data-route />',
       '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/omnipool/volume" data-route />',
       '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/yields" data-route />',
@@ -546,10 +546,23 @@ describe('a page head preloads what its first render needs', () => {
   it('emits module, style and fetch preloads from the manifest', () => {
     const links = renderPreloads('/referendum/opengov/450', chunks)
     expect(links).toContain('<link rel="modulepreload" crossorigin href="/assets/Referendum-X1.js" data-route />')
-    expect(links).toContain('<link rel="preload" as="style" href="/assets/forum-Z3.css" data-route />')
+    expect(links).toContain('<link rel="preload" as="style" crossorigin href="/assets/forum-Z3.css" data-route />')
     expect(links).toContain('<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/referendum/opengov/450?limit=200" data-route />')
     // Without a manifest only the api reads are named.
     expect(renderPreloads('/referendum/opengov/450', null).every(l => l.includes('as="fetch"'))).toBe(true)
+  })
+
+  it('requests every route chunk in the CORS mode the app loads it with', () => {
+    // Vite's preload helper inserts a route's stylesheet and modules with
+    // crossOrigin = '' (CORS, same-origin credentials); a preload in any other mode
+    // is never used and the file downloads twice. explorer-ui/tests/route-preloads.test.ts
+    // runs that helper from a real build and pins the same mode.
+    const html = renderPage(shell, '/referendum/opengov/450', chunks)
+    const route = html.match(/<link [^>]*data-route[^>]*>/g) ?? []
+    const files = route.filter(l => !l.includes('as="fetch"'))
+    expect(files.some(l => l.includes('as="style"'))).toBe(true)
+    expect(files.some(l => l.includes('rel="modulepreload"'))).toBe(true)
+    for (const link of files) expect(link, link).toMatch(/ crossorigin(?:="(?:anonymous)?")? /)
   })
 
   it('rejects a malformed manifest whole', () => {

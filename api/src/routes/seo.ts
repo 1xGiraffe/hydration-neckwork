@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { BOND_FAMILIES, bondFamilyPath } from '../services/bonds.ts'
 import { routePage, SUBJECT_ROUTES } from './routePages.ts'
 import { pageApiReads } from './pageReads.ts'
+import { chunkPreloadLink } from './routePreloads.ts'
 import { accountRef, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress } from '../services/addressIdentity.ts'
 import { BOND_SALES, BOND_SALE_TRADES, BOND_SALE_TRADES_BY_EXTRINSIC, bondSaleTradeKey, displayDescriptor, knownExplorerAsset, allExplorerAssets, isStableswapShareToken } from '../services/explorerAssets.ts'
@@ -937,9 +938,7 @@ export function renderPreloads(path: string, chunks: RouteChunks | null): string
   const { page, api } = pagePreloads(path)
   const files = page && chunks ? chunks.pages[page] ?? [] : []
   return [
-    ...files.map(f => f.endsWith('.css')
-      ? `<link rel="preload" as="style" href="/${esc(f)}" data-route />`
-      : `<link rel="modulepreload" crossorigin href="/${esc(f)}" data-route />`),
+    ...files.map(f => chunkPreloadLink(f)),
     ...api.map(u => `<link rel="preload" as="fetch" crossorigin="anonymous" href="${esc(u)}" data-route />`),
   ]
 }
