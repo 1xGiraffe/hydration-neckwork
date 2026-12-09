@@ -27,6 +27,7 @@ const SHEETS: Record<string, { importer: string; owners: string[] }> = {
   'styles/referendum.css': { importer: 'pages/Referendum.tsx', owners: ['pages/Referendum.tsx', 'components/VoteBubbles.tsx', 'components/voteBubbleLayout.ts', 'components/ReferendumProgress.tsx', 'components/gov/VoteEntry.tsx'] },
   'styles/curve.css': { importer: 'components/gov/CurveChart.tsx', owners: ['components/gov/CurveChart.tsx'] },
   'styles/revenue.css': { importer: 'pages/Revenue.tsx', owners: ['pages/Revenue.tsx', 'components/RevenueFlow.tsx', 'components/UserRevenueFlow.tsx', 'hooks/useRiverFullscreen.ts', 'hooks/flowLoop.ts', 'hooks/useRevenueFlowStream.ts', 'hooks/useUserRevenueFlowStream.ts'] },
+  'styles/contract.css': { importer: 'components/ContractTab.tsx', owners: ['components/ContractTab.tsx', 'components/SourceBrowser.tsx', 'components/ContractWriteTab.tsx', 'components/ContractActivityTab.tsx', 'components/ContractWalletDialog.tsx', 'components/ProxyNote.tsx', 'components/RecentValueInput.tsx', 'utils/sourceTree.ts', 'utils/solidityHighlight.ts', 'verifyForm.ts', 'writeHistory.ts', 'contractWallet.ts', 'proxyDetect.ts'] },
 }
 
 function files(dir: string): string[] {

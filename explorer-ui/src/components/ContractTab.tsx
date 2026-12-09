@@ -15,6 +15,7 @@ import { ContractTransactionsView, ContractEventsView } from './ContractActivity
 import { SourceBrowser } from './SourceBrowser'
 import { ProxyNoteCard, useProxyContract } from './ProxyNote'
 import type { ContractInfo } from '../types'
+import '../styles/contract.css'
 
 // The account page's Contract tab (?view=contract): a Code sub-tab (verified
 // source, ABI, bytecode, verify panel), a Read sub-tab (browser-side eth_call
