@@ -486,10 +486,14 @@ const HOLLAR_ERC20 = '0x531a654d1696ed52e7275a8cede955e82620f99a'
 const ZERO_H160 = '0x0000000000000000000000000000000000000000'
 /** The currency reserve's H160, the key its ERC-20 balance is indexed under. */
 const CURRENCY_RESERVE_H160 = CURRENCY_RESERVE_ACCOUNT.slice(0, 42)
-// The stable assets HOLLAR competes with (USDT/USDC/aUSD*/sUSD*/HUSD*
-// families). Plain LP share tokens are not stables, so a deposit into a pool is
-// no stable-to-stable trade.
-const STABLE_SET = [7, 10, 21, 22, 23, 45, 46, 222, 1002, 1003, 1046, 1110, 1111, 1112, 1113, 1000625, 1000626, 1000745, 1000766, 1000767]
+// The stablecoins HOLLAR competes with: USDC and USDT in every bridged form the
+// registry carries (native Polkadot 22/10, Wormhole 21/23 and the older
+// Acala-Wormhole USDC 7, Snowbridge 1000766/1000767), HOLLAR itself, and their
+// money-market aTokens (aUSDT 1002/1023, aUSDC 1003/1021; HOLLAR's aTokens carry
+// no registry id). Yield-bearing dollars (sUSDe, sUSDS, sUSDat, apyUSD), the
+// Hydrated pool wrappers (HUSD*), DAI and PRIME are not in it, and neither is a
+// plain LP share token, so a deposit into a pool is no stable-to-stable trade.
+export const STABLE_SET: readonly number[] = [7, 10, 21, 22, 23, 222, 1002, 1003, 1021, 1023, 1000766, 1000767]
 
 /**
  * The stable set as the pair fold keys a trade's endpoints: each id's price series

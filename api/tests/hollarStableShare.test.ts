@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fullChartGrid } from '../src/services/chartWindow.ts'
 import { MONTHLY_GRAIN } from '../src/services/historyGrain.ts'
-import { foldStableShare, hollarStableShareSql, stableSeriesIds } from '../src/services/hollarService.ts'
+import { foldStableShare, hollarStableShareSql, STABLE_SET, stableSeriesIds } from '../src/services/hollarService.ts'
 
 // "Share of stablecoin volume ... now X% of stable-vs-stable trading": the share
 // of the trades that swap one stablecoin for another in which HOLLAR is a side.
@@ -45,6 +45,15 @@ describe('HOLLAR share of stable-vs-stable trading', () => {
     expect(sql).toContain('interval_start >= toDateTime({from:UInt32})')
     expect(sql).toContain('interval_start < toDateTime({end:UInt32})')
     expect(sql).not.toContain('pool_swap_legs')
+  })
+
+  it('is USDC and USDT in every bridged form, HOLLAR and their aTokens, and nothing else', () => {
+    expect([...STABLE_SET].sort((a, b) => a - b)).toEqual([7, 10, 21, 22, 23, 222, 1002, 1003, 1021, 1023, 1000766, 1000767])
+    // Yield-bearing dollars and the Hydrated wrappers are not stablecoins HOLLAR competes with.
+    for (const id of [45, 46, 1046, 1110, 1111, 1112, 1113, 1000625, 1000626, 1000745]) {
+      expect(STABLE_SET).not.toContain(id)
+      expect(stableSeriesIds()).not.toContain(id)
+    }
   })
 
   it('keys the stable set by price series, the ids the pair fold stores (aUSDT is USDT)', () => {
