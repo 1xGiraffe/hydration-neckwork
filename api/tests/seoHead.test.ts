@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../src/services/explorerAssets.ts'
 import { setForumSnapshotForTest, type ForumPostMeta } from '../src/services/forumStore.ts'
+import { ICON_ORIGIN } from '../src/routes/pagePreconnects.ts'
 import { pageMeta, renderHead, renderPage, renderBody, pagePreloads, parseRouteChunks, renderPreloads, PUBLIC_URL, UNBOUNDED_PREFIXES, ACTIVITY_PAGES, FIXED_PAGE_PATHS, __testing, setReferendumStatusesForTest } from '../src/routes/seo.ts'
 
 // The real shell this rewrites, not a stand-in: what matters is that the regex
@@ -531,6 +532,8 @@ describe('a page head preloads what its first render needs', () => {
   it('preloads a hub page\'s own chunks and its path-determined reads', () => {
     const omni = parseRouteChunks({ entry: 'assets/index-Abc123.js', pages: { Omnipool: ['assets/Omnipool-A.js', 'assets/charts-B.js', 'assets/Omnipool-C.css'] } })
     expect(renderPreloads('/omnipool', omni)).toEqual([
+      `<link rel="preconnect" href="${ICON_ORIGIN}" data-route />`,
+      `<link rel="preconnect" href="${ICON_ORIGIN}" crossorigin data-route />`,
       '<link rel="modulepreload" crossorigin href="/assets/Omnipool-A.js" data-route />',
       '<link rel="modulepreload" crossorigin href="/assets/charts-B.js" data-route />',
       '<link rel="preload" as="style" crossorigin href="/assets/Omnipool-C.css" data-route />',
@@ -540,7 +543,41 @@ describe('a page head preloads what its first render needs', () => {
     ])
     // A page the manifest does not list preloads only its reads.
     expect(renderPreloads('/blocks', omni)).toEqual(['<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/counts" data-route />'])
-    expect(renderPreloads('/assets', omni)).toEqual([])
+    expect(renderPreloads('/assets', omni)).toEqual([`<link rel="preconnect" href="${ICON_ORIGIN}" data-route />`])
+  })
+
+  it('opens the icon connection only on pages that request icons, in the mode they request them', () => {
+    const preconnects = (path: string) => renderPreloads(path, null).filter(l => l.includes('rel="preconnect"'))
+    // The shell itself opens no third-party connection on any page.
+    expect(shell).not.toMatch(/rel="(?:preconnect|dns-prefetch)"/)
+    // Icons drawn as plain <img>: one credentialed (no crossorigin) connection.
+    for (const path of ['/assets', '/asset/5', '/holders/5', '/activity', '/block/14871261', '/swap/14871261-3', '/oracles']) {
+      expect(preconnects(path), path).toEqual([`<link rel="preconnect" href="${ICON_ORIGIN}" data-route />`])
+    }
+    // Pages that also sample chart colours from the icons over CORS need the
+    // anonymous connection too: a connection serves one credentials mode only.
+    for (const path of ['/omnipool', '/liquidity', '/pool/102', `/pool/0x${'ab'.repeat(20)}`]) {
+      expect(preconnects(path), path).toEqual([
+        `<link rel="preconnect" href="${ICON_ORIGIN}" data-route />`,
+        `<link rel="preconnect" href="${ICON_ORIGIN}" crossorigin data-route />`,
+      ])
+    }
+    expect(preconnects('/revenue'), '/revenue').toEqual([`<link rel="preconnect" href="${ICON_ORIGIN}" crossorigin data-route />`])
+    // Pages without icons make no third-party connection, nor does a page that is
+    // not found (renderPage preloads nothing for it).
+    for (const path of ['/', '/blocks', '/extrinsics', '/events', '/governance', '/discussions', '/discussions/s160', '/referendum/opengov/450',
+      '/account/0x1234', '/tags', '/security', '/mcp', '/nope', '/tx/0xabc']) {
+      expect(preconnects(path), path).toEqual([])
+    }
+    expect(pageMeta('/asset/999999999').notFound).toBe(true)
+    expect(renderPage(shell, '/asset/999999999', null)).not.toContain('rel="preconnect"')
+    // The page head carries them, managed like every route link: a re-render keeps one copy.
+    const once = renderPage(shell, '/omnipool', null)
+    expect(renderPage(once, '/omnipool', null).match(/rel="preconnect"/g)).toHaveLength(2)
+    // The host is exactly the one the explorer builds icon URLs on
+    // (explorer-ui/tests/page-preconnects.test.tsx pins it against the builder).
+    expect(new URL(ICON_ORIGIN).origin).toBe(ICON_ORIGIN)
+    expect(ICON_ORIGIN).toBe('https://cdn.jsdelivr.net')
   })
 
   it('emits module, style and fetch preloads from the manifest', () => {

@@ -3,6 +3,7 @@ import { BOND_FAMILIES, bondFamilyPath } from '../services/bonds.ts'
 import { routePage, SUBJECT_ROUTES } from './routePages.ts'
 import { pageApiReads } from './pageReads.ts'
 import { chunkPreloadLink } from './routePreloads.ts'
+import { iconPreconnectLinks } from './pagePreconnects.ts'
 import { accountRef, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress } from '../services/addressIdentity.ts'
 import { BOND_SALES, BOND_SALE_TRADES, BOND_SALE_TRADES_BY_EXTRINSIC, bondSaleTradeKey, displayDescriptor, knownExplorerAsset, allExplorerAssets, isStableswapShareToken } from '../services/explorerAssets.ts'
@@ -924,9 +925,10 @@ export function renderBody(meta: PageMeta): string {
 
 // What a cold load of a page needs first, named in its head so the browser fetches
 // it alongside the entry chunk rather than after the app has booted and routed:
-// the page's own chunks (from route-chunks.json) and its main api reads
-// (pageReads.ts: only reads whose URL the path alone decides, since the page HTML
-// is cached per path, never per query string).
+// the connection to the icon host on pages that draw asset icons
+// (pagePreconnects.ts), the page's own chunks (from route-chunks.json) and its main
+// api reads (pageReads.ts: only reads whose URL the path alone decides, since the
+// page HTML is cached per path, never per query string).
 const BOND_FAMILY_KEYS = BOND_FAMILIES.map(f => f.key)
 
 export function pagePreloads(path: string): { page: string | null; api: string[] } {
@@ -938,6 +940,7 @@ export function renderPreloads(path: string, chunks: RouteChunks | null): string
   const { page, api } = pagePreloads(path)
   const files = page && chunks ? chunks.pages[page] ?? [] : []
   return [
+    ...iconPreconnectLinks(page),
     ...files.map(f => chunkPreloadLink(f)),
     ...api.map(u => `<link rel="preload" as="fetch" crossorigin="anonymous" href="${esc(u)}" data-route />`),
   ]
