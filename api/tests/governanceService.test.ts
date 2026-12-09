@@ -721,6 +721,13 @@ describe('referendum voter value', () => {
     expect(byWho.get(A)!.valueUsd).toBeCloseTo(capital * 0.01, 6)
     expect(byWho.get(B)!.valueUsd).toBeCloseTo(capital * 0.02, 6)
     expect(seen.some(sql => sql.includes("(0,'2025-03-07 09:00:00')") && sql.includes("(0,'2025-03-08 14:00:00')"))).toBe(true)
+
+    // A tallies-only read (the turnout stats) neither values nor reads a price.
+    seen.length = 0
+    const bare = await getReferendum('democracy', 3205, 10, { valued: false })
+    expect(bare!.voters.every(v => v.valueUsd === null)).toBe(true)
+    expect(bare!.directTally).toEqual(detail!.directTally)
+    expect(seen.some(sql => sql.includes('ohlc_1h'))).toBe(false)
   })
 })
 

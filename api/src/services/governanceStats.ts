@@ -137,7 +137,7 @@ async function turnout(): Promise<TurnoutRow[]> {
   const worker = async () => {
     while (next < todo.length) {
       const r = todo[next++]
-      const d = await getReferendum('opengov', r.index, 1)
+      const d = await getReferendum('opengov', r.index, 1, { valued: false })
       if (!d) continue
       const t = d.directTally
       const row: TurnoutRow = {

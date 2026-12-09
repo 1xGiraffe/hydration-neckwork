@@ -1582,14 +1582,17 @@ export { liveReferendumState, indexedHead }
 const RUNNING_TTL_MS = 6_000
 export const CONCLUDED_TTL_MS = 60_000
 
-export async function getReferendum(pallet: ReferendumPallet, index: number, limit = 500): Promise<ReferendumDetail | null> {
+// `valued: false` leaves every voter's valueUsd null and skips the price read: for a
+// caller that reads only the tallies (the turnout stats walk every referendum).
+export async function getReferendum(pallet: ReferendumPallet, index: number, limit = 500, opts: { valued?: boolean } = {}): Promise<ReferendumDetail | null> {
+  const valued = opts.valued ?? true
   // Which of the two this is comes from the lifecycle, so that is read first — under
   // its own single-flight cache, so a page polling a running referendum still costs one
   // lifecycle query per window rather than one per reader.
   const lifecycle = await cached(`explorer:referendum:lifecycle:${pallet}:${index}`, RUNNING_TTL_MS, () => loadLifecycle(pallet, index))
   const ttlMs = lifecycle.some(row => isConcludingEvent(row.event_name)) ? CONCLUDED_TTL_MS : RUNNING_TTL_MS
 
-  const detail = await cached(`explorer:referendum:${pallet}:${index}:${limit}`, ttlMs, async () => {
+  const detail = await cached(`explorer:referendum:${pallet}:${index}:${limit}${valued ? '' : ':unvalued'}`, ttlMs, async () => {
     // Deposit refunds and other housekeeping land long after the vote closes, and
     // votes cannot be cast after it, so vote windows end at the CONCLUSION. Using
     // the last lifecycle event instead widened some windows enough to read
@@ -1637,7 +1640,7 @@ export async function getReferendum(pallet: ReferendumPallet, index: number, lim
     // exactly as the same vote is in the activity feed. Only the voters this read
     // returns are valued (the turnout stats read one).
     const shown = voters.slice(0, limit)
-    await applyVoteTimeUsd(shown, v => v.balance)
+    if (valued) await applyVoteTimeUsd(shown, v => v.balance)
 
     const directTally = tallyVoters(voters)
     const onChainTally = onChainTallyFrom(lifecycle)
