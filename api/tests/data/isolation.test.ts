@@ -20,6 +20,9 @@ const ALLOWED_SHARED = new Set([
   'services/valuation.ts',
   'services/strategySharePrice.ts',
   'services/lpMath.ts',
+  // The nested-liquidity rule /v1/stats/tvl's total shares with the explorer's
+  // pools index and the public /v1/stats/platform. A leaf over explorerAssets.
+  'services/poolNesting.ts',
   // The amounts a pallet liquidity event does not state, matched from the
   // transfer legs beside it — the explorer's own pairing, so an XYK add's or
   // removal's two legs read the same on /liquidity. A leaf (no imports at all).

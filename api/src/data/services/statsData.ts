@@ -4,6 +4,7 @@ import { assetDescriptor, currentPriceOf } from '../../services/explorerAssets.t
 import { renderUsd, scaledUsd } from '../../services/valuation.ts'
 import { freshPriceMap } from './assetsData.ts'
 import { poolSnapshot } from './poolSnapshot.ts'
+import { nestedLiquidityScaled, type NestingPool } from '../../services/poolNesting.ts'
 
 // Aggregate reads for /v1/stats/*: volumes off the pool_swap_hourly
 // pre-aggregate, revenue off revenue_events, activity counts off the daily
@@ -228,7 +229,10 @@ export const TVL_VENUES = ['omnipool', 'stableswap', 'xyk', 'uniswapv3'] as cons
 export type TvlVenue = (typeof TVL_VENUES)[number]
 
 export interface TvlResult {
+  /** The venues summed, each pool's liquidity once (`nestedUsd` out). */
   totalUsd: string
+  /** Pool liquidity another pool holds as a leg, left out of `totalUsd` (services/poolNesting.ts). */
+  nestedUsd: string
   venues: Array<{ venue: TvlVenue; tvlUsd: string }>
   asOfBlock: number
   /** Live pool assets that have no fresh price and therefore contribute 0. */
@@ -296,24 +300,39 @@ function usdOf(reserve: bigint, assetId: number, prices: Map<number, bigint>, un
 // The snapshot holds exactly the pools live at its block — a delisted asset or
 // dead pool is simply absent — and the price map holds only feeds inside the
 // freshness bound, so nothing here can value a stale row or a stale close.
+//
+// A pool can hold another pool's share (the Omnipool's GETH is the aToken over
+// stableswap 4200's share). Each venue keeps what its pools hold; the total counts
+// such a leg once, by the rule every venue-wide total applies (poolNesting.ts).
+// The snapshot names no XYK LP token, so an XYK pool is never the claimed side
+// here — only stableswap shares, the ones pools hold.
 export async function tvlStats(client: ClickHouseClient): Promise<TvlResult> {
   const [snapshot, prices, v3Holdings] = await Promise.all([poolSnapshot(client), freshPriceMap(client), uniswapV3Holdings(client)])
   const unpriced = new Set<string>()
-  let omnipoolUsd = 0n
-  for (const a of snapshot.omnipool.values()) omnipoolUsd += usdOf(a.reserve, a.assetId, prices, unpriced)
+  const pools: Array<NestingPool<bigint> & { usd: bigint }> = []
+  const poolOf = (shareId: number | null, legs: Array<[number, bigint]>) => {
+    const valued = legs.map(([assetId, reserve]) => ({ assetId, usd: usdOf(reserve, assetId, prices, unpriced) }))
+    const pool = { shareId, usd: valued.reduce((sum, l) => sum + l.usd, 0n), legs: valued }
+    pools.push(pool)
+    return pool.usd
+  }
+  const omnipoolUsd = poolOf(null, [...snapshot.omnipool.values()].map(a => [a.assetId, a.reserve]))
   let stableswapUsd = 0n
   for (const p of snapshot.stableswap.values()) {
-    for (let i = 0; i < p.assetIds.length && i < p.reserves.length; i++) stableswapUsd += usdOf(p.reserves[i], p.assetIds[i], prices, unpriced)
+    const legs: Array<[number, bigint]> = []
+    for (let i = 0; i < p.assetIds.length && i < p.reserves.length; i++) legs.push([p.assetIds[i], p.reserves[i]])
+    stableswapUsd += poolOf(p.poolId, legs)
   }
   let xykUsd = 0n
-  for (const p of snapshot.xyk.values()) {
-    xykUsd += usdOf(p.reserveA, p.assetA, prices, unpriced)
-    xykUsd += usdOf(p.reserveB, p.assetB, prices, unpriced)
-  }
+  for (const p of snapshot.xyk.values()) xykUsd += poolOf(null, [[p.assetA, p.reserveA], [p.assetB, p.reserveB]])
   let uniswapV3Usd = 0n
-  for (const h of v3Holdings) uniswapV3Usd += usdOf(h.balance, h.assetId, prices, unpriced)
+  const v3ByPool = new Map<string, Array<[number, bigint]>>()
+  for (const h of v3Holdings) v3ByPool.set(h.pool, [...(v3ByPool.get(h.pool) ?? []), [h.assetId, h.balance]])
+  for (const legs of v3ByPool.values()) uniswapV3Usd += poolOf(null, legs)
+  const nested = nestedLiquidityScaled(pools).total
   return {
-    totalUsd: renderUsd(omnipoolUsd + stableswapUsd + xykUsd + uniswapV3Usd),
+    totalUsd: renderUsd(omnipoolUsd + stableswapUsd + xykUsd + uniswapV3Usd - nested),
+    nestedUsd: renderUsd(nested),
     venues: [
       { venue: 'omnipool', tvlUsd: renderUsd(omnipoolUsd) },
       { venue: 'stableswap', tvlUsd: renderUsd(stableswapUsd) },

@@ -253,6 +253,29 @@ describe('get_pools', () => {
     expect(out.markdown).not.toContain('WUD / DOT')
   })
 
+  // A pool holding another listed pool's share counts that pool's reserves again;
+  // the index's total counts it once and says how much it left out.
+  it('says what the total leaves out as liquidity one pool holds inside another', async () => {
+    const GETH = { assetId: 420, iconAssetId: 420, symbol: 'GETH', name: 'GIGAETH', decimals: 18, parachainId: null, origin: null }
+    const nestedIndex = {
+      totalTvlUsd: 30_600_000,
+      nestedTvlUsd: 1_400_000,
+      pools: [
+        { ...POOLS_INDEX.pools[0], composition: [{ asset: GETH, amount: '1', usd: 1_400_000, sharePct: 11.7, nested: { poolId: 4200, usd: 1_400_000 } }] },
+        ...POOLS_INDEX.pools.slice(1),
+      ],
+    }
+    const out = await run(pools, {}, { '/explorer/pools': nestedIndex })
+    expect(out.markdown).toContain('$30.6M')
+    expect(out.markdown).toMatch(/counts each pool's liquidity once/)
+    expect(out.markdown).toContain('$1.4M')
+    expect(out.markdown).toContain('GETH in Omnipool')
+    expect((out.json as { nestedTvlUsd?: number }).nestedTvlUsd).toBe(1_400_000)
+    // No note when nothing is nested.
+    const plain = await run(pools, {}, { '/explorer/pools': POOLS_INDEX })
+    expect(plain.markdown).not.toMatch(/counts each pool's liquidity once/)
+  })
+
   it('states the Omnipool weight cap as at or OVER, never as a single warning', async () => {
     const out = await run(pools, { pool: 'omnipool' }, { '/explorer/omnipool': OMNIPOOL })
     expect(out.markdown).toContain('20% ⚠ at cap')   // HOLLAR 19.48 against 20

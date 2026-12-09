@@ -427,6 +427,24 @@ describe('get_protocol_stats', () => {
     expect(out.markdown).not.toContain('LRNA')
   })
 
+  it('shares the venues out of what they hold, and names the liquidity the total counts once', async () => {
+    const GETH = { ...HOLLAR_ASSET, assetId: 420, iconAssetId: 420, symbol: 'GETH', name: 'GIGAETH' }
+    const nestedIndex = {
+      totalTvlUsd: 30_000_000,
+      nestedTvlUsd: 2_000_000,
+      pools: [
+        { ...POOLS_INDEX.pools[0], composition: [{ asset: GETH, amount: '1', usd: 2_000_000, sharePct: 16.7, nested: { poolId: 4200, usd: 2_000_000 } }] },
+        POOLS_INDEX.pools[1],
+      ],
+    }
+    const out = await run(protocol, { dashboard: 'liquidity' }, { '/explorer/omnipool': OMNIPOOL, '/explorer/pools': nestedIndex })
+    // 20 M of the 32 M the venues hold, not of the 30 M total.
+    expect(out.markdown).toContain('62.50%')
+    expect(out.markdown).toContain('$30M')
+    expect(out.markdown).toMatch(/counts each pool's liquidity once/)
+    expect(out.markdown).toContain('GETH in Omnipool')
+  })
+
   it('keeps the liquidity dashboard when only one of its two sources answers', async () => {
     const out = await run(protocol, { dashboard: 'liquidity' }, { '/explorer/omnipool': OMNIPOOL })
     expect(out.markdown).toContain('Omnipool')

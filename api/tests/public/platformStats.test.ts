@@ -194,6 +194,8 @@ describe('GET /v1/stats/platform', () => {
           // …but the pools do hold aTokens (the v3 pool's aDOT among them), and the
           // unpriced pool's 9 M is excluded.
           pooledATokenUsd: '2602300.00',
+          // No pool in this fixture holds another listed pool's share.
+          nestedPoolUsd: '0.00',
           totalUsd: '29577107.61',
         },
         // Both halves of the response carry the surface's 2-decimal USD shape.
@@ -342,6 +344,37 @@ describe('GET /v1/stats/platform', () => {
     // Null in, null out: an unknown component makes the headline unknown.
     expect(foldedPlatformTvl({ ...components, moneyMarketSupplyUsd: null })).toBeNull()
     expect(foldedPlatformTvl({ ...components, totalUsd: null })).toBeNull()
+  })
+
+  // A pool holding another listed pool's share — the Omnipool's GETH (the aToken
+  // over stableswap 4200's share), or an LP token held outright — is that pool's
+  // reserves again. The pooled total counts them once (`nestedPoolUsd` out), and
+  // the aToken fold does not take the GETH leg out a second time, so the headline
+  // is every underlying once.
+  it('counts a pool held inside another pool once, and never folds that leg twice', async () => {
+    const { tvlComponents, foldedPlatformTvl } = await import('../../src/public/services/platformStats.ts')
+    const { ATOKEN_RESERVE_ID } = await import('../../src/services/explorerAssets.ts')
+    const { formatUsd } = await import('../../src/public/services/accountBalances.ts')
+    ATOKEN_RESERVE_ID[420] = 4200
+    try {
+      const pools = [
+        { kind: 'omnipool', poolId: null, tvlUsd: 1_000, composition: [leg(420, 300), leg(5, 700)] },
+        // aETH over ETH: a receipt, but no pool's share.
+        { kind: 'stableswap', poolId: 4200, tvlUsd: 2_000, composition: [leg(1007, 1_500), leg(34, 500)] },
+        { kind: 'xyk', poolId: 77, tvlUsd: 400, composition: [leg(4200, 100), leg(5, 300)] },
+      ]
+      const usd = (dollars: number) => BigInt(dollars) * 10n ** 12n
+      // The market: $1 500 of ETH (the pool's aETH) and $300 of share 4200 (behind GETH).
+      const moneyMarket = { reserves: [{ assetId: 34, suppliedUsd: usd(1_500) }, { assetId: 4200, suppliedUsd: usd(300) }], suppliedUsd: usd(1_800), delistedCount: 0 }
+      const components = tvlComponents(pools, moneyMarket as never)
+      expect(components.stableswapUsd).toBe('2000.00')
+      expect(components.nestedPoolUsd).toBe('400.00')
+      expect(components.totalUsd).toBe('3000.00')
+      expect(components.moneyMarketFoldedUsd).toBe('300.00')
+      expect(components.pooledATokenUsd).toBe('1500.00')
+      // DOT 700 + 300, ETH 500 in the pool and 1 500 in the market: each once.
+      expect(formatUsd(foldedPlatformTvl(components) as bigint)).toBe('3000.00')
+    } finally { delete ATOKEN_RESERVE_ID[420] }
   })
 
   it('warns when a reserve is dropped as delisted, because nothing in a 200 would say so', async () => {

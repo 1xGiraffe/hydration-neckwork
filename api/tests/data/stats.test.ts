@@ -163,6 +163,7 @@ describe('GET /v1/stats/tvl', () => {
     expect(res.json()).toEqual({
       // omnipool $10 + stableswap $1 + xyk $5 (asset 7 unpriced -> 0) + uniswapv3 $4.50.
       totalUsd: '20.50',
+      nestedUsd: '0.00',
       venues: [
         { venue: 'omnipool', tvlUsd: '10.00' },
         { venue: 'stableswap', tvlUsd: '1.00' },

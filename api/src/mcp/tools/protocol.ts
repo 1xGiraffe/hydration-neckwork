@@ -13,7 +13,7 @@ import { bullets, h2, h3, joinBlocks, kv, note, table } from '../format/md.ts'
 import { HUB_DECIMALS, HUB_SYMBOL, failure, fit, output, parseInput } from './shared.ts'
 // One definition of "is this asset at or over its weight cap", shared with the
 // pool tool so the two Omnipool tables cannot disagree.
-import { capMarker } from './pools.ts'
+import { capMarker, nestedTvlNote } from './pools.ts'
 
 /* ============ shapes types.ts does not mirror ============ */
 
@@ -1055,6 +1055,7 @@ function renderLiquidity(omni: OmnipoolResponse | null, pools: PoolsIndex | null
     slot.tvl += p.tvlUsd ?? 0
     byVenue.set(p.kind, slot)
   }
+  const venuesUsd = [...byVenue.values()].reduce((sum, v) => sum + v.tvl, 0)
   const label: Record<string, string> = { omnipool: 'Omnipool', stableswap: 'Stableswap', xyk: 'XYK', uniswapv3: 'Uniswap v3' }
   const hub = omni ? scaleAmount(omni.hubReserveTotal, HUB_DECIMALS) : null
   const assets = [...(omni?.assets ?? [])].sort((a, b) => (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0))
@@ -1070,12 +1071,15 @@ function renderLiquidity(omni: OmnipoolResponse | null, pools: PoolsIndex | null
           ['Pools', `${formatCount((pools.pools ?? []).length)} (${formatCount((pools.pools ?? []).filter(p => (p.tvlUsd ?? 0) <= 0).length)} hold nothing)`],
           ['Directory', explorerLink('explorer', liquidityPageUrl(ctx.explorerBaseUrl))],
         ]),
+        // Each venue's share of what the venues hold, so the column adds up to 100 %;
+        // the total above counts a pool another pool holds once (nestedTvlNote).
         table(['Venue', 'Pools', 'TVL', 'Share'], [...byVenue.entries()].sort((a, b) => b[1].tvl - a[1].tvl).map(([kind, v]) => [
           label[kind] ?? kind,
           formatCount(v.count),
           formatUsd(v.tvl),
-          pools.totalTvlUsd ? formatPercent((v.tvl / pools.totalTvlUsd) * 100) : DASH,
+          venuesUsd > 0 ? formatPercent((v.tvl / venuesUsd) * 100) : DASH,
         ])),
+        nestedTvlNote(pools),
       )
       : null,
     omni
@@ -1234,7 +1238,7 @@ async function handler(input: Record<string, unknown>, ctx: ToolContext): Promis
     if (!omni && !pools) return failure(errors)
     return output(ctx, fit(joinBlocks(rangeNote, renderLiquidity(omni, pools, ctx)), ctx), {
       omnipool: omni ? { ...omni, history: undefined } : null,
-      venues: pools ? { totalTvlUsd: pools.totalTvlUsd, poolCount: (pools.pools ?? []).length } : null,
+      venues: pools ? { totalTvlUsd: pools.totalTvlUsd, nestedTvlUsd: pools.nestedTvlUsd ?? null, poolCount: (pools.pools ?? []).length } : null,
     }, errors)
   } catch (err) {
     return failure([...errors, toolErrorFromUpstream(err, `The ${dashboard} dashboard`)])

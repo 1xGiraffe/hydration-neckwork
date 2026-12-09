@@ -36,7 +36,8 @@ const zActivityRow = z.object({
 })
 
 const zTvl = z.object({
-  totalUsd: z.string(),
+  totalUsd: z.string().describe('The venues summed with each pool\'s liquidity once: `nestedUsd` is left out.'),
+  nestedUsd: z.string().describe('Pool liquidity another pool holds as a leg — a stableswap share, or the money-market aToken over one — left out of `totalUsd`. The venues add up to `totalUsd + nestedUsd`.'),
   venues: z.array(z.object({ venue: z.enum(TVL_VENUES), tvlUsd: z.string() })),
   asOfBlock: z.number().int(),
   unpricedAssets: z.array(zAssetId).describe('Live pool assets with no recent price — they contribute 0 rather than a stale valuation.'),
@@ -190,7 +191,7 @@ export const statsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = asy
       summary: 'Current TVL per venue',
       description: [
         'Latest pool reserves × latest prices, per venue. Delisted assets and dead pools are excluded (each venue keeps only entries at its own state frontier — the histories retain a dead entry\'s last row forever), and a live asset with no recent price contributes 0 and is listed in `unpricedAssets` rather than being valued at an arbitrarily old close.',
-        'Venues NEST: the Omnipool holds stableswap share tokens (GDOT, GETH, …), so their liquidity can appear both as the share token\'s value in `omnipool` and as component reserves in `stableswap`; `totalUsd` is the plain sum of the venues. Omnipool hub (H2O) reserves are the pool\'s internal accounting side and are not added separately.',
+        'Venues NEST: the Omnipool holds the money-market aTokens over stableswap shares (GETH, GSOL), and Uniswap v3 pools pair HOLLAR with them, so their liquidity appears both as the leg\'s value in the holding venue and as component reserves in `stableswap`. Each venue keeps what its pools hold; `totalUsd` counts that liquidity once: `nestedUsd` is every pool leg that is a stableswap pool\'s share, or the aToken over one, capped at what that pool itself counts, and `totalUsd` is the venues\' sum less it. A receipt over a plain asset (aDOT) is not a pool share and is not nested. Omnipool hub (H2O) reserves are the pool\'s internal accounting side and are not added separately.',
         '`uniswapv3` is the concentrated-liquidity pools on Hydration\'s EVM, valued from the holdings their own logs imply (mints and swaps in, LP and protocol collects out, flash fees) at current prices — there is no per-block state snapshot of an EVM pool. A pool whose token the registry cannot name contributes nothing.',
       ].join('\n\n'),
       response: { 200: zTvl },

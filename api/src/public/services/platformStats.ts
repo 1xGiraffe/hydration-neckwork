@@ -2,6 +2,7 @@ import type { ClickHouseClient } from '../../db/client.ts'
 import { cachedSwr } from '../../services/cache.ts'
 import { isMoneyMarketAToken } from '../../services/explorerAssets.ts'
 import { getPoolsIndex } from '../../services/poolService.ts'
+import { indexNesting, type Nesting } from '../../services/poolNesting.ts'
 import { protocolRevenueWindows, revenueColdMarks, revenueTailHours, revenueTailRows } from '../../services/revenueStreams.ts'
 import { renderUsd } from '../../services/valuation.ts'
 import { UNMEASURED_ERAS, unmeasuredText, userRevenueWindows } from '../../services/userRevenueRead.ts'
@@ -97,8 +98,11 @@ export interface PlatformStats {
     moneyMarketSupplyUsd: string | null
     /** The part of `moneyMarketSupplyUsd` that is pool-share collateral, already inside the pooled venues. */
     moneyMarketFoldedUsd: string | null
-    /** The part of the pooled venues that is aTokens, already inside `moneyMarketSupplyUsd`. */
+    /** The part of the pooled venues that is aTokens, already inside `moneyMarketSupplyUsd` (a nested leg excluded). */
     pooledATokenUsd: string | null
+    /** The part of the pooled venues that is another counted pool's share (or the aToken over one), left out of `totalUsd`. */
+    nestedPoolUsd: string | null
+    /** The four venues summed, each pool's liquidity once: `nestedPoolUsd` is out. */
     totalUsd: string | null
   }
   volume24h: {
@@ -284,16 +288,22 @@ export function poolShareAssetIds(pools: FoldablePool[]): Set<number> {
  * Hydrated wrappers (GETH, GSOL in the Omnipool) included, whose value is inside
  * `moneyMarketSupplyUsd` as their share reserve's supply exactly like aDOT's — so a
  * newly listed aToken folds without a deploy, the same property
- * `poolShareAssetIds` has.
+ * `poolShareAssetIds` has. A wrapper whose pool is itself counted is a nested leg
+ * first (poolNesting.ts): the pooled total already left it out, so it is not
+ * folded again here.
  */
-export function pooledATokenUsd(pools: FoldablePool[]): number {
+export function pooledATokenUsd(pools: FoldablePool[], nesting: Nesting<number> = indexNesting(pools)): number {
+  // An aToken over a listed pool's share (GETH in the Omnipool) is also a NESTED
+  // leg: `nestedPoolUsd` already took it out of the pooled total, so only what the
+  // nesting did not remove is folded here — never the same value twice.
+  const nested = new Map(nesting.claims.map(c => [`${c.pool}:${c.leg}`, c.usd]))
   let total = 0
-  for (const pool of pools) {
-    if (pool.tvlUsd == null) continue
-    for (const leg of pool.composition ?? []) {
-      if (isMoneyMarketAToken(leg.asset.assetId)) total += leg.usd ?? 0
-    }
-  }
+  pools.forEach((pool, i) => {
+    if (pool.tvlUsd == null) return
+    ;(pool.composition ?? []).forEach((leg, j) => {
+      if (isMoneyMarketAToken(leg.asset.assetId)) total += (leg.usd ?? 0) - (nested.get(`${i}:${j}`) ?? 0)
+    })
+  })
   return total
 }
 
@@ -327,6 +337,7 @@ export interface TvlComponents {
   moneyMarketSupplyUsd: string | null
   moneyMarketFoldedUsd: string | null
   pooledATokenUsd: string | null
+  nestedPoolUsd: string | null
   totalUsd: string | null
 }
 
@@ -343,8 +354,12 @@ export function tvlComponents(pools: FoldablePool[], moneyMarket: MoneyMarketSup
   const stableswapUsd = venueTvlUsd(pools, 'stableswap')
   const xykUsd = venueTvlUsd(pools, 'xyk')
   const uniswapV3Usd = venueTvlUsd(pools, 'uniswapv3')
-  const totalUsd = sumKnownTvl([omnipoolUsd, stableswapUsd, xykUsd, uniswapV3Usd])
+  const venuesUsd = sumKnownTvl([omnipoolUsd, stableswapUsd, xykUsd, uniswapV3Usd])
   warnOnUnknownTvl({ omnipool: omnipoolUsd, stableswap: stableswapUsd, xyk: xykUsd, uniswapv3: uniswapV3Usd })
+  // The venues as they hold, each pool's liquidity once: a pool holding another
+  // listed pool's share counts that pool's reserves again (poolNesting.ts).
+  const nesting = indexNesting(pools)
+  const totalUsd = venuesUsd == null ? null : venuesUsd - nesting.total
 
   const shareIds = poolShareAssetIds(pools)
   const folded = moneyMarket.suppliedUsd == null ? null : moneyMarketFoldedUsd(moneyMarket.reserves, shareIds)
@@ -357,7 +372,8 @@ export function tvlComponents(pools: FoldablePool[], moneyMarket: MoneyMarketSup
     moneyMarketFoldedUsd: folded == null ? null : formatUsd(folded),
     // Always known when the pooled total is: it is summed over the priced pools
     // the total itself was built from.
-    pooledATokenUsd: totalUsd == null ? null : tvlUsdString(pooledATokenUsd(pools)),
+    pooledATokenUsd: totalUsd == null ? null : tvlUsdString(pooledATokenUsd(pools, nesting)),
+    nestedPoolUsd: totalUsd == null ? null : tvlUsdString(nesting.total),
     totalUsd: tvlUsdString(totalUsd),
   }
 }
@@ -370,14 +386,16 @@ export function tvlComponents(pools: FoldablePool[], moneyMarket: MoneyMarketSup
  *
  *   pooled(D + C)  +  moneyMarket(D + C)
  *     = headline(D)                                  the value held once
+ *     + nestedPoolUsd(C)                             pool shares held BY the pools
  *     + moneyMarketFoldedUsd(C)                      pool shares held BY the market
  *     + pooledATokenUsd(C)                           aTokens held BY the pools
  *
- * with no unattributed remainder: both custody terms are attributed, and each is
- * SUBTRACTED from the total rather than the beneficial side being scaled to fit.
- * The two custody legs cannot overlap — one is denominated in pool-share tokens,
- * which are never aTokens, and the other in aTokens, which are never pool shares —
- * so a value cannot be removed twice. Pool 690 is the worked case: its liquidity is
+ * where `totalUsd` is already pooled − nestedPoolUsd. No unattributed remainder:
+ * every custody term is attributed, and each is SUBTRACTED from the total rather
+ * than the beneficial side being scaled to fit. No value is removed twice: the
+ * market's term is denominated in pool-share tokens, which are never aTokens, and
+ * the pools' aToken term skips every leg the nesting already took (a wrapper over
+ * a counted pool's share is both, and only the nesting removes it). Pool 690 is the worked case: its liquidity is
  * counted once in `stableswapUsd`, again as the market's 2-Pool-GDOT collateral, and
  * a third time as the aDOT the pool itself supplies; the two folds remove exactly
  * the second and the third.

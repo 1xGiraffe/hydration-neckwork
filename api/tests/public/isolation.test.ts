@@ -38,6 +38,10 @@ const ALLOWED_SHARED = new Set([
   // explorer's pair readers (preis /candles, the pair chart) read one definition.
   'services/pairVolume.ts',
   'services/poolService.ts',
+  // The nested-liquidity rule: a pool holding another listed pool's share counts
+  // once in a venue-wide total. /v1/stats/platform, the explorer's pools index and
+  // the Data API's /v1/stats/tvl read one rule, so no two totals disagree.
+  'services/poolNesting.ts',
   'services/volumeService.ts',
   // Venue-neutral valuation/money helpers, moved out of poolVolumes.ts so the
   // revenue read models can share them (the public tree is an import leaf).

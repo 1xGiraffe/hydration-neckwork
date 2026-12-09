@@ -244,16 +244,18 @@ describe('rankPools', () => {
   })
 
   it('shares out of everything pooled, and says nothing about a pool it cannot price', () => {
-    const { totalTvlUsd, pools } = rankPools([pool('a', 75), pool('b', 25), pool('c', null)])
+    const { totalTvlUsd, nestedTvlUsd, pools } = rankPools([pool('a', 75), pool('b', 25), pool('c', null)])
     expect(totalTvlUsd).toBe(100)
+    expect(nestedTvlUsd).toBe(0)
     expect(pools[0].sharePct).toBeCloseTo(75)
     expect(pools[1].sharePct).toBeCloseTo(25)
     expect(pools[2].sharePct).toBeNull()
   })
 
   it('has no total when nothing can be priced, and claims no shares', () => {
-    const { totalTvlUsd, pools } = rankPools([pool('a', null), pool('b', null)])
+    const { totalTvlUsd, nestedTvlUsd, pools } = rankPools([pool('a', null), pool('b', null)])
     expect(totalTvlUsd).toBeNull()
+    expect(nestedTvlUsd).toBeNull()
     for (const p of pools) expect(p.sharePct).toBeNull()
   })
 
@@ -261,5 +263,25 @@ describe('rankPools', () => {
     const input = [pool('small', 1), pool('large', 2)]
     rankPools(input)
     expect(input.map(p => p.name)).toEqual(['small', 'large'])
+  })
+
+  // The Omnipool holding a stableswap pool's share (here directly; live it holds the
+  // aToken over it, the same rule) counts that pool's reserves a second time in the
+  // total. The total counts them once; the rows, their shares and the leg stay.
+  it('counts a pool held inside another listed pool once in the total', () => {
+    const leg = (assetId: number, usd: number) => ({ asset: { assetId } as never, amount: '1', usd, sharePct: null })
+    const omnipool = { kind: 'omnipool' as const, poolId: null, name: 'Omnipool', tvlUsd: 300, sharePct: null, hasPegs: false,
+      composition: [leg(5, 250), leg(9400, 50)] }
+    const inner = { kind: 'stableswap' as const, poolId: 9400, name: 'inner', tvlUsd: 100, sharePct: null, hasPegs: false,
+      composition: [leg(10, 60), leg(22, 40)] }
+    const { totalTvlUsd, nestedTvlUsd, pools } = rankPools([inner, omnipool])
+    expect(totalTvlUsd).toBe(350)
+    expect(nestedTvlUsd).toBe(50)
+    expect(pools.map(p => p.tvlUsd)).toEqual([300, 100])
+    expect(pools[0].composition[1].nested).toEqual({ poolId: 9400, usd: 50 })
+    expect(pools[0].composition[0].nested).toBeUndefined()
+    // Shares stay shares of the rows as listed, so they still add up to 100 %.
+    expect(pools[0].sharePct).toBeCloseTo(75)
+    expect(pools[1].sharePct).toBeCloseTo(25)
   })
 })

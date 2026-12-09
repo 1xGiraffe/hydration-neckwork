@@ -266,6 +266,23 @@ function compositionCell(composition: PoolCompositionEntry[] | undefined, max = 
   return shown.join(', ')
 }
 
+/**
+ * A pool holding another listed pool's share (the Omnipool's GETH, the aToken over
+ * stableswap 4200's share) counts that pool's reserves again, so the index's total
+ * counts them once and every venue and pool row keeps what it holds. Says so, and
+ * names the legs, whenever the total left something out.
+ */
+export function nestedTvlNote(index: PoolsIndex): string | null {
+  const nested = index.nestedTvlUsd ?? 0
+  if (!(nested > 0)) return null
+  const legs: string[] = []
+  for (const p of index.pools ?? []) {
+    for (const c of p.composition ?? []) if (c.nested) legs.push(`${assetLabel(c.asset)} in ${userLine(p.name, 80)}`)
+  }
+  const named = legs.length > 4 ? `${legs.slice(0, 4).join(', ')} and ${legs.length - 4} more` : legs.join(', ')
+  return note(`The total counts each pool's liquidity once: ${formatUsd(nested)} is another listed pool's share held by a pool (${named}), already counted in that pool, so it is left out of the total. Each venue and pool keeps what it holds, so they add up to more.`)
+}
+
 function renderDirectory(
   index: PoolsIndex,
   ctx: ToolContext,
@@ -305,6 +322,7 @@ function renderDirectory(
         .sort((a, b) => b[1].tvl - a[1].tvl)
         .map(([kind, v]) => [VENUE_LABEL[kind] ?? kind, formatCount(v.count), formatUsd(v.tvl)]),
     ),
+    nestedTvlNote(index),
     h2(`Largest pools${filters ? ` (${filters})` : ''}`),
     table(
       ['Pool', 'Venue', 'TVL', 'Share', '24H volume', '24H vol/TVL', 'Composition'],
@@ -326,7 +344,7 @@ function renderDirectory(
       ? note(`24H volume is POOL volume (every fill once, in the pool it executed in) over the 24 hours before ${index.volumeAsOf ? formatTime(index.volumeAsOf) : 'the volume models\' cut'}; vol/TVL divides it by the pool's current TVL — a ratio for the day, not annualised. ${DASH} where no volume model keys the pool.`)
       : null,
   )
-  return { markdown, json: { totalTvlUsd: index.totalTvlUsd, poolCount: all.length, matched, volumeAsOf: index.volumeAsOf ?? null, shown: rows } }
+  return { markdown, json: { totalTvlUsd: index.totalTvlUsd, nestedTvlUsd: index.nestedTvlUsd ?? null, poolCount: all.length, matched, volumeAsOf: index.volumeAsOf ?? null, shown: rows } }
 }
 
 /* ============ history, summarised ============ */

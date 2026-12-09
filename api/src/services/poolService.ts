@@ -26,6 +26,7 @@ import {
   type ListingEventRow, type OmnipoolAssetFee, type OmnipoolPayloadAsset, type OmnipoolListing, type OmnipoolListingInterval, type OmnipoolSnapshotPoint, type OmnipoolSnapshotsResponse,
 } from './omnipoolSnapshots.ts'
 import { RareEventLedger } from './rareEventLedger.ts'
+import { indexNesting } from './poolNesting.ts'
 
 // Liquidity-pool read models: the asset Liquidity tab, the stableswap/XYK pool
 // detail pages and the Omnipool page. Current state comes from the latest
@@ -80,7 +81,19 @@ function usdOf(prices: Map<number, PriceInfo>, assetId: number, raw: bigint): nu
 
 // response shapes
 
-export interface PoolCompositionEntry { asset: AssetRef; amount: string; usd: number | null; sharePct: number | null }
+export interface PoolCompositionEntry {
+  asset: AssetRef
+  amount: string
+  usd: number | null
+  sharePct: number | null
+  /**
+   * Set on a pools-index leg that is a claim on another listed pool (its share, or
+   * the money-market aToken over it — poolNesting.ts): that pool's reserves are
+   * already in the total, which subtracts `usd` (this leg's value, capped at what
+   * the claimed pool counted). Absent everywhere else.
+   */
+  nested?: { poolId: number; usd: number }
+}
 export interface AssetLiquiditySource {
   kind: 'omnipool' | 'stableswap' | 'xyk' | 'uniswapv3'
   poolId: number | null
@@ -851,12 +864,15 @@ export interface PoolListEntry {
   address?: string                 // a concentrated-liquidity pool's contract
   name: string
   tvlUsd: number | null
-  sharePct: number | null          // of all pooled value
+  sharePct: number | null          // of the listed pools' summed TVL
   composition: PoolCompositionEntry[]
   hasPegs: boolean
 }
 export interface PoolListResponse {
+  /** Every listed pool's TVL summed, each pool's liquidity once: the nested legs are out. */
   totalTvlUsd: number | null
+  /** What the total leaves out as pool liquidity another listed pool holds (the legs marked `nested`). */
+  nestedTvlUsd: number | null
   pools: PoolListEntry[]
 }
 
@@ -909,13 +925,26 @@ export async function getPoolsIndex(): Promise<PoolListResponse> {
 // pools are unpriced, so "drop the unpriced" would quietly delete most of the
 // list, and "treat unpriced as zero" would rank them among the empty ones as if
 // that were measured.
+//
+// The total counts each pool's liquidity once: a leg that is another listed pool's
+// share (the Omnipool's GETH over stableswap 4200) is that pool's reserves again,
+// so it is marked `nested` and left out of the total (poolNesting.ts, the rule
+// every venue-wide total applies). Each row keeps its own TVL, and its share is of
+// the rows as listed, so the shares still add up to 100 %.
 export function rankPools(entries: PoolListEntry[]): PoolListResponse {
   const pools = [...entries].sort((a, b) => (b.tvlUsd ?? -1) - (a.tvlUsd ?? -1))
-  const totalTvlUsd = pools.reduce((s, e) => s + (e.tvlUsd ?? 0), 0) || null
+  const summed = pools.reduce((s, e) => s + (e.tvlUsd ?? 0), 0)
   for (const e of pools) {
-    e.sharePct = totalTvlUsd != null && totalTvlUsd > 0 && e.tvlUsd != null ? (e.tvlUsd / totalTvlUsd) * 100 : null
+    e.sharePct = summed > 0 && e.tvlUsd != null ? (e.tvlUsd / summed) * 100 : null
   }
-  return { totalTvlUsd, pools }
+  const nesting = indexNesting(pools)
+  for (const c of nesting.claims) {
+    // A copy: a leg object may be shared with another cached model.
+    const e = pools[c.pool]
+    e.composition = e.composition.map((leg, i) => (i === c.leg ? { ...leg, nested: { poolId: c.shareId, usd: c.usd } } : leg))
+  }
+  if (!summed) return { totalTvlUsd: null, nestedTvlUsd: null, pools }
+  return { totalTvlUsd: summed - nesting.total, nestedTvlUsd: nesting.total, pools }
 }
 
 export async function getAssetLiquidity(assetId: number, grain: HistoryGrain = DAILY_GRAIN, win?: { fromSec: number; toSec: number }): Promise<AssetLiquidityResponse> {

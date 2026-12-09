@@ -1118,6 +1118,8 @@ export interface PoolCompositionEntry {
   amount: string
   usd: number | null
   sharePct: number | null
+  /** On a pools-index leg that is another listed pool's share (or the aToken over it): the total counts `usd` of it once, in that pool. */
+  nested?: { poolId: number; usd: number }
 }
 
 export interface PoolListEntry {
@@ -1139,7 +1141,10 @@ export interface PoolListEntry {
 }
 
 export interface PoolsIndex {
+  /** Every listed pool summed, each pool's liquidity once (the `nested` legs out). */
   totalTvlUsd: number | null
+  /** What the total leaves out as pool liquidity another listed pool holds. */
+  nestedTvlUsd?: number | null
   pools: PoolListEntry[]
   /** The volume models' cut (first unpublished hour, ISO) the rows' volumes end at; null when unavailable. */
   volumeAsOf?: string | null
