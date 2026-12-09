@@ -1,5 +1,5 @@
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
-import { SEGMENT, getJson, seg, withQuery } from './explorer'
+import { SEGMENT, getJson, getTagged, seg, withQuery } from './explorer'
 import { priceHeadTag } from '../live'
 import type { AccountRef, AssetRef } from '../types'
 
@@ -146,7 +146,7 @@ const feedPath = (feed: string) => `/explorer/oracle/${seg(feed, SEGMENT.oracleF
 
 export const oraclesApi = {
   // `pg` — the pushed price generation: the market-price column follows it.
-  overview: (signal?: AbortSignal) => getJson<OraclesOverview>(withQuery('/explorer/oracles', { pg: priceHeadTag() || undefined }), signal),
+  overview: (signal?: AbortSignal) => getTagged<OraclesOverview>(() => withQuery('/explorer/oracles', { pg: priceHeadTag() || undefined }), signal),
   feed: (feed: string, range: FeedRange, page: number, signal?: AbortSignal) =>
     getJson<OracleFeedDetail>(withQuery(feedPath(feed), { range, page: page > 0 ? page : undefined }), signal),
 }

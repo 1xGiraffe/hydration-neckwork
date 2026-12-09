@@ -29,7 +29,7 @@ import { getSession, setSession } from '../session'
 // polling paused while streaming, that staleness would last until the NEXT
 // block. Per-head URIs keep the shared cache (same head → same entry) while
 // making a new head a guaranteed cache MISS. 0 (not streaming) omits the tag.
-import { liveHeadTag, priceHeadTag } from '../live'
+import { headTagWait, liveHeadTag, priceHeadTag } from '../live'
 
 // A failed request carries the API's own explanation (Fastify puts it in
 // `message`, hand-written rejections in `error`). Keeping it on the error lets a
@@ -106,6 +106,19 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     throw new ApiError(response.status, body?.message || body?.error || `${response.status} ${response.statusText}`, body ?? {})
   }
   return response.json() as Promise<T>
+}
+
+// A live read: its URL carries the pushed head or price generation (`h=`, `pg=`),
+// so it is built only once the stream's first frame has set them (headTagWait,
+// bounded; immediate once settled). A read cancelled while it waited — the frame's
+// own refetch replaces it — is never sent.
+export async function getTagged<T>(path: () => string, signal?: AbortSignal): Promise<T> {
+  const wait = headTagWait()
+  if (wait) {
+    await wait
+    if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+  }
+  return getJson<T>(path(), signal)
 }
 
 // Authenticated JSON. A 401 on a request that actually carried a bearer token
@@ -190,12 +203,12 @@ export interface ActivityCount extends ListCount { maxOffset: number }
 export interface ListCounts { blocks: number; extrinsics: number; events: number; transfers: number; maxOffset: number }
 
 export const api = {
-  stats: (signal?: AbortSignal) => getJson<ExplorerStats>(withQuery('/explorer/stats', { h: liveHeadTag() || undefined }), signal),
-  blocks: (limit = 25, offset = 0, signal?: AbortSignal) => getJson<BlockSummary[]>(withQuery('/explorer/blocks', { limit, offset, h: liveHeadTag() || undefined }), signal),
+  stats: (signal?: AbortSignal) => getTagged<ExplorerStats>(() => withQuery('/explorer/stats', { h: liveHeadTag() || undefined }), signal),
+  blocks: (limit = 25, offset = 0, signal?: AbortSignal) => getTagged<BlockSummary[]>(() => withQuery('/explorer/blocks', { limit, offset, h: liveHeadTag() || undefined }), signal),
   block: (height: number, signal?: AbortSignal) => getJson<BlockDetail>(`/explorer/block/${height}`, signal),
   blockActivity: (height: number, signal?: AbortSignal) => getJson<ActivityRow[]>(`/explorer/block/${height}/activity`, signal),
   extrinsics: (limit = 25, signedOnly = false, from?: string, to?: string, offset = 0, filters?: ExtrinsicFilters, signal?: AbortSignal) =>
-    getJson<ExtrinsicSummary[]>(withQuery('/explorer/extrinsics', { limit, offset, signedOnly, from, to, ...filters, h: liveHeadTag() || undefined }), signal),
+    getTagged<ExtrinsicSummary[]>(() => withQuery('/explorer/extrinsics', { limit, offset, signedOnly, from, to, ...filters, h: liveHeadTag() || undefined }), signal),
   extrinsic: (hash: string, signal?: AbortSignal) => getJson<ExtrinsicDetail>(`/explorer/extrinsic/${seg(hash)}`, signal),
   extrinsicAt: (height: number, index: number, signal?: AbortSignal) => getJson<ExtrinsicDetail>(`/explorer/extrinsic-at/${height}/${index}`, signal),
   extrinsicActivity: (hash: string, signal?: AbortSignal) => getJson<ActivityRow[]>(`/explorer/extrinsic/${seg(hash)}/activity`, signal),
@@ -216,12 +229,12 @@ export const api = {
   intentOrder: (intentId: string, offset = 0, limit = 25, signal?: AbortSignal) => getJson<IntentOrderDetail>(withQuery(`/explorer/intent/${seg(intentId)}`, { offset, limit }), signal),
   // One pair's candles (quote per base), ending with the bucket in progress.
   pairChart: (base: number, quote: number, interval: string, count: number, signal?: AbortSignal) =>
-    getJson<PairChart>(withQuery('/explorer/pair-chart', { base, quote, interval, count, pg: priceHeadTag() || undefined }), signal),
+    getTagged<PairChart>(() => withQuery('/explorer/pair-chart', { base, quote, interval, count, pg: priceHeadTag() || undefined }), signal),
   trade: (height: number, index: number, signal?: AbortSignal) => getJson<TradeDetail>(`/explorer/trade/${height}/${index}`, signal),
   tradeEvent: (height: number, index: number, signal?: AbortSignal) => getJson<TradeDetail>(`/explorer/trade-event/${height}/${index}`, signal),
-  events: (limit = 25, from?: string, to?: string, offset = 0, filters?: EventFilters, signal?: AbortSignal) => getJson<EventRow[]>(withQuery('/explorer/events', { limit, offset, from, to, ...filters, h: liveHeadTag() || undefined }), signal),
+  events: (limit = 25, from?: string, to?: string, offset = 0, filters?: EventFilters, signal?: AbortSignal) => getTagged<EventRow[]>(() => withQuery('/explorer/events', { limit, offset, from, to, ...filters, h: liveHeadTag() || undefined }), signal),
   eventAt: (height: number, index: number, signal?: AbortSignal) => getJson<EventDetail>(`/explorer/event/${height}/${index}`, signal),
-  activity: (limit = 25, from?: string, to?: string, offset = 0, type = 'all', filters?: ValueFilters, action?: string, signal?: AbortSignal) => getJson<ActivityRow[]>(withQuery('/explorer/activity', { limit, offset, type, action, from, to, ...filters, h: liveHeadTag() || undefined }), signal),
+  activity: (limit = 25, from?: string, to?: string, offset = 0, type = 'all', filters?: ValueFilters, action?: string, signal?: AbortSignal) => getTagged<ActivityRow[]>(() => withQuery('/explorer/activity', { limit, offset, type, action, from, to, ...filters, h: liveHeadTag() || undefined }), signal),
   // What the Activity pager sizes itself against: the feed's length under exactly
   // these filters where it can be counted, and always the servable depth.
   activityCount: (type = 'all', from?: string, to?: string, filters?: ValueFilters, action?: string, signal?: AbortSignal) =>
@@ -231,7 +244,7 @@ export const api = {
   // options of the money-market feeds' market filter.
   mmMarkets: (signal?: AbortSignal) => getJson<MmMarketOption[]>('/explorer/mm-markets', signal),
   // `pg` — the pushed price generation (priceHeadTag), on every price-bearing read.
-  asset: (assetId: number, signal?: AbortSignal) => getJson<AssetDetail>(withQuery(`/explorer/asset/${assetId}`, { pg: priceHeadTag() || undefined }), signal),
+  asset: (assetId: number, signal?: AbortSignal) => getTagged<AssetDetail>(() => withQuery(`/explorer/asset/${assetId}`, { pg: priceHeadTag() || undefined }), signal),
   assetDcas: (assetId: number, signal?: AbortSignal) => getJson<AssetDcas>(`/explorer/asset/${assetId}/dcas`, signal),
   assetLimitOrders: (assetId: number, signal?: AbortSignal) => getJson<AssetLimitOrderBook>(`/explorer/asset/${assetId}/limit-orders`, signal),
   xcDestination: (slug: string, signal?: AbortSignal) => getJson<XcDestinationDetail>(`/explorer/xc-destination/${seg(slug)}`, signal),
@@ -274,8 +287,8 @@ export const api = {
     getJson<PoolLpsResponse>(withQuery(`/explorer/pool/${poolId}/lps`, { offset, limit }), signal),
   omnipoolLps: (assetId: number, offset = 0, limit = 10, signal?: AbortSignal) =>
     getJson<OmnipoolAssetLpsResponse>(withQuery(`/explorer/omnipool/${assetId}/lps`, { offset, limit }), signal),
-  holders: (assetId: number, offset = 0, limit = 100, signal?: AbortSignal) => getJson<HoldersResponse>(withQuery(`/explorer/holders/${assetId}`, { offset, limit, pg: priceHeadTag() || undefined }), signal),
-  address: (address: string, signal?: AbortSignal) => getJson<AddressDetail>(withQuery(`/explorer/address/${seg(address)}`, { pg: priceHeadTag() || undefined }), signal),
+  holders: (assetId: number, offset = 0, limit = 100, signal?: AbortSignal) => getTagged<HoldersResponse>(() => withQuery(`/explorer/holders/${assetId}`, { offset, limit, pg: priceHeadTag() || undefined }), signal),
+  address: (address: string, signal?: AbortSignal) => getTagged<AddressDetail>(() => withQuery(`/explorer/address/${seg(address)}`, { pg: priceHeadTag() || undefined }), signal),
   // Lightweight variant for the hover card: the API skips LP/DCA/proxy/multisig so
   // the preview loads fast (the card only shows name, value, holdings, volumes).
   addressSummary: (address: string, signal?: AbortSignal) => getJson<AddressDetail>(withQuery(`/explorer/address/${seg(address)}`, { summary: '1' }), signal),
@@ -351,7 +364,7 @@ export const api = {
   tagListCount: (tagId: string, query: ListCountQuery, signal?: AbortSignal) =>
     getJson<ListCount>(withQuery(`/explorer/tag/${seg(tagId)}/list-count`, { ...query }), signal),
   search: (query: string, signal?: AbortSignal) => getJson<SearchResult[]>(withQuery('/explorer/search', { q: query }), signal),
-  assets: (signal?: AbortSignal) => getJson<AssetListItem[]>(withQuery('/explorer/assets', { pg: priceHeadTag() || undefined }), signal),
+  assets: (signal?: AbortSignal) => getTagged<AssetListItem[]>(() => withQuery('/explorer/assets', { pg: priceHeadTag() || undefined }), signal),
   // Token-filter variant: the same ordered directory without prices, totals or
   // sparklines — 74 kB down to 5.8 kB, since the combo reads ids and symbols only.
   assetFilterOptions: (signal?: AbortSignal) => getJson<AssetFilterItem[]>(withQuery('/explorer/assets', { fields: 'filter' }), signal),
@@ -367,7 +380,7 @@ export const api = {
   revenue: (range: RevenueRange = '30d', signal?: AbortSignal) => getJson<RevenueDashboard>(withQuery('/explorer/revenue', { range }), signal),
   userRevenueSummary: (signal?: AbortSignal) => getJson<UserRevenueSummary>('/explorer/revenue/users/summary', signal),
   userRevenue: (range: RevenueRange = '30d', signal?: AbortSignal) => getJson<UserRevenueDashboard>(withQuery('/explorer/revenue/users', { range }), signal),
-  userRevenueFlow: (after: string | null, signal?: AbortSignal) => getJson<UserRevenueFlowResponse>(withQuery('/explorer/revenue/user-flow', { after: after || undefined, h: liveHeadTag() || undefined }), signal),
+  userRevenueFlow: (after: string | null, signal?: AbortSignal) => getTagged<UserRevenueFlowResponse>(() => withQuery('/explorer/revenue/user-flow', { after: after || undefined, h: liveHeadTag() || undefined }), signal),
   // The staker-distributions section carries its own timeframe, so it reads its
   // own endpoint rather than the dashboard's.
   revenueStakers: (range: RevenueRange = 'all', signal?: AbortSignal) => getJson<StakerDistributions>(withQuery('/explorer/revenue/stakers', { range }), signal),
@@ -382,7 +395,7 @@ export const api = {
   volumeHistory: (scope: VolumeScope, window?: { fromBlock: number; toBlock: number }, signal?: AbortSignal) =>
     scopedJson<VolumeHistory>(scope, '/volume-history', window ? { fromBlock: window.fromBlock, toBlock: window.toBlock } : {}, signal),
   // Live feed: the head tag busts the edge micro-cache the moment a block lands.
-  revenueFlow: (after?: string | null, signal?: AbortSignal) => getJson<RevenueFlowResponse>(withQuery('/explorer/revenue/flow', { after: after || undefined, h: liveHeadTag() || undefined }), signal),
+  revenueFlow: (after?: string | null, signal?: AbortSignal) => getTagged<RevenueFlowResponse>(() => withQuery('/explorer/revenue/flow', { after: after || undefined, h: liveHeadTag() || undefined }), signal),
   hollar: (signal?: AbortSignal) => getJson<HollarDashboard>('/explorer/hollar', signal),
   // Chart zoom: one /hollar trend chart rebuilt over [fromTs, toTs] on the finest
   // ladder grain that fits `points` (hourly for a few days).

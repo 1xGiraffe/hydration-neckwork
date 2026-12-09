@@ -1,9 +1,10 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
+import { createElement, lazy, useSyncExternalStore, type ComponentProps, type ComponentType, type LazyExoticComponent, type ReactNode } from 'react'
 
-// Every lazy() chunk goes through here. After a redeploy the content-hashed
-// chunk names change, so a tab that was opened before it asks for files the new
-// container no longer has, and the import rejects. The page then reloads ONCE to
-// pick up the current shell and its chunk names.
+// Every lazily loaded chunk goes through here: `lazyWithReload` for components
+// inside a page's own Suspense boundary, `lazyView` for routes. After a redeploy
+// the content-hashed chunk names change, so a tab that was opened before it asks
+// for files the new container no longer has, and the import rejects. The page
+// then reloads ONCE to pick up the current shell and its chunk names.
 //
 // The loop guard is a sessionStorage flag set just before that reload. A page
 // that boots with the flag already present is itself the product of a chunk
@@ -92,4 +93,83 @@ export function lazyWithReload<T extends ComponentType<any>>(
   importer: () => Promise<{ default: T }>,
 ): LazyExoticComponent<T> {
   return lazy(() => loadChunk(importer))
+}
+
+// A route-level chunk that renders its own fallback instead of suspending.
+//
+// React holds back the commit that replaces a Suspense fallback until 300 ms
+// after that fallback appeared (FALLBACK_THROTTLE_MS, any boundary). A lazy()
+// page always suspends on its first mount — even a chunk already in the module
+// cache resolves through a promise — so every first visit to a route showed the
+// skeleton for 300 ms, and its first API request started only after it. Here
+// the component reads its chunk from a store instead: the fallback is ordinary
+// output, and the chunk's arrival is an ordinary (unthrottled) update.
+//
+// Once loaded, every later mount renders the page synchronously, with no
+// fallback frame. A failed load stays failed for the page's lifetime and is
+// thrown during render, as lazy() does, so the same boundaries see it (a chunk
+// failure reaches RootErrorBoundary through the route's SectionBoundary). The
+// reload-once guard is loadChunk's, unchanged: while the browser navigates away
+// the fallback stays up. Anything inside the page that still suspends falls
+// back to the nearest Suspense boundary as before.
+//
+// `preload()` starts the import (once) and resolves when the view can render.
+// It reloads the tab on a stale-chunk failure exactly as a render would.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- mirrors React.lazy's own constraint
+export interface LazyView<T extends ComponentType<any>> {
+  (props: ComponentProps<T>): ReactNode
+  preload: () => Promise<void>
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- mirrors React.lazy's own constraint
+type ViewState<T extends ComponentType<any>> =
+  | { status: 'pending' }
+  | { status: 'loaded'; Component: T }
+  | { status: 'failed'; error: unknown }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- mirrors React.lazy's own constraint
+export function lazyView<T extends ComponentType<any>>(
+  importer: () => Promise<{ default: T }>,
+  fallback: ReactNode,
+): LazyView<T> {
+  let state: ViewState<T> = { status: 'pending' }
+  let pending: Promise<void> | null = null
+  const listeners = new Set<() => void>()
+  const settle = (next: ViewState<T>) => {
+    state = next
+    listeners.forEach(listener => listener())
+  }
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  }
+  const snapshot = () => state
+  const preload = (): Promise<void> => {
+    if (!pending) {
+      pending = loadChunk(importer).then(
+        mod => settle({ status: 'loaded', Component: mod.default }),
+        (error: unknown) => {
+          settle({ status: 'failed', error })
+          throw error
+        },
+      )
+      // The failure is delivered through render; a caller that ignores the
+      // returned promise must not also raise an unhandled rejection.
+      pending.catch(() => {})
+    }
+    return pending
+  }
+
+  function View(props: ComponentProps<T>): ReactNode {
+    const current = useSyncExternalStore(subscribe, snapshot, snapshot)
+    if (current.status === 'failed') throw current.error
+    if (current.status === 'pending') {
+      // Start the import while rendering, as lazy() does, rather than a frame later.
+      void preload()
+      return fallback
+    }
+    return createElement(current.Component, props)
+  }
+  View.preload = preload
+  return View
 }

@@ -148,6 +148,34 @@ export function priceHeadTag(): string {
   return streamHealthy && lastPrice > 0 ? String(lastPrice) : ''
 }
 
+// The first frame after connecting. Until it lands both tags are empty, so a
+// live read sent in that gap goes out untagged — and the frame then invalidates
+// it (main.tsx), cancelling it in flight and sending it again tagged: one wasted
+// request per live query on every page load (and the account read counts against
+// a per-client limit at the edge). The tagged reads therefore wait for the first
+// frame, a stream error, or HEAD_TAG_WAIT_MS after connecting, whichever comes
+// first — never longer, and not at all once it has settled or when there is no
+// stream. They are the same requests with the same tags, sent no later than the
+// refetch that frame would have caused.
+export const HEAD_TAG_WAIT_MS = 150
+let headTagGate: { promise: Promise<void>; release: () => void } | null = null
+function openHeadTagGate(): void {
+  let release!: () => void
+  const promise = new Promise<void>(resolve => { release = resolve })
+  const timer = setTimeout(() => releaseHeadTagGate(), HEAD_TAG_WAIT_MS)
+  headTagGate = { promise, release: () => { clearTimeout(timer); release() } }
+}
+function releaseHeadTagGate(): void {
+  const gate = headTagGate
+  headTagGate = null
+  gate?.release()
+}
+// A promise while a live read should hold its URL for the first frame, else null
+// (build it now).
+export function headTagWait(): Promise<void> | null {
+  return headTagGate?.promise ?? null
+}
+
 function dispatchHead(head: number, poolOnly: boolean, prices = false, pricesOnly = false): void {
   if (typeof document !== 'undefined' && document.hidden) {
     pendingHiddenHead = head
@@ -224,8 +252,12 @@ export function parseHeadEvent(data: string, prev: HeadFrame): HeadFrame | null 
 function connectHead(): void {
   if (source || headListeners.size === 0 || typeof EventSource === 'undefined') return
   source = new EventSource('/api/explorer/live')
+  openHeadTagGate()
   source.addEventListener('open', () => setStreamHealthy(true))
   source.addEventListener('head', e => {
+    // Released before the dispatch below: the refetches it starts build their
+    // URLs at once, with the tags this frame sets.
+    releaseHeadTagGate()
     const frame = parseHeadEvent((e as MessageEvent<string>).data, { head: lastHead, best: lastBest, pool: lastPool, price: lastPrice || undefined })
     if (frame == null) return
     const blockMoved = frame.head !== lastHead || frame.best !== lastBest
@@ -252,11 +284,15 @@ function connectHead(): void {
   // Network drops auto-reconnect (server sends `retry:`); a non-200 response
   // (e.g. the mocked test API) closes the source for good. Either way the
   // stream is unhealthy until reopened and polling carries the feeds alone.
-  source.addEventListener('error', () => setStreamHealthy(false))
+  source.addEventListener('error', () => {
+    releaseHeadTagGate()
+    setStreamHealthy(false)
+  })
 }
 function disconnectHead(): void {
   source?.close()
   source = null
+  releaseHeadTagGate()
   setStreamHealthy(false)
 }
 
