@@ -17,6 +17,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { clearInboxConfirmBody, cooldownLabel, deleteRuleConfirmBody, ruleTagTarget, ruleHeadline } from '../notificationKinds'
 import { disablePush, enablePush, isStandalone, pushAvailability } from '../push'
 import type { NotificationChannel, NotificationInboxRow, NotificationRule, NotificationRuleInput, NotificationTelegramLink } from '../types'
+import '../styles/notifications.css'
 
 // Alerts: where the ones already sent are read (the inbox, the default tab),
 // where the rules that produce them are managed, and where the channels that

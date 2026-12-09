@@ -30,6 +30,7 @@ const SHEETS: Record<string, { importer: string; owners: string[] }> = {
   'styles/contract.css': { importer: 'components/ContractTab.tsx', owners: ['components/ContractTab.tsx', 'components/SourceBrowser.tsx', 'components/ContractWriteTab.tsx', 'components/ContractActivityTab.tsx', 'components/ContractWalletDialog.tsx', 'components/ProxyNote.tsx', 'components/RecentValueInput.tsx', 'utils/sourceTree.ts', 'utils/solidityHighlight.ts', 'verifyForm.ts', 'writeHistory.ts', 'contractWallet.ts', 'proxyDetect.ts'] },
   'styles/mcp.css': { importer: 'pages/Mcp.tsx', owners: ['pages/Mcp.tsx', 'mcpProbe.ts'] },
   'styles/governance.css': { importer: 'pages/Governance.tsx', owners: ['pages/Governance.tsx'] },
+  'styles/notifications.css': { importer: 'pages/Notifications.tsx', owners: ['pages/Notifications.tsx', 'push.ts'] },
 }
 
 function files(dir: string): string[] {
