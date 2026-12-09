@@ -99,6 +99,10 @@ function checkedPath(path: string, credentialed: boolean): string {
   return path
 }
 
+// A plain same-origin GET (default mode and credentials, no headers): the head
+// renderer preloads a page's first reads with `crossorigin="anonymous"`
+// (api/src/routes/pageReads.ts), and the browser hands a preload over only to a
+// request with the same URL, mode and credentials.
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api${checkedPath(path, false)}`, { signal })
   if (!response.ok) {
@@ -218,8 +222,9 @@ export const api = {
   // Gas for one EVM transaction, from the chain's own receipt (nothing indexes it).
   // 404 when the node cannot answer — the extrinsic page then omits the gas rows.
   evmReceipt: (txHash: string, signal?: AbortSignal) => getJson<EvmReceipt>(`/explorer/evm-tx/${seg(txHash)}/receipt`, signal),
-  // The head renderer preloads this read, the post and the thread's first page with
-  // exactly these URLs (api/src/routes/seo.ts, pagePreloads): change both together.
+  // The head renderer preloads this read, the post, the thread's first page and the
+  // page's other path-determined reads with exactly these URLs
+  // (api/src/routes/pageReads.ts, pinned by tests/page-reads.test.ts).
   referendum: (pallet: 'opengov' | 'democracy', index: number, signal?: AbortSignal, limit?: number) =>
     getJson<ReferendumDetail>(withQuery(`/explorer/referendum/${seg(pallet)}/${index}`, limit == null ? {} : { limit }), signal),
   dcaSchedule: (scheduleId: number, offset = 0, limit = 25, signal?: AbortSignal) => getJson<DcaScheduleDetail>(withQuery(`/explorer/dca/${scheduleId}`, { offset, limit }), signal),

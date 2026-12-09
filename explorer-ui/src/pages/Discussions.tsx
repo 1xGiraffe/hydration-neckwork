@@ -12,10 +12,14 @@ import { NotReady } from '../components/gov/GovUi'
 // and never loads the markdown renderer. Finding a discussion is the global search's
 // job; this page only lists them and offers Start a discussion.
 
+// Fixed, never from the query string or storage: the head renderer preloads this
+// list's first page (api/src/routes/pageReads.ts).
+export const DISCUSSIONS_SORT = 'active' as const
+
 export function Discussions() {
   useDocumentTitle('Discussions')
   const now = useNow(60_000)
-  const list = useDiscussions({ sort: 'active' })
+  const list = useDiscussions({ sort: DISCUSSIONS_SORT })
   const startGate = useActionGate('post')
   const rows = list.data?.pages.flatMap(p => p.rows) ?? []
   const total = list.data?.pages[0]?.total

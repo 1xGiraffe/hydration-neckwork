@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { BOND_FAMILIES, bondFamilyPath } from '../services/bonds.ts'
 import { routePage, SUBJECT_ROUTES } from './routePages.ts'
+import { pageApiReads } from './pageReads.ts'
 import { accountRef, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress } from '../services/addressIdentity.ts'
 import { BOND_SALES, BOND_SALE_TRADES, BOND_SALE_TRADES_BY_EXTRINSIC, bondSaleTradeKey, displayDescriptor, knownExplorerAsset, allExplorerAssets, isStableswapShareToken } from '../services/explorerAssets.ts'
@@ -922,28 +923,14 @@ export function renderBody(meta: PageMeta): string {
 
 // What a cold load of a page needs first, named in its head so the browser fetches
 // it alongside the entry chunk rather than after the app has booted and routed:
-// the page's own chunks (from route-chunks.json) and its main api reads. The api
-// URLs must be exactly what the app requests on a fresh load (explorer-ui
-// src/api/explorer.ts: the referendum detail with its top-voter limit, a forum post,
-// and a thread's first page in its default order), or the preload is a wasted
-// download. Only reads whose URL depends on the path alone: the page HTML is cached
-// per path, never per query string.
-const REFERENDUM_TOP_VOTERS = 200
-const THREAD_PAGE = 20
-const threadFirstPage = (key: string): string => `/api/explorer/forum/thread/${encodeURIComponent(key)}?sort=old&limit=${THREAD_PAGE}`
+// the page's own chunks (from route-chunks.json) and its main api reads
+// (pageReads.ts: only reads whose URL the path alone decides, since the page HTML
+// is cached per path, never per query string).
 const BOND_FAMILY_KEYS = BOND_FAMILIES.map(f => f.key)
-const forumPostUrl = (id: string): string => `/api/explorer/forum/post/${encodeURIComponent(id)}`
 
 export function pagePreloads(path: string): { page: string | null; api: string[] } {
   const p = path.replace(/\/+$/, '') || '/'
-  const page = routePage(p, BOND_FAMILY_KEYS)
-  let m: RegExpExecArray | null
-  if ((m = /^\/referendum\/(opengov|democracy)\/(0|[1-9]\d{0,9})$/.exec(p))) {
-    const key = `${m[1]}:${m[2]}`
-    return { page, api: [`/api/explorer/referendum/${m[1]}/${m[2]}?limit=${REFERENDUM_TOP_VOTERS}`, forumPostUrl(key), threadFirstPage(key)] }
-  }
-  if (p !== '/discussions/new' && (m = /^\/discussions\/([A-Za-z0-9]{1,40})$/.exec(p))) return { page, api: [forumPostUrl(m[1]), threadFirstPage(m[1])] }
-  return { page, api: [] }
+  return { page: routePage(p, BOND_FAMILY_KEYS), api: pageApiReads(p) }
 }
 
 export function renderPreloads(path: string, chunks: RouteChunks | null): string[] {

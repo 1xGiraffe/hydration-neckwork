@@ -21,6 +21,11 @@ import { omnipoolListingOf } from '../components/positions/liquidityModel'
 // them), parameters, the sampled history (TVL, per-asset composition, peg
 // drift, LP supply) and the pool's recent activity.
 
+// The pool's activity rows and LP ranking page. The head renderer preloads both
+// first reads (api/src/routes/pageReads.ts, pinned by tests/page-reads.test.ts).
+export const POOL_ACTIVITY_ROWS = 12
+export const LPS_PAGE = 10
+
 const fmtPermill = (v: number) => `${(v / 10_000).toLocaleString('en-US', { maximumFractionDigits: 4 })}%`
 const fmtPerbill = (v: number) => `${(v / 10_000_000).toLocaleString('en-US', { maximumFractionDigits: 7 })}%`
 const fmtPeg = (v: number) => v.toLocaleString('en-US', { minimumSignificantDigits: 4, maximumSignificantDigits: 6 })
@@ -52,7 +57,7 @@ function PoolBody({ d }: { d: PoolDetailData }) {
   // The pool's OWN activity, not its share token's: a swap through this pool
   // moves its member assets, so an asset-pinned feed on the share token shows
   // liquidity and share trades while the pool's swaps are invisible.
-  const activity = usePoolActivity(d.poolId, 12)
+  const activity = usePoolActivity(d.poolId, POOL_ACTIVITY_ROWS)
   const volume = usePoolVolume(d.poolId)
   const activityRows = activity.data ?? []
   const hasPegs = d.assets.some(a => a.peg != null && a.peg.price !== 1)
@@ -251,7 +256,6 @@ function PoolBody({ d }: { d: PoolDetailData }) {
 // TVL shown above, so the section reconciles with the pool card by
 // construction. Custodial holders (the Omnipool holding a listed share token,
 // the money market's vaults) appear as their tagged accounts.
-const LPS_PAGE = 10
 function PoolLpsSection({ d }: { d: PoolDetailData }) {
   const [page, setPage] = useState(0)
   const lps = usePoolLps(d.poolId, page * LPS_PAGE, LPS_PAGE)

@@ -107,7 +107,9 @@ export function useNeedsVote(accounts: string[]) {
   })
 }
 
-const DISCUSSIONS_PAGE = 20
+// The head renderer preloads the first page of /discussions and of a post's thread
+// (api/src/routes/pageReads.ts, pinned by tests/page-reads.test.ts).
+export const DISCUSSIONS_PAGE = 20
 
 export function useDiscussions(opts: { sort: DiscussionSort; kind?: ListedPostKind }) {
   return useInfiniteQuery({
@@ -131,7 +133,7 @@ export function useForumPost(postId: string | null, enabled = true) {
   })
 }
 
-const THREAD_PAGE = 20
+export const THREAD_PAGE = 20
 
 export function useForumThread(threadKey: string | null, sort: ThreadSort, filter: ThreadFilter, enabled = true) {
   return useInfiniteQuery({

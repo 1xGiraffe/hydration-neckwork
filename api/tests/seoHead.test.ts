@@ -477,14 +477,34 @@ describe('a page head preloads what its first render needs', () => {
   })
 
   it('names exactly the api reads the app makes on a fresh load', () => {
-    // These strings are what explorer-ui/src/api/explorer.ts requests: change both together.
+    // These strings are what the explorer's api client requests (pageReads.ts;
+    // explorer-ui/tests/page-reads.test.ts rebuilds each with the client itself).
     expect(pagePreloads('/referendum/opengov/450')).toEqual({
       page: 'Referendum',
-      api: ['/api/explorer/referendum/opengov/450?limit=200', '/api/explorer/forum/post/opengov%3A450', '/api/explorer/forum/thread/opengov%3A450?sort=old&limit=20'],
+      api: ['/api/explorer/referendum/opengov/450?limit=200', '/api/explorer/forum/post/opengov%3A450', '/api/explorer/forum/thread/opengov%3A450?sort=old&limit=20',
+        '/api/explorer/governance/clock', '/api/explorer/governance/convictions', '/api/explorer/referendum/opengov/450/tally-history'],
     })
+    // A democracy referendum has no tally chart.
+    expect(pagePreloads('/referendum/democracy/3').api).not.toContain('/api/explorer/referendum/democracy/3/tally-history')
     expect(pagePreloads('/discussions/s160').api).toEqual(['/api/explorer/forum/post/s160', '/api/explorer/forum/thread/s160?sort=old&limit=20'])
-    expect(pagePreloads('/discussions')).toEqual({ page: 'Discussions', api: [] })
+    expect(pagePreloads('/discussions')).toEqual({ page: 'Discussions', api: ['/api/explorer/forum/discussions?sort=active&limit=20'] })
     expect(pagePreloads('/discussions/new').api).toEqual([])
+    expect(pagePreloads('/omnipool/').api).toEqual(['/api/explorer/omnipool', '/api/explorer/omnipool/volume', '/api/explorer/yields'])
+    expect(pagePreloads('/liquidity').api).toEqual(['/api/explorer/pools', '/api/explorer/yields'])
+    expect(pagePreloads('/pool/102').api).toEqual(['/api/explorer/pool/102', '/api/explorer/pool/102/volume', '/api/explorer/yields',
+      '/api/explorer/pool/102/lps?offset=0&limit=10', '/api/explorer/pool/102/activity?limit=12'])
+    expect(pagePreloads('/governance').api).toEqual(['/api/explorer/governance'])
+    expect(pagePreloads('/block/14871261').api).toEqual(['/api/explorer/block/14871261', '/api/explorer/block/14871261/activity'])
+    expect(pagePreloads('/extrinsic/14871261-2').api).toEqual(['/api/explorer/extrinsic-at/14871261/2', '/api/explorer/extrinsic-at/14871261/2/activity'])
+    expect(pagePreloads('/extrinsics').api).toEqual(['/api/explorer/daily/extrinsics', '/api/explorer/counts', '/api/explorer/filter-names'])
+    expect(pagePreloads('/blocks').api).toEqual(['/api/explorer/counts'])
+    expect(pagePreloads('/asset/5').api).toEqual(['/api/explorer/asset/5/volume'])
+    expect(pagePreloads('/holders/5').api).toEqual(['/api/explorer/asset/5/volume'])
+    // Live reads (h=, pg=) and per-account reads are never named, nor anything for a
+    // page whose first reads the query string or the content decides.
+    for (const p of ['/', '/assets', '/activity', '/account/0x1234', '/tag/treasury', '/hdx', '/asset/xc/polkadot', `/pool/0x${'ab'.repeat(20)}`, '/extrinsic/0xabc']) {
+      expect(pagePreloads(p).api, p).toEqual([])
+    }
     expect(pagePreloads('/governance/me').page).toBe('GovernanceMe')
     expect(pagePreloads('/governance/motion/tc/425').page).toBe('Forum')
     // A referendum index the router reads as another page names none of its reads.
@@ -508,15 +528,19 @@ describe('a page head preloads what its first render needs', () => {
     for (const [path, page] of cases) expect(pagePreloads(path).page, path).toBe(page)
   })
 
-  it('preloads a hub page\'s own chunks and no api read', () => {
+  it('preloads a hub page\'s own chunks and its path-determined reads', () => {
     const omni = parseRouteChunks({ entry: 'assets/index-Abc123.js', pages: { Omnipool: ['assets/Omnipool-A.js', 'assets/charts-B.js', 'assets/Omnipool-C.css'] } })
     expect(renderPreloads('/omnipool', omni)).toEqual([
       '<link rel="modulepreload" crossorigin href="/assets/Omnipool-A.js" data-route />',
       '<link rel="modulepreload" crossorigin href="/assets/charts-B.js" data-route />',
       '<link rel="preload" as="style" href="/assets/Omnipool-C.css" data-route />',
+      '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/omnipool" data-route />',
+      '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/omnipool/volume" data-route />',
+      '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/yields" data-route />',
     ])
-    // A page the manifest does not list preloads nothing.
-    expect(renderPreloads('/blocks', omni)).toEqual([])
+    // A page the manifest does not list preloads only its reads.
+    expect(renderPreloads('/blocks', omni)).toEqual(['<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/counts" data-route />'])
+    expect(renderPreloads('/assets', omni)).toEqual([])
   })
 
   it('emits module, style and fetch preloads from the manifest', () => {
