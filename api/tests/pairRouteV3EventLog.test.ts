@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { loadFoldHourInputs, pairRouteV3EventsSql, V3EventLog, type V3EventRow } from '../src/services/pairRouteFold.ts'
+import { loadFoldHourInputs, PAIR_ROUTE_V3_FINGERPRINT_SQL, pairRouteV3EventsSql, V3EventLog, type V3EventRow } from '../src/services/pairRouteFold.ts'
 
 // The live route tail is rebuilt at every new raw head, and each build needs every
 // v3 pool log up to that head: the logs carry the pools' prices (Swap's sqrt price
@@ -66,6 +66,27 @@ describe('the v3 logs behind the live tail', () => {
     fp[part] = 'moved'
     expect(await memo.upTo(client, 1_900)).toEqual(rows.filter(r => r.b <= 1_900))
     expect(reads.prefix).toBe(2)
+  })
+
+  // The fingerprint runs at every head, so it reads only what identifies a stored
+  // log and its version: the table's sort key and its ReplacingMergeTree version
+  // (a re-ingest restamps it, so any replacement still moves the sum) plus the
+  // columns the statement filters on, which it reads anyway. The decoded values
+  // are most of a row's width and are never hashed.
+  it('hashes each log by its sort key and replacement version, never by its values', () => {
+    const schema = readFileSync(new URL('../../clickhouse/schema/010_uniswap_v3.sql', import.meta.url), 'utf8')
+    const ddl = schema.split('\n').find(l => l.startsWith('CREATE TABLE IF NOT EXISTS price_data.uniswap_v3_events '))!
+    const version = /ENGINE = ReplacingMergeTree\((\w+)\)/.exec(ddl)![1]
+    const sortKey = /ORDER BY \(([^)]*)\)/.exec(ddl)![1].split(',').map(c => c.trim())
+    const logsPart = /\(SELECT [^\n]*\n\s*FROM price_data\.uniswap_v3_events\n[^\n]*\) AS logs/.exec(PAIR_ROUTE_V3_FINGERPRINT_SQL)![0]
+    const hashed = /cityHash64\(([^)]*)\)/.exec(logsPart)![1].split(',').map(c => c.trim())
+    expect(hashed).toEqual([...sortKey, 'kind', 'event_name', version])
+    for (const wide of ['sqrt_price_x96', 'liquidity', 'tick', 'tick_lower', 'tick_upper', 'amount0', 'amount1', 'aux0', 'aux1', 'contract_address']) {
+      expect(logsPart, wide).not.toMatch(new RegExp(`\\b${wide}\\b`))
+    }
+    // The set it covers is still exactly the logs the prefix statement can read.
+    expect(logsPart).toContain("WHERE kind = 'pool' AND event_name IN ('Initialize', 'Swap', 'Mint', 'Burn') AND block_height <= {settled:UInt32}")
+    expect(pairRouteV3EventsSql()).toContain("WHERE kind = 'pool' AND event_name IN ('Initialize', 'Swap', 'Mint', 'Burn') AND block_height <= {b1:UInt32}")
   })
 
   it('shares one prefix read among concurrent builds', async () => {

@@ -169,14 +169,23 @@ export interface V3EventRow {
 
 /**
  * Everything pairRouteV3EventsSql's answer up to block {settled} depends on: every
- * stored v3 pool log it can read (each column, ingest time included, as a count
- * and a wrapping sum of row hashes — a sum, so a duplicated row moves it where an
- * XOR would cancel), the pools and the token → asset map. Equal fingerprints mean
- * an equal answer.
+ * stored v3 pool log it can read, the pools and the token → asset map, each as a
+ * count and a wrapping sum of row hashes (a sum, so a duplicated row moves it where
+ * an XOR would cancel). Equal fingerprints mean an equal answer.
+ *
+ * A log is hashed by its identity and its ingest stamp alone — the table's sort key
+ * (block_height, event_index), its replacement version (ingested_at) and the
+ * columns the statement filters on — never by its decoded values (sqrt price,
+ * liquidity, ticks), which are most of a row's width: hashing those read ~11 MiB a
+ * call, the identity ~1.2 MiB. A row is the view's decode of one raw log, so its
+ * values change only when the log is stored again (a re-ingest stamps a new
+ * ingested_at, and the replaced row moves the count until it merges) or when the
+ * view's decode changes, which ships with a deploy that restarts every process
+ * holding a prefix. Either way a prefix is also re-read at every step boundary.
  */
 export const PAIR_ROUTE_V3_FINGERPRINT_SQL = `-- pair-route:v3-fingerprint
   SELECT
-    (SELECT concat(toString(count()), ':', toString(sum(cityHash64(contract_address, kind, event_name, block_height, event_index, sqrt_price_x96, tick, tick_lower, tick_upper, liquidity, ingested_at))))
+    (SELECT concat(toString(count()), ':', toString(sum(cityHash64(block_height, event_index, kind, event_name, ingested_at))))
        FROM price_data.uniswap_v3_events
        WHERE kind = 'pool' AND event_name IN ('Initialize', 'Swap', 'Mint', 'Burn') AND block_height <= {settled:UInt32}) AS logs,
     (SELECT concat(toString(count()), ':', toString(sum(cityHash64(pool_address, token0, token1, fee, tick_spacing, block_height))))
