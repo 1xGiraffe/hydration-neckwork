@@ -17,6 +17,10 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- Every chart page draws asset icons from this host on its first view; the
+         connection opens while the app boots. No crossorigin: the icons are plain
+         <img> requests, and a preconnect serves only its own credentials mode. -->
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" />
     <script>
       (function () {
         // A saved choice wins; without one, follow the OS setting.
