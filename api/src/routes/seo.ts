@@ -940,7 +940,7 @@ export function renderPreloads(path: string, chunks: RouteChunks | null): string
   const { page, api } = pagePreloads(path)
   const files = page && chunks ? chunks.pages[page] ?? [] : []
   return [
-    ...iconPreconnectLinks(page),
+    ...iconPreconnectLinks(page, path),
     ...files.map(f => chunkPreloadLink(f)),
     ...api.map(u => `<link rel="preload" as="fetch" crossorigin="anonymous" href="${esc(u)}" data-route />`),
   ]

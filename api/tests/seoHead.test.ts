@@ -565,6 +565,14 @@ describe('a page head preloads what its first render needs', () => {
       ])
     }
     expect(preconnects('/revenue'), '/revenue').toEqual([`<link rel="preconnect" href="${ICON_ORIGIN}" crossorigin data-route />`])
+    // One page file, a view per path: only the Security sections that draw icons
+    // on their first view open the connection.
+    for (const path of ['/security/cross-chain', '/security/wormhole', '/security/omnipool', '/security/money-market', '/security/omnipool/']) {
+      expect(preconnects(path), path).toEqual([`<link rel="preconnect" href="${ICON_ORIGIN}" data-route />`])
+    }
+    for (const path of ['/security/freezes', '/security/ledger', '/security/guardians', '/security/nope']) {
+      expect(preconnects(path), path).toEqual([])
+    }
     // Pages without icons make no third-party connection, nor does a page that is
     // not found (renderPage preloads nothing for it).
     for (const path of ['/', '/blocks', '/extrinsics', '/events', '/governance', '/discussions', '/discussions/s160', '/referendum/opengov/450',
