@@ -25,6 +25,14 @@ function sources(dir: URL): string[] {
   })
 }
 
+function stylesheets(dir: URL): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const at = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir)
+    if (entry.isDirectory()) return stylesheets(at)
+    return entry.name.endsWith('.css') ? [readFileSync(at, 'utf8')] : []
+  })
+}
+
 // Every class name that appears on an SVG geometry element in the components.
 function svgGeometryClasses(): Map<string, string> {
   const owners = new Map<string, string>()
@@ -44,7 +52,8 @@ function svgGeometryClasses(): Map<string, string> {
 function layoutSizedClasses(): Map<string, string> {
   // Comments first: they sit between rules, so a `/* … */` above a selector
   // otherwise lands inside it and shows up in the failure message.
-  const css = readFileSync(new URL('../src/styles/global.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  // Every stylesheet: a page's own sheet (styles/<page>.css) sizes boxes as global.css does.
+  const css = stylesheets(SRC).join('\n').replace(/\/\*[\s\S]*?\*\//g, '')
   const sized = new Map<string, string>()
   for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
     const [selector, body] = [m[1].trim(), m[2]]
@@ -62,7 +71,7 @@ function layoutSizedClasses(): Map<string, string> {
 }
 
 describe('SVG geometry classes', () => {
-  it('are never also sized as layout boxes in global.css', () => {
+  it('are never also sized as layout boxes in a stylesheet', () => {
     const svg = svgGeometryClasses()
     const sized = layoutSizedClasses()
     // The guard is worthless if the scan found no shapes at all.
