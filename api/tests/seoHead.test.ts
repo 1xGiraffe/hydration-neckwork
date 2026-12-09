@@ -490,10 +490,9 @@ describe('a page head preloads what its first render needs', () => {
     expect(pagePreloads('/discussions/s160').api).toEqual(['/api/explorer/forum/post/s160', '/api/explorer/forum/thread/s160?sort=old&limit=20'])
     expect(pagePreloads('/discussions')).toEqual({ page: 'Discussions', api: ['/api/explorer/forum/discussions?sort=active&limit=20'] })
     expect(pagePreloads('/discussions/new').api).toEqual([])
-    expect(pagePreloads('/omnipool/').api).toEqual(['/api/explorer/omnipool', '/api/explorer/omnipool/volume', '/api/explorer/yields'])
+    expect(pagePreloads('/omnipool/')).toEqual({ page: 'Omnipool', api: [] })
     expect(pagePreloads('/liquidity').api).toEqual(['/api/explorer/pools', '/api/explorer/yields'])
-    expect(pagePreloads('/pool/102').api).toEqual(['/api/explorer/pool/102', '/api/explorer/pool/102/volume', '/api/explorer/yields',
-      '/api/explorer/pool/102/lps?offset=0&limit=10', '/api/explorer/pool/102/activity?limit=12'])
+    expect(pagePreloads('/pool/102')).toEqual({ page: 'PoolDetail', api: [] })
     expect(pagePreloads('/governance').api).toEqual(['/api/explorer/governance'])
     expect(pagePreloads('/block/14871261').api).toEqual(['/api/explorer/block/14871261', '/api/explorer/block/14871261/activity'])
     expect(pagePreloads('/extrinsic/14871261-2').api).toEqual(['/api/explorer/extrinsic-at/14871261/2', '/api/explorer/extrinsic-at/14871261/2/activity'])
@@ -529,7 +528,7 @@ describe('a page head preloads what its first render needs', () => {
     for (const [path, page] of cases) expect(pagePreloads(path).page, path).toBe(page)
   })
 
-  it('preloads a hub page\'s own chunks and its path-determined reads', () => {
+  it('preloads a hub page\'s own chunks and, where it has any, its path-determined reads', () => {
     const omni = parseRouteChunks({ entry: 'assets/index-Abc123.js', pages: { Omnipool: ['assets/Omnipool-A.js', 'assets/charts-B.js', 'assets/Omnipool-C.css'] } })
     expect(renderPreloads('/omnipool', omni)).toEqual([
       `<link rel="preconnect" href="${ICON_ORIGIN}" data-route />`,
@@ -537,8 +536,11 @@ describe('a page head preloads what its first render needs', () => {
       '<link rel="modulepreload" crossorigin href="/assets/Omnipool-A.js" data-route />',
       '<link rel="modulepreload" crossorigin href="/assets/charts-B.js" data-route />',
       '<link rel="preload" as="style" crossorigin href="/assets/Omnipool-C.css" data-route />',
-      '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/omnipool" data-route />',
-      '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/omnipool/volume" data-route />',
+    ])
+    const liq = parseRouteChunks({ entry: 'assets/index-Abc123.js', pages: { Liquidity: ['assets/Liquidity-A.js'] } })
+    expect(renderPreloads('/liquidity', liq).filter(l => !l.includes('preconnect'))).toEqual([
+      '<link rel="modulepreload" crossorigin href="/assets/Liquidity-A.js" data-route />',
+      '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/pools" data-route />',
       '<link rel="preload" as="fetch" crossorigin="anonymous" href="/api/explorer/yields" data-route />',
     ])
     // A page the manifest does not list preloads only its reads.

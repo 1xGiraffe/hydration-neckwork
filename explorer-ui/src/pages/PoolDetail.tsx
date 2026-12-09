@@ -21,10 +21,9 @@ import { omnipoolListingOf } from '../components/positions/liquidityModel'
 // them), parameters, the sampled history (TVL, per-asset composition, peg
 // drift, LP supply) and the pool's recent activity.
 
-// The pool's activity rows and LP ranking page. The head renderer preloads both
-// first reads (api/src/routes/pageReads.ts, pinned by tests/page-reads.test.ts).
-export const POOL_ACTIVITY_ROWS = 12
-export const LPS_PAGE = 10
+// The pool's activity rows and LP ranking page.
+const POOL_ACTIVITY_ROWS = 12
+const LPS_PAGE = 10
 
 const fmtPermill = (v: number) => `${(v / 10_000).toLocaleString('en-US', { maximumFractionDigits: 4 })}%`
 const fmtPerbill = (v: number) => `${(v / 10_000_000).toLocaleString('en-US', { maximumFractionDigits: 7 })}%`

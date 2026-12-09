@@ -5,7 +5,6 @@ import { volumeApi } from '../src/api/volume'
 import { REFERENDUM_TOP_VOTERS } from '../src/hooks/useExplorerData'
 import { DISCUSSIONS_PAGE, THREAD_PAGE } from '../src/hooks/useGovernance'
 import { DISCUSSIONS_SORT } from '../src/pages/Discussions'
-import { LPS_PAGE, POOL_ACTIVITY_ROWS } from '../src/pages/PoolDetail'
 
 // The api's head renderer preloads a page's path-determined api reads
 // (api/src/routes/pageReads.ts: the api image cannot import the UI). A preload is
@@ -30,7 +29,6 @@ const thread = (key: string) => () => govApi.thread(key, { sort: 'old', filter: 
 
 // Path -> what its page asks first, in the order the head names it.
 const PAGES: Record<string, (() => Promise<unknown>)[]> = {
-  '/omnipool': [() => api.omnipool(), () => volumeApi.omnipool(), () => positionsApi.yields()],
   '/liquidity': [() => api.pools(), () => positionsApi.yields()],
   '/governance': [() => api.governance()],
   '/discussions': [() => govApi.discussions({ sort: DISCUSSIONS_SORT, cursor: null, limit: DISCUSSIONS_PAGE })],
@@ -46,10 +44,6 @@ const PAGES: Record<string, (() => Promise<unknown>)[]> = {
   ],
   '/discussions/s366': [() => govApi.post('s366'), thread('s366')],
   '/discussions/42': [() => govApi.post('42'), thread('42')],
-  '/pool/102': [
-    () => api.poolDetail(102), () => volumeApi.pool(102), () => positionsApi.yields(),
-    () => api.poolLps(102, 0, LPS_PAGE), () => api.poolActivity(102, POOL_ACTIVITY_ROWS),
-  ],
   '/asset/5': [() => volumeApi.asset(5)],
   '/holders/0': [() => volumeApi.asset(0)],
   '/block/17929000': [() => api.block(17929000), () => api.blockActivity(17929000)],
@@ -73,6 +67,10 @@ describe('the head preloads exactly the api reads a page makes', () => {
     const all = Object.keys(PAGES).flatMap(pageApiReads)
     for (const url of live) expect(all.some(u => u.split('?')[0] === url.split('?')[0]), url).toBe(false)
     expect(all.filter(u => /[?&](h|pg)=/.test(u))).toEqual([])
+  })
+
+  it('names nothing for the Omnipool page or a pool detail page', () => {
+    for (const path of ['/omnipool', '/pool/102', '/pool/0', `/pool/0x${'ab'.repeat(20)}`]) expect(pageApiReads(path), path).toEqual([])
   })
 
   it('names nothing for a path whose ids the page would rewrite', () => {

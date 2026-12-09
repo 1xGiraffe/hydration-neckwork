@@ -15,7 +15,9 @@
 // arguments a tab, page or filter in the query string sets (the asset page's
 // activity, the governance overview's clock and calendar), never one asked only when
 // the content calls for it (the governance overview under a forum post), and never a
-// per-account read (the edge holds those to the heavy-read rate).
+// per-account read (the edge holds those to the heavy-read rate). The Omnipool page
+// and the pool detail pages are deliberately left out: their reads start with the
+// app's own requests.
 
 const API = '/api/explorer'
 /** A decimal id the explorer writes back unchanged (`String(Number(id))`). */
@@ -27,9 +29,6 @@ const match = (re: string, path: string): RegExpExecArray | null => new RegExp(`
 const REFERENDUM_TOP_VOTERS = 200
 const THREAD_PAGE = 20
 const DISCUSSIONS_PAGE = 20
-// explorer-ui pages/PoolDetail.tsx: the pool's activity rows and LP ranking page.
-const POOL_ACTIVITY_ROWS = 12
-const POOL_LPS_PAGE = 10
 
 const YIELDS = `${API}/yields`
 const COUNTS = `${API}/counts`
@@ -38,7 +37,6 @@ const threadFirstPage = (key: string): string => `${API}/forum/thread/${encodeUR
 
 /** Pages whose reads take no id. */
 const FIXED: Record<string, readonly string[]> = {
-  '/omnipool': [`${API}/omnipool`, `${API}/omnipool/volume`, YIELDS],
   '/liquidity': [`${API}/pools`, YIELDS],
   '/governance': [`${API}/governance`],
   '/discussions': [`${API}/forum/discussions?sort=active&limit=${DISCUSSIONS_PAGE}`],
@@ -64,10 +62,6 @@ export function pageApiReads(path: string): string[] {
     ]
   }
   if (path !== '/discussions/new' && (m = match('/discussions/([A-Za-z0-9]{1,40})', path))) return [forumPost(m[1]), threadFirstPage(m[1])]
-  if ((m = match(`/pool/${ID}`, path))) {
-    const pool = `${API}/pool/${m[1]}`
-    return [pool, `${pool}/volume`, YIELDS, `${pool}/lps?offset=0&limit=${POOL_LPS_PAGE}`, `${pool}/activity?limit=${POOL_ACTIVITY_ROWS}`]
-  }
   // The asset detail itself is a live read (pg=); its volume section is not.
   if ((m = match(`/(?:asset|holders)/${ID}`, path))) return [`${API}/asset/${m[1]}/volume`]
   if ((m = match(`/block/${ID}`, path))) return [`${API}/block/${m[1]}`, `${API}/block/${m[1]}/activity`]
