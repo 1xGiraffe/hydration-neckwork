@@ -15,7 +15,8 @@ import { BUCKET_HISTORY_CLOSED_TTL_MS, BUCKET_HISTORY_FINALITY_SEC, BUCKET_HISTO
 import { OMNI_FIXED, omnipoolRemoveLiquidity, xykReserveAssets, xykShareLegs, type DecodedPosition, type OmnipoolAssetState } from './lpMath.ts'
 import { currentLmRewardGenerationSql, lmCountedClaimable, lmCountedRewardRowsSql, loadLmRewards, type LmRewardRow } from './lmRewardSnapshot.ts'
 import { headSingleFlight } from './headSingleFlight.ts'
-import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
+import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheFreshUntil, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
+import { asBackground } from '../db/admission.ts'
 import { noteActivityWindowRead } from './activityWindowWarmup.ts'
 import { allocateFundingPools } from './dcaFunding.ts'
 import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } from './dcaRetirement.ts'
@@ -21659,11 +21660,25 @@ async function activityWindow(
     // merges the pending and mempool rows OUTSIDE this cache, fresh per request, so
     // the newest activity leads the feed whatever age the settled window is.
     //
-    // Between readers the warm-up rebuilds the window once its build is
-    // ACTIVITY_WINDOW_WARM_AGE_MS old (activityWindowWarmup.ts), so a reader
+    // Between readers the warm-up rebuilds the merged feed's window once its build
+    // is ACTIVITY_WINDOW_WARM_AGE_MS old (activityWindowWarmup.ts), so a reader
     // arriving after a quiet stretch is not the one who waits for that build either.
-    // A window keyed on one viewer's tags stays theirs to rebuild.
-    if (!filters.viewerTagged) noteActivityWindowRead(`${key}:ui`, LIVE_CACHE_MS, async () => cacheRefresh(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead()))
+    // Only the merged feed — the Activity page's landing view, ~2 CPU-s a build: a
+    // tab whose floor sends its sources to the exact event-time walk costs more (the
+    // cross-chain tab at $10 measured ~5 CPU-s and ~2.5 GiB a build), too much to
+    // repeat every few seconds on a guess that someone comes back. A window keyed on
+    // one viewer's tags stays theirs to rebuild.
+    if (type === 'all' && !filters.viewerTagged) noteActivityWindowRead(`${key}:ui`, LIVE_CACHE_MS, async () => cacheRefresh(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead()))
+    // A held window answers at once, and the rebuild a new head starts behind it is
+    // background work this request merely kicked off: run in the request's scope its
+    // ~70 reads took the request slots ahead of the page's own enrichment reads, so
+    // the reader waited for most of the rebuild after all (3-7 s measured while
+    // account pages held the other slots). Only a cold miss, which the reader does
+    // wait for, is admitted as the request's own.
+    if (cacheFreshUntil(`${key}:ui`) != null) {
+      const head = await indexedRawHead()
+      return asBackground(() => cachedSwr(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head))
+    }
     return cachedSwr(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead())
   }
   const want = offset + limit

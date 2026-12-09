@@ -2,8 +2,9 @@ import { cacheFreshUntil } from './cache.ts'
 import { asBackground } from '../db/admission.ts'
 import { withQueryLogComment } from '../db/client.ts'
 
-// Keeps the live activity windows (explorerService's activityWindow, `…:ui`) built
-// while people are reading them.
+// Keeps the merged activity feed's live windows (explorerService's activityWindow,
+// `…:ui` for `type=all`, which is what registers here) built while people are
+// reading them.
 //
 // A live window is served stale-while-revalidate with the head as its generation, so
 // a reader who arrives while someone else is watching is answered at once. But SWR

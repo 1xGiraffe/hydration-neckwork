@@ -182,9 +182,16 @@ describe('activityWindow registers its live UI window with the warm-up', () => {
     expect(forwardOnly.split('\n')[0]).not.toContain('noteActivityWindowRead')
   })
 
-  // One viewer's tagged accounts are part of the key; that window is theirs alone.
-  it('does not warm a window keyed on one viewer\'s tags', () => {
-    expect(branch).toMatch(/if \(!filters\.viewerTagged\) noteActivityWindowRead\(/)
+  // The rebuild a new head starts behind a held window is not the reader's work: in
+  // the request's scope its reads took the request slots ahead of the page's own.
+  it('rebuilds behind a held window outside the request slots, and admits only a cold miss', () => {
+    expect(branch).toMatch(/if \(cacheFreshUntil\(`\$\{key\}:ui`\) != null\) \{\s*const head = await indexedRawHead\(\)\s*return asBackground\(\(\) => cachedSwr\(`\$\{key\}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head\)\)\s*\}\s*return cachedSwr\(`\$\{key\}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead\(\)\)/)
+  })
+
+  // One viewer's tagged accounts are part of the key; that window is theirs alone. And
+  // only the merged feed is warmed: the exact-walk tabs cost several times its build.
+  it('warms only the merged feed, never a window keyed on one viewer\'s tags', () => {
+    expect(branch).toMatch(/if \(type === 'all' && !filters\.viewerTagged\) noteActivityWindowRead\(/)
   })
 })
 
