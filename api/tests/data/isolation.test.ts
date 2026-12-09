@@ -13,6 +13,9 @@ const DATA_DIR = 'data/'
 
 const ALLOWED_SHARED = new Set([
   'db/client.ts',
+  // Request scopes for the ClickHouse client (the route each read is logged under);
+  // db/client.ts already depends on it. A leaf: node builtins and Fastify's types.
+  'db/admission.ts',
   'config.ts',
   'types.ts',
   'services/cache.ts',

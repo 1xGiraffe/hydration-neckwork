@@ -6,6 +6,7 @@ import swagger from '@fastify/swagger'
 import scalarApiReference from '@scalar/fastify-api-reference'
 import { serializerCompiler, validatorCompiler, jsonSchemaTransform } from 'fastify-type-provider-zod'
 import type { ClickHouseClient } from '../db/client.ts'
+import { registerRouteLogComment } from '../db/admission.ts'
 import { registerCacheControl } from './cacheControl.ts'
 import { errorEnvelope } from './schemas/common.ts'
 import { dataConfig } from './config.ts'
@@ -186,6 +187,9 @@ export async function buildDataApp({ client, logger = true, onRoute }: DataAppOp
   })
 
   if (onRoute) app.addHook('onRoute', route => onRoute({ method: route.method, url: route.url }))
+
+  // Each read names its route in system.query_log (db/admission.ts).
+  registerRouteLogComment(app, 'data')
 
   app.setValidatorCompiler(validatorCompiler)
   app.setSerializerCompiler(serializerCompiler)

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import Fastify from 'fastify'
 import type { ClickHouseClient } from '@clickhouse/client'
-import { AdmissionError, asBackground, createLimiter, registerRequestAdmission } from '../src/db/admission.ts'
-import { drainQueryResponses } from '../src/db/client.ts'
+import { AdmissionError, asBackground, createLimiter, registerRequestAdmission, registerRouteLogComment } from '../src/db/admission.ts'
+import { drainQueryResponses, withQueryLogComment } from '../src/db/client.ts'
 import { registerErrorPolicy } from '../src/routes/errorPolicy.ts'
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -86,6 +86,65 @@ describe('request admission', () => {
     expect(refused.headers['retry-after']).toBe('5')
     open.shift()!()
     expect((await first).statusCode).toBe(200)
+    await app.close()
+  })
+})
+
+describe('route log comment', () => {
+  function taggedClient() {
+    const sent: Array<string | undefined> = []
+    const query = vi.fn(async (p: { clickhouse_settings?: { log_comment?: string } }) => {
+      sent.push(p.clickhouse_settings?.log_comment)
+      return { text: async () => '{"n":1}\n', query_id: 'q', response_headers: {} }
+    })
+    return { client: drainQueryResponses({ query } as unknown as ClickHouseClient), sent }
+  }
+
+  it('names every read a request starts after its route, keeping a statement\'s own tag beside it', async () => {
+    const { client, sent } = taggedClient()
+    const app = Fastify()
+    registerRouteLogComment(app, 'api')
+    registerRequestAdmission(app, createLimiter(2, 60_000, 10))
+    app.get('/explorer/address/:id/history', async () => {
+      await client.query({ query: 'SELECT 1', format: 'JSONEachRow' })
+      await client.query({ query: '-- lp:positions\nSELECT {a:String}', query_params: { a: 'x' }, format: 'JSONEachRow' })
+      await client.query({ query: 'SELECT 2', format: 'JSONEachRow', clickhouse_settings: { log_comment: 'activity:exact-total' } })
+      // A fill shared by every later reader is still this request's cost.
+      await Promise.resolve().then(() => client.query({ query: 'SELECT 3', format: 'JSONEachRow' }))
+      // Background work a request starts is not the route's.
+      await asBackground(() => client.query({ query: 'SELECT 4', format: 'JSONEachRow' }))
+      return { ok: true }
+    })
+    await app.ready()
+    expect((await app.inject('/explorer/address/7abc/history?x=1')).statusCode).toBe(200)
+    expect(sent).toEqual([
+      'api GET /explorer/address/:id/history',
+      'api GET /explorer/address/:id/history | lp:positions',
+      'api GET /explorer/address/:id/history | activity:exact-total',
+      'api GET /explorer/address/:id/history',
+      undefined,
+    ])
+    await app.close()
+  })
+
+  it('leaves reads outside any request as they were', async () => {
+    const { client, sent } = taggedClient()
+    await client.query({ query: 'SELECT 1', format: 'JSONEachRow' })
+    await withQueryLogComment('activity:window-warmup', () => client.query({ query: 'SELECT 2', format: 'JSONEachRow' }))
+    expect(sent).toEqual([undefined, 'activity:window-warmup'])
+  })
+
+  it('tags an unmatched path by method alone, never by its raw url', async () => {
+    const { client, sent } = taggedClient()
+    const app = Fastify()
+    registerRouteLogComment(app, 'data')
+    app.setNotFoundHandler(async (_req, reply) => {
+      await client.query({ query: 'SELECT 1', format: 'JSONEachRow' })
+      return reply.code(404).send({})
+    })
+    await app.ready()
+    await app.inject('/explorer/address/7abc/secret')
+    expect(sent).toEqual(['data GET (unmatched)'])
     await app.close()
   })
 })

@@ -27,7 +27,7 @@ import { dexscreenerRoutes } from './routes/dexscreener.ts'
 import { statsRoutes } from './routes/stats.ts'
 import { coingeckoRoutes } from './routes/coingecko.ts'
 import { defillamaRoutes } from './routes/defillama.ts'
-import { limiterFromEnv, registerRequestAdmission } from '../db/admission.ts'
+import { limiterFromEnv, registerRequestAdmission, registerRouteLogComment } from '../db/admission.ts'
 
 // Every public route plugin, registered in order. A new endpoint group is added
 // here and nowhere else, so the app's composition stays one readable list.
@@ -95,6 +95,8 @@ export async function buildPublicApp({ client, logger = true, onRoute }: PublicA
   // All routes are anonymous reads. A fixed wildcard avoids reflecting arbitrary
   // origins (and the resulting Vary: Origin fragmentation in shared caches).
   // The reads a request starts share 7 of the pool's 10 sockets (db/admission.ts).
+  // Each read names its route in system.query_log.
+  registerRouteLogComment(app, 'public')
   registerRequestAdmission(app, limiterFromEnv('API_REQUEST_QUERY', { max: 7, waitMs: 10_000, queue: 400 }))
   await app.register(cors, { origin: '*' })
   // Strong ETag over the response body, so the sidecar's

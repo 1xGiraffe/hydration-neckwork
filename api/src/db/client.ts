@@ -4,7 +4,7 @@ import { createClient, ResultSet, type ClickHouseClient } from '@clickhouse/clie
 import { config } from '../config.ts'
 import { assertQueryParamsFit } from './queryParams.ts'
 import { queryTag } from '../services/queryTag.ts'
-import { currentRequestLimiter } from './admission.ts'
+import { currentRequestLimiter, currentRouteTag } from './admission.ts'
 
 // The per-query settings every API read runs under. Exported so a test can pin
 // the limits the request paths depend on.
@@ -104,10 +104,16 @@ export function withQueryLogComment<T>(tag: string, fn: () => T): T {
   return logCommentScope.run(tag, fn)
 }
 
+// A read a request started is prefixed with its route (db/admission.ts
+// registerRouteLogComment), `<route> | <tag>`, so `splitByString(' | ', log_comment)[1]`
+// ranks reads by route and the statement's own tag still names it.
 export function withLogComment<P extends { query: string; query_params?: unknown; clickhouse_settings?: object }>(params: P): P {
-  if ((params.clickhouse_settings as { log_comment?: string } | undefined)?.log_comment) return params
-  const tag = (params.query_params == null ? undefined : queryTag(params.query)) ?? logCommentScope.getStore()
-  return tag ? { ...params, clickhouse_settings: { ...params.clickhouse_settings, log_comment: tag } } : params
+  const own = (params.clickhouse_settings as { log_comment?: string } | undefined)?.log_comment
+  const tag = own || ((params.query_params == null ? undefined : queryTag(params.query)) ?? logCommentScope.getStore())
+  const route = currentRouteTag()
+  const comment = route ? (tag ? `${route} | ${tag}` : route) : tag
+  if (!comment || comment === own) return params
+  return { ...params, clickhouse_settings: { ...params.clickhouse_settings, log_comment: comment } }
 }
 
 export function drainQueryResponses(client: ClickHouseClient): ClickHouseClient {

@@ -60,6 +60,17 @@ export function createLimiter(max: number, maxWaitMs: number, maxQueue: number):
 
 const scope = new AsyncLocalStorage<Limiter>()
 
+// The route a request matched, which names every ClickHouse read it starts in
+// system.query_log (db/client.ts withLogComment), cache fills it triggered and
+// query lanes it entered included, so the log ranks reads by the route that cost
+// them. A statement's own tag stays beside it.
+const routeScope = new AsyncLocalStorage<string>()
+
+/** The route tag the current call runs under, or undefined outside a request. */
+export function currentRouteTag(): string | undefined {
+  return routeScope.getStore()
+}
+
 /** The request limiter the current call runs under, or undefined outside a request. */
 export function currentRequestLimiter(): Limiter | undefined {
   return scope.getStore()
@@ -67,7 +78,7 @@ export function currentRequestLimiter(): Limiter | undefined {
 
 /** Runs `fn` outside any request scope: what it starts is background work. */
 export function asBackground<T>(fn: () => T): T {
-  return scope.exit(fn)
+  return routeScope.exit(() => scope.exit(fn))
 }
 
 /**
@@ -88,6 +99,17 @@ export function registerRequestAdmission(fastify: FastifyInstance, limiter: Limi
   fastify.addHook('onSend', async (_req, reply, payload) => {
     if (reply.statusCode === 503 && !reply.hasHeader('retry-after')) reply.header('retry-after', '5')
     return payload
+  })
+}
+
+/**
+ * Names the reads each request starts after the route it matched: `<surface>
+ * <METHOD> <route pattern>`. The pattern, never the URL: a path carries account
+ * ids and its query string carries anything, and the log needs the route alone.
+ */
+export function registerRouteLogComment(fastify: FastifyInstance, surface: string): void {
+  fastify.addHook('onRequest', (req, _reply, done) => {
+    routeScope.run(`${surface} ${req.method} ${req.routeOptions.url ?? '(unmatched)'}`, done)
   })
 }
 
