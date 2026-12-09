@@ -1649,8 +1649,11 @@ export function eventValueFilterSql(
 
 // The ASOF join that labels a row with `alias`.close — the last hourly close of
 // its leg's price feed completed at or before the row's own time.
-function historicalCloseJoinSql(assetExpr: string, timestampExpr: string, alias: string, since?: string, narrowTo?: string): string {
-  return `ASOF LEFT JOIN ${historicalClosesRelationSql({ joinKey: true, since, narrowTo })} ${alias}
+// `relation` replaces the closes relation with a caller's own — a subset of it holding
+// every close the caller's rows match (intentWindowCloses), which an ASOF match then
+// lands on exactly as it does on the whole relation.
+function historicalCloseJoinSql(assetExpr: string, timestampExpr: string, alias: string, since?: string, narrowTo?: string, relation?: string): string {
+  return `ASOF LEFT JOIN ${relation ?? historicalClosesRelationSql({ joinKey: true, since, narrowTo })} ${alias}
               ON ${alias}.asof_join_key = toUInt8(isNotNull(${timestampExpr}))
              AND ${alias}.asset_id = ${priceAliasIdSql(assetExpr)}
              AND ${alias}.price_time <= ${timestampExpr}`
@@ -1684,7 +1687,7 @@ export function eventValueAlternativesFilterSql(
   legs: EventValueFilterLeg[],
   timestampExpr: string,
   filters: ValueListFilters | undefined,
-  options: { since?: string } = {},
+  options: { since?: string; relation?: string } = {},
 ): EventValueFilterSql {
   if (filters?.min == null || filters.unit === 'token' || !legs.length) return { joinSql: '', predicateSql: '' }
   const { thresholds, denominator } = historicalValueThresholds(filters.min)
@@ -1697,7 +1700,7 @@ export function eventValueAlternativesFilterSql(
     ]
   })
   return {
-    joinSql: legs.map(leg => historicalCloseJoinSql(leg.assetExpr, timestampExpr, leg.alias, options.since)).join('\n'),
+    joinSql: legs.map(leg => historicalCloseJoinSql(leg.assetExpr, timestampExpr, leg.alias, options.since, undefined, options.relation)).join('\n'),
     predicateSql: `AND multiIf(${branches.join(', ')}, 0)`,
   }
 }
@@ -19517,19 +19520,21 @@ export async function getRecentIntents(limit: number, from?: string, to?: string
     const pairSql = (ids: number[]) => ids.length ? `AND owner != '' AND (asset_in IN (${ids.join(',')}) OR asset_out IN (${ids.join(',')}))` : 'AND 0'
     const tokenIds = assetIdsForToken(filters.token)
     const pushValue = filters.min != null && filters.unit !== 'token'
-    const valueFilter = pushValue
-      ? eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from) })
-      : { joinSql: '', predicateSql: '' }
     const pairIds = [
       ...(assetId != null ? [Number.isInteger(assetId) && assetId >= 0 ? [assetId] : []] : []),
       ...(tokenIds ? [tokenIds] : []),
     ]
-    const rowFilter = [
-      acctList ? `AND owner != '' AND owner IN (${acctList})` : '',
-      ...pairIds.map(pairSql),
-      valueFilter.predicateSql,
-    ].join(' ')
-    const run = async (bound: string, pageLimit: number, pageOffset: number) => {
+    // `relation`: the closes the value join reads, when the caller already holds the
+    // subset this window's rows match (intentWindowCloses); the predicate is the same.
+    const run = async (bound: string, pageLimit: number, pageOffset: number, relation?: string) => {
+      const valueFilter = pushValue
+        ? eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from), relation })
+        : { joinSql: '', predicateSql: '' }
+      const rowFilter = [
+        acctList ? `AND owner != '' AND owner IN (${acctList})` : '',
+        ...pairIds.map(pairSql),
+        valueFilter.predicateSql,
+      ].join(' ')
       const res = await client.query({
         query: `SELECT block_height, toString(block_timestamp) AS ts, event_index, extrinsic_index, event_name, args_json, toString(intent_id) AS intent_id
                 FROM (
@@ -19570,13 +19575,20 @@ export async function getRecentIntents(limit: number, from?: string, to?: string
     const shortKey = `explorer:intent-activity-short:${head}:${offset}:${shape}`
     const short = peekCached<{ rawRows: number; rows: ActivityRow[] }>(shortKey)
     if (short && short.rawRows <= limit) return short.rows
+    let relation: string | undefined
     if (pushValue && !acctList && parseBlockFloor(from) && !to) {
       const windowOrders = await intentWindowOrders(head, tw!, names)
       const candidate = (o: IntentWindowOrder) => o.owner !== ''
         && pairIds.every(ids => ids.includes(Number(o.asset_in)) || ids.includes(Number(o.asset_out)))
       if (windowOrders && !windowOrders.some(candidate)) return []
+      if (windowOrders) {
+        const closes = await intentWindowCloses(head, tw!, names, timeWindowSinceSql(from)!)
+        // No close for any leg of any row: no leg prices, so no row clears a USD floor.
+        if (closes && !closes.length) return []
+        relation = closes ? intentClosesRelationSql(closes) : undefined
+      }
     }
-    const raw = await run(tw ?? '1', limit, offset)
+    const raw = await run(tw ?? '1', limit, offset, relation)
     const rows = (await build(raw)).filter(r => activityRowMatchesFilters(r, filters))
     if (raw.length < limit) cacheInstall(shortKey, { rawRows: raw.length, rows }, ttlMs)
     return rows
@@ -19612,6 +19624,50 @@ async function intentWindowOrders(head: string, bound: string, names: string): P
     const rows = await res.json<IntentWindowOrder>()
     return rows.length > INTENT_WINDOW_PROBE_CAP ? null : rows
   })
+}
+
+// Every close the value join can match for a bounded window's rows: each row's two legs,
+// ASOF-joined once to the closes relation exactly as the feed's statement joins them.
+// The relation never holds two closes of one asset at one instant, so a row's match is
+// the greatest close at or before it — and that close is in this subset, which holds
+// nothing later than it at or before the row. An ASOF match against the subset therefore
+// lands on the same close, and the per-group statements read these few rows instead of
+// every asset's hourly and daily closes (~170k rows a statement). Keyed on the head like
+// the window probe; null when a value cannot be restated exactly in SQL, and the caller
+// then joins the whole relation.
+interface IntentWindowClose { asset_id: number | string; price_time: string; close: string }
+async function intentWindowCloses(head: string, bound: string, names: string, since: string): Promise<IntentWindowClose[] | null> {
+  return cached(`explorer:intent-window-closes:${head}:${bound}:${names}`, 30_000, async () => {
+    const res = await client.query({
+      query: `SELECT p.asset_id AS asset_id, toString(p.price_time) AS price_time, toString(p.close) AS close
+              FROM (
+                SELECT DISTINCT asset, ts FROM (
+                  SELECT ie.block_timestamp AS ts, [${priceAliasIdSql('o.asset_in')}, ${priceAliasIdSql('o.asset_out')}] AS assets
+                  FROM (SELECT intent_id, block_timestamp FROM price_data.intent_events FINAL WHERE ${bound} AND event_name IN (${names})) AS ie
+                  LEFT JOIN (
+                    SELECT intent_id, asset_in, asset_out FROM price_data.intent_orders FINAL
+                    ${intentWindowOrdersWhere(bound, names)}
+                  ) AS o ON o.intent_id = ie.intent_id
+                ) ARRAY JOIN assets AS asset
+              ) AS x
+              ASOF JOIN ${historicalClosesRelationSql({ joinKey: true, since })} AS p
+                ON p.asof_join_key = toUInt8(isNotNull(x.ts)) AND p.asset_id = x.asset AND p.price_time <= x.ts
+              LIMIT {cap:UInt32}`,
+      query_params: { cap: 2 * INTENT_WINDOW_PROBE_CAP + 1 }, format: 'JSONEachRow',
+    })
+    const rows = await res.json<IntentWindowClose>()
+    const exact = rows.every(r => /^\d{1,10}$/.test(String(r.asset_id))
+      && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(r.price_time) && /^-?\d{1,26}(\.\d{1,12})?$/.test(r.close))
+    return rows.length > 2 * INTENT_WINDOW_PROBE_CAP || !exact ? null : rows
+  })
+}
+
+// Those closes as the relation historicalCloseJoinSql joins: the same columns and types
+// (asset_id UInt32, price_time DateTime, close Decimal(38, 12), the constant join key).
+export function intentClosesRelationSql(closes: readonly IntentWindowClose[]): string {
+  const tuples = [...new Set(closes.map(c => `(toUInt32(${Number(c.asset_id)}), toDateTime('${c.price_time}'), toDecimal128('${c.close}', 12))`))]
+  return `(SELECT tupleElement(c, 1) AS asset_id, tupleElement(c, 2) AS price_time, tupleElement(c, 3) AS close, toUInt8(1) AS asof_join_key
+            FROM (SELECT arrayJoin([${tuples.join(', ')}]) AS c))`
 }
 
 // ---------------------------------------------------------------------------

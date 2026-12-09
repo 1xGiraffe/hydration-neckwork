@@ -15,8 +15,10 @@ const OWNER = '0x' + 'ab'.repeat(32)
 
 interface WindowOrder { owner: string; asset_in: number; asset_out: number }
 let windowOrders: WindowOrder[] = []
+let windowCloses: { asset_id: number; price_time: string; close: string }[] = []
 let statements: { query: string; params: Record<string, unknown> | undefined }[] = []
 let probes = 0
+let closeReads = 0
 
 function fakeClient(): ClickHouseClient {
   return {
@@ -24,6 +26,7 @@ function fakeClient(): ClickHouseClient {
       json: async () => {
         const q = opts.query
         if (q.includes('FROM price_data.raw_ingestion_state')) return [{ head: 17_963_100 }]
+        if (q.includes('ARRAY JOIN assets AS asset')) { closeReads++; return windowCloses }
         if (q.includes('LIMIT {cap:UInt32}') && q.includes('price_data.intent_orders')) { probes++; return windowOrders }
         if (q.includes('FROM price_data.intent_events FINAL') && q.includes('LIMIT {limit:UInt32}')) {
           statements.push({ query: q, params: opts.query_params })
@@ -49,8 +52,10 @@ describe('a floored intent window under a USD floor', () => {
     await loadExplorerAssets({ query: vi.fn(async () => ({ json: async () => REGISTRY })) } as never)
     resetCacheForTests()
     windowOrders = []
+    windowCloses = [{ asset_id: 5, price_time: '2026-12-09 22:00:00', close: '4.123456789012' }]
     statements = []
     probes = 0
+    closeReads = 0
     initExplorerService(fakeClient())
   })
   afterEach(() => stopExplorerAssetsRefresh())
@@ -99,9 +104,37 @@ describe('a floored intent window under a USD floor', () => {
     expect(valued()[0].query).toMatch(/FROM price_data\.intent_orders FINAL\s+WHERE intent_id IN \(SELECT intent_id FROM price_data\.intent_events WHERE block_timestamp >= '2026-12-09 22:34:00' AND block_height >= 17962944 AND event_name IN \(/)
   })
 
+  it('joins the closes the window matches, read once per head for every group', async () => {
+    windowOrders = [{ owner: OWNER, asset_in: 5, asset_out: 10 }]
+    await getRecentIntents(50, FLOOR, undefined, undefined, 0, usd(10_000))
+    await getRecentIntents(50, FLOOR, undefined, undefined, 0, usd(1_000, '5'))
+    expect(closeReads).toBe(1)
+    expect(valued()).toHaveLength(2)
+    for (const { query } of valued()) {
+      expect(query).toContain("arrayJoin([(toUInt32(5), toDateTime('2026-12-09 22:00:00'), toDecimal128('4.123456789012', 12))])")
+      expect(query).not.toContain('price_data.ohlc_1h')
+    }
+  })
+
+  it('values nothing when no leg in the window has a close', async () => {
+    windowOrders = [{ owner: OWNER, asset_in: 5, asset_out: 10 }]
+    windowCloses = []
+    expect(await getRecentIntents(50, FLOOR, undefined, undefined, 0, usd(10_000))).toEqual([])
+    expect(valued()).toHaveLength(0)
+  })
+
+  it('joins every close when one cannot be restated exactly', async () => {
+    windowOrders = [{ owner: OWNER, asset_in: 5, asset_out: 10 }]
+    windowCloses = [{ asset_id: 5, price_time: '2026-12-09 22:00:00', close: "1') OR (1" }]
+    await getRecentIntents(50, FLOOR, undefined, undefined, 0, usd(10_000))
+    expect(valued()[0].query).toContain('price_data.ohlc_1h')
+  })
+
   it('leaves a day-dated read on its statement', async () => {
     await getRecentIntents(50, '2026-12-09', undefined, undefined, 0, usd(10_000))
     expect(probes).toBe(0)
+    expect(closeReads).toBe(0)
     expect(valued()).toHaveLength(1)
+    expect(valued()[0].query).toContain('price_data.ohlc_1h')
   })
 })

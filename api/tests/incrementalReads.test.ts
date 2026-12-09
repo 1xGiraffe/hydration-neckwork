@@ -83,7 +83,7 @@ describe('closes relation with a lower bound', () => {
   })
 
   it('is bounded by the intent feed only where its own read is dated', () => {
-    expect(explorerService).toContain("eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from) })")
+    expect(explorerService).toContain("eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from), relation })")
   })
 })
 
