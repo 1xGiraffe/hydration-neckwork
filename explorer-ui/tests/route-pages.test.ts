@@ -18,8 +18,8 @@ const nginx = readFileSync(new URL('../nginx.conf', import.meta.url), 'utf8')
 
 // Component -> page file, from App.tsx's `const X = lazyView(() => import('./pages/File')…`.
 const lazyPage = new Map([...app.matchAll(/const (\w+) = lazyView\(\(\) => import\('\.\/pages\/(\w+)'\)/g)].map(([, comp, file]) => [comp, file]))
-// Route kind -> the JSX App.tsx's renderPage switch returns for it.
-const switchBody = app.slice(app.indexOf('switch (route.name) {'), app.indexOf('\n    }\n  }\n', app.indexOf('switch (route.name) {')))
+// Route kind -> the JSX App.tsx's routeElement switch returns for it.
+const switchBody = app.slice(app.indexOf('switch (route.name) {'), app.indexOf('\n  }\n}\n', app.indexOf('switch (route.name) {')))
 const caseBody = new Map([...switchBody.matchAll(/case '([\w-]+)':([\s\S]*?)(?=\n\s*case '|$)/g)].map(([, kind, body]) => [kind, body]))
 // Every route kind the router declares (the `Route` union).
 const routeUnion = router.slice(router.indexOf('export type Route ='), router.indexOf('// Internal nav event'))

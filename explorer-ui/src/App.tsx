@@ -1,7 +1,8 @@
-import { Suspense, useEffect } from 'react'
+/* eslint-disable react-refresh/only-export-components -- routeElement is exported for the prefetch test */
+import { Suspense, useEffect, type ReactElement } from 'react'
 import { isChunkLoadError, lazyView } from './lazyWithReload'
 import { useNoindex } from './hooks/useDocumentTitle'
-import { useRoute, Link, paths, redirect } from './router'
+import { useRoute, Link, paths, parseRoute, redirect, setRoutePrefetcher, type Route } from './router'
 import { Topbar } from './components/Topbar'
 import { HoverCards } from './components/HoverCard'
 import { SectionBoundary } from './components/SectionBoundary'
@@ -98,6 +99,81 @@ function NotFound({ path }: { path: string }) {
   )
 }
 
+// The element a route renders. Pure, so a link can ask which view a path would
+// render (and prefetch its chunk) through the very switch that renders it.
+export function routeElement(route: Route): ReactElement {
+  switch (route.name) {
+    case 'dashboard': return <Dashboard />
+    case 'activity': return <Activity />
+    case 'legacy': return <LegacyRedirect to={route.to} />
+    case 'blocks': return <Blocks />
+    case 'block': return <BlockDetail height={route.height} />
+    case 'extrinsics': return <Extrinsics />
+    case 'extrinsic': return <ExtrinsicDetail id={route.id} />
+    case 'activity-detail':
+      return route.slug === 'swap'
+        ? <TradeDetailPage id={route.id} slug="swap" />
+        : <ActivityDetailPage slug={route.slug} id={route.id} />
+    case 'dca-schedule': return <DcaSchedule scheduleId={route.scheduleId} />
+    case 'intent': return <Intent intentId={route.intentId} />
+    case 'referendum': return <Referendum pallet={route.pallet} index={route.index} />
+    case 'governance': return <Governance />
+    case 'discussions': return <Discussions />
+    case 'discussion': return <Discussion id={route.id} />
+    case 'discussionNew': return <NewDiscussion />
+    case 'governanceModeration': return <ForumModeration />
+    case 'governanceSubject': return <GovernanceSubject subject={route.subject} id={route.id} />
+    case 'governanceMe': return <GovernanceMe />
+    case 'governancePropose': return <GovernancePropose />
+    case 'dca-execution': return <DcaExecution height={route.height} eventIndex={route.eventIndex} />
+    case 'dca-resolve': return <DcaResolve height={route.height} index={route.index} kind={route.kind} />
+    case 'events': return <Events />
+    case 'event': return <EventDetail id={route.id} />
+    case 'accounts': return <Accounts />
+    case 'account': return <Account address={route.address} />
+    case 'contracts': return <Contracts />
+    case 'security': return <Security section={route.section} />
+    case 'tags': return <Tags />
+    case 'tags-hydration': return <TagsHydration />
+    case 'tag': return <TagDetail tagId={route.tagId} />
+    case 'lists': return <Lists />
+    case 'list': return <ListDetail listId={route.listId} />
+    case 'assets': return <Assets />
+    case 'hdx': return <Hdx />
+    case 'revenue': return <Revenue />
+    case 'revenueUsers': return <RevenueUsers />
+    case 'revenueProtocol': return <RevenueProtocol />
+    case 'volume': return <Volume />
+    case 'oracles': return <Oracles />
+    case 'oracle': return <OracleFeed feed={route.feed} />
+    case 'hollar': return <Hollar />
+    case 'intents': return <Intents />
+    case 'juicer': return <Juicer />
+    case 'bil': return <Bil />
+    case 'bonds': return <Bonds family={route.family} />
+    case 'asset': return <AssetDetail assetId={route.assetId} />
+    case 'holders': return <AssetDetail assetId={route.assetId} initialTab="holders" />
+    case 'pool': return <PoolDetail poolId={route.poolId} />
+    case 'xcDestination': return <XcDestination slug={route.slug} />
+    case 'v3pool': return <UniswapV3Pool address={route.address} />
+    case 'omnipool': return <Omnipool />
+    case 'liquidity': return <Liquidity />
+    case 'link-device': return <LinkDevice />
+    case 'notifications': return <Notifications />
+    case 'api-tokens': return <ApiTokens />
+    case 'api-admin': return <ApiAdmin />
+    case 'mcp': return <Mcp />
+    case 'notfound': return <NotFound path={route.path} />
+  }
+}
+
+// Hovering or focusing a link fetches its page's chunk (router.tsx, Link). A
+// redirect or the not-found card has no chunk of its own and is skipped.
+setRoutePrefetcher(path => {
+  const view = routeElement(parseRoute(path)).type as { prefetch?: () => Promise<void> }
+  if (typeof view.prefetch === 'function') void view.prefetch()
+})
+
 export default function App() {
   const route = useRoute()
 
@@ -114,72 +190,6 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKey)
   }, [])
 
-  function renderPage() {
-    switch (route.name) {
-      case 'dashboard': return <Dashboard />
-      case 'activity': return <Activity />
-      case 'legacy': return <LegacyRedirect to={route.to} />
-      case 'blocks': return <Blocks />
-      case 'block': return <BlockDetail height={route.height} />
-      case 'extrinsics': return <Extrinsics />
-      case 'extrinsic': return <ExtrinsicDetail id={route.id} />
-      case 'activity-detail':
-        return route.slug === 'swap'
-          ? <TradeDetailPage id={route.id} slug="swap" />
-          : <ActivityDetailPage slug={route.slug} id={route.id} />
-      case 'dca-schedule': return <DcaSchedule scheduleId={route.scheduleId} />
-      case 'intent': return <Intent intentId={route.intentId} />
-      case 'referendum': return <Referendum pallet={route.pallet} index={route.index} />
-      case 'governance': return <Governance />
-      case 'discussions': return <Discussions />
-      case 'discussion': return <Discussion id={route.id} />
-      case 'discussionNew': return <NewDiscussion />
-      case 'governanceModeration': return <ForumModeration />
-      case 'governanceSubject': return <GovernanceSubject subject={route.subject} id={route.id} />
-      case 'governanceMe': return <GovernanceMe />
-      case 'governancePropose': return <GovernancePropose />
-      case 'dca-execution': return <DcaExecution height={route.height} eventIndex={route.eventIndex} />
-      case 'dca-resolve': return <DcaResolve height={route.height} index={route.index} kind={route.kind} />
-      case 'events': return <Events />
-      case 'event': return <EventDetail id={route.id} />
-      case 'accounts': return <Accounts />
-      case 'account': return <Account address={route.address} />
-      case 'contracts': return <Contracts />
-      case 'security': return <Security section={route.section} />
-      case 'tags': return <Tags />
-      case 'tags-hydration': return <TagsHydration />
-      case 'tag': return <TagDetail tagId={route.tagId} />
-      case 'lists': return <Lists />
-      case 'list': return <ListDetail listId={route.listId} />
-      case 'assets': return <Assets />
-      case 'hdx': return <Hdx />
-      case 'revenue': return <Revenue />
-      case 'revenueUsers': return <RevenueUsers />
-      case 'revenueProtocol': return <RevenueProtocol />
-      case 'volume': return <Volume />
-      case 'oracles': return <Oracles />
-      case 'oracle': return <OracleFeed feed={route.feed} />
-      case 'hollar': return <Hollar />
-      case 'intents': return <Intents />
-      case 'juicer': return <Juicer />
-      case 'bil': return <Bil />
-      case 'bonds': return <Bonds family={route.family} />
-      case 'asset': return <AssetDetail assetId={route.assetId} />
-      case 'holders': return <AssetDetail assetId={route.assetId} initialTab="holders" />
-      case 'pool': return <PoolDetail poolId={route.poolId} />
-      case 'xcDestination': return <XcDestination slug={route.slug} />
-      case 'v3pool': return <UniswapV3Pool address={route.address} />
-      case 'omnipool': return <Omnipool />
-      case 'liquidity': return <Liquidity />
-      case 'link-device': return <LinkDevice />
-      case 'notifications': return <Notifications />
-      case 'api-tokens': return <ApiTokens />
-      case 'api-admin': return <ApiAdmin />
-      case 'mcp': return <Mcp />
-      case 'notfound': return <NotFound path={route.path} />
-    }
-  }
-
   return (
     <>
       <a className="skip-link" href="#view">Skip to content</a>
@@ -189,7 +199,7 @@ export default function App() {
             the error; a chunk-load failure still reaches the root's "new version" card. */}
         <SectionBoundary label="This page" resetKey={window.location.pathname} passThrough={isChunkLoadError}>
           <Suspense fallback={PAGE_FALLBACK}>
-            {renderPage()}
+            {routeElement(route)}
           </Suspense>
         </SectionBoundary>
       </main>

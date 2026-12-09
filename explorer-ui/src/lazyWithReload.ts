@@ -68,12 +68,14 @@ export function createChunkReloader(env: ChunkReloadEnv) {
     }
   }
 
-  return async function load<T>(importer: () => Promise<T>): Promise<T> {
+  // `reloadOnFailure: false` (a prefetch) rethrows every failure and leaves the
+  // flag alone, so only a load the reader asked for can reload the page.
+  return async function load<T>(importer: () => Promise<T>, { reloadOnFailure = true }: { reloadOnFailure?: boolean } = {}): Promise<T> {
     let mod: T
     try {
       mod = await importer()
     } catch (error) {
-      if (!isChunkLoadError(error) || !armReload()) throw error
+      if (!reloadOnFailure || !isChunkLoadError(error) || !armReload()) throw error
       env.reload()
       // Keep the fallback up while the browser navigates away.
       return new Promise<T>(() => {})
@@ -109,10 +111,19 @@ const loadChunk = createChunkReloader({
 //
 // `preload()` starts the import (once) and resolves when the view can render.
 // It reloads the tab on a stale-chunk failure exactly as a render would.
+//
+// `prefetch()` is the same import started on a hint (a link the pointer
+// entered) rather than a request. It never rejects and never reloads: on a tab
+// left open across a deploy the chunk is gone, and reloading the page under a
+// reader who has only hovered a link would be wrong. A failed prefetch leaves
+// the view unloaded and unfailed, so the render or preload that follows loads
+// it again through the guard and recovers as if no prefetch had happened. It is
+// tried once per page load; later calls return the first attempt.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mirrors React.lazy's own constraint
 export interface LazyView<T extends ComponentType<any>> {
   (props: ComponentProps<T>): ReactNode
   preload: () => Promise<void>
+  prefetch: () => Promise<void>
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mirrors React.lazy's own constraint
@@ -141,9 +152,9 @@ export function lazyView<T extends ComponentType<any>>(
   const preload = (): Promise<void> => {
     if (!pending) {
       pending = loadChunk(importer).then(
-        mod => settle({ status: 'loaded', Component: mod.default }),
+        mod => { if (state.status !== 'loaded') settle({ status: 'loaded', Component: mod.default }) },
         (error: unknown) => {
-          settle({ status: 'failed', error })
+          if (state.status !== 'loaded') settle({ status: 'failed', error })
           throw error
         },
       )
@@ -152,6 +163,22 @@ export function lazyView<T extends ComponentType<any>>(
       pending.catch(() => {})
     }
     return pending
+  }
+  let prefetched: Promise<void> | null = null
+  const prefetch = (): Promise<void> => {
+    prefetched ??= pending
+      // A real load is already under way; its outcome is the render's to report.
+      ? pending.catch(() => {})
+      : loadChunk(importer, { reloadOnFailure: false }).then(
+        mod => {
+          // A real load that failed meanwhile stays failed for the page's lifetime.
+          if (state.status !== 'pending') return
+          settle({ status: 'loaded', Component: mod.default })
+          pending ??= Promise.resolve()
+        },
+        () => {},
+      )
+    return prefetched
   }
 
   function View(props: ComponentProps<T>): ReactNode {
@@ -165,5 +192,6 @@ export function lazyView<T extends ComponentType<any>>(
     return createElement(current.Component, props)
   }
   View.preload = preload
+  View.prefetch = prefetch
   return View
 }

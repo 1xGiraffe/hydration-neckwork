@@ -476,6 +476,32 @@ export const paths = {
   apiAdmin: () => '/admin/api',
 }
 
+// Intent prefetch: a link fetches its route's JS chunk when the reader shows
+// intent — the pointer enters it, it takes focus, a finger lands on it — so the
+// page can render on the click instead of a round trip after it. Only the chunk:
+// no api read is prefetched, so nothing a page shows is fetched before it opens.
+// App.tsx registers the prefetcher (it resolves a path through the same switch
+// that renders it); this module cannot import App, which imports it.
+// Repeated events on one link (hover, then focus, then the touch of a tap) are
+// one intent, and each view loads its chunk once however often it is asked.
+// Nothing is prefetched when the reader asked the browser to save data.
+type RoutePrefetcher = (path: string) => void
+let routePrefetcher: RoutePrefetcher | null = null
+let lastPrefetched: string | null = null
+
+export function setRoutePrefetcher(prefetcher: RoutePrefetcher | null): void {
+  routePrefetcher = prefetcher
+  lastPrefetched = null
+}
+
+interface DataSaverNavigator { connection?: { saveData?: boolean } }
+
+export function prefetchRoute(path: string, nav: DataSaverNavigator | undefined = typeof navigator === 'undefined' ? undefined : navigator as DataSaverNavigator): void {
+  if (!routePrefetcher || path === lastPrefetched || nav?.connection?.saveData) return
+  lastPrefetched = path
+  routePrefetcher(path)
+}
+
 export function Link({ to, children, className, title, ariaLabel, tabIndex, onClick, style, data }: { to: string; children: ReactNode; className?: string; title?: string; ariaLabel?: string; tabIndex?: number; onClick?: (e: MouseEvent) => void; style?: CSSProperties; data?: Record<string, string> }) {
   const href = normalize(to)
   const handle = useCallback((e: MouseEvent) => {
@@ -490,7 +516,8 @@ export function Link({ to, children, className, title, ariaLabel, tabIndex, onCl
     e.preventDefault()
     navigate(href)
   }, [onClick, href])
+  const intent = useCallback(() => prefetchRoute(href), [href])
   // `data` is spread verbatim so a caller can attach the data-* attributes the global
   // hover card reads, without this component knowing what they mean.
-  return <a href={href} className={className} title={title} aria-label={ariaLabel} tabIndex={tabIndex} style={style} onClick={handle} {...data}>{children}</a>
+  return <a href={href} className={className} title={title} aria-label={ariaLabel} tabIndex={tabIndex} style={style} onClick={handle} onPointerEnter={intent} onFocus={intent} onTouchStart={intent} {...data}>{children}</a>
 }
