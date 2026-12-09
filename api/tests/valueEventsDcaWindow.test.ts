@@ -38,6 +38,31 @@ describe('value-event jump windows resolve DCA executions at the candidate block
   })
 })
 
+// Most accounts never ran a DCA schedule, and for them the schedule read (a fold of
+// the closes and of the account's swap legs, ~0.35 CPU-s) joined everything to no
+// execution and answered nothing. A key-prefix probe for an execution in the same
+// bound, beside the history read, decides whether it is sent: with none, the read
+// could only have answered no row.
+describe('value-event schedule read runs only for a scope with a DCA execution', () => {
+  const body = fn('getAccountValueEvents')
+  const probe = fn('scopeHasDcaExecutions')
+
+  it('probes the rows the schedule read starts from, in the same bound', () => {
+    expect(body).toContain("WHERE event_name = 'DCA.TradeExecuted' AND who IN (${list}) AND ${bound}`")
+    expect(probe).toContain("WHERE event_name = 'DCA.TradeExecuted' AND who IN (${list}) AND ${bound}")
+    expect(probe).toContain('FROM price_data.dca_events_by_account')
+    expect(probe).toContain('LIMIT 1')
+    expect(body).toContain('scopeHasDcaExecutions(list, bound)')
+  })
+
+  it('skips the schedule read without one and reads its rows as none', () => {
+    expect(body).toContain('!hasDcaExecutions ? Promise.resolve(null) : client.query({')
+    const skipped = body.indexOf('!hasDcaExecutions ? Promise.resolve(null) : client.query({')
+    expect(body.slice(skipped, skipped + 200)).toContain('SELECT schedule_id, sum(exec_value) AS total_value_usd')
+    expect(body).toContain('const dcaRows = !dcaRes ? [] : await dcaRes.json<')
+  })
+})
+
 // An execution's swap legs precede its DCA.TradeExecuted in the block (block
 // 15,027,912: Router.Executed at event 34, TradeExecuted at 35), and several of the
 // scoped accounts' schedules can execute in one block.

@@ -30831,6 +30831,19 @@ export function dcaScheduleOfHookSwap(executions: readonly DcaExecutionRef[] | u
   return (after ?? last).scheduleId
 }
 
+// Whether any of the accounts (an SQL list) has a DCA execution inside the bound: the
+// rows the value-event schedule read starts from (its dcaExecsSql), asked by the
+// key prefix of dca_events_by_account (who, then block) and stopped at the first.
+async function scopeHasDcaExecutions(list: string, bound: string): Promise<boolean> {
+  const res = await client.query({
+    query: `SELECT 1 AS found FROM price_data.dca_events_by_account
+            WHERE event_name = 'DCA.TradeExecuted' AND who IN (${list}) AND ${bound}
+            LIMIT 1`,
+    format: 'JSONEachRow',
+  })
+  return (await res.json<{ found: number }>()).length > 0
+}
+
 // Value-chart markers for an explicit account set, bounded to the optional day
 // window (default: the full indexed range, matching the value-history chart's
 // span). Two selection passes share one candidate machinery:
@@ -30856,7 +30869,16 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
     // nets out but for the accrual since the farm's previous sync, which the
     // settled history only recognises at that sync — rewards add small steps at
     // farm syncs, never a claim-sized jump.
-    const history = await getAccountHistoryShared(historyAccounts, cacheKey).catch(() => null)
+    //
+    // Beside it, whether the scope has a DCA execution in the bound at all. Most
+    // accounts never ran a schedule, and for them the schedule read below folds the
+    // closes and the account's swap legs only to join them to no execution; with
+    // none, it answers no row, so it is not sent (a key-prefix read of
+    // dca_events_by_account decides it).
+    const [history, hasDcaExecutions] = await Promise.all([
+      getAccountHistoryShared(historyAccounts, cacheKey).catch(() => null),
+      scopeHasDcaExecutions(list, bound),
+    ])
     const jumps = selectValueJumps(history, from, to, limit)
     const windows = [...jumps].sort((x, y) => x.startBlock - y.startBlock)
     const windowId = new Map(windows.map((w, i) => [w, i + 1]))
@@ -30969,7 +30991,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
       // row reliably carries asset_out — those value dca_events.amount_out at
       // asset_out's close, gated on direction != '' so an old unknown-asset
       // schedule can never be mis-valued as asset 0 (HDX).
-      client.query({
+      !hasDcaExecutions ? Promise.resolve(null) : client.query({
         query: `
           SELECT schedule_id, sum(exec_value) AS total_value_usd, count() AS trades,
                  argMax(block_height, exec_value) AS block_height, argMax(event_index, exec_value) AS event_index,
@@ -31064,7 +31086,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
     ])
     const rows = await eventRes.json<ValueEventCandidateRow>()
     const liqRows = liqRes ? await liqRes.json<{ block_height: number; event_index: number; ts: string; asset_id: number; value_usd: number }>() : []
-    const dcaRows = await dcaRes.json<{ schedule_id: number; total_value_usd: number; trades: number; block_height: number; event_index: number; ts: string; asset_id: number }>()
+    const dcaRows = !dcaRes ? [] : await dcaRes.json<{ schedule_id: number; total_value_usd: number; trades: number; block_height: number; event_index: number; ts: string; asset_id: number }>()
     const windowRows = windowRes ? await windowRes.json<ValueEventCandidateRow & { w: number }>() : []
     const xcmSentRows = xcmSentRes ? await xcmSentRes.json<{ block_height: number; extrinsic_index: number; event_index: number; name: string }>() : []
     // Which of the windows' hook-context swap candidates are DCA executions, and
