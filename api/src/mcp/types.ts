@@ -1518,6 +1518,7 @@ export interface PlatformVolume {
   venueTotal: VolumeKpis
   chart: VolumeChart
   topPools: { venue: string; name: string; poolId: number | null; address: string | null; volume7dUsd: number; tvlUsd: number | null; volumeTvl7d: number | null }[]
+  /** `sharePct`: percent of `venueTotal.d7` the asset was a side of; sums to ~200 %. */
   topAssets: { asset: AssetRef; volume7dUsd: number; sharePct: number }[]
   topTraders: { account: AccountRef; volume7dUsd: number; trades: number }[]
   tradersWindow: { fromBlock: number; toBlock: number; asOfBlock: number | null } | null

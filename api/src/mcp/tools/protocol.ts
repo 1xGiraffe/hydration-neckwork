@@ -1017,7 +1017,7 @@ function renderVolume(d: PlatformVolume, ctx: ToolContext): string {
     table(['Asset', '7D volume', 'Share'], (d.topAssets ?? []).slice(0, MAX_VOLUME_ROWS).map(a => [
       explorerLink(assetLabelWithId(a.asset), assetUrl(base, a.asset.assetId)), formatUsd(a.volume7dUsd), formatPercent(a.sharePct),
     ]), 'no asset traded in the 7 days'),
-    note('Asset volume is the value of the asset\'s own legs, sold plus bought, so one swap A→B counts for A and for B; Share is of all assets\' 7D volume. The Omnipool hub H2O is plumbing and never listed.'),
+    note('Asset volume is the value of the asset\'s own legs, sold plus bought, so one swap A→B counts for A and for B; Share is the asset\'s 7D volume over the All venues 7D volume above, so an asset in every swap is at 100 % and the shares add up to about 200 %. The Omnipool hub H2O is plumbing and never listed.'),
     h3('Top traders — 7D'),
     table(['Account', '7D volume', 'Trades'], (d.topTraders ?? []).slice(0, MAX_VOLUME_ROWS).map(t => [
       explorerLink(accountLabel(t.account), accountUrl(base, t.account.address)), formatUsd(t.volume7dUsd), formatCount(t.trades),

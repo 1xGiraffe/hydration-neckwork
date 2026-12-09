@@ -11,8 +11,10 @@ import {
   meanOfLast,
   pickStackIds,
   rangeRequest,
+  rankTopAssets,
   ratio,
   stateAgo,
+  venueTotalOf,
   windowSumsSql,
   ZERO_SUMS,
 } from '../src/services/volumeHistory.ts'
@@ -130,6 +132,37 @@ describe('the asset fold', () => {
     expect(assetVolumeOwner(1001)).toBe(5)
     expect(assetVolumeOwner(5)).toBe(5)
     expect(assetVolumeOwner(0)).toBe(0)
+  })
+})
+
+describe('top assets', () => {
+  const d7 = (v: number) => ({ ...ZERO_SUMS, d7: v })
+  const pool = (venue: string, poolKey: string, v: number) => ({ venue, poolKey, volume: d7(v), lpFee: ZERO_SUMS, protocolFee: ZERO_SUMS, fills: ZERO_SUMS })
+  const leg = (assetId: number, venue: string, v: number) => ({ assetId, venue, volume: d7(v) })
+  const shares = (rows: ReturnType<typeof rankTopAssets>) => Object.fromEntries(rows.map(r => [r.asset.assetId, r.sharePct]))
+
+  // A swap is a leg of each of its two assets: share of all assets' volume put an
+  // asset present in every trade at 50 %, never 100 %.
+  it('states each asset as a share of the venues\' traded volume: one A/B pool is 100 % each', () => {
+    const traded = venueTotalOf([pool('xyk', 'p1', 1_000)]).d7
+    const top = rankTopAssets([leg(8, 'xyk', 1_000), leg(9, 'xyk', 1_000)], traded)
+    expect(shares(top)).toEqual({ 8: 100, 9: 100 })
+    expect(top.map(r => r.volume7dUsd)).toEqual([1_000, 1_000])
+  })
+
+  it('counts a routed trade per fill on both sides, so the intermediate asset is in every fill', () => {
+    // A → B in one pool, B → C in another: two fills, venue volume 200, B a leg of both.
+    const traded = venueTotalOf([pool('xyk', 'ab', 100), pool('stableswap', '7', 100)]).d7
+    expect(traded).toBe(200)
+    const top = rankTopAssets([leg(8, 'xyk', 100), leg(9, 'xyk', 100), leg(9, 'stableswap', 100), leg(12, 'stableswap', 100)], traded)
+    expect(top[0].asset.assetId).toBe(9)
+    expect(shares(top)).toEqual({ 8: 50, 9: 100, 12: 50 })
+  })
+
+  it('folds an aToken into its reserve and states no share without traded volume', () => {
+    const top = rankTopAssets([leg(5, 'omnipool', 300), leg(1001, 'stableswap', 100), leg(8, 'xyk', 0)], 400)
+    expect(top.map(r => [r.asset.assetId, r.volume7dUsd, r.sharePct])).toEqual([[5, 400, 100]])
+    expect(rankTopAssets([leg(8, 'xyk', 10)], 0)[0].sharePct).toBe(0)
   })
 })
 

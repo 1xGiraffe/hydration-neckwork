@@ -31,7 +31,9 @@ import { ASSET_VOLUME_HOURLY_TABLE, POOL_VOLUME_HOURLY_TABLE, ROUTED_VOLUME_HOUR
 //    routed volume; every surface showing both says so.
 //  * ASSET volume: the value of the asset's own legs (sold plus bought) per venue
 //    — asset_volume_hourly. A fill A → B adds to A and to B. The Omnipool hub H2O
-//    has no rows (its legs are the venue's plumbing).
+//    has no rows (its legs are the venue's plumbing). Asset volumes therefore sum
+//    to about twice venue volume, and an asset's share of trading is stated over
+//    venue volume (rankTopAssets), never over the sum of asset volumes.
 //
 // Fees are never volume: LP fees and protocol fees ride beside it (the yield
 // endpoints' split). Venue `aave` (aToken mint/redeem) is in none of the models.
@@ -107,6 +109,16 @@ function addSums(a: WindowSums, b: WindowSums): WindowSums {
     d1: a.d1 + b.d1, p1: a.p1 + b.p1, d7: a.d7 + b.d7, p7: a.p7 + b.p7,
     d30: a.d30 + b.d30, p30: a.p30 + b.p30, d365: a.d365 + b.d365, p365: a.p365 + b.p365,
   }
+}
+
+/**
+ * Every venue's window sums added up: the "All venues" total, every fill once in the
+ * pool it executed in (a two-pool route is two fills).
+ */
+export function venueTotalOf(windows: Iterable<{ volume: WindowSums }>): WindowSums {
+  let total = ZERO_SUMS
+  for (const w of windows) total = addSums(total, w.volume)
+  return total
 }
 
 /**
@@ -222,7 +234,7 @@ GROUP BY venue, pool_key`,
   })
 }
 
-interface AssetVenueSums { assetId: number; venue: string; volume: WindowSums }
+export interface AssetVenueSums { assetId: number; venue: string; volume: WindowSums }
 
 async function assetWindowRows(cut: VolumeCut): Promise<AssetVenueSums[]> {
   return cachedSwr(`explorer:volume:asset-windows:${cut.cut}`, 600_000, 3_600_000, async () => {
@@ -865,7 +877,12 @@ export interface PlatformTopPool {
    */
   assets: AssetRef[]
 }
-export interface PlatformTopAsset { asset: AssetRef; volume7dUsd: number; sharePct: number }
+export interface PlatformTopAsset {
+  asset: AssetRef
+  volume7dUsd: number
+  /** Percent of the venues' 7D traded volume (`venueTotal.d7`) the asset was a side of; the column sums to ~200 % (rankTopAssets). */
+  sharePct: number
+}
 export interface PlatformTopTrader { account: AccountRef; volume7dUsd: number; trades: number }
 
 export interface PlatformVolumeResponse {
@@ -1002,17 +1019,33 @@ async function topPools(cut: VolumeCut): Promise<PlatformTopPool[]> {
   }))
 }
 
-async function topAssets(cut: VolumeCut): Promise<PlatformTopAsset[]> {
+/**
+ * The 7 days' largest assets by asset volume, each folded onto the page it is shown on
+ * (assetVolumeOwner), with `sharePct` the percentage of the venues' traded volume — the
+ * "All venues" 7D figure — that the asset's legs carry. Both sides of that ratio are
+ * the same fills of the same venues over the same window: asset volume counts a fill
+ * for each of its two assets, venue volume counts it once, so an asset in every trade
+ * is at 100 % and the shares sum to about 200 %, never to 100 %. A route counts per
+ * fill on both sides, so its intermediate asset is a leg of each hop and the venue
+ * total holds each hop. No fill trades two ids folded onto one page (the aToken wraps
+ * are in no model), so a fill counts once in its asset's numerator. The asset's leg
+ * is valued at its own price and the fill at its out side, so a share can stray from
+ * the exact fraction by the gap between the two.
+ */
+export function rankTopAssets(rows: readonly AssetVenueSums[], tradedUsd: number, n = TOP_N): PlatformTopAsset[] {
   const byOwner = new Map<number, number>()
-  let total = 0
-  for (const r of await assetWindowRows(cut)) {
+  for (const r of rows) {
     if (!(r.volume.d7 > 0)) continue
     const owner = assetVolumeOwner(r.assetId)
     byOwner.set(owner, (byOwner.get(owner) ?? 0) + r.volume.d7)
-    total += r.volume.d7
   }
-  return [...byOwner].sort((a, b) => b[1] - a[1]).slice(0, TOP_N)
-    .map(([id, v]) => ({ asset: displayDescriptor(id), volume7dUsd: v, sharePct: total > 0 ? (v / total) * 100 : 0 }))
+  return [...byOwner].sort((a, b) => b[1] - a[1]).slice(0, n)
+    .map(([id, v]) => ({ asset: displayDescriptor(id), volume7dUsd: v, sharePct: tradedUsd > 0 ? (v / tradedUsd) * 100 : 0 }))
+}
+
+async function topAssets(cut: VolumeCut): Promise<PlatformTopAsset[]> {
+  const [rows, windows] = await Promise.all([assetWindowRows(cut), poolWindowSums(cut)])
+  return rankTopAssets(rows, venueTotalOf(windows.values()).d7)
 }
 
 /**
@@ -1083,7 +1116,7 @@ export async function getPlatformVolume(range: VolumeRange): Promise<PlatformVol
     ])
     const venueSums = new Map<string, WindowSums>()
     for (const w of windows.values()) venueSums.set(w.venue, addSums(venueSums.get(w.venue) ?? ZERO_SUMS, w.volume))
-    const venueTotal = [...venueSums.values()].reduce(addSums, ZERO_SUMS)
+    const venueTotal = venueTotalOf(windows.values())
     return {
       asOf: iso(cut.cut), range,
       routed: kpisOf(routed.volume),
