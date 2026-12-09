@@ -3471,10 +3471,10 @@ export async function getRecentExtrinsics(limit: number, signedOnly: boolean, fr
         // price_data.blocks and would otherwise resolve ambiguously.
         query: `
           SELECT ext.block_height AS block_height, ext.extrinsic_index AS extrinsic_index, ext.extrinsic_hash AS extrinsic_hash,
-                 ext.ts AS ts, ext.signer AS signer, ext.success AS success, ext.call_name AS call_name, ext.fee AS fee,
+                 ext.ts AS ts, ext.coalesced_signer AS signer, ext.success AS success, ext.call_name AS call_name, ext.fee AS fee,
                  ext.error_json AS error_json, b.spec_version AS spec_version
           FROM (
-            SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS signer, success, call_name, fee, error_json
+            SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS coalesced_signer, success, call_name, fee, error_json
             FROM price_data.raw_extrinsics
             WHERE ${bound}
               ${signedOnly ? 'AND coalesce(signer, effective_signer) IS NOT NULL' : ''}
@@ -31827,13 +31827,16 @@ async function getAccountExtrinsics(accounts: string[], limit = 25, offset = 0, 
         // ambiguity-free (single table in scope); the spec_version join for
         // failure-reason decoding happens one level up, against the already
         // bounded candidate set (signed display name/result == call_name/success).
+        // The coalesced signer is aliased apart from `signer`: WHERE resolves an
+        // alias before the column it shadows, and the account's `signer IN (…)`
+        // must reach the column for its bloom-filter index to prune.
         query: `
           SELECT ext.block_height AS block_height, ext.extrinsic_index AS extrinsic_index, ext.extrinsic_hash AS extrinsic_hash,
-                 ext.ts AS ts, ext.signer AS signer, ext.success AS success, ext.call_name AS call_name, ext.fee AS fee,
+                 ext.ts AS ts, ext.coalesced_signer AS signer, ext.success AS success, ext.call_name AS call_name, ext.fee AS fee,
                  ext.call_name AS display_call_name, toNullable(ext.success) AS display_success,
                  ext.error_json AS error_json, b.spec_version AS spec_version
           FROM (
-            SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS signer, success, call_name, fee, error_json
+            SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS coalesced_signer, success, call_name, fee, error_json
             FROM price_data.raw_extrinsics
             WHERE ${bound}
               ${signedExtrinsicPredicateSql(list, filters)}
