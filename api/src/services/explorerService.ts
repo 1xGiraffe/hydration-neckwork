@@ -20330,6 +20330,17 @@ export function selectCollectiveVoteEvents(
   return out
 }
 
+// How many events selectCollectiveVoteEvents admits with no limit: one family, one
+// account test and one window for the Votes list and every count of it.
+export function countCollectiveVoteEvents(
+  rows: readonly RawCollectiveVoteEvent[],
+  accounts: readonly string[] | undefined,
+  from: string | undefined,
+  to: string | undefined,
+): number {
+  return selectCollectiveVoteEvents(rows, accounts, from, to, Number.MAX_SAFE_INTEGER).length
+}
+
 // The in-memory twin of timeWindow(): whether a `YYYY-MM-DD HH:MM:SS` timestamp
 // falls inside the same day range — `from` inclusive from midnight (a block
 // floor from its block's timestamp), `to` inclusive through the end of its day.
@@ -20443,14 +20454,7 @@ async function getVoteFeedRows(
 // predicate the feed read it under. DISTINCT (block, event) because raw_events is
 // replayable and the feed dedupes the same way.
 async function countCollectiveVotes(from?: string, to?: string): Promise<number> {
-  const bound = timeWindow(from, to) ?? '1'
-  const res = await client.query({
-    query: `SELECT toString(uniqExact((block_height, event_index))) AS c FROM price_data.raw_events
-            WHERE ${bound}
-              AND event_name IN (${sqlEventNameList(COLLECTIVE_VOTE_EVENTS)})`,
-    format: 'JSONEachRow',
-  })
-  return Number((await res.json<{ c: string }>())[0]?.c ?? 0)
+  return countCollectiveVoteEvents(await collectiveVoteLedger.rows(), undefined, from, to)
 }
 
 // Account/tag Votes tab: OpenGov + Democracy rows come from the indexed
@@ -20581,7 +20585,9 @@ async function countScopedVotes(accounts: string[], cacheKey: string, from?: str
   if (list === "''") return 0
   const bound = timeWindow(from, to) ?? '1'
   return cached(`explorer:votes-count:${cacheKey}:${from ?? ''}:${to ?? ''}`, 600_000, async () => {
-    const [govRes, collectiveRes] = await Promise.all([
+    // The collective half is counted over the ledger the Votes list pages
+    // (getCollectiveVotes), so the badge and the list total count the rows it shows.
+    const [govRes, collective] = await Promise.all([
       client.query({
         query: `SELECT uniqExact((block_height, event_index)) AS c FROM price_data.vote_activity FINAL
                 WHERE ${bound}
@@ -20592,16 +20598,9 @@ async function countScopedVotes(accounts: string[], cacheKey: string, from?: str
                   AND (JSONExtractString(args_json,'who') IN (${list}) OR JSONExtractString(args_json,'voter') IN (${list}))`,
         format: 'JSONEachRow',
       }),
-      client.query({
-        query: `SELECT uniqExact((block_height, event_index)) AS c FROM price_data.raw_events
-                WHERE ${bound}
-                  AND event_name IN (${sqlEventNameList(COLLECTIVE_VOTE_EVENTS)})
-                  AND JSONExtractString(args_json,'account') IN (${list})`,
-        format: 'JSONEachRow',
-      }),
+      countCollectiveVoteEvents(await collectiveVoteLedger.rows(), accounts, from, to),
     ])
-    const n = (v: unknown) => Number(v ?? 0)
-    return n((await govRes.json<{ c: string }>())[0]?.c) + n((await collectiveRes.json<{ c: string }>())[0]?.c)
+    return Number((await govRes.json<{ c: string }>())[0]?.c ?? 0) + collective
   })
 }
 

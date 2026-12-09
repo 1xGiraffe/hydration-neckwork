@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  collectiveVoteRow, collectiveVotesAdmitted, mergeVoteFeedPage, selectCollectiveVoteEvents, timeWindowMatcher, voteFeedGovWindow,
+  collectiveVoteRow, collectiveVotesAdmitted, countCollectiveVoteEvents, mergeVoteFeedPage, selectCollectiveVoteEvents, timeWindowMatcher, voteFeedGovWindow,
   type AssetRef, type VoteRow,
 } from '../src/services/explorerService.ts'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../src/services/explorerAssets.ts'
@@ -201,5 +201,40 @@ describe('timeWindowMatcher', () => {
   it('leaves an absent or malformed bound open', () => {
     expect(timeWindowMatcher(undefined, undefined)('1970-01-01 00:00:00')).toBe(true)
     expect(timeWindowMatcher('yesterday', undefined)('1970-01-01 00:00:00')).toBe(true)
+  })
+})
+
+// The counts read the same in-process ledger the list pages: on raw_events the
+// family's event-name filter still read ~1.2 GiB of args_json per count, on every
+// account page's vote badge and list total.
+describe('collective vote counts', () => {
+  const src = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
+  const body = (signature: string) => {
+    const at = src.indexOf(signature)
+    expect(at, signature).toBeGreaterThan(-1)
+    return src.slice(at, src.indexOf('\n}', at))
+  }
+
+  it('count from the ledger, never from raw_events', () => {
+    for (const fn of ['async function countScopedVotes(', 'async function countCollectiveVotes(']) {
+      const b = body(fn)
+      expect(b).not.toContain('raw_events')
+      expect(b).toContain('countCollectiveVoteEvents(await collectiveVoteLedger.rows()')
+    }
+  })
+
+  it('count exactly the rows the list selects', () => {
+    const voter = (n: number) => '0x' + String(n).repeat(64).slice(0, 64)
+    const rows = Array.from({ length: 40 }, (_, i) => ({
+      ...event({ block: 1_000 + i, index: i % 3, args: { account: voter(1 + (i % 3)) } }),
+      ts: `2026-08-${String(1 + (i % 9)).padStart(2, '0')} 0${i % 10}:00:00`,
+    }))
+    for (const accounts of [undefined, [voter(1)], [voter(2), voter(3)], ['not-an-account']]) {
+      for (const [from, to] of [[undefined, undefined], ['2026-08-03', '2026-08-05'], ['2026-08-09', undefined]] as const) {
+        expect(countCollectiveVoteEvents(rows, accounts, from, to))
+          .toBe(selectCollectiveVoteEvents(rows, accounts, from, to, Number.MAX_SAFE_INTEGER).length)
+      }
+    }
+    expect(countCollectiveVoteEvents(rows, [voter(1)], undefined, undefined)).toBe(14)
   })
 })
