@@ -3,7 +3,7 @@ import type { ListedPostKind } from './governanceTypes'
 // Where a forum post lives in the app. Discussions have /discussions/<id>, referenda
 // their referendum page, and every archive body's imported record its own page under
 // /governance/<route>/<id>. The same table drives the api's page heads
-// (api/src/routes/seo.ts SUBJECT_ROUTES) — keep the two in step.
+// (api/src/routes/routePages.ts SUBJECT_ROUTES, pinned by tests/route-pages.test.ts).
 
 export interface SubjectRoute {
   route: string

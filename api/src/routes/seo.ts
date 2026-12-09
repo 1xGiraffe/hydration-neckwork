@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { BOND_FAMILIES, bondFamilyPath } from '../services/bonds.ts'
+import { routePage, SUBJECT_ROUTES } from './routePages.ts'
 import { accountRef, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress } from '../services/addressIdentity.ts'
 import { BOND_SALES, BOND_SALE_TRADES, BOND_SALE_TRADES_BY_EXTRINSIC, bondSaleTradeKey, displayDescriptor, knownExplorerAsset, allExplorerAssets, isStableswapShareToken } from '../services/explorerAssets.ts'
@@ -283,22 +284,6 @@ const SESSION_PAGES: Record<string, { title: string; description: string }> = {
   '/governance/propose': { title: 'New proposal', description: 'Propose a Hydration referendum: describe it, build the call, store its preimage and submit it to a track.' },
   // The editor for a new forum discussion (signed in).
   '/discussions/new': { title: 'Start a discussion', description: 'Start a discussion in the Hydration governance forum.' },
-}
-
-/**
- * The archive subject pages (explorer-ui router: /governance/<route>/<id>) and the
- * forum post that holds each one's imported record. One table on both sides.
- */
-const SUBJECT_ROUTES: Record<string, { kind: string; prefix: string; label: string; idRe: RegExp }> = {
-  'motion/council': { kind: 'council', prefix: 'council', label: 'Council motion', idRe: /^\d{1,9}$/ },
-  // A TC motion is addressed by its index; the two early ones the chain gave no index
-  // are `<hash>@<block>`.
-  'motion/tc': { kind: 'tc', prefix: 'tc', label: 'Technical committee motion', idRe: /^(\d{1,9}|0x[0-9a-f]{64}@\d{1,10})$/ },
-  tip: { kind: 'tip', prefix: 'tip', label: 'Treasury tip', idRe: /^0x[0-9a-f]{64}@\d{1,10}$/ },
-  'treasury/proposal': { kind: 'treasury_proposal', prefix: 'treasury', label: 'Treasury proposal', idRe: /^\d{1,9}$/ },
-  'treasury/spend': { kind: 'treasury_spend', prefix: 'spend', label: 'Treasury spend', idRe: /^\d{1,9}$/ },
-  'democracy/proposal': { kind: 'democracy_proposal', prefix: 'democracy_proposal', label: 'Democracy proposal', idRe: /^\d{1,9}$/ },
-  'democracy/external': { kind: 'external', prefix: 'external', label: 'External proposal', idRe: /^0x[0-9a-f]{64}@\d{1,10}$/ },
 }
 
 const CRUMB_GOVERNANCE: [string, string] = ['Governance', '/governance']
@@ -946,25 +931,19 @@ export function renderBody(meta: PageMeta): string {
 const REFERENDUM_TOP_VOTERS = 200
 const THREAD_PAGE = 20
 const threadFirstPage = (key: string): string => `/api/explorer/forum/thread/${encodeURIComponent(key)}?sort=old&limit=${THREAD_PAGE}`
+const BOND_FAMILY_KEYS = BOND_FAMILIES.map(f => f.key)
 const forumPostUrl = (id: string): string => `/api/explorer/forum/post/${encodeURIComponent(id)}`
 
 export function pagePreloads(path: string): { page: string | null; api: string[] } {
   const p = path.replace(/\/+$/, '') || '/'
+  const page = routePage(p, BOND_FAMILY_KEYS)
   let m: RegExpExecArray | null
-  if ((m = /^\/referendum\/(opengov|democracy)\/(\d{1,10})$/.exec(p))) {
+  if ((m = /^\/referendum\/(opengov|democracy)\/(0|[1-9]\d{0,9})$/.exec(p))) {
     const key = `${m[1]}:${m[2]}`
-    return { page: 'Referendum', api: [`/api/explorer/referendum/${m[1]}/${m[2]}?limit=${REFERENDUM_TOP_VOTERS}`, forumPostUrl(key), threadFirstPage(key)] }
+    return { page, api: [`/api/explorer/referendum/${m[1]}/${m[2]}?limit=${REFERENDUM_TOP_VOTERS}`, forumPostUrl(key), threadFirstPage(key)] }
   }
-  if (p === '/discussions') return { page: 'Discussions', api: [] }
-  if (p === '/discussions/new') return { page: 'Forum', api: [] }
-  if ((m = /^\/discussions\/([A-Za-z0-9]{1,40})$/.exec(p))) return { page: 'Forum', api: [forumPostUrl(m[1]), threadFirstPage(m[1])] }
-  if (p === '/governance') return { page: 'Governance', api: [] }
-  if (p === '/governance/me') return { page: 'GovernanceMe', api: [] }
-  if (p === '/governance/propose') return { page: 'GovernancePropose', api: [] }
-  if (p === '/governance/moderation') return { page: 'ForumModeration', api: [] }
-  if (/^\/governance\/[a-z]+\/[^/]+(?:\/[^/]+)?$/.test(p)) return { page: 'Forum', api: [] }
-  if (/^\/account\/[^/]+$/.test(p)) return { page: 'Account', api: [] }
-  return { page: null, api: [] }
+  if (p !== '/discussions/new' && (m = /^\/discussions\/([A-Za-z0-9]{1,40})$/.exec(p))) return { page, api: [forumPostUrl(m[1]), threadFirstPage(m[1])] }
+  return { page, api: [] }
 }
 
 export function renderPreloads(path: string, chunks: RouteChunks | null): string[] {

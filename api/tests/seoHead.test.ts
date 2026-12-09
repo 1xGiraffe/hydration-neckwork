@@ -487,7 +487,36 @@ describe('a page head preloads what its first render needs', () => {
     expect(pagePreloads('/discussions/new').api).toEqual([])
     expect(pagePreloads('/governance/me').page).toBe('GovernanceMe')
     expect(pagePreloads('/governance/motion/tc/425').page).toBe('Forum')
-    expect(pagePreloads('/blocks')).toEqual({ page: null, api: [] })
+    // A referendum index the router reads as another page names none of its reads.
+    expect(pagePreloads('/referendum/opengov/0450')).toEqual({ page: 'Activity', api: [] })
+  })
+
+  it('names the page file every path renders (explorer-ui/tests/route-pages.test.ts pins the rest)', () => {
+    const cases: [string, string | null][] = [
+      ['/', 'Dashboard'], ['/omnipool', 'Omnipool'], ['/asset/5', 'AssetDetail'], ['/holders/5', 'AssetDetail'],
+      ['/pool/102', 'PoolDetail'], [`/pool/0x${'ab'.repeat(20)}`, 'UniswapV3Pool'], ['/blocks', 'Blocks'], ['/blocks/', 'Blocks'],
+      ['/block/14871261', 'BlockDetail'], ['/extrinsics', 'Extrinsics'], ['/extrinsic/14871261-2', 'ExtrinsicDetail'],
+      ['/assets', 'Assets'], ['/liquidity', 'Liquidity'], ['/activity', 'Activity'], ['/hdx', 'Hdx'], ['/hollar', 'Hollar'],
+      ['/volume', 'Volume'], ['/tags', 'Tags'], ['/tags/hydration', 'Tags'], ['/tag/treasury', 'TagDetail'], ['/oracles', 'Oracles'],
+      ['/oracle/dia:0xabc:DOT/USD', 'OracleFeed'], ['/swap/14871261-3', 'TradeDetail'], ['/transfer/14871261-e7', 'ActivityDetail'],
+      ['/dca/1234', 'DcaSchedule'], ['/dca/14871261-4', 'DcaSchedule'], ['/dca/14871261-e4', 'DcaExecution'],
+      ['/hollar-bonds', 'Bonds'], ['/revenue/users', 'RevenueUsers'], ['/security/omnipool', 'Security'], ['/asset/xc/polkadot', 'XcDestination'],
+      ['/discussions/new', 'Forum'], ['/governance/motion/tc/425', 'Forum'], ['/account/0x1234', 'Account'],
+      // Redirects and unknown paths render no page of their own.
+      ['/tx/0xabc', null], ['/swap/x', null], ['/governance/x', null], ['/nope-bonds', null], ['/constructor', null], ['/__proto__', null],
+    ]
+    for (const [path, page] of cases) expect(pagePreloads(path).page, path).toBe(page)
+  })
+
+  it('preloads a hub page\'s own chunks and no api read', () => {
+    const omni = parseRouteChunks({ entry: 'assets/index-Abc123.js', pages: { Omnipool: ['assets/Omnipool-A.js', 'assets/charts-B.js', 'assets/Omnipool-C.css'] } })
+    expect(renderPreloads('/omnipool', omni)).toEqual([
+      '<link rel="modulepreload" crossorigin href="/assets/Omnipool-A.js" data-route />',
+      '<link rel="modulepreload" crossorigin href="/assets/charts-B.js" data-route />',
+      '<link rel="preload" as="style" href="/assets/Omnipool-C.css" data-route />',
+    ])
+    // A page the manifest does not list preloads nothing.
+    expect(renderPreloads('/blocks', omni)).toEqual([])
   })
 
   it('emits module, style and fetch preloads from the manifest', () => {
