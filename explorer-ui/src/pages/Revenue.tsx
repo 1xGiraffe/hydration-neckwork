@@ -10,6 +10,7 @@ import { useRiverFullscreen, type RiverFullscreenMode } from '../hooks/useRiverF
 import { paths } from '../router'
 import { useRef, type ReactNode, type Ref } from 'react'
 import type { RevenueDashboard, UserRevenueSummary } from '../types'
+import '../styles/revenue.css'
 
 // /revenue — the overview: two rivers, watchable live, each with its headline
 // windows and a link to its own breakdown page.
