@@ -4,6 +4,7 @@ import { blockRangeForWindow } from '../utils/chartRefine'
 import { useAccountBil, useAccountBonds, useAccountJuicer, useAddress, useAddressHistory, useAddressValueEvents, useAccountActivityCounts, useAccountListCount, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
+import { provenCanonicalAddress } from '../canonicalAccount'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { Link, paths, redirect, useQueryValue, setQuery } from '../router'
 import { Crumbs, F, Copy, ShortAddr, ProfilePageSkeleton, DetailTabs, moduleName, emojiName, TagIcon, AccountEmoji, UserTagPill, rowNav, EmptyRow } from '../components/ui'
@@ -62,7 +63,11 @@ export function Account({ address }: { address: string }) {
   // Both the DCA countdowns and the proxy announcement delays are block counts
   // the page states in time, so they convert at the chain's measured pace.
   const { data: stats } = useStats(!!data?.activeDcas?.length || !!data?.proxy)
-  const canonicalAddress = data ? (data.evmAddress ?? data.ss58Polkadot) : null
+  // The per-account reads below are keyed on the canonical address. A URL that is
+  // provably already that spelling starts them beside the detail; any other waits
+  // for the detail to name it, since the page redirects it (reading it early would
+  // read every tab twice). The two agree once the detail is in.
+  const canonicalAddress = data ? (data.evmAddress ?? data.ss58Polkadot) : provenCanonicalAddress(address)
   const rawView = useQueryValue('view', 'overview')
   const legacyAtab = useQueryValue('atab', '')
   // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are
@@ -100,7 +105,7 @@ export function Account({ address }: { address: string }) {
   const headBlock = stats?.headBlock ?? 0
   // Whether finished orders / past LP / past money-market use exist, so the
   // position tabs show for a holder with nothing open now.
-  const presence = usePositionsPresence({ kind: 'account', address: canonicalAddress ?? address }, !!data)
+  const presence = usePositionsPresence({ kind: 'account', address: canonicalAddress ?? address }, !!canonicalAddress)
 
   // Document title mirrors the header's display-name logic: best-known name
   // (module > profile name > identity > emoji name) plus the
