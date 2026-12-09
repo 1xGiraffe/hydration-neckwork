@@ -4,7 +4,8 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
 import { convictionName, decodeVoteByte, weightedVotePower } from './convictionWeight.ts'
 import { assetDescriptor } from './explorerAssets.ts'
-import { accountRef, applyVoteTimeUsd, nestedRemovalRefs, nestedVoteInfos, removalRefsFromPermitData, voteFromPermitData, type AccountRef, type AssetRef } from './explorerService.ts'
+import { accountRef, applyVoteTimeUsd, indexedRawHead, nestedRemovalRefs, nestedVoteInfos, removalRefsFromPermitData, voteFromPermitData, type AccountRef, type AssetRef } from './explorerService.ts'
+import { RARE_EVENT_REORG_MARGIN_BLOCKS, RareEventLedger } from './rareEventLedger.ts'
 import { referendumTitleFor } from './referendumTitleService.ts'
 import { onBehalfActorsFor } from './onBehalfActors.ts'
 import { pendingNodeApi } from './pendingHeadService.ts'
@@ -2010,18 +2011,70 @@ export function motionCallSummary(argsJson: string): string | null {
 }
 
 const MOTION_EVENTS = ['Proposed', 'Voted', 'Approved', 'Disapproved', 'Closed', 'Executed'] as const
+const MOTION_PALLETS = ['TechnicalCommittee', 'Council'] as const
+const TIP_EVENTS = ['Tips.NewTip', 'Tips.TipClosing', 'Tips.TipClosed', 'Tips.TipRetracted'] as const
+
+// The motion and tip histories, each a rare raw_events family (~6.7k motion events
+// across both bodies, ~490 tip events, all time) held in process by the rare-event
+// ledger (rareEventLedger.ts) and extended by block. Read on every overview rebuild,
+// raw_events' event-name index still left ~14M rows of args_json to read per family.
+interface GovernanceEventRow { block_height: number; event_index: number; extrinsic_index: number | null; ts: string; event_name: string; args_json: string }
+const GOVERNANCE_EVENT_COLUMNS = 'block_height, event_index, extrinsic_index, toString(block_timestamp) AS ts, event_name, args_json'
+const motionLedger = new RareEventLedger<GovernanceEventRow>({
+  eventNames: MOTION_PALLETS.flatMap(pallet => MOTION_EVENTS.map(n => `${pallet}.${n}`)),
+  columnsSql: GOVERNANCE_EVENT_COLUMNS,
+  head: () => indexedRawHead(),
+  client: () => client,
+})
+const tipLedger = new RareEventLedger<GovernanceEventRow>({
+  eventNames: TIP_EVENTS,
+  columnsSql: GOVERNANCE_EVENT_COLUMNS,
+  head: () => indexedRawHead(),
+  client: () => client,
+})
+
+// The opening call of a motion or tip, by (block, extrinsic): the shortest-address
+// row of `callNames` there (the outermost such call), its args. Every rebuild named
+// every motion's and tip's key, and the (block, extrinsic) IN list read several GiB
+// of raw_calls each time for answers that never change. A found call is kept; a key
+// with no such call is kept as a miss once its block is below the head's reorg
+// margin, since a block that recent may still be flushing its calls.
+type CallArgsMemo = Map<string, string | null>
+async function openingCallArgs(memo: CallArgsMemo, keys: readonly { block: number; extrinsic: number }[], callNames: readonly string[]): Promise<CallArgsMemo> {
+  const missing = keys.filter(k => !memo.has(`${k.block}:${k.extrinsic}`))
+  if (missing.length) {
+    const [head, res] = await Promise.all([
+      indexedRawHead(),
+      client.query({
+        query: `SELECT block_height, extrinsic_index, args_json
+                FROM price_data.raw_calls
+                WHERE (block_height, extrinsic_index) IN (${missing.map(k => `(${k.block},${k.extrinsic})`).join(',')})
+                  AND call_name IN (${callNames.map(n => `'${n}'`).join(',')})
+                ORDER BY length(call_address) ASC`,
+        format: 'JSONEachRow',
+      }),
+    ])
+    const found = new Map<string, string>()
+    for (const row of await res.json<{ block_height: number; extrinsic_index: number; args_json: string }>()) {
+      const key = `${row.block_height}:${row.extrinsic_index}`
+      if (!found.has(key)) found.set(key, row.args_json)
+    }
+    for (const k of missing) {
+      const key = `${k.block}:${k.extrinsic}`
+      const args = found.get(key)
+      if (args != null) memo.set(key, args)
+      else if (k.block <= head - RARE_EVENT_REORG_MARGIN_BLOCKS) memo.set(key, null)
+    }
+  }
+  return memo
+}
+// One memo per call-name set: the answer for a key depends on the names asked for.
+const motionCallArgs: Record<(typeof MOTION_PALLETS)[number], CallArgsMemo> = { TechnicalCommittee: new Map(), Council: new Map() }
+const tipCallArgs: CallArgsMemo = new Map()
 
 async function collectiveMotions(pallet: 'TechnicalCommittee' | 'Council'): Promise<CollectiveMotionRow[]> {
   return cached(`explorer:governance:motions:${pallet}`, 60_000, async () => {
-    const names = MOTION_EVENTS.map(n => `${pallet}.${n}`)
-    const res = await client.query({
-      query: `SELECT block_height, event_index, extrinsic_index, toString(block_timestamp) AS ts, event_name, args_json
-              FROM price_data.raw_events
-              WHERE event_name IN (${names.map(n => `'${n}'`).join(',')})
-              ORDER BY block_height, event_index`,
-      format: 'JSONEachRow',
-    })
-    const events = await res.json<{ block_height: number; event_index: number; extrinsic_index: number | null; ts: string; event_name: string; args_json: string }>()
+    const events = (await motionLedger.rows()).filter(ev => ev.event_name.startsWith(`${pallet}.`))
     const parse = (json: string) => { try { return JSON.parse(json) as Record<string, unknown> } catch { return {} } }
     const motions: (CollectiveMotionRow & { proposeKey: string })[] = []
     // A hash names a CALL, not a motion — the same call proposed twice is two
@@ -2072,21 +2125,9 @@ async function collectiveMotions(pallet: 'TechnicalCommittee' | 'Council'): Prom
     // What each motion proposes, off its propose extrinsic (raw_calls carries the
     // full decoded inner call). Keyed by (block, extrinsic) of the Proposed event.
     const keys = motions.filter(m => m.proposedAt.extrinsicIndex != null)
-      .map(m => `(${m.proposedAt.blockHeight},${m.proposedAt.extrinsicIndex})`)
+      .map(m => ({ block: m.proposedAt.blockHeight, extrinsic: m.proposedAt.extrinsicIndex! }))
     if (keys.length) {
-      const callRes = await client.query({
-        query: `SELECT block_height, extrinsic_index, args_json
-                FROM price_data.raw_calls
-                WHERE (block_height, extrinsic_index) IN (${keys.join(',')})
-                  AND call_name = '${pallet}.propose'
-                ORDER BY length(call_address) ASC`,
-        format: 'JSONEachRow',
-      })
-      const byKey = new Map<string, string>()
-      for (const row of await callRes.json<{ block_height: number; extrinsic_index: number; args_json: string }>()) {
-        const key = `${row.block_height}:${row.extrinsic_index}`
-        if (!byKey.has(key)) byKey.set(key, row.args_json)
-      }
+      const byKey = await openingCallArgs(motionCallArgs[pallet], keys, [`${pallet}.propose`])
       for (const motion of motions) {
         const argsJson = byKey.get(motion.proposeKey)
         if (argsJson) motion.call = motionCallSummary(argsJson)
@@ -2119,14 +2160,7 @@ export interface TreasuryTipsPage { total: number; rows: TreasuryTipRow[] }
 
 async function treasuryTips(): Promise<TreasuryTipRow[]> {
   return cached('explorer:governance:tips', 300_000, async () => {
-    const res = await client.query({
-      query: `SELECT block_height, event_index, extrinsic_index, toString(block_timestamp) AS ts, event_name, args_json
-              FROM price_data.raw_events
-              WHERE event_name IN ('Tips.NewTip', 'Tips.TipClosing', 'Tips.TipClosed', 'Tips.TipRetracted')
-              ORDER BY block_height, event_index`,
-      format: 'JSONEachRow',
-    })
-    const events = await res.json<{ block_height: number; event_index: number; extrinsic_index: number | null; ts: string; event_name: string; args_json: string }>()
+    const events = await tipLedger.rows()
     const parse = (json: string) => { try { return JSON.parse(json) as Record<string, unknown> } catch { return {} } }
     const byHash = new Map<string, TreasuryTipRow>()
     for (const ev of events) {
@@ -2150,24 +2184,13 @@ async function treasuryTips(): Promise<TreasuryTipRow[]> {
     const tips = [...byHash.values()]
     // Reason + beneficiary from the opening call — the events never carry them.
     const keys = tips.filter(t => t.openedAt.extrinsicIndex != null)
-      .map(t => `(${t.openedAt.blockHeight},${t.openedAt.extrinsicIndex})`)
+      .map(t => ({ block: t.openedAt.blockHeight, extrinsic: t.openedAt.extrinsicIndex! }))
     if (keys.length) {
-      const callRes = await client.query({
-        query: `SELECT block_height, extrinsic_index, args_json
-                FROM price_data.raw_calls
-                WHERE (block_height, extrinsic_index) IN (${keys.join(',')})
-                  AND call_name IN ('Tips.report_awesome', 'Tips.tip_new')
-                ORDER BY length(call_address) ASC`,
-        format: 'JSONEachRow',
-      })
-      const byKey = new Map<string, Record<string, unknown>>()
-      for (const row of await callRes.json<{ block_height: number; extrinsic_index: number; args_json: string }>()) {
-        const key = `${row.block_height}:${row.extrinsic_index}`
-        if (!byKey.has(key)) byKey.set(key, parse(row.args_json))
-      }
+      const byKey = await openingCallArgs(tipCallArgs, keys, ['Tips.report_awesome', 'Tips.tip_new'])
       for (const tip of tips) {
-        const args = byKey.get(`${tip.openedAt.blockHeight}:${tip.openedAt.extrinsicIndex}`)
-        if (!args) continue
+        const argsJson = byKey.get(`${tip.openedAt.blockHeight}:${tip.openedAt.extrinsicIndex}`)
+        if (!argsJson) continue
+        const args = parse(argsJson)
         if (typeof args.reason === 'string' && args.reason.startsWith('0x')) {
           try { tip.reason = Buffer.from(args.reason.slice(2), 'hex').toString('utf8') } catch { /* stays null */ }
         }
