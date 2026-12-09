@@ -7,14 +7,18 @@ import { Account } from '../src/pages/Account'
 import type { AddressDetail } from '../src/types'
 
 // The account page's per-account reads (value chart, markers, strategies, tab
-// badges, forum, position presence) are keyed on the canonical address. When the
+// badges and the raw counts behind two of them, forum, position presence, the
+// lists the account owns and the public lists tagging it) are keyed on the
+// canonical address. When the
 // URL already IS that address they start with the detail instead of after it;
 // any other spelling waits for the detail as before, because the page redirects
 // it and an early wave would be read twice. Either way the reads that run once the
 // detail is in are exactly the ones that would have run without the early start.
 
 const WAVE = new Set(['address-history', 'address-value-events', 'account-juicer', 'account-bil', 'account-bonds',
-  'account-list-count', 'forum-account-count', 'positions-presence'])
+  'account-list-count', 'forum-account-count', 'positions-presence',
+  'account-activity-counts', 'address-lists', 'address-tagged-in'])
+const WAVE_READS = 12
 
 const pad = (head: number[]): Uint8Array => { const out = new Uint8Array(32); out.set(head); return out }
 const ascii = (s: string): number[] => [...s].map(c => c.charCodeAt(0))
@@ -55,7 +59,7 @@ describe('account page early reads', () => {
   it('starts the wave from a canonical SS58 URL without waiting for the detail', () => {
     const url = encodeAddress(OMNIPOOL, 0)
     const early = waveReads(url)
-    expect(early).toHaveLength(9)
+    expect(early).toHaveLength(WAVE_READS)
     expect(early.every(h => h.includes(url))).toBe(true)
     // Once the detail is in, the page reads the same keys: no second wave.
     expect(waveReads(url, detailOf(OMNIPOOL, null))).toEqual(early)
@@ -72,7 +76,7 @@ describe('account page early reads', () => {
     // With the detail in, the wave reads the canonical spelling, as before.
     const canonical = detail.evmAddress ?? detail.ss58Polkadot
     const late = waveReads(url, detail)
-    expect(late).toHaveLength(9)
+    expect(late).toHaveLength(WAVE_READS)
     expect(late.every(h => h.includes(canonical))).toBe(true)
   })
 
@@ -84,11 +88,11 @@ describe('account page early reads', () => {
     const alias = encodeAddress(EVM, 0)
     const aliasDetail: Cached = [['address', alias], detailOf(EVM, H160)]
     const underAlias = waveReads(alias, aliasDetail[1])
-    expect(underAlias).toHaveLength(9)
+    expect(underAlias).toHaveLength(WAVE_READS)
     expect(underAlias.every(h => h.includes(H160))).toBe(true)
     // Redirected: the H160's own detail has not arrived, and the keys stay put.
     expect(waveReads(H160, undefined, [aliasDetail])).toEqual(underAlias)
-    // Its detail in, still the same nine.
+    // Its detail in, still the same reads.
     expect(waveReads(H160, detailOf(EVM, H160), [aliasDetail])).toEqual(underAlias)
   })
 

@@ -56,8 +56,6 @@ export function Account({ address }: { address: string }) {
   const session = useSession()
   const isOwn = !!session && !!data && session.accountId === data.accountId
   const me = useMe()
-  const libs = useAddressLists(address)
-  const taggedIn = useAddressTaggedIn(address)
   const [editOpen, setEditOpen] = useState(false)
   const [editMounted, setEditMounted] = useState(false)
   const now = useNow()
@@ -74,6 +72,11 @@ export function Account({ address }: { address: string }) {
   const queryClient = useQueryClient()
   const canonicalAddress = data ? (data.evmAddress ?? data.ss58Polkadot)
     : provenCanonicalAddress(address) ?? canonicalNamedByDetail(queryClient, address)
+  // The lists it owns and the public lists tagging it are the account's, whatever
+  // the URL spelled, so they are keyed on the canonical address too: a redirected
+  // page keeps them instead of reading them again under the target's spelling.
+  const libs = useAddressLists(canonicalAddress)
+  const taggedIn = useAddressTaggedIn(canonicalAddress)
   const rawView = useQueryValue('view', 'overview')
   const legacyAtab = useQueryValue('atab', '')
   // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are
@@ -106,8 +109,9 @@ export function Account({ address }: { address: string }) {
   // The Governance tab also shows for an account with forum activity and no vote.
   const forumCount = useAccountForumCount(canonicalAddress)
   // Raw extrinsic/event counts badge the two promoted tabs; ScopedActivity asks
-  // for the same key, so the two share one request.
-  const activityCounts = useAccountActivityCounts(address)
+  // for the same key (it is handed the canonical address as well), so the two
+  // share one request.
+  const activityCounts = useAccountActivityCounts(canonicalAddress)
   const headBlock = stats?.headBlock ?? 0
   // Whether finished orders / past LP / past money-market use exist, so the
   // position tabs show for a holder with nothing open now.
@@ -334,11 +338,11 @@ export function Account({ address }: { address: string }) {
                   <ContractTab address={data.evmAddress ?? data.contract.address} contract={data.contract} />
                 )}
 
-                {activeView === 'activity' && <ScopedActivity scope={{ kind: 'account', address }} tab="activity" />}
+                {activeView === 'activity' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="activity" />}
 
-                {activeView === 'extrinsics' && <ScopedActivity scope={{ kind: 'account', address }} tab="extrinsics" />}
+                {activeView === 'extrinsics' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="extrinsics" />}
 
-                {activeView === 'events' && <ScopedActivity scope={{ kind: 'account', address }} tab="events" />}
+                {activeView === 'events' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="events" />}
 
                 {activeView === 'governance' && <AccountGovernance address={canonicalAddress ?? address} />}
 
