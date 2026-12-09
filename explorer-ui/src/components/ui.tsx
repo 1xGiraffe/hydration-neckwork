@@ -2,7 +2,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, FocusEvent as ReactFocusEvent, ReactNode, KeyboardEvent, MouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Link, paths, navigate } from '../router'
+import { Link, paths, navigate, prefetchRoute } from '../router'
 import type { AccountRef, AssetOrigin, AssetRef, FailureReason, FeePayment } from '../types'
 import { parseUtcTimestamp, tsDate, tsDateTime, utcDay } from '../utils/time'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -2184,10 +2184,18 @@ export function Pager({ page, hasNext, totalPages, note, onPage }: { page: numbe
     </div>
   )
 }
+// A clickable table row: a click on blank row space or Enter opens `to`. It
+// navigates with navigate() rather than through an anchor, so it prefetches its
+// page's chunk on intent itself, exactly as a Link does (router.tsx prefetchRoute:
+// the chunk only, no api read).
 export function rowNav(to: string) {
+  const intent = () => prefetchRoute(to)
   return {
     className: 'clickable',
     tabIndex: 0,
+    onPointerEnter: intent,
+    onFocus: intent,
+    onTouchStart: intent,
     onClick: (e: MouseEvent<HTMLElement>) => {
       // Let nested interactive elements (account/asset links, the copy button) own
       // their click — navigate to the row's target only when the click lands on

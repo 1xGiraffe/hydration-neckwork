@@ -4,6 +4,7 @@ import { renderToString } from 'react-dom/server'
 import { lazyView } from '../src/lazyWithReload'
 import { Link, parseRoute, prefetchRoute, setRoutePrefetcher, type Route } from '../src/router'
 import { routeElement } from '../src/App'
+import { rowNav } from '../src/components/ui'
 
 // A route's chunk is fetched when the reader shows intent — a pointer entering a
 // link, focus, a touch — rather than on the click, so the page can render on the
@@ -90,6 +91,37 @@ describe('Link prefetches on intent', () => {
     } finally {
       setRoutePrefetcher(null)
     }
+  })
+})
+
+// A clickable table row (rowNav) opens its page with navigate() on a click, not
+// through an anchor, so it shows the same intent a Link does and prefetches the
+// same way: the chunk only, never the page's data.
+describe('a navigating row prefetches on intent', () => {
+  it('starts one load for hover, focus and touch, and navigates nowhere', () => {
+    const prefetcher = vi.fn()
+    setRoutePrefetcher(prefetcher)
+    const before = typeof window === 'undefined' ? null : window.location.href
+    try {
+      const row = rowNav('/pool/102')
+      row.onPointerEnter()
+      row.onFocus()
+      row.onTouchStart()
+      expect(prefetcher.mock.calls).toEqual([['/pool/102']])
+      rowNav('/account/7L53bUTBbfuj14UpdCNPwmgzzHSsrsTWBHX5pys32mVWM3C1').onPointerEnter()
+      expect(prefetcher).toHaveBeenCalledTimes(2)
+      if (before !== null) expect(window.location.href).toBe(before)
+    } finally {
+      setRoutePrefetcher(null)
+    }
+  })
+
+  it('keeps the click and keyboard navigation it had', () => {
+    const row = rowNav('/pool/102')
+    expect(row.className).toBe('clickable')
+    expect(row.tabIndex).toBe(0)
+    expect(typeof row.onClick).toBe('function')
+    expect(typeof row.onKeyDown).toBe('function')
   })
 })
 
