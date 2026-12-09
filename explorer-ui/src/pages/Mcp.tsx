@@ -6,6 +6,7 @@ import { Copy, CopyTextButton, Crumbs, F } from '../components/ui'
 import { DATA_API_URL, PREIS_URL } from '../surfaces'
 import { PROBE_BODY, classifyProbe, type Probe } from '../mcpProbe'
 import { RovingTabs } from '../components/RovingTabs'
+import '../styles/mcp.css'
 
 // /mcp — getting started with the Hydration MCP server, and the map of which
 // developer surface answers which question.
