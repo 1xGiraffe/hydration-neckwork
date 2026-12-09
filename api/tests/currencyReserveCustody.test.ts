@@ -152,6 +152,14 @@ describe('every supply and holder union reads the ERC-20 side through erc20Walle
     expect(fn).not.toContain('FROM price_data.erc20_wallet_balances')
   })
 
+  it('reads an aToken\'s receipts filtering the integer balance, not its rendered string', () => {
+    // `toString(bal) AS bal … WHERE bal > 0` compared the String alias with 0 and
+    // failed every aToken holder page.
+    const fn = body('async function currencyReserveReceipts', '\n}\n')
+    expect(fn).toContain('toString(raw) AS bal')
+    expect(fn).toContain(') WHERE raw > 0')
+  })
+
   it('aToken holder counts follow the holder page where receipts exist', () => {
     const fn = body('export async function getAssetHolderCounts', '\n// Display assets')
     expect(fn).toContain('holderAccountCount(await getATokenHolders(id, 1_000_000))')

@@ -7591,12 +7591,12 @@ export function withCurrencyReserveReceipts(claims: HolderBalanceClaim[], receip
 async function currencyReserveReceipts(assetId: number): Promise<HolderBalanceClaim[]> {
   const res = await client.query({
     query: `
-      SELECT account_id, toString(bal) AS bal, last_block FROM (
-        SELECT account_id, toUInt256OrZero(argMaxMerge(total_state)) AS bal, maxMerge(last_block_state) AS last_block
+      SELECT account_id, toString(raw) AS bal, last_block FROM (
+        SELECT account_id, toUInt256OrZero(argMaxMerge(total_state)) AS raw, maxMerge(last_block_state) AS last_block
         FROM price_data.asset_account_latest_balances
         WHERE asset_id = {asset:String}
         GROUP BY account_id
-      ) WHERE bal > 0`,
+      ) WHERE raw > 0`,
     query_params: { asset: String(assetId) },
     format: 'JSONEachRow',
   })
