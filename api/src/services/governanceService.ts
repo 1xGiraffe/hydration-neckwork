@@ -4,7 +4,7 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
 import { convictionName, decodeVoteByte, weightedVotePower } from './convictionWeight.ts'
 import { assetDescriptor } from './explorerAssets.ts'
-import { accountRef, ensurePrices, nestedRemovalRefs, nestedVoteInfos, removalRefsFromPermitData, voteFromPermitData, type AccountRef, type AssetRef } from './explorerService.ts'
+import { accountRef, applyVoteTimeUsd, nestedRemovalRefs, nestedVoteInfos, removalRefsFromPermitData, voteFromPermitData, type AccountRef, type AssetRef } from './explorerService.ts'
 import { referendumTitleFor } from './referendumTitleService.ts'
 import { onBehalfActorsFor } from './onBehalfActors.ts'
 import { pendingNodeApi } from './pendingHeadService.ts'
@@ -1341,6 +1341,8 @@ export function latestVotePerAccount(rows: VoteEventRow[]): VoteEventRow[] {
   return [...byAccount.values()]
 }
 
+// `priceUsd` is the HDX price the vote's capital is valued at; the referendum page
+// passes none and values its voters at their own votes' closes (applyVoteTimeUsd).
 export function toVoter(row: VoteEventRow, withdrawals: Map<string, VotePosition>, priceUsd: number | null, decimals: number): ReferendumVoter {
   const kind: VoteKind = row.kind === 'Split' || row.kind === 'SplitAbstain' ? row.kind : 'Standard'
   const aye = big(row.aye), nay = big(row.nay), abstain = big(row.abstain)
@@ -1371,7 +1373,6 @@ export function toVoter(row: VoteEventRow, withdrawals: Map<string, VotePosition
   }
 
   const weighted = weightedAye + weightedNay
-  const human = Number(weighted) / 10 ** decimals
   return {
     account: /^0x[0-9a-f]{64}$/i.test(row.who) ? accountRef(row.who.toLowerCase()) : null,
     kind,
@@ -1385,7 +1386,8 @@ export function toVoter(row: VoteEventRow, withdrawals: Map<string, VotePosition
     weightedAye: weightedAye.toString(),
     weightedNay: weightedNay.toString(),
     weighted: weighted.toString(),
-    valueUsd: priceUsd == null ? null : human * priceUsd,
+    // The capital, not the votes: conviction multiplies voting power, never value.
+    valueUsd: priceUsd == null ? null : Number(balance) / 10 ** decimals * priceUsd,
     blockHeight: row.block_height,
     eventIndex: row.event_index,
     extrinsicIndex: row.extrinsic_index,
@@ -1617,8 +1619,6 @@ export async function getReferendum(pallet: ReferendumPallet, index: number, lim
 
     if (!lifecycle.length && !votes.length) return null
 
-    const prices = await ensurePrices()
-    const priceUsd = prices.get(HDX_ASSET_ID)?.price ?? null
     const assetRef = assetDescriptor(HDX_ASSET_ID)
     const decimals = assetRef.decimals
 
@@ -1630,9 +1630,14 @@ export async function getReferendum(pallet: ReferendumPallet, index: number, lim
 
     const latest = latestVotePerAccount(votes)
     const voters = latest
-      .map(row => toVoter(row, withdrawals, priceUsd, decimals))
+      .map(row => toVoter(row, withdrawals, null, decimals))
       // Heaviest voice first: the page and its bubble map are about who moved the vote.
       .sort((a, b) => (big(b.weighted) > big(a.weighted) ? 1 : big(b.weighted) < big(a.weighted) ? -1 : 0))
+    // A vote is a past event: its capital is valued at the HDX close it was cast under,
+    // exactly as the same vote is in the activity feed. Only the voters this read
+    // returns are valued (the turnout stats read one).
+    const shown = voters.slice(0, limit)
+    await applyVoteTimeUsd(shown, v => v.balance)
 
     const directTally = tallyVoters(voters)
     const onChainTally = onChainTallyFrom(lifecycle)
@@ -1697,7 +1702,7 @@ export async function getReferendum(pallet: ReferendumPallet, index: number, lim
       // storage tally shares the direct sum's moment just as well, so the same
       // subtraction is delegation there too (± the seconds between the two reads).
       indirectTally: indirectTallyFrom(onChainTally, directTally) ?? (liveTally ? tallyResidual(liveTally, directTally) : null),
-      voters: voters.slice(0, limit),
+      voters: shown,
       votesShown: Math.min(voters.length, limit),
       votesTotal: voters.length,
       timeline: referendumTimelineFrom(lifecycle, enactment, chain?.entries),

@@ -2592,6 +2592,21 @@ export async function applyHistoricalUsd<T>(rows: T[], pick: (r: T) => HistPick)
   })
 }
 
+// A vote is worth the CAPITAL behind it — the HDX it locks, never its conviction-
+// weighted votes (6x is voting power, not value) — at the close the vote was cast
+// under: the leg activityHistPick names for a vote row in the feed, so a vote reads
+// the same in the feed, on the Votes tabs and among a referendum's voters, and the
+// Votes list's USD floor (eventValueFilterSql, at the event's close) judges the value
+// the row shows. `capital` is the vote's raw HDX, or null for a row with no stake (a
+// collective vote), which keeps its null.
+export async function applyVoteTimeUsd<T extends { timestamp: string; valueUsd: number | null }>(rows: T[], capital: (r: T) => string | null): Promise<void> {
+  const hdx = asset(0)
+  await applyHistoricalUsd(rows, r => {
+    const raw = capital(r)
+    return raw ? histLeg(hdx, raw, r.timestamp) : null
+  })
+}
+
 function rowMeetsExactUsdMinimum(row: object & { valueUsd: number | null }, minimum: number): boolean {
   const exact = exactHistoricalValues.get(row)
   if (exact) return exactUsdMeetsMinimum(exact, minimum)
@@ -20162,7 +20177,8 @@ async function getRecentVotes(limit: number, from?: string, to?: string, offset 
           pallet, action: 'Voted', referendum: ref, side: details.side, conviction: details.conviction, amount: details.amount,
           ...referendumRefFields(pallet, ref),
           weighted: weightedFromLabels(details.amount, details.conviction),
-          asset: hdx, valueUsd: details.amount ? usdValue(prices, hdx.assetId, details.amount, hdx.decimals) : null,
+          // Valued once the page is cut (applyVoteTimeUsd), at the vote's own close.
+          asset: hdx, valueUsd: null,
         }
         out.push(row)
       }
@@ -20180,11 +20196,15 @@ async function getRecentVotes(limit: number, from?: string, to?: string, offset 
       const deep = await fetchFilteredDeep(tw, want, async (b, pageLimit) => buildRows(await runVotes(b, pageLimit, 0)),
         r => voteRowMatchesFilters(r, filters) && (wantsNamed == null || accountIsNamed(r.account, valueFilters.viewerTagged) === wantsNamed),
         r => r.blockHeight, r => r.eventIndex, r => `${r.blockHeight}:${r.eventIndex}`)
-      return deep.slice(offset, offset + limit)
+      const page = deep.slice(offset, offset + limit)
+      await applyVoteTimeUsd(page, r => r.amount)
+      return page
     }
     const events = acctList ? await runVotes(bound, scanLimit, scanOffset) : await withFeedWindow(tw, scanLimit, scanOffset + scanLimit, (b) => runVotes(b, scanLimit, scanOffset))
     const out = (await buildRows(events)).filter(r => voteRowMatchesFilters(r, filters))
-    return out.slice(0, limit)
+    const page = out.slice(0, limit)
+    await applyVoteTimeUsd(page, r => r.amount)
+    return page
   })
 }
 

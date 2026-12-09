@@ -651,6 +651,79 @@ describe('referendum proposer', () => {
   })
 })
 
+// A voter's USD figure is the CAPITAL behind the vote (its locked balance), never the
+// conviction-weighted votes — 6x is voting power, not value — and it is valued at the
+// HDX close the vote was cast under, like every other historical flow.
+describe('referendum voter value', () => {
+  const row = (over: Partial<VoteEventRow>): VoteEventRow => ({
+    block_height: 9_800_000, event_index: 7, extrinsic_index: 2, ts: '2025-10-05 00:00:00',
+    who: `0x${'11'.repeat(32)}`, kind: 'Standard', vote_byte: 134,
+    balance: '0', aye: '0', nay: '0', abstain: '0', removed: 0, ...over,
+  })
+  const none = new Map<string, VotePosition>()
+  const BALANCE = '69986329297353987554'
+
+  it('values the balance, whatever the conviction', () => {
+    const price = 0.004612
+    const values = [128, 129, 131, 134].map(vote_byte => toVoter(row({ vote_byte, balance: BALANCE }), none, price, 12))
+    // 0.1x and 6x weigh 60:1 in votes but stand on the same capital.
+    expect(new Set(values.map(v => v.weighted)).size).toBe(4)
+    for (const v of values) {
+      expect(v.valueUsd).toBe(values[0].valueUsd)
+      expect(v.valueUsd! / price).toBeCloseTo(Number(BALANCE) / 1e12, 6)
+    }
+  })
+
+  it('values a split vote on all of its capital, the abstain leg included', () => {
+    const v = toVoter(row({ kind: 'SplitAbstain', aye: '1000000000000', nay: '2000000000000', abstain: '3000000000000' }), none, 2, 12)
+    expect(v.valueUsd).toBeCloseTo(12, 9)
+  })
+
+  // Two voters with the same capital at different convictions, voting in different hours
+  // whose HDX closes differ: each is the balance at ITS hour's close — not the votes, and
+  // not today's price.
+  it('prices each voter at the close of the hour it voted in', async () => {
+    const A = `0x${'21'.repeat(32)}`
+    const B = `0x${'22'.repeat(32)}`
+    // Hours used only here, so the process-wide close cache cannot answer from another test.
+    const closes: Record<string, string> = { '2025-03-07 09:00:00': '0.010000000000', '2025-03-08 14:00:00': '0.020000000000' }
+    const seen: string[] = []
+    const rowsFor = (query: string): unknown[] => {
+      if (query.includes('price_data.ohlc_1h')) {
+        return [...query.matchAll(/\((\d+),'([^']+)'\)/g)]
+          .map(([, id, ts]) => ({ asset_id: Number(id), ts, close: Number(id) === 0 ? closes[ts] : undefined }))
+          .filter(r => r.close != null)
+      }
+      if (query.includes('price_data.referendum_lifecycle_events')) {
+        return [
+          { event_name: 'Democracy.Started', block_height: 9_700_000, extrinsic_index: null, ts: '2025-03-01 00:00:00', args_json: '{"refIndex":3205}' },
+          { event_name: 'Democracy.NotPassed', block_height: 9_900_000, extrinsic_index: null, ts: '2025-03-20 00:00:00', args_json: '{"refIndex":3205}' },
+        ]
+      }
+      if (query.includes("event_name = 'Democracy.Voted'")) {
+        return [
+          { ...row({ who: A, vote_byte: 128, balance: BALANCE, ts: '2025-03-07 09:41:00' }), block_height: 9_750_000, event_index: 4 },
+          { ...row({ who: B, vote_byte: 134, balance: BALANCE, ts: '2025-03-08 14:05:00' }), block_height: 9_760_000, event_index: 5 },
+        ]
+      }
+      return []
+    }
+    const query = vi.fn(async ({ query }: { query: string }) => {
+      seen.push(query)
+      return { json: async () => rowsFor(query) }
+    })
+    initGovernanceService({ query } as never)
+    initExplorerService({ query } as never)
+
+    const detail = await getReferendum('democracy', 3205, 10)
+    const byWho = new Map(detail!.voters.map(v => [v.account!.accountId, v]))
+    const capital = Number(BALANCE) / 1e12
+    expect(byWho.get(A)!.valueUsd).toBeCloseTo(capital * 0.01, 6)
+    expect(byWho.get(B)!.valueUsd).toBeCloseTo(capital * 0.02, 6)
+    expect(seen.some(sql => sql.includes("(0,'2025-03-07 09:00:00')") && sql.includes("(0,'2025-03-08 14:00:00')"))).toBe(true)
+  })
+})
+
 describe('referendum page read bounds', () => {
   const rowsFor = (query: string): unknown[] => {
     if (query.includes('price_data.referendum_lifecycle_events')) {

@@ -4,6 +4,7 @@ import {
   activityHistPick,
   activityRowMatchesFilters,
   applyHistoricalUsd,
+  applyVoteTimeUsd,
   initExplorerService,
   type ActivityRow,
   type AssetRef,
@@ -225,5 +226,62 @@ describe('applyHistoricalUsd', () => {
     await applyHistoricalUsd([row], activityHistPick)
     expect(row.valueUsd).toBeNull()
     expect(activityRowMatchesFilters(row, { min: 0.01, unit: 'usd' })).toBe(false)
+  })
+})
+
+// A vote is valued on the HDX it locks, at the close it was cast under — on the Votes
+// tabs exactly as in the feed, where the same vote is an activity row.
+describe('applyVoteTimeUsd', () => {
+  // Hours used only here, so the process-wide close cache cannot answer from another test.
+  const HDX_CLOSES: Record<string, string> = { '2024-02-03 05:00:00': '0.010000000000', '2024-02-04 06:00:00': '0.020000000000' }
+  function hdxClient() {
+    const queries: string[] = []
+    const client = {
+      query: async ({ query }: { query: string }) => {
+        queries.push(query)
+        return {
+          json: async () => [...query.matchAll(/\((\d+),'([^']+)'\)/g)]
+            .map(([, id, ts]) => ({ asset_id: Number(id), ts, close: Number(id) === 0 ? HDX_CLOSES[ts] : undefined }))
+            .filter(row => row.close != null),
+        }
+      },
+    } as unknown as ClickHouseClient
+    return { client, queries }
+  }
+  const HDX = ref(0, 12)
+  const AMOUNT = '69986329297353987554'
+  const vote = (timestamp: string, amount: string | null, valueUsd: number | null = 123) =>
+    ({ timestamp, amount, valueUsd, conviction: 'Locked6x' })
+
+  it('values each vote\'s capital at its own hour\'s close, and a stakeless vote not at all', async () => {
+    const { client, queries } = hdxClient()
+    initExplorerService(client)
+    const early = vote('2024-02-03 05:41:07', AMOUNT)
+    const late = vote('2024-02-04 06:02:00', AMOUNT)
+    const collective = vote('2024-02-04 06:02:00', null, null)
+    await applyVoteTimeUsd([early, late, collective], r => r.amount)
+    expect(early.valueUsd).toBeCloseTo(69_986_329.297353987554 * 0.01, 6)
+    expect(late.valueUsd).toBeCloseTo(69_986_329.297353987554 * 0.02, 6)
+    expect(collective.valueUsd).toBeNull()
+    expect(queries).toHaveLength(1)
+  })
+
+  it('reads the same value the feed gives the same vote as an activity row', async () => {
+    initExplorerService(hdxClient().client)
+    const tabRow = vote('2024-02-03 05:41:07', AMOUNT)
+    const feedRow: ActivityRow = {
+      type: 'vote', blockHeight: 1, timestamp: tabRow.timestamp, eventIndex: 1, extrinsicIndex: 1,
+      who: null, to: null, asset: HDX, amount: AMOUNT, assetIn: null, assetOut: null, amountIn: null, amountOut: null, valueUsd: 7,
+    }
+    await applyVoteTimeUsd([tabRow], r => r.amount)
+    await applyHistoricalUsd([feedRow], activityHistPick)
+    expect(tabRow.valueUsd).toBe(feedRow.valueUsd)
+  })
+
+  it('leaves a vote unvalued when HDX had no close by then — never today\'s price', async () => {
+    initExplorerService(hdxClient().client)
+    const row = vote('2019-01-01 00:00:00', AMOUNT)
+    await applyVoteTimeUsd([row], r => r.amount)
+    expect(row.valueUsd).toBeNull()
   })
 })
