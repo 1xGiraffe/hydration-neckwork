@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Readable } from 'node:stream'
 import { createClient, ResultSet, type ClickHouseClient } from '@clickhouse/client'
 import { config } from '../config.ts'
@@ -93,11 +94,19 @@ export function createDefaultDatabaseClickHouseClient() {
 // ClickHouse logs a parameterised statement in its formatted form, comments
 // stripped, so a read's leading `-- tag` comment never reaches system.query_log.
 // Every parameterised read carries it as `log_comment` instead, unless the caller
-// named one itself.
+// named one itself. A read with no tag of its own takes the tag of the scope it runs
+// in (withQueryLogComment), so a background pass's whole fan-out — cache fills it
+// triggered included — can be attributed in the log.
+const logCommentScope = new AsyncLocalStorage<string>()
+
+/** Runs `fn` with every read it starts that names no tag of its own logged under `tag`. */
+export function withQueryLogComment<T>(tag: string, fn: () => T): T {
+  return logCommentScope.run(tag, fn)
+}
+
 export function withLogComment<P extends { query: string; query_params?: unknown; clickhouse_settings?: object }>(params: P): P {
-  if (params.query_params == null) return params
   if ((params.clickhouse_settings as { log_comment?: string } | undefined)?.log_comment) return params
-  const tag = queryTag(params.query)
+  const tag = (params.query_params == null ? undefined : queryTag(params.query)) ?? logCommentScope.getStore()
   return tag ? { ...params, clickhouse_settings: { ...params.clickhouse_settings, log_comment: tag } } : params
 }
 

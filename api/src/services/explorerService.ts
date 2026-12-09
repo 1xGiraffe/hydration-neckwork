@@ -16,6 +16,7 @@ import { OMNI_FIXED, omnipoolRemoveLiquidity, xykReserveAssets, xykShareLegs, ty
 import { currentLmRewardGenerationSql, lmCountedClaimable, lmCountedRewardRowsSql, loadLmRewards, type LmRewardRow } from './lmRewardSnapshot.ts'
 import { headSingleFlight } from './headSingleFlight.ts'
 import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
+import { noteActivityWindowRead } from './activityWindowWarmup.ts'
 import { allocateFundingPools } from './dcaFunding.ts'
 import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } from './dcaRetirement.ts'
 import { hourlyLegsFrom, loadAchievedUsd, type AchievedUsd } from './achievedUsdPrice.ts'
@@ -21657,6 +21658,12 @@ async function activityWindow(
     // Freshness the reader can actually see is unaffected: page 0 of the live feed
     // merges the pending and mempool rows OUTSIDE this cache, fresh per request, so
     // the newest activity leads the feed whatever age the settled window is.
+    //
+    // Between readers the warm-up rebuilds the window once its build is
+    // ACTIVITY_WINDOW_WARM_AGE_MS old (activityWindowWarmup.ts), so a reader
+    // arriving after a quiet stretch is not the one who waits for that build either.
+    // A window keyed on one viewer's tags stays theirs to rebuild.
+    if (!filters.viewerTagged) noteActivityWindowRead(`${key}:ui`, LIVE_CACHE_MS, async () => cacheRefresh(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead()))
     return cachedSwr(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead())
   }
   const want = offset + limit
@@ -21685,7 +21692,9 @@ const ACTIVITY_WINDOW_STALE_MS = 5 * 60_000
 // freshness budget — it is the ceiling on how far behind a reader can be if
 // rebuilds keep failing or keep being outrun. It has to exceed one build by a
 // wide margin (builds measured at 2.8-6.5s) or readers land on a cold, blocking
-// miss again, which is the whole point of not blocking them.
+// miss again, which is the whole point of not blocking them. While a window is
+// being read the warm-up keeps its build far younger than this
+// (ACTIVITY_WINDOW_WARM_AGE_MS); past its idle window this is the bound again.
 const ACTIVITY_LIVE_STALE_MS = 60_000
 
 export interface ActivityWindowPlan { key: string; depth: number; live: boolean; staleMs?: number }

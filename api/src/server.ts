@@ -107,6 +107,7 @@ import { getHdxDashboard, hdxDashboardWarmup, refreshHdxSnapshot } from './servi
 import { getHollarDashboard, hollarDashboardWarmup } from './services/hollarService.ts'
 import { getIceDashboard, iceDashboardWarmup } from './services/iceService.ts'
 import { startDashboardWarmup } from './services/dashboardWarmup.ts'
+import { startActivityWindowWarmup } from './services/activityWindowWarmup.ts'
 import { getRevenueDashboard, getStakerDistributions } from './services/revenueService.ts'
 import { initAccountAffinityService } from './services/accountAffinityService.ts'
 import { ensureSnakewatchEmojiSourceLoaded } from './services/omniwatchIdentity.ts'
@@ -259,6 +260,7 @@ fastify.get('/health', async () => {
 })
 
 let stopDashboardWarmup: (() => void) | null = null
+let stopActivityWindowWarmup: (() => void) | null = null
 
 // Drain in-flight requests and close the ClickHouse keep-alive pool when Docker
 // replaces the API container. This prevents half-open requests during deploys.
@@ -271,6 +273,7 @@ fastify.addHook('onClose', async () => {
   stopIdentityRefresh()
   stopBackgroundRefresh()
   stopDashboardWarmup?.()
+  stopActivityWindowWarmup?.()
   stopContractRegistryRefresh()
   stopVerifiedContractsRefresh()
   stopExplorerBackgroundTasks()
@@ -533,6 +536,10 @@ async function start() {
     // Activity totals for viewers' own list tags: a single-file background lane, so a
     // page never computes one (see explorerService).
     startFoldActivitySweep()
+    // The live activity windows readers opened, rebuilt between their reads so the
+    // next reader after a quiet stretch is not the one who waits for the build
+    // (activityWindowWarmup.ts). Idle until a window is read.
+    stopActivityWindowWarmup = startActivityWindowWarmup()
     // Dashboard warmup: the /hdx cold build alone runs ~15s of ClickHouse
     // (loadStructure's rotation-link scan reads ~19 GiB). The dashboards serve
     // stale-while-revalidate now, but a fresh process has nothing stale to
