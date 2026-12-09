@@ -19487,6 +19487,17 @@ type RawIntentFeedEvent = RawIntentEvent & { intent_id: string }
 // alone and so walk history like every other row-level filter: `identity`, and a
 // token-unit floor, which activityRowMatchesFilters judges on the row's OUT-first
 // leg — a single-leg SQL mirror would under-admit it.
+//
+// Two reads are skipped when their answer is already known at the same head, which is
+// what the notification lanes' block-floored windows (blockFloorBound) repeat every tick
+// — every rule group, and again at each depth the trade feed widens to:
+//  - A page that came back SHORT of its limit is the whole filtered set at that offset,
+//    so a deeper read of the same shape is that same page (`intent-activity-short`).
+//  - Under a USD floor every branch of the value predicate needs an indexed order
+//    (`owner != ''`), and the pair filters name the order's assets. A floored window
+//    with no event passing those is empty without the ASOF join over every asset's
+//    closes, which costs ~180k rows a read whatever the window holds; one read of the
+//    window's events per head (intentWindowOrders) answers that for every group.
 export async function getRecentIntents(limit: number, from?: string, to?: string, accounts?: string[], offset = 0, filters: ValueListFilters = {}, assetId?: number, action?: string): Promise<ActivityRow[]> {
   const tw = timeWindow(from, to)
   const acctList = accounts && accounts.length ? sqlAccountList(accounts) : null
@@ -19494,7 +19505,10 @@ export async function getRecentIntents(limit: number, from?: string, to?: string
   // owner the LEFT JOIN gives an event whose order is unknown — so that list would
   // select the orphan rows rather than nothing (mirrors getActiveDcas).
   if (acctList === "''") return []
-  return cached(`explorer:intent-activity:${await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${acctList ?? ''}:${assetId ?? ''}:${filterKey(filters)}:${action ?? ''}`, tw ? 30000 : LIVE_CACHE_MS, async () => {
+  const head = await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))
+  const ttlMs = tw ? 30000 : LIVE_CACHE_MS
+  const shape = `${from ?? ''}:${to ?? ''}:${acctList ?? ''}:${assetId ?? ''}:${filterKey(filters)}:${action ?? ''}`
+  return cached(`explorer:intent-activity:${head}:${limit}:${offset}:${shape}`, ttlMs, async () => {
     const prices = await ensurePrices()
     const actions = resolveIntentActions(action)
     if (action && !actions) return []
@@ -19506,10 +19520,13 @@ export async function getRecentIntents(limit: number, from?: string, to?: string
     const valueFilter = pushValue
       ? eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from) })
       : { joinSql: '', predicateSql: '' }
+    const pairIds = [
+      ...(assetId != null ? [Number.isInteger(assetId) && assetId >= 0 ? [assetId] : []] : []),
+      ...(tokenIds ? [tokenIds] : []),
+    ]
     const rowFilter = [
       acctList ? `AND owner != '' AND owner IN (${acctList})` : '',
-      assetId != null ? pairSql(Number.isInteger(assetId) && assetId >= 0 ? [assetId] : []) : '',
-      tokenIds ? pairSql(tokenIds) : '',
+      ...pairIds.map(pairSql),
       valueFilter.predicateSql,
     ].join(' ')
     const run = async (bound: string, pageLimit: number, pageOffset: number) => {
@@ -19527,6 +19544,7 @@ export async function getRecentIntents(limit: number, from?: string, to?: string
                   ) AS ie
                   LEFT JOIN (
                     SELECT intent_id, owner, asset_in, asset_out, amount_in FROM price_data.intent_orders FINAL
+                    ${intentWindowOrdersWhere(bound, names)}
                   ) AS o ON o.intent_id = ie.intent_id
                 ) AS x
                 ${valueFilter.joinSql}
@@ -19549,7 +19567,50 @@ export async function getRecentIntents(limit: number, from?: string, to?: string
         r => activityRowMatchesFilters(r, filters), r => r.blockHeight, r => r.eventIndex ?? -1, r => `${r.blockHeight}:${r.eventIndex}`)
       return deep.slice(offset, offset + limit)
     }
-    return (await build(await run(tw ?? '1', limit, offset))).filter(r => activityRowMatchesFilters(r, filters))
+    const shortKey = `explorer:intent-activity-short:${head}:${offset}:${shape}`
+    const short = peekCached<{ rawRows: number; rows: ActivityRow[] }>(shortKey)
+    if (short && short.rawRows <= limit) return short.rows
+    if (pushValue && !acctList && parseBlockFloor(from) && !to) {
+      const windowOrders = await intentWindowOrders(head, tw!, names)
+      const candidate = (o: IntentWindowOrder) => o.owner !== ''
+        && pairIds.every(ids => ids.includes(Number(o.asset_in)) || ids.includes(Number(o.asset_out)))
+      if (windowOrders && !windowOrders.some(candidate)) return []
+    }
+    const raw = await run(tw ?? '1', limit, offset)
+    const rows = (await build(raw)).filter(r => activityRowMatchesFilters(r, filters))
+    if (raw.length < limit) cacheInstall(shortKey, { rawRows: raw.length, rows }, ttlMs)
+    return rows
+  })
+}
+
+// The orders side of the feed's join, narrowed to the intents the window's events name:
+// a LEFT JOIN matches no other order, so the narrowed side joins exactly as the whole
+// table does. An unbounded read takes the table whole.
+function intentWindowOrdersWhere(bound: string, names: string): string {
+  return bound === '1' ? '' : `WHERE intent_id IN (SELECT intent_id FROM price_data.intent_events WHERE ${bound} AND event_name IN (${names}))`
+}
+
+// The order columns of every event in a bounded window — the ones the feed's owner and
+// pair predicates read, with the LEFT JOIN's defaults ('' / 0) for an unindexed order —
+// keyed on the head like the feed itself, so every rule group and depth reading the
+// window at that head shares one read. Null when the window holds more events than a
+// probe should carry; the caller then runs its statement.
+interface IntentWindowOrder { owner: string; asset_in: number | string; asset_out: number | string }
+const INTENT_WINDOW_PROBE_CAP = 1_000
+async function intentWindowOrders(head: string, bound: string, names: string): Promise<IntentWindowOrder[] | null> {
+  return cached(`explorer:intent-window-orders:${head}:${bound}:${names}`, 30_000, async () => {
+    const res = await client.query({
+      query: `SELECT o.owner AS owner, o.asset_in AS asset_in, o.asset_out AS asset_out
+              FROM (SELECT intent_id FROM price_data.intent_events FINAL WHERE ${bound} AND event_name IN (${names})) AS ie
+              LEFT JOIN (
+                SELECT intent_id, owner, asset_in, asset_out FROM price_data.intent_orders FINAL
+                ${intentWindowOrdersWhere(bound, names)}
+              ) AS o ON o.intent_id = ie.intent_id
+              LIMIT {cap:UInt32}`,
+      query_params: { cap: INTENT_WINDOW_PROBE_CAP + 1 }, format: 'JSONEachRow',
+    })
+    const rows = await res.json<IntentWindowOrder>()
+    return rows.length > INTENT_WINDOW_PROBE_CAP ? null : rows
   })
 }
 
