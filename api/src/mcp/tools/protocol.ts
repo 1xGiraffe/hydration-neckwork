@@ -23,7 +23,11 @@ interface RevenueFlow { items: RevenueFlowItem[]; drips: { key: string; label: s
 interface HdxDashboard {
   price: number | null
   change24h: number | null
-  supply: { totalHdx: number; protocolHdx: number; userHdx: number; holders: number }
+  supply: {
+    totalHdx: number; protocolHdx: number; userHdx: number; holders: number
+    // Absent from an api older than the issuance read.
+    issuanceHdx?: number | null; issuanceBlock?: number | null
+  }
   cohorts: { key: string; label: string; minPct: number; minHdx: number; accounts: number; totalHdx: number }[]
   locks: { types: { key: string; label: string; accounts: number; totalHdx: number }[]; totalLockedHdx: number; lockedPctOfUser: number; vestedUnclaimedHdx: number; snapshotAt: string }
   unlocks: {
@@ -153,7 +157,7 @@ const bondsPageUrl = (base: string, family: string): string => `${base.replace(/
 const DESCRIPTION = `The protocol's own dashboards: headline figures plus top-N tables. 'dashboard' picks one:
 
 - 'revenue' — what the protocol earns: day/week/month/all-time totals, the split by stream (HOLLAR borrow interest net of the Juicer borrow discount, Omnipool asset and protocol fees, liquidation penalties, HSM, Juicer fees, network and XCM fees, Uniswap v3 fees, asset reserve), top generating accounts, live per-block accrual, HDX distributed to stakers from the three pots. 'range' (30d / 1y / all) applies here only.
-- 'hdx' — price and 24H move, total/protocol/user supply, holder cohorts, every lock type, the unlock schedule (unlockable NOW vs scheduled), buy/sell flow and DCA pressure, top accumulators and distributors.
+- 'hdx' — price and 24H move, total/protocol/user supply (the total is every account's HDX summed; the chain's TotalIssuance counter is stated beside it), holder cohorts, every lock type, the unlock schedule (unlockable NOW vs scheduled), buy/sell flow and DCA pressure, top accumulators and distributors.
 - 'hollar' — price, peg deviation (bps), share of 30 days within 25 bps, where supply lives, the HSM's collateral with purchase and buy-back parameters, the pools quoting it.
 - 'ice' — the intent/solver layer: solver mode, fee and routing overrides, open limit and DCA orders with reserved capital, fills per day (matched vs routed, valued at settlement), execution quality (blocks to fill, partial and cancel rates, price vs limit in bps), top traders and pairs, fee revenue. Individual intents: get_activity type=intent or inspect_entity.
 - 'juicer' — the Juicer vaults: TVL and cap, est. APY (official formula), Main and PRIME-loop health, top positions, withdrawals, activity since launch.
@@ -605,7 +609,13 @@ function renderHdx(d: HdxDashboard, ctx: ToolContext): string {
     h2('HDX'),
     kv([
       ['Price', `${formatUsd(d.price)} (${formatPercentChange(d.change24h)} in 24H)`],
-      ['Total supply', hdx(s?.totalHdx)],
+      ['Total supply', s ? `${hdx(s.totalHdx)} — every account's HDX (free + reserved) summed` : null],
+      // The chain's own counter, beside the sum it should equal: it runs below it by the
+      // native dust the runtime has paid to the Treasury since spec 205 (the dust credit
+      // is dropped after the Treasury is paid, which decreases the counter a second time).
+      ['Chain total issuance', s?.issuanceHdx != null
+        ? `${hdx(s.issuanceHdx)} — Balances.TotalIssuance${s.issuanceBlock != null ? ` at block ${formatCount(s.issuanceBlock)}` : ''}; below the accounts' sum by the native dust paid to the Treasury since runtime 205, which the counter dropped`
+        : null],
       ['Protocol-held', s ? `${hdx(s.protocolHdx)} (${formatPercent((s.protocolHdx / s.totalHdx) * 100)} of supply)` : null],
       ['User-held', hdx(s?.userHdx)],
       ['Holder addresses', s?.holders == null ? null : `${formatCount(s.holders)} — addresses with a positive balance, the same count \`list_assets\` shows. The asset page and \`get_asset\` report a smaller figure because they fold each system tag into one holder and re-anchor bound EVM addresses onto their substrate owner.`],

@@ -38,6 +38,7 @@ const PENDING_UNSTAKES_PREFIX = storagePrefix('GigaHdx', 'PendingUnstakes')
 const VESTING_PREFIX = storagePrefix('Vesting', 'VestingSchedules')
 const VOTING_FOR_PREFIX = storagePrefix('ConvictionVoting', 'VotingFor')
 const RELAY_HEIGHT_KEY = storagePrefix('ParachainSystem', 'LastRelayChainBlockNumber')
+const HDX_TOTAL_ISSUANCE_KEY = storagePrefix('Balances', 'TotalIssuance')
 const TWO_SEC_SWITCH_KEY = storagePrefix('Parameters', 'TwoSecBlocksSince')
 // The three single keys behind the GIGAHDX exchange rate (see loadGigahdxRate).
 // The pallet calls the staked total `TotalLocked`, not `TotalStaked` — a wrong
@@ -109,6 +110,8 @@ interface HdxChainSnapshot {
 }
 
 let snapshot: HdxChainSnapshot | null = null
+// The Balances.TotalIssuance read the chain snapshot's cycle took at its pinned block.
+let issuance: { raw: bigint; block: number } | null = null
 
 const toHdx = (raw: bigint) => Number(raw / 10n ** (HDX_DECIMALS - 4n)) / 1e4
 // An exact planck sum as the wire's HDX number: converted ONCE from its decimal
@@ -488,6 +491,13 @@ async function loadRelayHeight(at: string): Promise<number | null> {
   return u32At(hexToU8a(raw), 0)
 }
 
+// Balances.TotalIssuance: plain u128 — the chain's own HDX issuance counter. A failed
+// or empty read is null (the dashboard then states no issuance), never a zero.
+export async function loadHdxTotalIssuance(at: string): Promise<bigint | null> {
+  const [raw] = await substrateStorageBatch([HDX_TOTAL_ISSUANCE_KEY], at)
+  return raw ? u128At(hexToU8a(raw), 0) : null
+}
+
 // One cycle reads every map and value at ONE block (pinnedBlock.ts: min(indexed
 // head, finalized head)), so the locks, vesting schedules, votes, pending unstakes,
 // relay height and GIGAHDX rate describe one chain state, and the breakdown
@@ -496,11 +506,15 @@ async function refresh(): Promise<void> {
   const pin = await loadPinnedSubstrateBlock(client, undefined, 'hdx:locks-pin')
   const at = pin.blockHash
   const switchBlock = await loadTwoSecSwitchBlock(at)
-  const [locks, pending, vesting, votes, relayHeight, gigahdxRate] = await Promise.all([
+  const [locks, pending, vesting, votes, relayHeight, gigahdxRate, issuanceRaw] = await Promise.all([
     loadLocks(at),
     switchBlock == null ? Promise.resolve(null) : loadPendingUnstakes(switchBlock, at),
     loadVesting(at), loadVoteLocks(at), loadRelayHeight(at), loadGigahdxRate(at),
+    loadHdxTotalIssuance(at).catch(err => { console.warn('[hdx] Balances.TotalIssuance unreadable; keeping the previous read', err instanceof Error ? err.message : err); return null }),
   ])
+  // A value at a stated block, so it is kept apart from the lock snapshot's
+  // all-or-nothing rule: a good read replaces the previous one, a failed one keeps it.
+  if (issuanceRaw != null) issuance = { raw: issuanceRaw, block: pin.block }
   if (!locks || !pending || !vesting || !votes || relayHeight == null || gigahdxRate == null) {
     if (!snapshot) console.error('[hdx] chain snapshot incomplete, retrying next cycle')
     return // keep last good snapshot
@@ -642,7 +656,17 @@ export interface HdxStructure {
 export interface HdxDashboard {
   price: number | null
   change24h: number | null
-  supply: { totalHdx: number; protocolHdx: number; userHdx: number; holders: number }
+  /**
+   * `totalHdx`/`totalRaw`: every account's HDX (free + reserved) summed at the indexed
+   * head — the HDX that exists, which `protocolHdx` + `userHdx` partition and the
+   * cohorts band. `issuanceHdx`/`issuanceRaw`: the chain's Balances.TotalIssuance
+   * counter at `issuanceBlock` (null before the first read). The counter runs below the
+   * accounts' sum by the native dust paid to the Treasury since runtime 205.
+   */
+  supply: {
+    totalHdx: number; totalRaw: string; protocolHdx: number; userHdx: number; holders: number
+    issuanceHdx: number | null; issuanceRaw: string | null; issuanceBlock: number | null
+  }
   cohorts: HdxCohort[]
   locks: {
     types: { key: string; label: string; accounts: number; totalHdx: number }[]
@@ -904,7 +928,10 @@ async function buildHdxDashboard(): Promise<HdxDashboard> {
   return {
     price: px?.price ?? null,
     change24h: px?.change24h ?? null,
-    supply: { totalHdx: supply.totalHdx, protocolHdx: supply.protocolHdx, userHdx: supply.userHdx, holders: supply.holders },
+    supply: {
+      totalHdx: supply.totalHdx, totalRaw: supply.totalRaw, protocolHdx: supply.protocolHdx, userHdx: supply.userHdx, holders: supply.holders,
+      issuanceHdx: supply.issuanceHdx, issuanceRaw: supply.issuanceRaw, issuanceBlock: supply.issuanceBlock,
+    },
     cohorts: supply.cohorts,
     locks: {
       types: folded,
@@ -978,14 +1005,80 @@ export function hdxStructureAttribution(bondIds: readonly string[]): { pot: stri
   return bondIds.length ? { pot: BONDS_POT_ACCOUNT, bonds: [...bondIds] } : { pot: '', bonds: [] }
 }
 
+// A cohort threshold as an exact share of the total: bal / total > minPct / 100 is
+// bal × COHORT_SHARE_DENOMINATOR > total × numerator, all in raw planck (Int256), so
+// no band edge passes through a float. Exact for any threshold with at most twelve
+// decimals of a percent.
+const COHORT_PCT_SCALE = 1_000_000_000_000
+export const COHORT_SHARE_DENOMINATOR = 100n * BigInt(COHORT_PCT_SCALE)
+export const cohortShareNumerator = (minPct: number): bigint => BigInt(Math.round(minPct * COHORT_PCT_SCALE))
+
+/**
+ * Each cohort's band over a non-protocol account's raw balance: `(lo, hi]` as share
+ * numerators over COHORT_SHARE_DENOMINATOR, `hi` null for the top band. The bands are
+ * contiguous and the last starts at 0, so every positive balance lands in exactly
+ * one of them and the cohorts sum to user-held HDX.
+ */
+export function cohortBands(): { key: string; lo: bigint; hi: bigint | null }[] {
+  return COHORTS.map((c, i) => ({
+    key: c.key,
+    lo: cohortShareNumerator(c.minPct),
+    hi: i > 0 ? cohortShareNumerator(COHORTS[i - 1].minPct) : null,
+  }))
+}
+
+/** The chain's own HDX issuance counter at the snapshot's pinned block; null before the first good read. */
+export function currentHdxIssuance(): { raw: bigint; block: number } | null {
+  return issuance
+}
+
+interface SupplyRow {
+  holders?: string | number; total_supply?: string; protocol?: string
+  [band: string]: string | number | undefined
+}
+
+/**
+ * The supply section from the query's integer aggregates, converted to HDX ONCE.
+ * `totalHdx` is every account's HDX (free + reserved) summed — the HDX that exists;
+ * `issuanceHdx` is the chain's Balances.TotalIssuance counter, which runs below it
+ * by every native dust the runtime has paid to the Treasury since spec 205 (the
+ * dust credit is dropped after the Treasury is paid, which decreases the counter).
+ */
+export function hdxSupplyFromRow(
+  r: SupplyRow,
+  chainIssuance: { raw: bigint; block: number } | null,
+): HdxDashboard['supply'] & { cohorts: HdxCohort[] } {
+  const big = (v: string | number | undefined): bigint => BigInt(v ?? 0)
+  const totalRaw = big(r.total_supply)
+  const protocolRaw = big(r.protocol)
+  const cohorts = COHORTS.map(c => ({
+    ...c,
+    minHdx: hdxNumberFromRaw(totalRaw * cohortShareNumerator(c.minPct) / COHORT_SHARE_DENOMINATOR),
+    accounts: Number(r[`${c.key}_n`] ?? 0),
+    totalHdx: hdxNumberFromRaw(big(r[`${c.key}_s`])),
+  }))
+  return {
+    totalHdx: hdxNumberFromRaw(totalRaw),
+    totalRaw: totalRaw.toString(),
+    protocolHdx: hdxNumberFromRaw(protocolRaw),
+    userHdx: hdxNumberFromRaw(totalRaw - protocolRaw),
+    holders: Number(r.holders ?? 0),
+    issuanceHdx: chainIssuance ? hdxNumberFromRaw(chainIssuance.raw) : null,
+    issuanceRaw: chainIssuance ? chainIssuance.raw.toString() : null,
+    issuanceBlock: chainIssuance?.block ?? null,
+    cohorts,
+  }
+}
+
 export async function loadSupplyCohorts(): Promise<HdxDashboard['supply'] & { cohorts: HdxCohort[] }> {
   // The percentage thresholds resolve against the current total supply, so the
-  // cutoffs are computed in-query from the same aggregate they filter.
-  const bands = COHORTS.map((c, i) => {
-    const lo = `total * ${c.minPct / 100}`
-    const hi = i > 0 ? `total * ${COHORTS[i - 1].minPct / 100}` : null
-    const cond = `NOT startsWith(account_id, '0x6d6f646c') AND bal > ${lo}${hi ? ` AND bal <= ${hi}` : ''}`
-    return `countIf(${cond}) AS ${c.key}_n, sumIf(bal, ${cond}) AS ${c.key}_s`
+  // cutoffs are computed in-query from the same aggregate they filter. Every sum
+  // stays a raw Int256 until hdxSupplyFromRow converts it once.
+  const bands = cohortBands().map(b => {
+    const lo = `bal * ${COHORT_SHARE_DENOMINATOR} > total * ${b.lo}`
+    const hi = b.hi != null ? ` AND bal * ${COHORT_SHARE_DENOMINATOR} <= total * ${b.hi}` : ''
+    const cond = `NOT startsWith(account_id, '0x6d6f646c') AND ${lo}${hi}`
+    return `countIf(${cond}) AS ${b.key}_n, toString(sumIf(bal, ${cond})) AS ${b.key}_s`
   }).join(',\n        ')
   // `holders` is the explorer's one holder definition (HoldersPage in
   // explorerService): accounts with a positive balance, an account's bound
@@ -1007,7 +1100,7 @@ export async function loadSupplyCohorts(): Promise<HdxDashboard['supply'] & { co
         ${bindCteSql()}
       ),
       h AS (
-        SELECT ${boundAccountSql('l')} AS account_id, toFloat64(sum(l.bal)) / 1e12 AS bal, toFloat64(sum(l.direct)) / 1e12 AS direct_bal
+        SELECT ${boundAccountSql('l')} AS account_id, sum(l.bal) AS bal, sum(l.direct) AS direct_bal
         FROM (
           SELECT account_id, toInt256(toUInt256OrZero(argMaxMerge(total_state))) AS bal, bal AS direct
           FROM price_data.account_asset_latest_balances WHERE asset_id = '0'
@@ -1026,28 +1119,15 @@ export async function loadSupplyCohorts(): Promise<HdxDashboard['supply'] & { co
       ),
       (SELECT sum(bal) FROM h) AS total
       SELECT
-        countIf(direct_bal > 0) AS holders, any(total) AS total_supply,
-        sumIf(bal, startsWith(account_id, '0x6d6f646c')) AS protocol,
+        countIf(direct_bal > 0) AS holders, toString(any(total)) AS total_supply,
+        toString(sumIf(bal, startsWith(account_id, '0x6d6f646c'))) AS protocol,
         ${bands}
       FROM h`,
     query_params: { pot: BONDS_POT_ACCOUNT, bonds: attribution.bonds },
     format: 'JSONEachRow',
   })
-  const r = (await res.json<Record<string, number>>())[0] ?? {}
-  const total = Number(r.total_supply ?? 0)
-  const cohorts = COHORTS.map(c => ({
-    ...c,
-    minHdx: total * c.minPct / 100,
-    accounts: Number(r[`${c.key}_n`] ?? 0),
-    totalHdx: Number(r[`${c.key}_s`] ?? 0),
-  }))
-  return {
-    totalHdx: total,
-    protocolHdx: Number(r.protocol ?? 0),
-    userHdx: total - Number(r.protocol ?? 0),
-    holders: Number(r.holders ?? 0),
-    cohorts,
-  }
+  const r = (await res.json<SupplyRow>())[0] ?? {}
+  return hdxSupplyFromRow(r, issuance)
 }
 
 async function loadDailyFlows(): Promise<HdxDailyFlow[]> {

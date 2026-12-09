@@ -45,6 +45,20 @@ const nonZero = (v: number | null) => (v ? v : null)
 const barDate = (key: string, stepSec: number) =>
   stepSec > 0 && stepSec < 86_400 ? `${mdLabel(key)} ${key.slice(11, 16)}` : mdLabel(key)
 
+// An HDX figure in full: the exact raw integer where the api sends one.
+const exactHdx = (raw: string | null | undefined, v: number) =>
+  raw ? F.preciseAmount(raw, 12) : v.toLocaleString('en-US', { maximumFractionDigits: 2 })
+
+// What the ribbon's total is, and the chain's own counter beside it.
+function supplyTitle(s: HdxDashboard['supply']): string {
+  const total = `Total: every account's HDX (free + reserved) summed, ${exactHdx(s.totalRaw, s.totalHdx)} HDX.`
+  if (s.issuanceHdx == null) return total
+  const at = s.issuanceBlock != null ? ` at block ${F.int(s.issuanceBlock)}` : ''
+  return `${total} The chain's TotalIssuance counter reads ${exactHdx(s.issuanceRaw, s.issuanceHdx)} HDX${at}. `
+    + 'It runs below the accounts\' sum by the dust of every account reaped since runtime 205: the runtime pays that dust '
+    + 'to the Treasury and also takes it off the counter.'
+}
+
 // 1. stat ribbon
 function Ribbon({ d }: { d: HdxDashboard }) {
   const giga = d.locks.types.find(t => t.key === 'gigahdx')
@@ -55,7 +69,7 @@ function Ribbon({ d }: { d: HdxDashboard }) {
       v: <>{F.priceUsd(d.price)}{chg != null && <span style={{ color: chg >= 0 ? 'var(--green)' : 'var(--red)', fontSize: 12, marginLeft: 6 }}>{F.pct(chg)}</span>}</>,
     },
     { k: 'Holders', v: F.int(d.supply.holders) },
-    { k: 'User-held supply', v: <Num v={d.supply.userHdx} />, s: <>of <Num v={d.supply.totalHdx} /> total</> },
+    { k: 'User-held supply', v: <Num v={d.supply.userHdx} />, s: <span title={supplyTitle(d.supply)}>of <Num v={d.supply.totalHdx} /> total</span> },
     { k: 'Locked', v: <Num v={d.locks.totalLockedHdx} />, s: `${d.locks.lockedPctOfUser.toFixed(1)}% of user-held` },
     { k: 'GIGAHDX locked', v: giga ? <Num v={giga.totalHdx} /> : '—' },
     { k: 'Unlocking ≤28d', v: <Num v={near28d(d)} /> },

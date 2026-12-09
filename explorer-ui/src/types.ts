@@ -1861,7 +1861,13 @@ export interface HdxStructure {
 export interface HdxDashboard {
   price: number | null
   change24h: number | null
-  supply: { totalHdx: number; protocolHdx: number; userHdx: number; holders: number }
+  // totalHdx: every account's HDX (free + reserved) summed. issuanceHdx: the chain's
+  // Balances.TotalIssuance counter at issuanceBlock, which runs below that sum by the
+  // native dust paid to the Treasury since runtime 205. Absent from an older api.
+  supply: {
+    totalHdx: number; protocolHdx: number; userHdx: number; holders: number
+    totalRaw?: string; issuanceHdx?: number | null; issuanceRaw?: string | null; issuanceBlock?: number | null
+  }
   cohorts: HdxCohort[]   // Whale, Dolphin, Fish, Shrimp (in that order)
   // Vesting figures count only HDX still on schedule; vestedUnclaimedHdx is
   // the already-vested remainder that sits under a stale ormlvest lock.
