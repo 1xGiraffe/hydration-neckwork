@@ -3,6 +3,7 @@ import { F } from '../ui'
 import type { TallyHistory } from '../../governanceTypes'
 import { humanDate } from './GovUi'
 import { tallyChartLegend } from './terms'
+import '../../styles/curve.css'
 
 // Approval and support against their thresholds over a referendum's decision
 // period — the picture behind "is it passing?". Two small multiples, each on its own

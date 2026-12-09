@@ -24,6 +24,8 @@ const SRC = fileURLToPath(new URL('../src/', import.meta.url))
 
 const SHEETS: Record<string, { importer: string; owners: string[] }> = {
   'styles/security.css': { importer: 'pages/Security.tsx', owners: ['pages/Security.tsx', 'components/SecurityPanels.tsx', 'components/WormholeSection.tsx', 'utils/security.ts'] },
+  'styles/referendum.css': { importer: 'pages/Referendum.tsx', owners: ['pages/Referendum.tsx', 'components/VoteBubbles.tsx', 'components/voteBubbleLayout.ts', 'components/ReferendumProgress.tsx', 'components/gov/VoteEntry.tsx'] },
+  'styles/curve.css': { importer: 'components/gov/CurveChart.tsx', owners: ['components/gov/CurveChart.tsx'] },
 }
 
 function files(dir: string): string[] {

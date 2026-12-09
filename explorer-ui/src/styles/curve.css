@@ -1,0 +1,41 @@
+/* The referendum curve charts (components/gov/CurveChart.tsx, loaded lazily by the
+   referendum page).
+   Imported by that module only, so Vite emits it with its chunk: it loads, and is
+   preloaded on a direct hit, with the page instead of blocking every route's first
+   render. Every selector needs a class only that chunk's modules name
+   (tests/page-stylesheets.test.ts); shared tokens, primitives and anything another
+   page uses stay in global.css. It loads after global.css, so a rule here must not
+   tie in specificity with a global rule that matches the same element. */
+
+/* curves (components/gov/CurveChart.tsx) */
+.curve-chart { margin: 0; }
+.curve-panels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 820px) { .curve-panels { grid-template-columns: 1fr; } }
+.curve-panel { --c: var(--green); position: relative; background: var(--bg-elev); border: 1px solid var(--separator); border-radius: 16px; padding: 12px 12px 4px; min-width: 0; }
+.curve-panel.support { --c: var(--sky-deep); }
+:root[data-theme="dark"] .curve-panel.support { --c: var(--sky); }
+.curve-head { display: flex; align-items: baseline; gap: 10px; padding: 0 4px 6px; font-size: 12.5px; }
+.curve-label { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; color: var(--text-high); }
+.curve-key { width: 12px; height: 3px; border-radius: 2px; background: var(--c); }
+.curve-now-value { font-family: 'GeistMono', ui-monospace, monospace; font-size: 15px; color: var(--text-high); }
+.curve-key-thr { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--text-low); font-size: 11.5px; }
+.curve-dash { width: 14px; border-top: 2px dashed var(--text-medium); }
+.curve-svg { display: block; touch-action: pan-y; }
+.curve-grid { stroke: var(--separator); stroke-width: 1; }
+.curve-axis { fill: var(--text-low); font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; }
+.curve-now-label { fill: var(--text-medium); }
+.curve-pass { fill: var(--c); opacity: .09; }
+.curve-thr { fill: none; stroke: var(--text-medium); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.curve-line { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; }
+.curve-proj { stroke: var(--c); stroke-width: 2; stroke-dasharray: 2 4; opacity: .7; }
+.curve-dot { fill: var(--c); stroke: var(--bg-elev); stroke-width: 2; }
+.curve-now { stroke: var(--text-low); stroke-width: 1; }
+.curve-mark { stroke: var(--green); stroke-width: 1; stroke-dasharray: 2 3; }
+.curve-cross { stroke: var(--text-medium); stroke-width: 1; }
+.curve-tip { position: absolute; top: 34px; transform: translateX(-50%); pointer-events: none; z-index: 2; background: var(--bg-elev2); border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px; font-size: 12px; line-height: 1.5; box-shadow: 0 6px 18px rgba(0,0,0,.18); white-space: nowrap; }
+.curve-tip-date { color: var(--text-medium); font-size: 11px; }
+.curve-tip-block { font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; color: var(--text-low); }
+.curve-missing p { font-size: 13px; color: var(--text-medium); line-height: 1.55; margin: 6px 4px 12px; }
+.curve-caption { font-size: 12px; color: var(--text-low); line-height: 1.55; margin: 10px 2px 0; max-width: 100ch; }
+.gov-ref-status .curve-chart { margin-bottom: 4px; }
+.gov-ref-status > .gov-details .curve-chart { margin-top: 2px; }

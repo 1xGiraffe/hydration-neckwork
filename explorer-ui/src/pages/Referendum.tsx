@@ -32,6 +32,7 @@ import { useRecentVotes } from '../vote/voteBus'
 import { ayeSharePct, selectTally, type DisplayTally } from '../utils/referendumVotes'
 import type { ReferendumDetail } from '../types'
 import type { TallyHistory } from '../governanceTypes'
+import '../styles/referendum.css'
 
 // The chart (SVG + its hover layer) is its own chunk: it loads with this page's
 // Status section, never with the landing bundle.
