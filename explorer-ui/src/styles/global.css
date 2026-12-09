@@ -3192,8 +3192,6 @@ tr.row-muted td { opacity: .55; }
 /* ── /governance ──────────────────────────────────────────────────────────────
    One page for every decision body. The live cards lead; the shared status
    tones (good / bad / live / quiet) are the page's one visual vocabulary. */
-.gov-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; margin-bottom: 22px; }
-.gov-cards.n-1, .gov-cards.n-2 { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
 .gov-card { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elev); text-decoration: none; color: inherit; transition: border-color .14s, transform 90ms ease; }
 .gov-card:hover { border-color: var(--accent); }
 .gov-card:active { transform: scale(0.99); }
@@ -3214,13 +3212,8 @@ tr.row-muted td { opacity: .55; }
 .badge.gov-status.bad { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red-text); }
 .badge.gov-status.neutral { background: color-mix(in srgb, var(--sky-deep) 13%, transparent); color: var(--sky); }
 .badge.gov-status.quiet { background: var(--surface-2); color: var(--text-medium); }
-
-.gov-era-note { font-size: 12.5px; line-height: 1.5; color: var(--text-medium); max-width: 86ch; margin: 2px 0 14px; }
-.gov-filters { margin-bottom: 12px; }
 .gov-title-cell { max-width: 46ch; }
-.gov-call { font-size: 12px; }
 @media (max-width: 720px) {
-  .gov-cards { grid-template-columns: 1fr; }
   .gov-title-cell { max-width: none; }
 }
 
@@ -3827,8 +3820,6 @@ a.gov-moment:hover { border-bottom-color: currentColor; }
 @media (max-width: 720px) { .cmt { padding: 10px 12px; } .cmt-replies { margin-left: 0; padding-left: 10px; } }
 
 /* the hub */
-.gov-hub-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.gov-hub-head .ext-link-row, .gov-hub-head > :last-child { margin-left: auto; }
 .gov-card { position: relative; overflow: hidden; }
 .gov-card::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--tone, transparent); }
 .gov-card.verdict-pass { --tone: var(--green); } .gov-card.verdict-fail { --tone: var(--red); } .gov-card.verdict-wait { --tone: var(--amber); } .gov-card.verdict-track { --tone: var(--sky-deep); }
@@ -3842,12 +3833,7 @@ a.gov-moment:hover { border-bottom-color: currentColor; }
 .gov-meter-bar { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text-high); border-radius: 1px; }
 .gov-meter-num { font-family: 'GeistMono', ui-monospace, monospace; text-align: right; color: var(--text-high); }
 .gov-meter-num.short { color: var(--text-medium); }
-.gov-hub-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 18px; }
-@media (max-width: 860px) { .gov-hub-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 .gov-hub-card { margin-bottom: 16px; }
-.gov-hub-card-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
-.gov-hub-card-head .gov-h3 { margin: 0; }
-.gov-h4 + .gov-cal-strip { margin-top: 4px; }
 .gov-hub-card .gov-h4 { margin-top: 16px; }
 .gov-deadlines { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
 .gov-deadlines > li { padding: 9px 0; border-bottom: 1px solid var(--separator); }
@@ -3861,10 +3847,6 @@ a.gov-moment:hover { border-bottom-color: currentColor; }
 .gov-needs-lead { font-size: 13px; color: var(--text-medium); margin: 0 0 6px; }
 .gov-allset { font-size: 14px; color: var(--green-text); margin: 4px 0 8px; }
 .gov-needs-empty p { margin: 0 0 10px; font-size: 13.5px; color: var(--text-medium); }
-.gov-cal-strip { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.gov-cal-strip li { display: grid; grid-template-columns: 96px 1fr; gap: 10px; font-size: 12.5px; align-items: baseline; }
-.gov-cal-date { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11.5px; color: var(--text-low); }
-.gov-cal-what { color: var(--text-medium); }
 .gov-discs { list-style: none; margin: 0; padding: 0; }
 .gov-disc { padding: 12px 0; border-bottom: 1px solid var(--separator); }
 .gov-disc:last-child { border-bottom: 0; }
@@ -3916,7 +3898,6 @@ a.gov-moment:hover { border-bottom-color: currentColor; }
 .gov-activity-kind { color: var(--text-low); }
 .gov-card-foot { font-size: 12px; }
 .gov-card-foot .mono { font-size: 11.5px; }
-.gov-hub-grid { align-items: start; }
 .gov-track-facts { grid-template-columns: repeat(3, 1fr); }
 @media (max-width: 860px) { .gov-track-facts { grid-template-columns: 1fr; } }
 .gov-wallets { display: grid; gap: 10px; margin-bottom: 14px; }
@@ -3924,21 +3905,12 @@ a.gov-moment:hover { border-bottom-color: currentColor; }
 
 /* forum, nav and tracks */
 .nav-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 7px; border-radius: 9px; background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); color: var(--text-high); font-size: 11px; font-weight: 600; line-height: 1; vertical-align: 1px; font-variant-numeric: tabular-nums; }
-.gov-hub-grid.gov-hub-grid-one { grid-template-columns: 1fr; }
-.gov-tracks .gov-cards { margin-bottom: 4px; }
 .pe-signin { margin-top: 12px; }
-
-/* governance: loading skeletons */
-.gov-skeleton-list { display: grid; gap: 10px; }
-.gov-skeleton-list .skeleton { height: 38px; border-radius: 10px; }
 
 /* Meters: approval green, support blue; under the bar amber (projected to meet it) or red. */
 .gov-meter-track.below .gov-meter-fill, :root[data-theme="dark"] .gov-meter-track.support.below .gov-meter-fill { background: var(--amber); }
 .gov-meter-track.short .gov-meter-fill, :root[data-theme="dark"] .gov-meter-track.support.short .gov-meter-fill { background: var(--red); }
-.gov-row-meters { display: grid; gap: 3px; margin-top: 6px; max-width: 280px; }
 .gov-row-meters .gov-meter { grid-template-columns: 58px 1fr 52px; font-size: 10.5px; }
-.gov-row-talk { font-size: 12px; white-space: nowrap; }
-.gov-row-mine { font-weight: 600; white-space: nowrap; }
 
 /* /governance/me */
 .gov-ready { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin: 0 0 16px; padding: 12px 16px; border-radius: 14px; background: var(--green-soft); border: 1px solid color-mix(in srgb, var(--green) 40%, transparent); font-size: 14px; }
@@ -3997,11 +3969,6 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
     content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
   }
 }
-
-/* The technical committee card's room while it loads (its height at each width). */
-.gov-tc-card-sk { height: 115px; border-radius: 16px; margin-bottom: 16px; }
-@media (max-width: 1100px) { .gov-tc-card-sk { height: 160px; } }
-@media (max-width: 720px) { .gov-tc-card-sk { height: 256px; } }
 /* A link inside running text is told apart by more than its colour. */
 .hdx-note a.hash { text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
 
@@ -4029,10 +3996,6 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
 .gov-poll-voter .emoji { font-size: 13px; }
 .gov-poll-voter.legacy { font-family: inherit; color: var(--text-medium); }
 .gov-poll-note { margin: 10px 0 0; font-size: 12.5px; color: var(--text-medium); }
-/* The archive list's rows while they load: their own height at each width. */
-.gov-skeleton-list.gov-archive-sk { margin-top: 12px; }
-.gov-skeleton-list.gov-archive-sk .skeleton { height: 108px; }
-@media (max-width: 720px) { .gov-skeleton-list.gov-archive-sk .skeleton { height: 133px; } }
 /* A verdict word is text in its tone: the tone's text-safe shade (4.5:1 on the page grounds). */
 .tone-pass, .tone-done-good { --tone-text: var(--green-text); }
 .tone-fail, .tone-done-bad { --tone-text: var(--red-text); }
@@ -4180,10 +4143,6 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
 .badge.gov-status.bad.stopped { border-color: color-mix(in srgb, var(--amber) 55%, transparent); color: var(--amber-text); }
 /* Filter chips on these pages: a neutral filled state (pink is for navigation). */
 :is(.gov-hub, .gov-me) .activity-chip.on { background: color-mix(in srgb, var(--text-high) 10%, transparent); border-color: color-mix(in srgb, var(--text-high) 24%, transparent); color: var(--text-high); }
-/* The hub's tab strip scrolls on a phone: a fade at its right edge says there is more. */
-@media (max-width: 720px) {
-  .gov-hub .detail-tabs { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); padding-right: 36px; }
-}
 
 /* Live cards: one link (the title) stretched over the card, the reader's state in the corner. */
 .gov-cards .gov-card-verdict { color: var(--text-high); }
@@ -4195,27 +4154,11 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
 .gov-card-foot { min-height: 34px; }
 .gov-card-where { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11.5px; color: var(--text-low); }
 .gov-card-mine { position: relative; z-index: 1; margin-left: auto; display: inline-flex; align-items: center; }
-.gov-card-voted { font-size: 12px; color: var(--text-medium); padding: 3px 9px; border: 1px solid var(--separator); border-radius: 9999px; white-space: nowrap; }
-.skeleton.gov-card-sk { height: 169px; border-radius: 14px; }
-/* The heading's own margins move to the row, so the heading and the actions centre on one line
-   and, wrapped under it on a narrow screen, the actions keep a gap to the heading and the cards. */
-.gov-hub-head { align-items: center; row-gap: 12px; margin: 30px 0 16px; }
-.gov-hub-head .gov-h2 { margin: 0; }
-.gov-hub-partial { margin: -8px 0 8px; font-size: 12.5px; color: var(--text-medium); }
-.gov-hub-partial a { color: var(--text-medium); text-decoration: underline; text-underline-offset: 2px; }
-.gov-hub-partial a:hover { color: var(--text-high); }
 /* Below the cards: discussions and dates as plain columns, no card around them. */
-.gov-hub .gov-hub-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px 48px; margin-top: 36px; }
-.gov-hub .gov-hub-grid.gov-hub-grid-one { grid-template-columns: minmax(0, 1fr); }
-@media (max-width: 860px) { .gov-hub .gov-hub-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; } }
-.gov-hub-col .gov-hub-card-head { margin-bottom: 4px; }
 .gov-disc.compact { padding: 9px 0; }
 .gov-disc.compact .gov-disc-title { font-size: 14px; }
 .gov-disc.compact .gov-disc-meta { gap: 0; margin-top: 2px; color: var(--text-low); }
 .gov-disc.compact .gov-disc-meta > span + span::before { content: '·'; padding: 0 6px; }
-.gov-hub-foot { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 36px 0 8px; padding-top: 14px; border-top: 1px solid var(--separator); font-size: 12.5px; }
-.gov-hub-foot a { color: var(--text-medium); min-height: 24px; display: inline-flex; align-items: center; }
-.gov-hub-foot a:hover { color: var(--text-high); }
 
 /* A popover under a button (feed and calendar URLs, the accounts list, the quick-vote menu). */
 .gov-pop-wrap { position: relative; display: inline-flex; }
@@ -4231,7 +4174,6 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
 .gov-pop-url { display: flex; align-items: center; gap: 8px; }
 .gov-pop-url code { flex: 1 1 auto; min-width: 0; font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; padding: 4px 8px; border-radius: 6px; background: var(--panel-hover); overflow-x: auto; white-space: nowrap; }
 .gov-sub-pop .gov-pop { width: min(380px, calc(100vw - 32px)); }
-.gov-filters .gov-sub-pop { margin-left: auto; }
 
 /* `Vote ▾`: the composer button and, joined to it, the quick add-to-cart menu. */
 .gov-split { display: inline-flex; align-items: center; }
@@ -4248,30 +4190,6 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
 
 /* Referenda and motions tables. */
 .gov-title-cell .gov-cell-sub { font-size: 12px; color: var(--text-low); }
-.gov-row-talk { color: var(--text-low); }
-/* The committee: the label, the members and the bell on one line, the bell
-   right-aligned at its end; narrower, the members wrap under the label and the
-   bell stays at the right of the label's line. */
-.gov-tc-members { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'label pills bell'; align-items: center; gap: 10px 14px; margin: 4px 0 18px; }
-.gov-tc-label { grid-area: label; font-size: 13px; font-weight: 600; color: var(--text-high); white-space: nowrap; display: inline-flex; align-items: center; }
-.gov-tc-label .muted { font-weight: 400; margin-left: 4px; }
-.gov-tc-members .sec-pills { grid-area: pills; margin: 0; }
-.gov-tc-members > .notify-wrap { grid-area: bell; justify-self: end; }
-@media (max-width: 899px) { .gov-tc-members { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'label bell' 'pills pills'; } }
-/* Its placeholder holds the row's height at each width (the pills wrap to more lines as it narrows). */
-.skeleton.gov-tc-card-sk { height: 32px; margin: 4px 0 18px; border-radius: 10px; }
-@media (max-width: 1099px) { .skeleton.gov-tc-card-sk { height: 62px; } }
-@media (max-width: 899px) { .skeleton.gov-tc-card-sk { height: 123px; } }
-@media (max-width: 480px) { .skeleton.gov-tc-card-sk { height: 152px; } }
-/* The archive: one collection at a time, List or Table. */
-.gov-archive-chips { margin: 0 0 12px; gap: 6px; }
-.gov-archive-chips .activity-chip { padding: 6px 11px; }
-.gov-chip-n { margin-left: 6px; color: var(--text-low); }
-.activity-chip.on .gov-chip-n { color: var(--text-medium); }
-.gov-view-toggle { display: inline-flex; gap: 2px; padding: 2px; margin: 0 0 12px; border: 1px solid var(--border); border-radius: 9999px; }
-.gov-view-toggle button { min-height: 26px; padding: 0 12px; border-radius: 9999px; font-size: 12px; color: var(--text-medium); }
-.gov-view-toggle button:hover { color: var(--text-high); }
-.gov-view-toggle button.on { background: color-mix(in srgb, var(--text-high) 10%, transparent); color: var(--text-high); }
 
 /* /governance/me: ribbon, account chips + Manage accounts, needs-vote lines. */
 .gov-ribbon { margin: 0 0 16px; align-items: flex-start; }
@@ -4285,9 +4203,6 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
   .gov-me-accounts .activity-chips { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); padding-right: 28px; }
   .gov-me-accounts .activity-chips::-webkit-scrollbar { display: none; }
   .gov-me-accounts .activity-chip { flex: 0 0 auto; }
-  .gov-archive-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); padding-right: 28px; }
-  .gov-archive-chips::-webkit-scrollbar { display: none; }
-  .gov-archive-chips .activity-chip { flex: 0 0 auto; }
 }
 .gov-manage { margin-left: auto; }
 .gov-manage .gov-pop { width: min(400px, calc(100vw - 32px)); display: grid; gap: 8px; }
@@ -4332,7 +4247,6 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
   .tbl.gov-list-tbl tbody td[data-label="Your vote"]::before { display: inline; content: 'Your vote '; float: none; margin: 0; font: inherit; text-transform: none; letter-spacing: 0; color: var(--text-low); }
   .tbl.gov-list-tbl tbody td[data-label="HDX"]::after { content: ' HDX'; }
   .tbl.gov-votes-tbl.gov-list-tbl .gov-title-cell, .tbl.gov-votes-tbl.gov-list-tbl .gov-after { text-align: left; }
-  .tbl.gov-list-tbl .gov-row-meters { max-width: none; }
   /* A tag's running referenda on a phone: the title, then "12 members · Aye 12.3B · Nay 988k", the status at the end. */
   .tbl.gov-members-tbl tbody td.gov-title-cell { flex-basis: 100%; }
   .tbl.gov-members-tbl tbody td[data-label="Members"]::after { content: ' members'; color: var(--text-low); }
@@ -4386,8 +4300,6 @@ html { scroll-padding-top: calc(var(--safe-top) + 72px); }
 /* ============ STATS ============ */
 /* The hub's Stats view (components/gov/GovStats.tsx). */
 .treas-ribbon-sk { height: 74px; border-radius: 14px; margin: 0 0 24px; }
-.gov-hub-head-actions { display: inline-flex; align-items: center; gap: 10px; }
-.gov-hub-head-actions .gov-btn { height: 30px; font-size: 12px; }
 .stats-turnout svg { touch-action: pan-y; cursor: crosshair; }
 .stats-bar { display: inline-flex; align-items: center; gap: 10px; min-width: 160px; }
 .stats-bar-track { flex: 1 1 auto; height: 6px; border-radius: 3px; background: var(--separator); overflow: hidden; min-width: 80px; }

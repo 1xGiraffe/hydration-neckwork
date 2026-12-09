@@ -1,0 +1,115 @@
+/* The governance hub (pages/Governance.tsx): its head, live cards, calendar strip,
+   archive, tables and loading skeletons.
+   Imported by that module only, so Vite emits it with its chunk: it loads, and is
+   preloaded on a direct hit, with the page instead of blocking every route's first
+   render. Every selector needs a class only that chunk's modules name
+   (tests/page-stylesheets.test.ts); shared tokens, primitives and anything another
+   page uses stay in global.css. It loads after global.css, so a rule here must not
+   tie in specificity with a global rule that matches the same element. */
+
+/* ── /governance ──────────────────────────────────────────────────────────────
+   One page for every decision body. The live cards lead; the shared status
+   tones (good / bad / live / quiet) are the page's one visual vocabulary. */
+.gov-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; margin-bottom: 22px; }
+.gov-cards.n-1, .gov-cards.n-2 { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+
+.gov-era-note { font-size: 12.5px; line-height: 1.5; color: var(--text-medium); max-width: 86ch; margin: 2px 0 14px; }
+.gov-filters { margin-bottom: 12px; }
+.gov-call { font-size: 12px; }
+
+@media (max-width: 720px) {
+  .gov-cards { grid-template-columns: 1fr; }
+}
+
+/* the hub */
+.gov-hub-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.gov-hub-head .ext-link-row, .gov-hub-head > :last-child { margin-left: auto; }
+.gov-hub-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 18px; }
+@media (max-width: 860px) { .gov-hub-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+.gov-hub-card-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.gov-hub-card-head .gov-h3 { margin: 0; }
+.gov-h4 + .gov-cal-strip { margin-top: 4px; }
+.gov-cal-strip { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.gov-cal-strip li { display: grid; grid-template-columns: 96px 1fr; gap: 10px; font-size: 12.5px; align-items: baseline; }
+.gov-cal-date { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11.5px; color: var(--text-low); }
+.gov-cal-what { color: var(--text-medium); }
+.gov-hub-grid { align-items: start; }
+.gov-hub-grid.gov-hub-grid-one { grid-template-columns: 1fr; }
+.gov-tracks .gov-cards { margin-bottom: 4px; }
+
+/* governance: loading skeletons */
+.gov-skeleton-list { display: grid; gap: 10px; }
+.gov-skeleton-list .skeleton { height: 38px; border-radius: 10px; }
+.gov-row-meters { display: grid; gap: 3px; margin-top: 6px; max-width: 280px; }
+.gov-row-talk { font-size: 12px; white-space: nowrap; }
+.gov-row-mine { font-weight: 600; white-space: nowrap; }
+
+/* The technical committee card's room while it loads (its height at each width). */
+.gov-tc-card-sk { height: 115px; border-radius: 16px; margin-bottom: 16px; }
+@media (max-width: 1100px) { .gov-tc-card-sk { height: 160px; } }
+@media (max-width: 720px) { .gov-tc-card-sk { height: 256px; } }
+/* The archive list's rows while they load: their own height at each width. */
+.gov-skeleton-list.gov-archive-sk { margin-top: 12px; }
+.gov-skeleton-list.gov-archive-sk .skeleton { height: 108px; }
+@media (max-width: 720px) { .gov-skeleton-list.gov-archive-sk .skeleton { height: 133px; } }
+/* The hub's tab strip scrolls on a phone: a fade at its right edge says there is more. */
+@media (max-width: 720px) {
+  .gov-hub .detail-tabs { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); padding-right: 36px; }
+}
+.gov-card-voted { font-size: 12px; color: var(--text-medium); padding: 3px 9px; border: 1px solid var(--separator); border-radius: 9999px; white-space: nowrap; }
+.skeleton.gov-card-sk { height: 169px; border-radius: 14px; }
+/* The heading's own margins move to the row, so the heading and the actions centre on one line
+   and, wrapped under it on a narrow screen, the actions keep a gap to the heading and the cards. */
+.gov-hub-head { align-items: center; row-gap: 12px; margin: 30px 0 16px; }
+.gov-hub-head .gov-h2 { margin: 0; }
+.gov-hub-partial { margin: -8px 0 8px; font-size: 12.5px; color: var(--text-medium); }
+.gov-hub-partial a { color: var(--text-medium); text-decoration: underline; text-underline-offset: 2px; }
+.gov-hub-partial a:hover { color: var(--text-high); }
+/* Below the cards: discussions and dates as plain columns, no card around them. */
+.gov-hub .gov-hub-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px 48px; margin-top: 36px; }
+.gov-hub .gov-hub-grid.gov-hub-grid-one { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 860px) { .gov-hub .gov-hub-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; } }
+.gov-hub-col .gov-hub-card-head { margin-bottom: 4px; }
+.gov-hub-foot { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 36px 0 8px; padding-top: 14px; border-top: 1px solid var(--separator); font-size: 12.5px; }
+.gov-hub-foot a { color: var(--text-medium); min-height: 24px; display: inline-flex; align-items: center; }
+.gov-hub-foot a:hover { color: var(--text-high); }
+.gov-filters .gov-sub-pop { margin-left: auto; }
+.gov-row-talk { color: var(--text-low); }
+/* The committee: the label, the members and the bell on one line, the bell
+   right-aligned at its end; narrower, the members wrap under the label and the
+   bell stays at the right of the label's line. */
+.gov-tc-members { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'label pills bell'; align-items: center; gap: 10px 14px; margin: 4px 0 18px; }
+.gov-tc-label { grid-area: label; font-size: 13px; font-weight: 600; color: var(--text-high); white-space: nowrap; display: inline-flex; align-items: center; }
+.gov-tc-label .muted { font-weight: 400; margin-left: 4px; }
+.gov-tc-members .sec-pills { grid-area: pills; margin: 0; }
+.gov-tc-members > .notify-wrap { grid-area: bell; justify-self: end; }
+@media (max-width: 899px) { .gov-tc-members { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'label bell' 'pills pills'; } }
+/* Its placeholder holds the row's height at each width (the pills wrap to more lines as it narrows). */
+.skeleton.gov-tc-card-sk { height: 32px; margin: 4px 0 18px; border-radius: 10px; }
+@media (max-width: 1099px) { .skeleton.gov-tc-card-sk { height: 62px; } }
+@media (max-width: 899px) { .skeleton.gov-tc-card-sk { height: 123px; } }
+@media (max-width: 480px) { .skeleton.gov-tc-card-sk { height: 152px; } }
+/* The archive: one collection at a time, List or Table. */
+.gov-archive-chips { margin: 0 0 12px; gap: 6px; }
+.gov-archive-chips .activity-chip { padding: 6px 11px; }
+.gov-chip-n { margin-left: 6px; color: var(--text-low); }
+.activity-chip.on .gov-chip-n { color: var(--text-medium); }
+.gov-view-toggle { display: inline-flex; gap: 2px; padding: 2px; margin: 0 0 12px; border: 1px solid var(--border); border-radius: 9999px; }
+.gov-view-toggle button { min-height: 26px; padding: 0 12px; border-radius: 9999px; font-size: 12px; color: var(--text-medium); }
+.gov-view-toggle button:hover { color: var(--text-high); }
+.gov-view-toggle button.on { background: color-mix(in srgb, var(--text-high) 10%, transparent); color: var(--text-high); }
+
+@media (max-width: 720px) {
+  .gov-archive-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); padding-right: 28px; }
+  .gov-archive-chips::-webkit-scrollbar { display: none; }
+  .gov-archive-chips .activity-chip { flex: 0 0 auto; }
+}
+
+/* Governance lists on a phone: a row is a title line and one meta line, not a labelled card. */
+
+@media (max-width: 720px) {
+  .tbl.gov-list-tbl .gov-row-meters { max-width: none; }
+}
+
+.gov-hub-head-actions { display: inline-flex; align-items: center; gap: 10px; }
+.gov-hub-head-actions .gov-btn { height: 30px; font-size: 12px; }

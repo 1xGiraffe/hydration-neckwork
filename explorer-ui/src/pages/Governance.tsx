@@ -18,6 +18,7 @@ import type { ListedPostKind } from '../governanceTypes'
 import type { ActiveReferendumCard, CollectiveMotionRow, GovernanceReferendumRow, TreasuryTipRow } from '../types'
 import { lazyView } from '../lazyWithReload'
 import { UNTRUSTED_REL, untrustedWebHref } from '../utils/untrustedLinks'
+import '../styles/governance.css'
 
 // The Stats view's charts are their own chunk: the other tabs never load them.
 const GovStats = lazyView(() => import('../components/gov/GovStats'), <ChartSkeleton h={220} />)
