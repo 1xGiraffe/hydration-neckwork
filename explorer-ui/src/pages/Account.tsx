@@ -32,6 +32,8 @@ import { allAssociations, useTagMapVersion } from '../userTags'
 import { TagScope } from '../components/tagScope'
 import { UNTRUSTED_REL, untrustedEmailHref, untrustedWebHref, xHandle } from '../utils/untrustedLinks'
 import type { ListSummaryRef } from '../types'
+import '../styles/portfolio.css'
+import '../styles/account-governance.css'
 
 // Radix + the dialog are only needed once the account owner actually opens the
 // editor, so it's a route-chunk-style lazy import (matching ConnectDialog from

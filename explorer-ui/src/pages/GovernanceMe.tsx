@@ -16,6 +16,8 @@ import { useMyGovernanceAccounts } from '../governanceAccounts'
 import { reconnectRemembered, useChainWallets } from '../chainWallet'
 import { WalletAccounts } from '../components/gov/WalletAccounts'
 import { openVote, openWallets } from '../vote/voteBus'
+import '../styles/gov-lists.css'
+import '../styles/account-governance.css'
 
 // /governance/me: the reader's own governance — one ribbon across the accounts in
 // view (to vote, locked, unlockable, next unlock), what they still need to vote on,

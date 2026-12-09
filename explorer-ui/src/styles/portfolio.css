@@ -1,0 +1,438 @@
+/* Shared by the account page and a tag's page (pages/Account.tsx, pages/TagDetail.tsx),
+   which show one portfolio view for an account or a tag's members: the holdings
+   treemap and breakdown, balance history, the positions tabs (liquidity, orders,
+   borrowing) and the close-accounts section.
+   Imported by exactly those pages' modules, so Vite emits it with the chunk they
+   share: it loads, and is preloaded on a direct hit, with them instead of blocking
+   every route's first render. Every selector needs a class only modules loaded
+   with those pages name (tests/page-stylesheets.test.ts); shared tokens,
+   primitives and anything another page uses stay in global.css. It loads after
+   global.css, so a rule here must not tie in specificity with a global rule that
+   matches the same element. */
+
+/* Balances treemap — value-weighted tiles (see BalancesTreemap.tsx). Neutral
+   panels sized by USD value, each with a thin brand-accent share-bar; the docked
+   detail card is the tooltip for the hovered/focused/tapped tile. */
+.tm-panel { padding: 12px; }
+/* The treemap is full-bleed: it breaks out of the panel's padding on the top and
+   sides (negative margins) so it merges into the outer container. The panel's own
+   border and rounded top corners (via its overflow:hidden) frame it; the bottom
+   stays square because the detail card docks directly below. Tiles inside are
+   square and their hairline borders do the internal separating. */
+.tm { position: relative; margin: -12px -12px 0; overflow: hidden; }
+.tm-tile {
+  --tile: var(--accent);
+  position: absolute; overflow: hidden; box-sizing: border-box;
+  padding: 0; min-width: 0; text-align: left; border-radius: 0;
+  background: color-mix(in srgb, var(--tile) 12%, var(--bg-elev2));
+  border: 1px solid color-mix(in srgb, var(--tile) 30%, var(--separator));
+  color: var(--text-high); cursor: pointer; appearance: none;
+  transition: background .14s ease, border-color .14s ease, box-shadow .14s ease;
+}
+/* Hover/active emphasis is fill + a taller colour bar, never a square border or
+   inset ring — those have square corners that the rounded clip cuts on the edge
+   tiles. */
+.tm-tile:hover { background: color-mix(in srgb, var(--tile) 24%, var(--bg-elev2)); }
+.tm-tile.active { background: color-mix(in srgb, var(--tile) 30%, var(--bg-elev2)); }
+.tm-tile.active .tm-bar { height: 4px; }
+.tm-tile:focus-visible { outline: 2px solid var(--tile); outline-offset: -3px; z-index: 1; }
+/* Absolutely positioned so its padding never forces a minimum tile width — a tiny
+   tile stays tiny (and clips its content) instead of ballooning past the edge. */
+.tm-face { position: absolute; inset: 0; box-sizing: border-box; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+.tm-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+/* Symbol over name, stacked to the right of the icon, so the name sits directly
+   below the symbol. */
+.tm-id { display: flex; flex-direction: column; min-width: 0; }
+.tm-sym { font-family: 'Geist', sans-serif; font-weight: 600; font-size: 14px; color: var(--text-high); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tm-name { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-low); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The %/value pair is pinned to the tile bottom as a group, % above value. */
+.tm-pct { font-family: 'GeistMono', ui-monospace, monospace; font-variant-numeric: tabular-nums; font-size: 11px; color: var(--text-medium); margin-top: auto; }
+.tm-val { font-family: 'GeistMono', ui-monospace, monospace; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--text-high); }
+.tm-val-usd { color: var(--text-medium); font-size: 12px; }
+.tm-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--tile); }
+
+/* Docked detail card for the active tile. */
+/* The focused-asset detail flows directly inside the panel — no nested card
+   (border/background/radius), which read as a box inside a box. Horizontal
+   alignment comes from the panel's own padding. */
+.tm-detail { margin-top: 14px; }
+/* Desktop: identity, Value/Amount and the locks & reserves breakdown share one
+   flex band so the detail reads as a single combined level rather than three
+   stacked blocks. Head and metrics keep their natural size; the breakdown is
+   the flexible member that fills whatever width is left beside them (or wraps
+   to its own full-width line once there isn't room). */
+.tm-detail-band { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 28px; row-gap: 14px; }
+.tm-detail-head { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.tm-detail-id { display: flex; flex-direction: column; min-width: 0; }
+.tm-detail-sym { font-family: 'Geist', sans-serif; font-weight: 600; font-size: 15px; color: var(--text-high); }
+.tm-detail-name { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-low); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tm-detail-grid { display: flex; flex-wrap: wrap; gap: 10px 26px; flex: 0 0 auto; }
+.tm-metric { display: flex; flex-direction: column; gap: 3px; }
+.tm-metric-label { font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-low); }
+.tm-metric-value { font-family: 'GeistMono', ui-monospace, monospace; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--text-medium); }
+.tm-metric-value.strong { color: var(--text-high); }
+/* Amount = free + reserved; the lock/reserve breakdown below spells out the split. */
+.tm-amt { display: inline-flex; align-items: center; gap: 5px; }
+.tm-amt-sym { color: var(--text-low); }
+/* Shown when the focused asset is held only in the past (no live amount/value). */
+.tm-detail-note { margin-top: 10px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 12px; color: var(--text-low); }
+
+/* per-asset lock/reserve breakdown (BalanceBreakdown) — adaptive TWO rows.
+   Variant A (bar + legend fit one line): "Locks" label alone, then the bar
+   and the inline legend sharing the row below. Variant B (legend too wide):
+   the label sits beside the bar, and the legend drops to its own row below —
+   which is also what mobile always renders (see .bd-row1/.bd-row2 mobile
+   overrides). Sits inside .tm-detail-band as the flexible member: it grows to
+   fill the space left beside the identity + metrics, with a floor width so
+   the bar and legend stay legible, and wraps to its own full-width line when
+   it doesn't fit. */
+.tm-breakdown { display: flex; flex-direction: column; gap: 8px; flex: 1 1 320px; min-width: 260px; }
+/* Mobile: the breakdown always drops below identity + metrics rather than
+   squeezing in beside them at a marginal width. */
+@media (max-width: 720px) {
+  .tm-breakdown { flex-basis: 100%; }
+}
+/* Variant B row: label beside the bar. */
+.bd-row1 { display: flex; align-items: center; gap: 12px; }
+.bd-row1 .tm-metric-label { flex: 0 0 auto; white-space: nowrap; }
+.bd-row1 .hdx-chart-wrap { flex: 1 1 auto; min-width: 0; }
+/* Variant A row: bar (flexible) + legend (natural width) sharing a line, the
+   legend landing right after the bar — effectively right-aligned as the bar
+   grows to fill the rest of the row. */
+.bd-row2 { display: flex; align-items: center; gap: 14px; }
+.bd-row2 .hdx-chart-wrap { flex: 1 1 auto; min-width: 0; }
+.bd-row2 .bd-sched { flex: 0 0 auto; }
+/* Mobile: both variants collapse to the same stacked look — label line, bar
+   full-width below it, legend stacked further below — regardless of which
+   markup the fit measurement chose. */
+@media (max-width: 720px) {
+  .bd-row1, .bd-row2 { flex-direction: column; align-items: stretch; gap: 6px; }
+}
+.bd-agg { position: relative; height: 16px; border-radius: 8px; background: var(--panel-hover); overflow: hidden; }
+/* the faint inset ring keeps brand-black (GIGAHDX) slices legible between dark neighbors */
+.bd-agg-seg { position: absolute; top: 0; height: 100%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-high) 9%, transparent); }
+/* Bar-segment hover tip: mirrors a legend row's markup exactly (dot, cause,
+   compact amount, muted note) — no USD figure, unlike other hdx-chart tips. */
+.bd-tip-row { display: inline-flex; align-items: center; gap: 6px; }
+.bd-tip-row .bd-cause, .bd-tip-row .bd-note { overflow: visible; white-space: nowrap; }
+/* Legend: one row per lock/reserve source, mobile-first (today's stacked
+   look — dot, cause, amount, note in fixed columns). Desktop widens this to
+   a single wrapped inline line, each item separated by a muted divider. */
+.bd-sched { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+.bd-sched-row { display: grid; grid-template-columns: 8px 96px 104px 1fr; gap: 8px; align-items: baseline; font-family: 'GeistMono', ui-monospace, monospace; font-size: 11.5px; line-height: 1.35; }
+/* the faint ring keeps dark dots (GIGAHDX brand black) legible on dark surfaces */
+.bd-dot { width: 8px; height: 8px; border-radius: 50%; align-self: center; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-low) 60%, transparent); }
+.bd-cause { color: var(--text-high); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-sched-amt { color: var(--text-high); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.bd-note { color: var(--text-low); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) {
+  .bd-sched-row { grid-template-columns: 8px 82px 92px 1fr; gap: 6px; font-size: 11px; }
+}
+@media (min-width: 721px) {
+  /* Right-aligned so the legend ends flush with the bar's right edge rather
+     than starting under the "Locks" label. */
+  .bd-sched { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; row-gap: 6px; column-gap: 0; }
+  .bd-sched-row { display: inline-flex; align-items: baseline; gap: 6px; flex-shrink: 0; }
+  .bd-sched-row .bd-cause, .bd-sched-row .bd-note { overflow: visible; white-space: nowrap; }
+  .bd-sched-row .bd-sched-amt { text-align: left; }
+  .bd-sched-row:not(:last-child)::after { content: '|'; align-self: center; color: var(--text-lowest); margin: 0 10px; }
+}
+/* Off-screen clone of the legend used only to measure its natural single-line
+   width (item count + note lengths both affect it) for the fit decision
+   above — absolutely positioned out of flow so it never affects layout or
+   paints, and unconstrained so it never wraps regardless of viewport. */
+.bd-legend-measure { position: absolute; left: -9999px; top: -9999px; visibility: hidden; display: flex; align-items: baseline; pointer-events: none; }
+/* Balance-history graph for the focused asset, docked inside the detail card. The
+   slot holds a stable height (matching the chart) so an asset with no indexed
+   history doesn't collapse it and shift the rows below as the pointer sweeps. */
+.tm-hist { margin-top: 14px; min-height: 243px; }
+.tm-hist-head { display: flex; align-items: center; margin-bottom: 6px; }
+
+/* Selectable rows: unpriced current holdings + historically held assets. Each
+   chip focuses its asset above rather than navigating away. */
+.tm-unpriced { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--separator); }
+.tm-rowgroup + .tm-rowgroup { margin-top: 14px; }
+.tm-unpriced-cap { display: block; font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-low); margin-bottom: 8px; }
+.tm-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.tm-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px; border-radius: 9999px; background: var(--bg-elev2); border: 1px solid var(--separator); font-family: 'Geist', sans-serif; font-size: 13px; color: var(--text-medium); cursor: pointer; appearance: none; text-align: left; transition: border-color 140ms, color 140ms, background 140ms; }
+.tm-chip:hover { border-color: var(--text-lowest); color: var(--text-high); }
+.tm-chip.on { border-color: var(--sky); background: var(--sky-soft); color: var(--text-high); }
+.tm-chip-val { font-family: 'GeistMono', ui-monospace, monospace; font-variant-numeric: tabular-nums; font-size: 11px; color: var(--text-low); }
+.tm-chips-scroll { max-height: 148px; overflow-y: auto; margin-top: 4px; }
+.tm-empty { padding: 22px; color: var(--text-low); font-family: 'GeistMono', ui-monospace, monospace; font-size: 13px; text-align: center; }
+/* A tag's icon inside that avatar: the avatar already draws the circle and its
+   border, so the icon brings no second ring of its own and a tag header reads
+   exactly like an account's. */
+.acct-avatar-icon { width: 100%; height: 100%; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; }
+
+/* Lazy behavioral relationship analysis on account overview. */
+/* Symmetric vertical margins: collapses against neighbours that bring their
+   own, and keeps clearance from flush panels (tag page's member list). */
+.close-accounts-summary-copy { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.close-accounts-title { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; font-weight: 600; color: var(--text-medium); text-transform: uppercase; letter-spacing: 0.1em; }
+.close-accounts-subtitle { font-size: 11px; color: var(--text-low); }
+.close-accounts-chevron { margin-left: auto; color: var(--text-low); font-size: 18px; transition: transform 150ms var(--ease-standard); }
+.close-accounts[open] .close-accounts-chevron { transform: rotate(180deg); }
+.close-accounts-context { margin-bottom: 10px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; color: var(--text-low); text-transform: uppercase; letter-spacing: 0.06em; }
+.close-accounts-list, .close-account-reasons { padding: 0; list-style: none; }
+.close-account-match { padding: 13px 0; border-bottom: 1px solid var(--separator); }
+.close-account-match:first-child { padding-top: 4px; }
+.close-account-match:last-child { border-bottom: 0; }
+.close-account-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.close-account-confidence { display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 9999px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 9px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; }
+.close-account-confidence.strong { color: var(--green-text); background: var(--green-soft); }
+.close-account-confidence.moderate { color: var(--amber-text); background: var(--amber-soft); }
+.close-account-seen { margin-left: auto; font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; color: var(--text-low); white-space: nowrap; }
+.close-account-reasons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.close-account-reasons li { padding: 4px 8px; border: 1px solid var(--separator); border-radius: 7px; background: var(--panel); color: var(--text-medium); font-size: 11px; }
+.close-accounts-disclaimer { margin-top: 12px; padding: 10px 12px; border-left: 2px solid var(--amber); border-radius: 0 8px 8px 0; background: var(--amber-soft); color: var(--text-medium); font-size: 11px; }
+.close-accounts-state { display: flex; min-height: 96px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; color: var(--text-medium); font-size: 12px; }
+.close-accounts-state strong { color: var(--text-high); font-size: 13px; }
+.close-accounts-retry { margin-top: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--sky); font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; }
+.close-accounts-retry:hover { background: var(--panel-hover); color: var(--text-high); }
+.close-accounts-loading { display: grid; gap: 8px; color: var(--text-low); font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; }
+.close-account-skeleton { display: flex; justify-content: space-between; gap: 20px; padding: 9px 0; }
+.close-account-skeleton span { width: 160px; height: 11px; border-radius: 6px; background: linear-gradient(90deg, var(--panel) 25%, var(--panel-hover) 37%, var(--panel) 63%); background-size: 400% 100%; animation: sk 1.4s ease infinite; }
+.close-account-skeleton span:last-child { width: 240px; }
+
+@media (max-width: 720px) {
+  .close-account-head { align-items: flex-start; flex-wrap: wrap; }
+  .close-account-seen { width: 100%; margin-left: 0; }
+  .close-account-reasons { flex-direction: column; }
+  .close-account-skeleton span:last-child { width: 45%; }
+}
+
+/* money market card */
+.mm-title { font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; }
+/* inline-flex + centered items: a market-logo icon inside the note (GIGAHDX)
+   would otherwise sit on the text baseline and push the whole note upward
+   relative to the primary market's plain-text note. */
+.mm-title-note { display: inline-flex; align-items: center; gap: 4px; color: var(--text-low); font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; }
+/* Inside a stacked definition cell the row is the last thing in the cell, whose
+   own padding already ends it — the trailing margin only made those cells read
+   bottom-heavy (the verify panel's forge/hardhat blocks). */
+.mm-card { background: var(--bg-elev); border: 1px solid var(--separator); border-radius: 16px; padding: 18px 20px; margin-bottom: 8px; }
+.mm-summary { display: flex; flex-wrap: wrap; gap: 28px; padding-bottom: 16px; border-bottom: 1px solid var(--separator); }
+
+/* two-sided health badge: color-coded factor | DefiSim, the whole thing one link */
+.mm-bar-track { position: relative; height: 8px; background: var(--panel); border-radius: 9999px; overflow: hidden; }
+.mm-bar-fill { height: 100%; background: linear-gradient(90deg, var(--green), var(--amber)); border-radius: 9999px; }
+.mm-bar-liq { position: absolute; top: -2px; bottom: -2px; left: 100%; width: 2px; background: var(--red); transform: translateX(-1px); }
+.mm-collateral-badge { font-size: 9px; }
+
+/* Protocol Revenue detail tab: /revenue's breakdown at the account grain, each
+   stream row expandable into its per-asset composition. */
+.revbd-total { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+.revbd-total .k { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--text-low); }
+.revbd-total .v { font-size: 16px; font-weight: 600; }
+.revbd-stream.expandable { cursor: pointer; }
+.revbd-stream.expandable:hover td { background: var(--panel-hover); }
+.revbd-chev { margin-left: 7px; font-size: 10px; color: var(--text-low); }
+/* Asset sub-rows: indented under the stream's dot, visually part of its group. */
+.revbd-asset-cell { display: inline-flex; align-items: center; gap: 12px; min-width: 0; }
+/* Share-of-stream bar in the stream's own color; width set inline. */
+.revbd-assetbar { flex: none; width: 90px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--text-low) 14%, transparent); overflow: hidden; }
+.revbd-assetbar > span { display: block; height: 100%; border-radius: 2px; }
+
+@media (max-width: 720px) {
+  .revbd-assetbar { display: none; }
+}
+
+/* ===== Orders tab (components/positions/OrdersTab.tsx) ===== */
+/* The working-orders line: label over value, cells in one row that wraps on a
+   phone. The ribbon's type (mono label, mono value) at table-cell scale, so it
+   reads as a caption of the tables beneath rather than a second page header. */
+.ord-kpis { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 26px; margin: 24px 0 0; padding: 12px 16px; border: 1px solid var(--separator); border-radius: 14px; background: var(--bg-elev); }
+.ord-kpi { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ord-kpi .k { font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-low); white-space: nowrap; }
+.ord-kpi .v { font-family: 'GeistMono', ui-monospace, monospace; font-size: 14px; font-weight: 600; color: var(--text-high); white-space: nowrap; }
+.ord-kpi .u { font-weight: 400; font-size: 11px; color: var(--text-low); }
+.ord-kpi-sep { width: 1px; align-self: stretch; background: var(--separator); }
+.ord-none { margin: 24px 0 0; color: var(--text-low); font-size: 13px; }
+@media (max-width: 620px) {
+  .ord-kpis { gap: 10px 18px; padding: 10px 14px; }
+  .ord-kpi-sep { display: none; }
+}
+/* The kind filter sits on the section title's line and keeps its own width —
+   three short words do not need the activity bar's full-width track. */
+.sec-title-row .ord-seg { flex: 0 0 auto; }
+/* Kind word under the pair: the shared .dca-kind pill, tinted per kind in the
+   activity palette — a pallet DCA in the trade family's DCA shade, the two
+   intent kinds in the intent violets. */
+.ord-id { display: flex; align-items: center; gap: 6px; }
+.dca-kind.ord-kind-dca { color: var(--cat-trade-dca); background: color-mix(in srgb, var(--cat-trade-dca) 14%, transparent); }
+.dca-kind.ord-kind-dca-intent { color: var(--cat-intent-dca); background: color-mix(in srgb, var(--cat-intent-dca) 14%, transparent); }
+.ord-state { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }
+.ord-tbl .asset-flow { flex-wrap: nowrap; white-space: nowrap; }
+.ord-tbl td[data-label="Avg price"], .ord-tbl td[data-label="Trades"], .ord-tbl td[data-label="Sold"], .ord-tbl td[data-label="Received"] { white-space: nowrap; }
+.ord-reason { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) {
+  .ord-id { justify-content: flex-end; }
+  .ord-reason { max-width: none; }
+}
+
+/* ===== Liquidity tab (components/positions/LiquidityTab.tsx) ===== */
+.lpt-fold { display: block; margin: 8px 0 0 auto; font-size: 12px; }
+/* The summary ribbon: the Orders tab's ribbon type (mono label over mono value)
+   on an even five-column grid, each figure with an optional caption line that
+   names what it leaves out (unpriced, unpayable, APR coverage). */
+.lpt-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px 22px; margin: 24px 0 0; padding: 12px 16px; border: 1px solid var(--separator); border-radius: 14px; background: var(--bg-elev); }
+.lpt-kpi { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lpt-kpi .lab { font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-low); white-space: nowrap; }
+.lpt-kpi .amt { font-family: 'GeistMono', ui-monospace, monospace; font-size: 15px; font-weight: 600; color: var(--text-high); white-space: nowrap; }
+.lpt-kpi .hint { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-low); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 720px) { .lpt-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px 14px; } }
+/* Section header with the Expand/Collapse all control on its line. */
+.lpt-head { justify-content: space-between; }
+.lpt-head .lpt-title { margin: 0; }
+.lpt-sub-title { margin-left: 10px; font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--text-low); }
+.lpt-toggle-all { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-medium); padding: 4px 10px; border: 1px solid var(--separator); border-radius: 9999px; }
+.lpt-toggle-all:hover { color: var(--text-high); border-color: var(--text-low); }
+.lpt-toggle-all:focus-visible, .lpt-tbl .exp-btn:focus-visible { outline: 2px solid var(--sky-deep); outline-offset: 2px; }
+/* Pool row: caret, icon, name over its venue badges. */
+.lpt-pool-cell { gap: 10px; }
+.lpt-pool-cell .exp-btn { flex: none; }
+.lpt-pool-link { color: var(--text-high); text-decoration: none; }
+.lpt-pool-link:hover { text-decoration: underline; }
+.lpt-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.lpt-badges .badge, .lpt-pos-name .badge, .lpt-earned .badge { padding: 1px 7px; font-size: 9.5px; }
+/* Position sub-rows sit under their pool, indented past the caret and a shade
+   deeper, so the aggregate and its parts read as one block. */
+.lpt-tbl tr.lpt-pos > td { background: color-mix(in srgb, var(--bg) 55%, transparent); padding-top: 8px; padding-bottom: 8px; }
+.lpt-pos-name { display: flex; align-items: center; gap: 8px; padding-left: 44px; }
+.lpt-leg2 { font-size: 11px; font-weight: 400; color: var(--text-low); }
+.lpt-note { font-size: 11px; color: var(--text-low); }
+.lpt-warn { font-size: 12px; margin: -4px 0 10px; }
+.lpt-empty { padding: 18px 16px; font-size: 13px; }
+.lpt-subsec { margin-top: 20px; }
+.lpt-foot { font-size: 11px; margin-top: 8px; }
+.lpt-active { color: var(--green-text); font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.lpt-tbl tr.lpt-total > td { border-top: 1px solid var(--border); font-weight: 600; color: var(--text-high); }
+.lpt-total-lab { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-medium); }
+@media (max-width: 720px) {
+  /* The pool cell is the card's title: left-aligned, no floated label. */
+  .lpt-tbl tbody td[data-label="Pool"] { text-align: left; }
+  .lpt-tbl tbody td[data-label="Pool"] .asset-row { justify-content: flex-start; }
+  .lpt-tbl tbody td[data-label="Pool"]::before { display: none; }
+  .lpt-tbl tbody td.cell-empty { display: none; }
+  .lpt-tbl tbody td[data-label="Position"] { text-align: left; }
+  .lpt-tbl tbody td[data-label="Position"]::before { display: none; }
+  .lpt-pos-name { padding-left: 0; }
+  .lpt-tbl tr.lpt-pos { margin-left: 14px; border-left: 2px solid var(--separator); }
+  .lpt-head .lpt-sub-title { display: none; }
+  /* Position history cards: pool and last value on the title line, venue and
+     handle under them, then the two dates — four lines instead of six. */
+  .lpt-hist tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .lpt-hist tbody td { grid-column: 1 / -1; }
+  .lpt-hist tbody td[colspan] { grid-column: 1 / -1; }
+  .lpt-hist tbody td[data-label="Pool"] { grid-column: 1; grid-row: 1; }
+  .lpt-hist tbody td[data-label="Last value"] { grid-column: 2; grid-row: 1; padding-top: 9px; font-weight: 600; color: var(--text-high); }
+  .lpt-hist tbody td[data-label="Venue"] { grid-column: 1; grid-row: 2; text-align: left; }
+  .lpt-hist tbody td[data-label="Position"] { grid-column: 2; grid-row: 2; text-align: right; }
+  .lpt-hist tbody td[data-label="Pool"]::before, .lpt-hist tbody td[data-label="Last value"]::before,
+  .lpt-hist tbody td[data-label="Venue"]::before, .lpt-hist tbody td[data-label="Position"]::before { display: none; }
+}
+
+/* ===== Borrow tab (components/positions/BorrowTab.tsx) ===== */
+/* One card per (account × market). The header carries who, which market and the
+   health factor; the body is a dense strip: risk bar, KPI row, reserves table,
+   then the collapsible history. Series hues: supply side / debt side / incentives,
+   one step per theme (CVD-checked against each surface). */
+.bw-card { --bw-sup: #3D8FE8; --bw-debt: #D2672A; margin-bottom: 14px; }
+:root[data-theme="light"] .bw-card { --bw-sup: #2C89E9; --bw-debt: #D9601C; }
+.bw-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0 2px 8px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-medium); }
+.bw-title { font-size: 12px; font-weight: 600; color: var(--text-high); margin: 0; }
+.bw-head-end { margin-left: auto; display: inline-flex; align-items: center; gap: 12px; }
+.bw-hf { display: inline-flex; align-items: center; gap: 6px; }
+.bw-hf-k { color: var(--text-low); font-size: 10px; }
+.bw-hf .hf { font-size: 15px; padding: 2px 9px; letter-spacing: 0; }
+.bw-closed-badge { background: var(--panel); color: var(--text-low); }
+.ext-link.bw-defisim { margin-left: 0; text-transform: none; letter-spacing: 0; }
+.bw-body.mm-card { padding: 12px 16px 6px; }
+.bw-closed .bw-body.mm-card { border-style: dashed; }
+.bw-risk { display: flex; align-items: center; gap: 12px; padding: 2px 0 10px; }
+.bw-risk .mm-bar-track { flex: 1 1 auto; height: 6px; }
+.bw-risk-lab { display: inline-flex; gap: 8px; flex: 0 0 auto; font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-medium); white-space: nowrap; }
+/* The disclosure rule below is the seam; the summary's own border would double it. */
+.bw-kpis.mm-summary { gap: 10px 26px; padding-bottom: 6px; border-bottom: 0; }
+.bw-kpis .mm-stat .v { font-size: 15px; display: inline-flex; align-items: baseline; gap: 2px; }
+.bw-kpis .mm-stat .v .yh-trigger { font-weight: 600; }
+.bw-inc { display: inline-flex; align-items: baseline; gap: 6px; }
+.bw-inc-part { display: inline-flex; align-items: baseline; gap: 4px; }
+.bw-inc-k { font-size: 10px; font-weight: 400; color: var(--text-low); }
+.bw-inc-sep { color: var(--text-low); font-weight: 400; }
+.bw-unpriced { font-size: 10px; font-weight: 400; color: var(--amber-text); }
+.bw-notice { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: var(--amber-soft); color: var(--amber-text); font-size: 12px; line-height: 1.4; }
+.bw-tbl-wrap { overflow-x: auto; margin: 0 -4px; border-bottom: 1px solid var(--separator); }
+.tbl.bw-tbl { min-width: 0; }
+.bw-tbl thead th { padding: 8px 8px; }
+.bw-tbl tbody td { padding: 6px 8px; font-size: 12px; white-space: nowrap; }
+.bw-tbl .r { text-align: right; }
+/* Middle, not baseline: an inline-flex box led by its icon would otherwise sit above the text beside it. */
+.bw-asset { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
+.bw-usd { font-size: 11px; }
+.bw-closed-note { margin-left: 8px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; vertical-align: middle; }
+.bw-row-closed td { color: var(--text-medium); }
+.bw-earned { color: var(--bw-sup); }
+.bw-paid { color: var(--bw-debt); }
+/* The card's disclosure (DisclosureRule): a full-width hairline seam with the
+   label centred on it. The whole row is the hit target; the pill lifts on hover
+   and the rules firm up, so the affordance shows without shouting. The nested
+   closed-reserves variant is the same shape a step quieter. */
+.bw-rule { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; padding: 4px 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.bw-rule::before, .bw-rule::after { content: ''; flex: 1 1 0; height: 1px; background: var(--border); transition: background-color 160ms var(--ease-standard, ease); }
+.bw-rule-pill { display: inline-flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; font-size: 12px; line-height: 16px; color: var(--text-medium); transition: color 160ms var(--ease-standard, ease), background-color 160ms var(--ease-standard, ease), border-color 160ms var(--ease-standard, ease); }
+.bw-rule-label { white-space: nowrap; font-weight: 500; }
+.bw-rule-meta { color: var(--text-low); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bw-rule-chev { flex: 0 0 auto; color: var(--text-low); transition: transform 200ms var(--ease-out-soft, ease), color 160ms var(--ease-standard, ease); }
+.bw-rule[aria-expanded="true"] .bw-rule-chev { transform: rotate(180deg); }
+.bw-rule:hover .bw-rule-pill { color: var(--text-high); background: var(--panel-hover); border-color: var(--border); }
+.bw-rule:hover .bw-rule-chev { color: var(--text-medium); }
+.bw-rule:hover::before, .bw-rule:hover::after { background: var(--text-lowest); }
+.bw-rule:focus-visible .bw-rule-pill { color: var(--text-high); outline: 2px solid var(--accent); outline-offset: 1px; }
+.bw-rule-sub { padding: 6px 0 2px; }
+.bw-rule-sub .bw-rule-pill { font-size: 11.5px; padding: 3px 10px; }
+.bw-rule-sub::before, .bw-rule-sub::after { background: var(--separator); }
+.bw-details { padding-top: 4px; }
+.bw-tbl-wrap:has(+ .bw-rule) { border-bottom: 0; }
+.bw-reserves { padding-bottom: 6px; }
+.bw-hist-body { padding: 8px 0 6px; }
+.bw-hist-loading { padding: 18px 0; font-family: 'GeistMono', ui-monospace, monospace; font-size: 12px; }
+.bw-hist { display: flex; flex-direction: column; gap: 10px; }
+.bw-chart { margin: 0; }
+.bw-chart + .bw-chart { padding-top: 8px; border-top: 1px solid var(--separator); }
+.bw-chart-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 2px; }
+.bw-chart-head .bal-legend { margin: 0 !important; gap: 12px; font-size: 10.5px; }
+.bw-chart-title { font-size: 12px; font-weight: 500; color: var(--text-high); }
+.bw-chart-sub { font-family: 'GeistMono', ui-monospace, monospace; font-size: 10.5px; color: var(--text-low); }
+.bw-chart-note { margin: 2px 0 0; font-size: 11px; color: var(--text-low); }
+/* The history chart's bottom strip is the liquidation zone, where the markers sit: keep the zoom reset out of it. */
+.bw-hist .chart-zoom-reset { bottom: auto; top: 4px; }
+.bw-card-loading { padding: 16px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .bw-rule::before, .bw-rule::after, .bw-rule-pill, .bw-rule-chev { transition: none; } }
+@media (max-width: 720px) {
+  .bw-head-end { margin-left: 0; width: 100%; justify-content: space-between; }
+  .bw-body.mm-card { padding: 10px 12px 4px; }
+  .bw-kpis.mm-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+  .bw-kpis .bw-kpi-inc { grid-column: 1 / -1; }
+  .bw-tbl-wrap { margin: 0; overflow: visible; }
+  .bw-tbl tbody tr { padding: 6px 0; }
+  .bw-tbl tbody td { padding: 3px 2px; white-space: normal; }
+  /* The shared card rule clips each cell (overflow: hidden) to contain its floated
+     label; a clipping cell scrolls itself to reveal a focused rate trigger, and that
+     scroll closes the rate card. flow-root contains the float without clipping. */
+  .bw-tbl tbody td[data-label] { overflow: visible; display: flow-root; }
+  .bw-tbl tbody td[data-label].bw-nil { display: none; }
+  .bw-tbl tbody td[data-label="Asset"] { text-align: left; }
+  .bw-tbl tbody td[data-label="Asset"]::before { display: none; }
+  /* The charts scale an 860-unit viewBox down ~2.5x here; axis type is sized in
+     viewBox units so it lands near 7px. */
+  .bw-hist .hdx-ax { font-size: 18px; }
+  /* y-axis labels at this size reach a little past the chart's gutter, into the card padding. */
+  .bw-hist .day-chart { overflow: visible; }
+}
+/* Phone cards: a stream row drops its empty earned/paid line, a pot row keeps its net only. */
+
+@media (max-width: 720px) {
+  .ur-breakdown-tbl .revbd-other td:empty { display: none; }
+}

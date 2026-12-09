@@ -1,0 +1,77 @@
+/* Shared by the governance hub and a referendum's page (pages/Governance.tsx,
+   pages/Referendum.tsx): the live referendum card (components/gov/LiveCard.tsx).
+   Imported by exactly those pages' modules, so Vite emits it with the chunk they
+   share: it loads, and is preloaded on a direct hit, with them instead of blocking
+   every route's first render. Every selector needs a class only modules loaded
+   with those pages name (tests/page-stylesheets.test.ts); shared tokens,
+   primitives and anything another page uses stay in global.css. It loads after
+   global.css, so a rule here must not tie in specificity with a global rule that
+   matches the same element. */
+
+/* Stacks a value under a full-width element (a tally bar) inside the flex-row .dd. */
+.vb-nay-text { color: var(--red-text); }
+
+/* ── /governance ──────────────────────────────────────────────────────────────
+   One page for every decision body. The live cards lead; the shared status
+   tones (good / bad / live / quiet) are the page's one visual vocabulary. */
+.gov-card { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elev); text-decoration: none; color: inherit; transition: border-color .14s, transform 90ms ease; }
+.gov-card:hover { border-color: var(--accent); }
+.gov-card:active { transform: scale(0.99); }
+.gov-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gov-card-clock { margin-left: auto; font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-medium); white-space: nowrap; }
+.gov-card-title { font-size: 14px; font-weight: 600; color: var(--text-high); line-height: 1.35;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.gov-card-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: auto; }
+.gov-card-tally { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-medium); }
+.gov-tallybar { width: 74px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--text-low) 22%, transparent); overflow: hidden; display: inline-block; }
+.gov-tallybar > span { display: block; height: 100%; background: color-mix(in srgb, var(--green) 75%, var(--text-low)); }
+
+/* the referendum page */
+.tone-pass, .tone-done-good { --tone: var(--green); }
+.tone-track { --tone: var(--sky-deep); }
+.tone-fail, .tone-done-bad { --tone: var(--red); }
+.tone-wait { --tone: var(--amber); }
+.tone-quiet { --tone: var(--text-medium); }
+:root[data-theme="dark"] .tone-track { --tone: var(--sky); }
+
+/* the hub */
+.gov-card { position: relative; overflow: hidden; }
+.gov-card::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--tone, transparent); }
+.gov-card.verdict-pass { --tone: var(--green); }
+.gov-card.verdict-fail { --tone: var(--red); }
+.gov-card.verdict-wait { --tone: var(--amber); }
+.gov-card.verdict-track { --tone: var(--sky-deep); }
+.gov-card-verdict { font-family: 'Gazpacho', serif; font-weight: 600; font-size: 16px; color: var(--tone-text, var(--tone)); }
+.gov-card-meters { display: grid; gap: 5px; }
+.gov-meter { display: grid; grid-template-columns: 64px 1fr 56px; align-items: center; gap: 8px; font-size: 11px; color: var(--text-medium); }
+.gov-meter-track { position: relative; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--text-low) 18%, transparent); }
+.gov-meter-fill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--green); }
+.gov-meter-track.support .gov-meter-fill { background: var(--sky-deep); }
+:root[data-theme="dark"] .gov-meter-track.support .gov-meter-fill { background: var(--sky); }
+.gov-meter-bar { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text-high); border-radius: 1px; }
+.gov-meter-num { font-family: 'GeistMono', ui-monospace, monospace; text-align: right; color: var(--text-high); }
+.gov-meter-num.short { color: var(--text-medium); }
+/* A delegation is a sentence ("4 members delegate 44.4B HDX to …"): it flows as text,
+   not as flex items, which would put the row's gap between every word and figure. */
+.gov-card-foot { font-size: 12px; }
+.gov-card-foot .mono { font-size: 11.5px; }
+
+/* Meters: approval green, support blue; under the bar amber (projected to meet it) or red. */
+.gov-meter-track.below .gov-meter-fill, :root[data-theme="dark"] .gov-meter-track.support.below .gov-meter-fill { background: var(--amber); }
+.gov-meter-track.short .gov-meter-fill, :root[data-theme="dark"] .gov-meter-track.support.short .gov-meter-fill { background: var(--red); }
+.gov-row-meters .gov-meter { grid-template-columns: 58px 1fr 52px; font-size: 10.5px; }
+/* A verdict word is text in its tone: the tone's text-safe shade (4.5:1 on the page grounds). */
+.tone-pass, .tone-done-good { --tone-text: var(--green-text); }
+.tone-fail, .tone-done-bad { --tone-text: var(--red-text); }
+.tone-wait { --tone-text: var(--amber-text); }
+
+/* Live cards: one link (the title) stretched over the card, the reader's state in the corner. */
+.gov-cards .gov-card-verdict { color: var(--text-high); }
+.gov-card:hover { border-color: color-mix(in srgb, var(--text-high) 28%, transparent); }
+.gov-card-link { color: inherit; text-decoration: none; }
+.gov-card-link::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.gov-card-link:focus-visible { outline: none; }
+.gov-card:has(.gov-card-link:focus-visible) { outline: 2px solid var(--sky); outline-offset: 2px; }
+.gov-card-foot { min-height: 34px; }
+.gov-card-where { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11.5px; color: var(--text-low); }
+.gov-card-mine { position: relative; z-index: 1; margin-left: auto; display: inline-flex; align-items: center; }

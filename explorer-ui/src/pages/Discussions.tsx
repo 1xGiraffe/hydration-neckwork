@@ -6,6 +6,7 @@ import { Crumbs, SkeletonRows } from '../components/ui'
 import { useActionGate } from '../forumSession'
 import { DiscussionItem } from '../components/gov/GovLists'
 import { NotReady } from '../components/gov/GovUi'
+import '../styles/gov-lists.css'
 
 // /discussions — the forum's list, most recently active first. It renders titles and
 // plain-text excerpts only, so it lives apart from the post pages (pages/Forum.tsx)

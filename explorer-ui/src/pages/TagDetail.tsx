@@ -27,6 +27,7 @@ import { listForTag, looksLikeUserTagId, tagMapStatus, useTagMapVersion } from '
 import { ListTagDetail } from './ListTagDetail'
 import { TagScope } from '../components/tagScope'
 import { usePublicListTagList } from '../hooks/useUser'
+import '../styles/portfolio.css'
 
 const ConnectDialog = lazyView(() => import('../components/ConnectDialog').then(m => ({ default: m.ConnectDialog })), null)
 

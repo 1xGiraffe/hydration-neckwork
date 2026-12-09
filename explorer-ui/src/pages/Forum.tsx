@@ -11,6 +11,7 @@ import { NotReady, forumLabelText, humanDate } from '../components/gov/GovUi'
 import { forumPostLabel, forumPostPath, subjectPostId, type SubjectRoute } from '../governanceSubjects'
 import type { ForumPostDetail } from '../governanceTypes'
 import { ApiError } from '../api/explorer'
+import '../styles/post-thread.css'
 
 // The forum's post pages: /discussions/new, /discussions/<id> (one discussion with
 // its thread), plus the archive records' pages (/governance/<route>/<id>), which are

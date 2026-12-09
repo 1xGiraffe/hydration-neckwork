@@ -19,6 +19,15 @@ import { describe, expect, it } from 'vitest'
 //   statically by nothing outside the owners, so they stay in the page's chunk;
 // - every selector requires a class that only the owners name: a string or
 //   template literal anywhere else in src/ (or index.html) naming it fails.
+//
+// A block that a few pages draw, and no other, lives in a sheet shared by exactly
+// those pages (SHARED_SHEETS): each of them imports it, so Vite emits it with the
+// chunk they share and it loads with any of them. The same holds there, for the
+// page set: the sheet's importers are those pages, which nothing imports
+// statically (each is a lazily loaded entry); its owners are the modules that load
+// with those pages and with nothing else (every entry — main.tsx or a lazily
+// imported module — whose static imports reach them is one of the pages); and every
+// selector requires a class only those owners name.
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url))
 
@@ -34,17 +43,26 @@ const SHEETS: Record<string, { importer: string; owners: string[] }> = {
   'styles/intent.css': { importer: 'pages/Intent.tsx', owners: ['pages/Intent.tsx', 'components/IntentPriceChart.tsx', 'utils/intentChart.ts'] },
 }
 
+const SHARED_SHEETS: Record<string, string[]> = {
+  'styles/portfolio.css': ['pages/Account.tsx', 'pages/TagDetail.tsx'],
+  'styles/post-thread.css': ['pages/Forum.tsx', 'pages/Referendum.tsx'],
+  'styles/gov-lists.css': ['pages/Discussions.tsx', 'pages/Governance.tsx', 'pages/GovernanceMe.tsx'],
+  'styles/live-card.css': ['pages/Governance.tsx', 'pages/Referendum.tsx'],
+  'styles/account-governance.css': ['pages/Account.tsx', 'pages/GovernanceMe.tsx'],
+}
+
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)])
 }
 const SOURCES = files(SRC).filter(f => /\.tsx?$/.test(f)).map(f => relative(SRC, f).split('\\').join('/'))
 
-interface Parsed { literals: string; staticImports: string[] }
+interface Parsed { literals: string; staticImports: string[]; dynamicImports: string[] }
 function parse(file: string): Parsed {
   const text = readFileSync(join(SRC, file), 'utf8')
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   const literals: string[] = []
   const staticImports: string[] = []
+  const dynamicImports: string[] = []
   const visit = (n: ts.Node) => {
     if (ts.isTemplateHead(n) || ts.isTemplateMiddle(n)) literals.push(n.text + '${')
     else if (ts.isTemplateTail(n)) literals.push(n.text)
@@ -58,16 +76,35 @@ function parse(file: string): Parsed {
       const target = relative(SRC, resolve(SRC, dirname(file), n.moduleSpecifier.text)).split('\\').join('/')
       staticImports.push(target)
     }
+    if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteral(n.arguments[0]) && n.arguments[0].text.startsWith('.')) {
+      dynamicImports.push(relative(SRC, resolve(SRC, dirname(file), n.arguments[0].text)).split('\\').join('/'))
+    }
     ts.forEachChild(n, visit)
   }
   visit(sf)
   // A template head or a concatenated string ends in `${`, so a class built as `foo-${x}` shows as a prefix.
-  return { literals: literals.join('\n'), staticImports }
+  return { literals: literals.join('\n'), staticImports, dynamicImports }
 }
 const PARSED = new Map(SOURCES.map(f => [f, parse(f)]))
 const INDEX_HTML = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8')
 
 const resolvesTo = (spec: string, file: string) => spec === file || spec === file.replace(/\.tsx?$/, '')
+const moduleOf = (spec: string) => SOURCES.find(f => resolvesTo(spec, f) || resolvesTo(spec, f.replace(/\/index\.tsx?$/, '')))
+
+/** Every module that starts a load: main.tsx, and each module something imports lazily. */
+const ENTRIES = [...new Set(['main.tsx', ...SOURCES.flatMap(f => PARSED.get(f)!.dynamicImports.map(moduleOf)).filter((f): f is string => !!f)])]
+/** The modules an entry loads: its static imports, transitively. */
+const LOADS = new Map(ENTRIES.map(entry => {
+  const seen = new Set<string>([entry])
+  const queue = [entry]
+  while (queue.length) {
+    for (const spec of PARSED.get(queue.pop()!)!.staticImports) {
+      const m = moduleOf(spec)
+      if (m && !seen.has(m)) { seen.add(m); queue.push(m) }
+    }
+  }
+  return [entry, seen]
+}))
 
 /** Every selector of every rule in a stylesheet, @media blocks included; comments dropped. */
 function selectors(css: string): string[] {
@@ -130,6 +167,38 @@ describe('page stylesheets', () => {
       })
 
       it('requires, in every selector, a class only the page names', () => {
+        const outside = SOURCES.filter(f => !owners.includes(f)).map(f => PARSED.get(f)!.literals).join('\n') + '\n' + INDEX_HTML
+        const inside = owners.map(f => PARSED.get(f)!.literals).join('\n')
+        const sels = selectors(css)
+        expect(sels.length).toBeGreaterThan(0)
+        const shared = sels.filter(sel => !alternatives(sel).every(classes => classes.some(c => named(c, inside) && !named(c, outside))))
+        expect(shared).toEqual([])
+      })
+    })
+  }
+})
+
+describe('shared stylesheets', () => {
+  for (const [sheet, pages] of Object.entries(SHARED_SHEETS)) {
+    describe(sheet, () => {
+      const css = readFileSync(join(SRC, sheet), 'utf8')
+      // The modules that load with these pages and nothing else.
+      const owners = SOURCES.filter(f => {
+        const loadedBy = ENTRIES.filter(e => LOADS.get(e)!.has(f))
+        return loadedBy.length > 0 && loadedBy.every(e => pages.includes(e))
+      })
+
+      it('is imported by exactly its pages, each a lazily loaded entry nothing imports statically', () => {
+        const importers = SOURCES.filter(f => PARSED.get(f)!.staticImports.some(s => s === sheet))
+        expect(importers.sort()).toEqual([...pages].sort())
+        for (const page of pages) {
+          expect(ENTRIES, page).toContain(page)
+          expect(ENTRIES.filter(e => LOADS.get(e)!.has(page)), page).toEqual([page])
+        }
+      })
+
+      it('requires, in every selector, a class only modules loaded with those pages name', () => {
+        expect(owners).toEqual(expect.arrayContaining(pages))
         const outside = SOURCES.filter(f => !owners.includes(f)).map(f => PARSED.get(f)!.literals).join('\n') + '\n' + INDEX_HTML
         const inside = owners.map(f => PARSED.get(f)!.literals).join('\n')
         const sels = selectors(css)

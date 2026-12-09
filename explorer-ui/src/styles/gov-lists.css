@@ -1,0 +1,76 @@
+/* Shared by the governance hub, the discussions list and /governance/me
+   (pages/Governance.tsx, pages/Discussions.tsx, pages/GovernanceMe.tsx): the
+   governance lists (components/gov/GovLists.tsx).
+   Imported by exactly those pages' modules, so Vite emits it with the chunk they
+   share: it loads, and is preloaded on a direct hit, with them instead of blocking
+   every route's first render. Every selector needs a class only modules loaded
+   with those pages name (tests/page-stylesheets.test.ts); shared tokens,
+   primitives and anything another page uses stay in global.css. It loads after
+   global.css, so a rule here must not tie in specificity with a global rule that
+   matches the same element. */
+
+/* A primary that cannot be pressed yet reads as neutral, its label still legible (the lavender fill is kept for the one action that can). */
+.gov-linked { font-size: 11.5px; color: var(--sky); white-space: nowrap; }
+
+/* the hub */
+.gov-deadlines { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.gov-deadlines > li { padding: 9px 0; border-bottom: 1px solid var(--separator); }
+.gov-deadlines > li:last-child { border-bottom: 0; }
+.gov-deadline-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; font-size: 12px; color: var(--text-medium); }
+.gov-needs-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gov-needs-row > div:first-child { min-width: 0; }
+@media (max-width: 720px) { .gov-needs-row { flex-direction: column; align-items: stretch; gap: 8px; } .gov-needs-row .gov-vote-entry.compact { justify-content: flex-start; } }
+.gov-disc { padding: 12px 0; border-bottom: 1px solid var(--separator); }
+.gov-disc:last-child { border-bottom: 0; }
+.gov-discs-page .gov-disc { padding: 16px 4px; }
+.gov-disc-title { font-size: 15px; font-weight: 600; color: var(--text-high); line-height: 1.4; }
+.gov-disc-title:hover { color: var(--accent-text); }
+.gov-disc-meta { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; font-size: 12px; }
+.gov-disc-stat { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-low); }
+.gov-watch-form { display: flex; gap: 8px; }
+.gov-watch-form input { flex: 1; min-width: 0; width: 0; height: 34px; padding: 0 12px; border-radius: 9999px; border: 1px solid var(--border); background: var(--panel); color: var(--text-high); font-family: 'GeistMono', ui-monospace, monospace; font-size: 12px; }
+.gov-watch-form input:focus { border-color: var(--sky); outline: none; }
+.gov-form-error { color: var(--red-text); font-size: 12.5px; margin: 6px 0 0; }
+.gov-watch-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.gov-watch-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+
+/* A post page's meta line (topics, linked items) and the discussions list. */
+.gov-discs-page .gov-disc-meta :is(.gov-label, .gov-linked) { padding: 0; border: 0; border-radius: 0; background: none; color: var(--text-low); font-size: 12px; }
+.gov-discs-page .gov-disc-meta a.gov-linked { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 2px; }
+.gov-discs-page .gov-disc-meta a.gov-linked:hover { color: var(--text-high); }
+.gov-discs-page .gov-disc-meta :is(.gov-label, .gov-linked)::before { content: '·'; margin-right: 5px; }
+/* A count beside a heading: a small neutral bubble. */
+.gov-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 7px; border-radius: 9999px; background: color-mix(in srgb, var(--text-high) 9%, transparent); font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; font-weight: 500; color: var(--text-medium); align-self: center; }
+/* Below the cards: discussions and dates as plain columns, no card around them. */
+.gov-disc.compact { padding: 9px 0; }
+.gov-disc.compact .gov-disc-title { font-size: 14px; }
+.gov-disc.compact .gov-disc-meta { gap: 0; margin-top: 2px; color: var(--text-low); }
+.gov-disc.compact .gov-disc-meta > span + span::before { content: '·'; padding: 0 6px; }
+
+/* `Vote ▾`: the composer button and, joined to it, the quick add-to-cart menu. */
+.gov-split { display: inline-flex; align-items: center; }
+.gov-split.has-menu .gov-split-main { border-radius: 9999px 0 0 9999px; padding-right: 12px; }
+.gov-split-more { border-radius: 0 9999px 9999px 0; padding: 0 9px; margin-left: -1px; }
+.gov-split-more.gov-btn-primary { box-shadow: inset 1px 0 0 color-mix(in srgb, var(--action-on) 35%, transparent); }
+.gov-split-more svg { width: 14px; height: 14px; }
+.gov-split-cart { margin-right: 10px; font-size: 12px; color: var(--text-medium); white-space: nowrap; }
+.gov-split-menu { display: grid; gap: 2px; min-width: 190px; }
+.gov-split-item { text-align: left; padding: 8px 10px; min-height: 32px; border-radius: 8px; font-size: 13px; color: var(--text-high); }
+.gov-split-item:hover { background: var(--panel-hover); }
+.gov-split-item.on { font-weight: 600; }
+/* On wider screens the four figures share the card's width instead of bunching at its left. */
+.gov-needs .gov-h2 { margin-top: 8px; }
+.gov-needs-list { list-style: none; margin: 0; padding: 0; }
+.gov-needs-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 16px; padding: 8px 0; border-bottom: 1px solid var(--separator); }
+.gov-needs-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; color: var(--text-high); }
+.gov-needs-title:hover { color: var(--accent-text); }
+.gov-needs-meta { font-size: 12px; color: var(--text-low); white-space: nowrap; }
+.skeleton.gov-needs-sk { height: 52px; border-radius: 10px; margin: 8px 0; }
+@media (max-width: 720px) {
+  .gov-needs-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .gov-needs-title { grid-column: 1 / -1; white-space: normal; }
+  /* Beside the Vote button the meta wraps instead of running under it. */
+  .gov-needs-meta { white-space: normal; min-width: 0; line-height: 1.45; }
+}
+/* The author pill in a discussion row is a link: at least 24px tall. */
+.gov-disc-meta .addr-pill { min-height: 24px; align-items: center; }

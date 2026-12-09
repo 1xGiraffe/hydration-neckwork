@@ -1,0 +1,140 @@
+/* Shared by a discussion's page and a referendum's page (pages/Forum.tsx,
+   pages/Referendum.tsx), which both show a post with its comment thread: the post
+   body and its folds, the thread, its menus and the poll card.
+   Imported by exactly those pages' modules, so Vite emits it with the chunk they
+   share: it loads, and is preloaded on a direct hit, with them instead of blocking
+   every route's first render. Every selector needs a class only modules loaded
+   with those pages name (tests/page-stylesheets.test.ts); shared tokens,
+   primitives and anything another page uses stay in global.css. It loads after
+   global.css, so a rule here must not tie in specificity with a global rule that
+   matches the same element. */
+
+/* the referendum page */
+.gov-ref-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; font-size: 13px; color: var(--text-medium); }
+/* A mention: an account named with @, the same whether typed here or carried over. */
+.gov-post { background: var(--bg-elev); border: 1px solid var(--separator); border-radius: 18px; padding: 20px 24px; }
+.gov-post-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; font-size: 13px; }
+.gov-tldr { padding: 10px 14px; border-radius: 10px; background: var(--lavender-soft); font-size: 14px; margin: 0 0 14px; }
+.gov-post-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--separator); font-size: 12.5px; }
+.gov-post-panel { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--separator); }
+/* An earlier version's own headings stay below the page's: a version is quoted, not a second page. */
+
+@media (max-width: 720px) {
+  .gov-post { padding: 16px; }
+}
+
+/* comments */
+.cmt-thread { max-width: 900px; }
+.cmt-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.cmt-compose-placeholder { padding: 12px 14px; border: 1px dashed var(--border); border-radius: 12px; font-size: 13px; color: var(--text-low); margin-bottom: 14px; }
+.cmt-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.cmt { background: var(--bg-elev); border: 1px solid var(--separator); border-radius: 14px; padding: 12px 16px; scroll-margin-top: calc(var(--safe-top) + 120px); }
+.cmt.cmt-target { border-color: var(--lavender); box-shadow: 0 0 0 3px var(--lavender-soft); }
+.cmt-head { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; font-size: 12.5px; margin-bottom: 6px; }
+.cmt-time { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-low); margin-left: auto; }
+.cmt-time:hover { color: var(--text-high); }
+.cmt-stub { font-size: 13px; font-style: italic; color: var(--text-low); margin: 2px 0; }
+.cmt.cmt-hidden { background: transparent; border-style: dashed; }
+.cmt-actions { display: flex; gap: 12px; margin-top: 8px; }
+.cmt-replies { margin: 10px 0 0 6px; padding-left: 14px; border-left: 2px solid var(--separator); display: grid; gap: 8px; }
+.cmt-reply { background: transparent; border: 0; padding: 6px 0; }
+.cmt-skeleton { display: grid; gap: 10px; }
+.cmt-skeleton .skeleton { height: 70px; }
+@media (max-width: 720px) { .cmt { padding: 10px 12px; } .cmt-replies { margin-left: 0; padding-left: 10px; } }
+
+/* forum, nav and tracks */
+.pe-signin { margin-top: 12px; }
+/* On a referendum the discussion fills its column, as the description above it does. */
+.gov-ref .cmt-thread { max-width: none; }
+
+/* A post's banner: a fixed 2:1 box (cropped to fill), so the text below never moves when it loads. */
+.gov-post-banner { display: block; width: 100%; aspect-ratio: 2 / 1; max-height: 340px; object-fit: cover; border-radius: 12px; margin: 0 0 16px; background: var(--panel); border: 1px solid var(--separator); }
+
+/* A poll's results, read-only: the leading option in lavender, the rest quiet. */
+.gov-poll { margin: 18px 0 4px; padding: 14px 16px 12px; border-radius: 14px; border: 1px solid var(--separator); background: var(--panel); max-width: 75ch; }
+.gov-poll-head { margin-bottom: 10px; }
+.gov-poll-title { font-family: 'Gazpacho', serif; font-weight: 500; font-size: 18px; line-height: 1.3; margin: 0; }
+.gov-poll-meta { margin: 3px 0 0; font-size: 12.5px; color: var(--text-medium); }
+.gov-poll-options { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.gov-poll-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 14px; }
+.gov-poll-label { min-width: 0; overflow-wrap: anywhere; }
+.gov-poll-count { flex: 0 0 auto; font-variant-numeric: tabular-nums; font-size: 13px; }
+.gov-poll-option.lead .gov-poll-label { font-weight: 600; }
+.gov-poll-bar { margin-top: 5px; height: 6px; border-radius: 9999px; background: var(--separator); overflow: hidden; }
+.gov-poll-bar > span { display: block; height: 100%; border-radius: inherit; background: color-mix(in srgb, var(--text-medium) 55%, transparent); }
+.gov-poll-option.lead .gov-poll-bar > span { background: var(--lavender); }
+.gov-poll-voters { margin-top: 6px; font-size: 12.5px; }
+.gov-poll-voters > summary { cursor: pointer; color: var(--text-medium); width: max-content; }
+.gov-poll-voters > summary:hover { color: var(--text-high); }
+.gov-poll-voter-list { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; align-items: center; }
+.gov-poll-voter { display: inline-flex; align-items: center; gap: 5px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 12px; color: var(--sky); }
+.gov-poll-voter .emoji { font-size: 13px; }
+.gov-poll-voter.legacy { font-family: inherit; color: var(--text-medium); }
+.gov-poll-note { margin: 10px 0 0; font-size: 12.5px; color: var(--text-medium); }
+
+/* ============ GOVERNANCE READING: REFERENDUM PAGE AND FORUM ============ */
+/* The referendum's header: one muted line (index · track · proposer · submitted) and two icon buttons. */
+.gov-ref-meta { flex-wrap: nowrap; align-items: flex-start; gap: 8px 12px; font-size: 13px; color: var(--text-medium); }
+
+/* The description: no card; its author and date are a meta line under the heading. */
+.gov-post.plain { background: none; border: 0; border-radius: 0; padding: 0; }
+.gov-post.plain .gov-post-meta { margin: -4px 0 12px; gap: 8px; font-size: 12px; color: var(--text-low); }
+.gov-post.plain .gov-post-foot { margin-top: 12px; padding-top: 0; border-top: 0; }
+/* A long text fades out (BodyFold — a description, an update, a comment): a tap or click on the text shows the rest.
+   The fade's lowest stretch is its button — the pointer there, a chevron that answers the
+   hover anywhere on the text, and the keyboard's way in; the text above stays selectable. */
+.gov-post-fold { position: relative; }
+.gov-post-fold:focus { outline: none; }
+.gov-post-fold.clamped > .md-body { max-height: clamp(280px, 42vh, 440px); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 140px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 140px), transparent); }
+.gov-post-fold-more { position: absolute; left: 0; right: 0; bottom: 0; height: 72px; display: flex; align-items: flex-end; justify-content: center; padding: 0; border: 0; background: none; color: var(--text-low); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.gov-post-fold-more svg { box-sizing: content-box; padding: 5px; border-radius: 9999px; border: 1px solid var(--border); background: var(--bg); transition: color .15s, border-color .15s, transform .15s; }
+.gov-post-fold.clamped:hover .gov-post-fold-more svg { color: var(--text-high); border-color: color-mix(in srgb, var(--text-high) 30%, transparent); transform: translateY(2px); }
+.gov-post-fold-more:focus-visible { outline: none; }
+.gov-post-fold-more:focus-visible svg { color: var(--text-high); outline: 2px solid var(--lavender); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .gov-post-fold-more svg { transition: none; } .gov-post-fold.clamped:hover .gov-post-fold-more svg { transform: none; } }
+/* An update or a comment folds sooner, under a shorter fade. */
+.gov-post-fold.inline.clamped > .md-body { max-height: clamp(200px, 30vh, 260px); -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 96px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 96px), transparent); }
+.gov-post-fold.inline .gov-post-fold-more { height: 52px; }
+
+/* Comments: no card per comment; a hairline between threads, a rule beside replies. */
+.cmt-toolbar:has(> .gov-h2) { margin: 30px 0 12px; align-items: center; }
+.cmt-toolbar > .gov-h2 { margin: 0; }
+.cmt-toolbar-end { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.cmt-thread .cmt-list { gap: 0; }
+.cmt-thread .cmt { background: none; border: 0; border-top: 1px solid var(--separator); border-radius: 0; padding: 16px 0; }
+.cmt-thread .cmt-list > .cmt:first-child { border-top: 0; padding-top: 4px; }
+.cmt-thread .cmt.cmt-reply { border-top: 0; padding: 10px 0 4px; }
+.cmt-thread .cmt.cmt-target { box-shadow: inset 3px 0 0 var(--lavender); padding-left: 12px; }
+.cmt-thread .cmt-replies { margin: 8px 0 0 4px; padding-left: 14px; gap: 0; }
+.cmt-thread .gov-more { margin: 8px 0 4px; }
+.cmt-head .gov-position { padding: 0; background: none; color: var(--text-low); }
+.cmt-head .gov-position.aye .gov-position-side { color: var(--green-text); font-weight: 600; }
+.cmt-head .gov-position.nay .gov-position-side { color: var(--red-text); font-weight: 600; }
+.cmt-head .gov-position.split .gov-position-side { color: var(--text-medium); font-weight: 600; }
+.cmt-compose-placeholder { padding: 0; border: 0; font-size: 12.5px; }
+/* "Oldest ▾": the order and the voters-only filter in one small popover. */
+.cmt-menu { position: relative; }
+.cmt-menu-btn svg { width: 12px; height: 12px; }
+.cmt-menu-btn:hover, .cmt-menu-btn[aria-expanded="true"] { color: var(--text-high); background: var(--panel-hover); }
+.cmt-menu-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 176px; padding: 6px; display: grid; gap: 2px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-elev2); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22); }
+.cmt-menu-item { min-height: 32px; padding: 0 10px; text-align: left; border: 0; border-radius: 8px; background: none; color: var(--text-medium); font: inherit; font-size: 13px; cursor: pointer; }
+.cmt-menu-item:hover { color: var(--text-high); background: var(--panel-hover); }
+.cmt-menu-item[aria-pressed="true"] { color: var(--text-high); font-weight: 600; }
+.cmt-menu-item[aria-pressed="true"]::after { content: ' ✓'; color: var(--text-low); font-weight: 400; }
+.cmt-menu-check { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-top: 4px; padding: 4px 10px 0; border-top: 1px solid var(--separator); font-size: 13px; color: var(--text-medium); cursor: pointer; }
+/* The thread's comment box at rest: one line that opens the sign-in prompt or the editor. */
+
+@media (pointer: coarse) {
+  .cmt-menu-item, .cmt-menu-check { min-height: 44px; }
+}
+
+@media (max-width: 720px) { .cmt-thread .cmt { padding: 14px 0; } }
+
+/* A long post: the contents list holds the top two levels and scrolls inside itself;
+   long code blocks and tall images are cut down until asked for. */
+.gov-post-toc .toc-l1 button { padding-left: 22px; font-size: 12.5px; }
+.md-body .md-pre-more { max-width: 75ch; margin: -6px 0 14px; }
+.md-body a.md-img-open { display: block; width: fit-content; max-width: 100%; text-decoration: none; cursor: zoom-in; }
+.md-body a.md-img-open:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; border-radius: 10px; }
+/* A post image that opens full size is a target of its own, even before the image has loaded. */
+.md-body a.md-img-open { min-width: 24px; min-height: 24px; }
