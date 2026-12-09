@@ -18,6 +18,16 @@
 //
 // Pure and dependency-free: the account page must not pull the SS58 library
 // (dedot) into its chunk for one checksum.
+//
+// The other way to know is to have been told: a detail the page already holds
+// (the one for the spelling it redirected from) names the canonical form, which
+// the api answers with the same one, so the redirect's target can keep the reads
+// the first spelling started (`canonicalNamedByDetail`). Only that fact carries
+// over, not the detail: it echoes the spelling asked for (`input`), so the target
+// still reads its own. (The two imports below are types only.)
+
+import type { QueryClient } from '@tanstack/react-query'
+import type { AddressDetail } from './types'
 
 const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 // "SS58PRE", hashed in front of the payload for the checksum.
@@ -109,4 +119,16 @@ export function provenCanonicalAddress(address: string): string | null {
   const account = bytes.subarray(1, 33)
   const evmForm = ETH_MARKER.every((b, i) => account[i] === b) && account.subarray(24).every(b => b === 0)
   return evmForm ? null : address
+}
+
+/**
+ * The address itself when an address detail in the cache (`['address', <any
+ * spelling>]`, the full detail, never a hover summary) names it as its account's
+ * canonical form, else null. This is the server's word, so it covers what the
+ * string cannot prove: an H160, or any spelling a binding re-anchors.
+ */
+export function canonicalNamedByDetail(client: QueryClient, address: string): string | null {
+  const named = client.getQueriesData<AddressDetail>({ queryKey: ['address'] })
+    .some(([key, detail]) => key.length === 2 && !!detail && (detail.evmAddress ?? detail.ss58Polkadot) === address)
+  return named ? address : null
 }

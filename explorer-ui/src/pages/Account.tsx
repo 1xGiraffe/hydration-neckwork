@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { lazyView } from '../lazyWithReload'
 import { blockRangeForWindow } from '../utils/chartRefine'
 import { useAccountBil, useAccountBonds, useAccountJuicer, useAddress, useAddressHistory, useAddressValueEvents, useAccountActivityCounts, useAccountListCount, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
-import { provenCanonicalAddress } from '../canonicalAccount'
+import { canonicalNamedByDetail, provenCanonicalAddress } from '../canonicalAccount'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { Link, paths, redirect, useQueryValue, setQuery } from '../router'
 import { Crumbs, F, Copy, ShortAddr, ProfilePageSkeleton, DetailTabs, moduleName, emojiName, TagIcon, AccountEmoji, UserTagPill, rowNav, EmptyRow } from '../components/ui'
@@ -66,8 +67,13 @@ export function Account({ address }: { address: string }) {
   // The per-account reads below are keyed on the canonical address. A URL that is
   // provably already that spelling starts them beside the detail; any other waits
   // for the detail to name it, since the page redirects it (reading it early would
-  // read every tab twice). The two agree once the detail is in.
-  const canonicalAddress = data ? (data.evmAddress ?? data.ss58Polkadot) : provenCanonicalAddress(address)
+  // read every tab twice). The two agree once the detail is in. A URL the page
+  // just redirected to was named canonical by the detail it left, which is still
+  // cached, so the reads that detail started carry over instead of stopping while
+  // the target's own detail loads and then running again.
+  const queryClient = useQueryClient()
+  const canonicalAddress = data ? (data.evmAddress ?? data.ss58Polkadot)
+    : provenCanonicalAddress(address) ?? canonicalNamedByDetail(queryClient, address)
   const rawView = useQueryValue('view', 'overview')
   const legacyAtab = useQueryValue('atab', '')
   // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are

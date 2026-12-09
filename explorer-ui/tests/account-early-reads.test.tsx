@@ -34,9 +34,15 @@ function detailOf(accountId: Uint8Array, evmAddress: string | null): AddressDeta
   }
 }
 
-/** The enabled wave reads (their query hashes) a render of `/account/<address>` starts. */
-function waveReads(address: string, detail?: AddressDetail): string[] {
+type Cached = [queryKey: unknown[], detail: AddressDetail]
+
+/**
+ * The enabled wave reads (their query hashes) a render of `/account/<address>`
+ * starts, with its own detail (if given) and any other responses already cached.
+ */
+function waveReads(address: string, detail?: AddressDetail, cached: Cached[] = []): string[] {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  for (const [key, value] of cached) client.setQueryData(key, value)
   if (detail) client.setQueryData(['address', address], detail)
   renderToStaticMarkup(<QueryClientProvider client={client}><Account address={address} /></QueryClientProvider>)
   return client.getQueryCache().getAll()
@@ -68,5 +74,30 @@ describe('account page early reads', () => {
     const late = waveReads(url, detail)
     expect(late).toHaveLength(9)
     expect(late.every(h => h.includes(canonical))).toBe(true)
+  })
+
+  // A spelling the page redirects to an H160 (or anything else it cannot prove
+  // from the string) used to drop the wave's keys while the target's own detail
+  // loaded and then read the wave again. The detail it redirected from already
+  // named the target canonical, so the target keeps the wave it started.
+  it('carries a canonical the detail named across the redirect: one wave, no gap', () => {
+    const alias = encodeAddress(EVM, 0)
+    const aliasDetail: Cached = [['address', alias], detailOf(EVM, H160)]
+    const underAlias = waveReads(alias, aliasDetail[1])
+    expect(underAlias).toHaveLength(9)
+    expect(underAlias.every(h => h.includes(H160))).toBe(true)
+    // Redirected: the H160's own detail has not arrived, and the keys stay put.
+    expect(waveReads(H160, undefined, [aliasDetail])).toEqual(underAlias)
+    // Its detail in, still the same nine.
+    expect(waveReads(H160, detailOf(EVM, H160), [aliasDetail])).toEqual(underAlias)
+  })
+
+  it('waits on an H160 no detail has named canonical', () => {
+    // A detail of another account, and a hover summary (not the full detail)
+    // naming this H160, prove nothing about it.
+    expect(waveReads(H160, undefined, [
+      [['address', encodeAddress(OMNIPOOL, 0)], detailOf(OMNIPOOL, null)],
+      [['address-summary', encodeAddress(EVM, 0)], detailOf(EVM, H160)],
+    ])).toEqual([])
   })
 })
