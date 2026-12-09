@@ -12,7 +12,7 @@ import { LOCK_ORDER, lockColor } from '../components/lockColors'
 import type { ShareSegment, StackColumn, MirrorBar, AreaSeries } from '../components/HdxCharts'
 import type { HdxDashboard, HdxStructure, HdxLockType, HdxMover, HdxWindowChart } from '../types'
 import { gridRefine, payloadRefine } from '../utils/chartRefine'
-import { ChartTooltipRow as TipRow, DashboardSectionTitle } from '../components/DashboardPrimitives'
+import { ChartTooltipRow as TipRow, DashboardAsOf, DashboardSectionTitle } from '../components/DashboardPrimitives'
 import type { ComponentProps } from 'react'
 import { monthDayLabel as mdLabel, monthLabel as monLabel } from '../utils/dashboardDates'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -757,6 +757,7 @@ export function Hdx() {
         : !data ? <HdxSkeleton /> : (
           <>
             <Ribbon d={data} />
+            <DashboardAsOf ts={data.generatedAt} />
             <HolderSection d={data} />
             {data.structure ? <>
               <OwnershipSection s={data.structure} />

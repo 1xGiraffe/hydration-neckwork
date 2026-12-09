@@ -10,7 +10,7 @@ import { ChartLegend, ShareBar, MirroredBarChart, StackedAreaChart, StackedBarCh
 import type { ShareSegment, MirrorBar, AreaSeries } from '../components/HdxCharts'
 import type { AssetRef, HollarDashboard, HollarTrends, HollarCollateral, HollarPool, HollarWindowChart } from '../types'
 import { gridRefine, payloadRefine } from '../utils/chartRefine'
-import { ChartTooltipRow as TipRow, DashboardSectionTitle as SecTitle } from '../components/DashboardPrimitives'
+import { ChartTooltipRow as TipRow, DashboardAsOf, DashboardSectionTitle as SecTitle } from '../components/DashboardPrimitives'
 import { monthDayLabel as mdLabel } from '../utils/dashboardDates'
 
 // formatting
@@ -545,6 +545,7 @@ export function Hollar() {
         : !data ? <HollarSkeleton /> : (
           <>
             <Ribbon d={data} />
+            <DashboardAsOf ts={data.generatedAt} />
             <PegSection d={data} />
             <SupplyHoldersSection t={data.trends} />
             <HsmSection d={data} />

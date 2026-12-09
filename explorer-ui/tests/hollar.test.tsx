@@ -114,6 +114,17 @@ describe('Hollar dashboard page', () => {
     expect(html).not.toContain('balanced ≈')
   })
 
+  it('states when the api built the payload it shows (it is served from cache)', () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const generatedAt = new Date(Date.now() - 4 * 60_000).toISOString()
+    queryClient.setQueryData(['hollar-dashboard'], { ...mockData(), generatedAt })
+    const text = renderToStaticMarkup(<QueryClientProvider client={queryClient}><Hollar /></QueryClientProvider>).replace(/<[^>]+>/g, '')
+    expect(text).toMatch(/As of 4m \d+s ago/)
+    // a payload from an api that does not state it shows no line rather than a wrong one
+    queryClient.setQueryData(['hollar-dashboard'], mockData())
+    expect(renderToStaticMarkup(<QueryClientProvider client={queryClient}><Hollar /></QueryClientProvider>)).not.toContain('dash-asof')
+  })
+
   it('charts the stability module reserves, one band per collateral it has held', () => {
     const data = mockData()
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

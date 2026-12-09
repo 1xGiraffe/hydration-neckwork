@@ -1886,6 +1886,8 @@ export interface HdxDashboard {
   topMovers: { accumulators: HdxMover[]; distributors: HdxMover[] }
   gigaMarket: GigaMarketReserveStat[] | null
   gigaLiquidations: GigaLiquidations | null
+  /** When the api built this payload (it is served from cache): shown as the page's "as of". */
+  generatedAt?: string
 }
 
 export interface GigaMarketReserveStat { asset: AssetRef; supplied: number; suppliedUsd: number | null; debt: number; debtUsd: number | null; suppliers: number; borrowers: number }
@@ -1970,6 +1972,8 @@ export interface HollarDashboard {
   }
   pools: HollarPool[]
   trends: HollarTrends
+  /** When the api built this payload (it is served from cache): shown as the page's "as of". */
+  generatedAt?: string
 }
 
 // The ICE intent venue (runtime 443), served at /intents: status, open orders,

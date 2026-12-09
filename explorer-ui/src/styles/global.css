@@ -4471,7 +4471,8 @@ html.rev-fs-lock #view .wrap { animation: none; }
 .ice-gloss dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 12px 0 0; max-width: 84ch; line-height: 1.5; }
 .ice-gloss dt { font-weight: 600; color: var(--text-high); }
 .ice-gloss dd { margin: 0; }
-.ice-asof { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-low); margin: -16px 0 18px; }
+/* A dashboard's "as of" line under its ribbon (the payload is served from the api's cache). */
+.ice-asof, .dash-asof { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--text-low); margin: -16px 0 18px; }
 /* Top traders and top pairs sit side by side; an account pill and a pair of asset
    chips are not the same height, so the rows are pinned to one. */
 @media (min-width: 721px) { .ice-rank tbody td { height: 52px; } }
