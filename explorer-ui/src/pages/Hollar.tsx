@@ -52,7 +52,9 @@ const barDate = (key: string, stepSec: number) =>
 // 1. stat ribbon
 function Ribbon({ d }: { d: HollarDashboard }) {
   const chg = d.change24h
-  const stablepoolTvl = d.pools.reduce((s, p) => s + (p.tvlUsd ?? 0), 0)
+  // The api's total de-nests a pool holding a sibling pool's share; an older
+  // payload without it falls back to the plain sum.
+  const stablepoolTvl = d.stablepoolTvlUsd ?? d.pools.reduce((s, p) => s + (p.tvlUsd ?? 0), 0)
   const cells: { k: string; v: ReactNode }[] = [
     {
       k: 'Price',

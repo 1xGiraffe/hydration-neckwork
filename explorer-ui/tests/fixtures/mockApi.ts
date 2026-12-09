@@ -2064,6 +2064,7 @@ function buildHollar(): HollarDashboard {
       lastArb: { ts: '2026-07-08 20:05:00', direction: 'in', asset: sUSDe, hollarAmount: 4_200 },
     },
     pools,
+    stablepoolTvlUsd: pools.reduce((s, p) => s + (p.tvlUsd ?? 0), 0),
     trends: (() => {
       // 49 launch-era weeks, deterministic via the local rng like the rest.
       const r = rng(222)

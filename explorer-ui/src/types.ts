@@ -1977,6 +1977,8 @@ export interface HollarDashboard {
     lastArb: { ts: string; direction: 'in' | 'out'; asset: AssetRef; hollarAmount: number } | null
   }
   pools: HollarPool[]
+  /** The pools' TVL as one total, a leg that is another listed pool's share subtracted (the Liquidity page's nesting rule). */
+  stablepoolTvlUsd?: number
   trends: HollarTrends
   /** When the api built this payload (it is served from cache): shown as the page's "as of". */
   generatedAt?: string

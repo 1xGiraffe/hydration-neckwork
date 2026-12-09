@@ -114,6 +114,14 @@ describe('Hollar dashboard page', () => {
     expect(html).not.toContain('balanced ≈')
   })
 
+  it('shows the api\'s de-nested stablepool TVL rather than re-summing the pools', () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queryClient.setQueryData(['hollar-dashboard'], { ...mockData(), stablepoolTvlUsd: 9_870_000 })
+    const html = renderToStaticMarkup(<QueryClientProvider client={queryClient}><Hollar /></QueryClientProvider>)
+    expect(html).toContain('$9.87M')
+    expect(html).not.toContain('$12.6M')
+  })
+
   it('states when the api built the payload it shows (it is served from cache)', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const generatedAt = new Date(Date.now() - 4 * 60_000).toISOString()

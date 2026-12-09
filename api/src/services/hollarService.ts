@@ -8,6 +8,7 @@ import { HOLLAR_ASSET_ID } from './revenueStreams.ts'
 import { CURRENCY_RESERVE_ACCOUNT, OMNIPOOL_ACCOUNT, erc20WalletPotSql, scaledUsd } from './valuation.ts'
 import { PAIR_VOLUME_5MIN_TABLE } from './pairVolume.ts'
 import { parsePoolAssetIds } from './stableswapSnapshot.ts'
+import { nestedLiquidityUsd } from './poolNesting.ts'
 import { alignToGrid, carryForwardValues, fullChartGrid, serveChartWindow, sumCarriedStates, type ChartGrid, type ChartWindowRequest, type ChartWindowResponse } from './chartWindow.ts'
 import { DAILY_GRAIN, MONTHLY_GRAIN, WEEKLY_MONDAY_GRAIN, grainBucketEndSec } from './historyGrain.ts'
 
@@ -210,6 +211,8 @@ export interface HollarDashboard {
     lastArb: { ts: string; direction: 'in' | 'out'; asset: AssetRef; hollarAmount: number } | null
   }
   pools: HollarPool[]
+  /** The pools' TVL as one total: every priced pool once, a leg that is another listed pool's share subtracted (stablepoolTvlUsd). */
+  stablepoolTvlUsd: number
   trends: HollarTrends
   /** When this build began (ISO): the payload is served from cache, so a reader is told its age. */
   generatedAt: string
@@ -315,6 +318,24 @@ async function loadHollarStablePools(): Promise<HollarStablePool[]> {
     } catch { /* malformed pool entry — skip */ }
   }
   return out
+}
+
+/**
+ * The HOLLAR stablepools' TVL as one figure, under the Liquidity page's nesting
+ * rule (poolNesting.ts): each priced pool counts what it holds, and a leg that is
+ * the share of another pool in this set (or the aToken over one) is subtracted
+ * once, so a pool holding a sibling's share does not count that pool's reserves
+ * twice. An unpriced pool (tvlUsd null) adds nothing, as on the Liquidity page.
+ */
+export function stablepoolTvlUsd(pools: readonly HollarPool[]): number {
+  let total = 0
+  for (const p of pools) total += p.tvlUsd ?? 0
+  const nested = nestedLiquidityUsd(pools.map(p => ({
+    shareId: p.poolId,
+    usd: p.tvlUsd,
+    legs: [{ assetId: HOLLAR_ASSET_ID, usd: p.hollar.usd }, ...p.partners.map(pt => ({ assetId: pt.asset.assetId, usd: pt.usd }))],
+  })))
+  return total - nested.total
 }
 
 async function loadHsmCollateralEvents(): Promise<RawHsmCollateralEvent[]> {
@@ -1114,6 +1135,7 @@ async function buildHollarDashboard(): Promise<HollarDashboard> {
       arbitrageDaily, tradesDaily, lastArb,
     },
     pools,
+    stablepoolTvlUsd: stablepoolTvlUsd(pools),
     trends,
     generatedAt,
   }
