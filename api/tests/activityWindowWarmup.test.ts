@@ -13,6 +13,7 @@ import {
   startActivityWindowWarmup,
 } from '../src/services/activityWindowWarmup.ts'
 import { withLogComment, withQueryLogComment } from '../src/db/client.ts'
+import { asBackground, createLimiter, currentRequestLimiter, inQueryLane } from '../src/db/admission.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 
@@ -171,8 +172,8 @@ describe('activityWindow registers its live UI window with the warm-up', () => {
   const branchStart = explorerService.indexOf('const load = async (key: string, depth: number)')
   const branch = explorerService.slice(branchStart, explorerService.indexOf('const want = offset + limit', branchStart))
 
-  it('notes every shared UI read, refreshing through the same key, lifetimes and head generation', () => {
-    expect(branch).toMatch(/noteActivityWindowRead\(`\$\{key\}:ui`, LIVE_CACHE_MS, async \(\) => cacheRefresh\(`\$\{key\}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead\(\)\)\)/)
+  it('notes every shared UI read, refreshing through the same key, lifetimes and head generation, in the rebuild lane', () => {
+    expect(branch).toMatch(/noteActivityWindowRead\(`\$\{key\}:ui`, LIVE_CACHE_MS, async \(\) => \{\s*const head = await indexedRawHead\(\)\s*return inQueryLane\(ACTIVITY_REBUILD_LANE, \(\) => cacheRefresh\(`\$\{key\}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head\)\)\s*\}\)/)
   })
 
   // A forward-only reader keeps the head in its key and is never served a held window.
@@ -184,14 +185,15 @@ describe('activityWindow registers its live UI window with the warm-up', () => {
 
   // The rebuild a new head starts behind a held window is not the reader's work: in
   // the request's scope its reads took the request slots ahead of the page's own.
-  it('rebuilds behind a held window outside the request slots, and admits only a cold miss', () => {
-    expect(branch).toMatch(/if \(cacheFreshUntil\(`\$\{key\}:ui`\) != null\) \{\s*const head = await indexedRawHead\(\)\s*return asBackground\(\(\) => cachedSwr\(`\$\{key\}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head\)\)\s*\}\s*return cachedSwr\(`\$\{key\}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead\(\)\)/)
+  it('rebuilds behind a held window in its own lane, and admits only a cold miss', () => {
+    expect(branch).toMatch(/if \(cacheFreshUntil\(`\$\{key\}:ui`\) != null\) \{\s*const head = await indexedRawHead\(\)\s*return inQueryLane\(ACTIVITY_REBUILD_LANE, \(\) => cachedSwr\(`\$\{key\}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head\)\)\s*\}\s*return cachedSwr\(`\$\{key\}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead\(\)\)/)
+    expect(explorerService).toMatch(/const ACTIVITY_REBUILD_LANE = createLimiter\(2, /)
   })
 
   // One viewer's tagged accounts are part of the key; that window is theirs alone. And
   // only the merged feed is warmed: the exact-walk tabs cost several times its build.
   it('warms only the merged feed, never a window keyed on one viewer\'s tags', () => {
-    expect(branch).toMatch(/if \(type === 'all' && !filters\.viewerTagged\) noteActivityWindowRead\(/)
+    expect(branch).toMatch(/if \(type === 'all' && !filters\.viewerTagged\) \{\s*noteActivityWindowRead\(/)
   })
 })
 
@@ -207,5 +209,15 @@ describe('a scope tags the reads it starts', () => {
     const commented = withQueryLogComment('activity:window-warmup', () =>
       withLogComment<{ query: string; query_params: object; clickhouse_settings?: object }>({ query: '-- own:tag\nSELECT {x:UInt8}', query_params: { x: 1 } }))
     expect(commented.clickhouse_settings).toEqual({ log_comment: 'own:tag' })
+  })
+})
+
+describe('a query lane', () => {
+  it('gives the reads started inside it the lane\'s slots, inside or outside a request', () => {
+    const lane = createLimiter(2, 1_000, 10)
+    expect(currentRequestLimiter()).toBeUndefined()
+    expect(inQueryLane(lane, () => currentRequestLimiter())).toBe(lane)
+    expect(asBackground(() => inQueryLane(lane, () => currentRequestLimiter()))).toBe(lane)
+    expect(inQueryLane(lane, () => asBackground(() => currentRequestLimiter()))).toBeUndefined()
   })
 })

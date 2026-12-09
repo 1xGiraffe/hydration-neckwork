@@ -16,7 +16,7 @@ import { OMNI_FIXED, omnipoolRemoveLiquidity, xykReserveAssets, xykShareLegs, ty
 import { currentLmRewardGenerationSql, lmCountedClaimable, lmCountedRewardRowsSql, loadLmRewards, type LmRewardRow } from './lmRewardSnapshot.ts'
 import { headSingleFlight } from './headSingleFlight.ts'
 import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheFreshUntil, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
-import { asBackground } from '../db/admission.ts'
+import { createLimiter, inQueryLane } from '../db/admission.ts'
 import { noteActivityWindowRead } from './activityWindowWarmup.ts'
 import { allocateFundingPools } from './dcaFunding.ts'
 import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } from './dcaRetirement.ts'
@@ -21668,16 +21668,21 @@ async function activityWindow(
     // cross-chain tab at $10 measured ~5 CPU-s and ~2.5 GiB a build), too much to
     // repeat every few seconds on a guess that someone comes back. A window keyed on
     // one viewer's tags stays theirs to rebuild.
-    if (type === 'all' && !filters.viewerTagged) noteActivityWindowRead(`${key}:ui`, LIVE_CACHE_MS, async () => cacheRefresh(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead()))
+    if (type === 'all' && !filters.viewerTagged) {
+      noteActivityWindowRead(`${key}:ui`, LIVE_CACHE_MS, async () => {
+        const head = await indexedRawHead()
+        return inQueryLane(ACTIVITY_REBUILD_LANE, () => cacheRefresh(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head))
+      })
+    }
     // A held window answers at once, and the rebuild a new head starts behind it is
-    // background work this request merely kicked off: run in the request's scope its
-    // ~70 reads took the request slots ahead of the page's own enrichment reads, so
-    // the reader waited for most of the rebuild after all (3-7 s measured while
-    // account pages held the other slots). Only a cold miss, which the reader does
-    // wait for, is admitted as the request's own.
+    // not this reader's work: run in the request's scope its ~70 reads took the
+    // request slots ahead of the page's own enrichment reads, so the reader waited
+    // for most of the rebuild after all (3-7 s measured while account pages held the
+    // other slots). It runs in its own lane (ACTIVITY_REBUILD_LANE); only a cold
+    // miss, which the reader does wait for, is admitted as the request's own.
     if (cacheFreshUntil(`${key}:ui`) != null) {
       const head = await indexedRawHead()
-      return asBackground(() => cachedSwr(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head))
+      return inQueryLane(ACTIVITY_REBUILD_LANE, () => cachedSwr(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head))
     }
     return cachedSwr(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, await indexedRawHead())
   }
@@ -21711,6 +21716,13 @@ const ACTIVITY_WINDOW_STALE_MS = 5 * 60_000
 // being read the warm-up keeps its build far younger than this
 // (ACTIVITY_WINDOW_WARM_AGE_MS); past its idle window this is the bound again.
 const ACTIVITY_LIVE_STALE_MS = 60_000
+
+// The slots the live windows' background rebuilds share (a reader's held-window
+// rebuild and the warm-up's): two of the process's pooled sockets, so a rebuild's
+// ~22-source fan-out neither queues a request's reads behind it nor takes the
+// sockets the other background work and the requests' own slots need. A rebuild
+// that cannot get one within the wait fails, and readers keep the held window.
+const ACTIVITY_REBUILD_LANE = createLimiter(2, 20_000, 200)
 
 export interface ActivityWindowPlan { key: string; depth: number; live: boolean; staleMs?: number }
 

@@ -71,6 +71,15 @@ export function asBackground<T>(fn: () => T): T {
 }
 
 /**
+ * Runs `fn` with the reads it starts taking slots from `lane` instead of the
+ * request's: for background work a request kicks off that fans out widely, which
+ * must neither queue the request's own reads behind it nor take every pooled socket.
+ */
+export function inQueryLane<T>(lane: Limiter, fn: () => T): T {
+  return scope.run(lane, fn)
+}
+
+/**
  * Puts every request this server handles in a request scope, so the queries it
  * starts take a slot from `limiter`. Answers a refusal with Retry-After.
  */

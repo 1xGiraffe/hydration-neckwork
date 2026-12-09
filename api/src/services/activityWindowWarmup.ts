@@ -22,14 +22,16 @@ import { withQueryLogComment } from '../db/client.ts'
 // A window that someone is watching is rebuilt by their own per-head reads and is
 // never due here, so this adds builds only to the quiet stretches between readers.
 // One pass per tick, windows one after another, each through cacheRefresh (the
-// readers' single flight), outside any request scope (db/admission.ts), its reads
-// tagged `activity:window-warmup` in system.query_log. At most ACTIVITY_WINDOW_WARM_MAX
-// windows, the most recently read; a window keyed on one viewer's tags is never
-// registered (activityWindow).
+// readers' single flight), outside any request scope and in the windows' own rebuild
+// lane (explorerService's ACTIVITY_REBUILD_LANE, db/admission.ts), its reads tagged
+// `activity:window-warmup` in system.query_log. At most ACTIVITY_WINDOW_WARM_MAX
+// windows, the most recently read; only the merged feed registers, and never a
+// window keyed on one viewer's tags (activityWindow).
 //
-// Cost (system.query_log): a default-view build reads ~1.6 GiB at ~3 CPU-s; warm, it
-// is rebuilt at most every ACTIVITY_WINDOW_WARM_AGE_MS, i.e. ≤ 240 builds an hour
-// while it is being read and none once nobody has read it for the idle window.
+// Cost (system.query_log): a merged-feed build is ~45 reads, ~1.5-2 CPU-s and ~1 GiB
+// (mostly from the page cache); warm, it is rebuilt at most every
+// ACTIVITY_WINDOW_WARM_AGE_MS plus a tick — measured 4-9 CPU-s a minute while
+// active — and not at all once nobody has read it for the idle window.
 
 export const ACTIVITY_WINDOW_WARM_TICK_MS = 5_000
 /** A held build this old is rebuilt on the next tick. */
