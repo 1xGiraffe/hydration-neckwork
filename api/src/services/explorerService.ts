@@ -63,7 +63,7 @@ import { currentMmOraclePrices, withMmOraclePrices } from './mmOraclePrices.ts'
 import { deriveFeePayment, hasSubstrateFee, type FeePaymentEvent } from './extrinsicFeePayment.ts'
 import { XCM_BARRIER_EVENTS, XCM_IN_DEPOSIT_EVENTS, XCM_IN_WALK_EVENTS, XCM_WALK_CROSSABLE_EVENTS } from './xcmWalkEvents.ts'
 import { trappedArrivals, trappedArrivalsKnown, type TrappedArrival } from './xcmTrappedArrivals.ts'
-import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, custodyAccountSql, formatUnits, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
+import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, currencyReserveResidual, custodyAccountSql, erc20WalletPotSql, formatUnits, isCurrencyReserveAccount, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
 import { bridgeLabel, xcmJourneySourcesFor, xcmJourneysByOriginTx, type XcmJourneySource } from './xcmJourneyService.ts'
 import { queryLockBreakdowns, type AssetLockBreakdown, type BalanceLockComponent, type BalanceLockTranche, type BalanceUnlockSlice } from './lockBreakdownService.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
@@ -4292,10 +4292,10 @@ async function holdersPageUnvalued(assetId: number, limit: number, offset: numbe
               SELECT account_id, latest_bal AS bal, latest_block AS last_block FROM latest_raw
               UNION ALL
               -- ERC-20-side holdings (separate pot, see erc20WalletService) —
-              -- summed per account above.
-              SELECT account_id, toUInt256OrZero(argMax(total, updated_at)) AS bal, 0 AS last_block
-              FROM price_data.erc20_wallet_balances WHERE asset_id = {asset:String}
-              GROUP BY account_id HAVING bal > 0` : `
+              -- summed per account above. The currency reserve keeps only what
+              -- the owners' receipts (Tokens rows above) do not name.
+              SELECT account_id, bal, 0 AS last_block
+              FROM (${erc20WalletPotSql('asset_id = {asset:String}')}) WHERE bal > 0` : `
               SELECT latest_raw.account_id AS account_id, latest_raw.latest_bal AS bal, latest_raw.latest_block AS last_block
               FROM latest_raw`}
             ) l
@@ -7533,18 +7533,22 @@ async function getATokenHolders(aTokenAssetId: number, limit: number, viewerFold
   // the same held balances without its own copy of the heavy work.
   const held = await cached(`explorer:atoken-held:${aTokenAssetId}`, 30000, async () => {
     const b0 = await aTokenAnchorBlock()
-    if (!b0) return []  // anchor not established yet → pending (never a wrong event-only sum)
+    if (!b0) return { held: [], receipts: [] }  // anchor not established yet → pending (never a wrong event-only sum)
     const reserve = (await getATokenReserves()).find(entry => entry.assetId === aTokenAssetId)
-    if (!reserve) return []
-    const scaled = await reconstructHolderScaled(reserve.token.aToken, b0)
+    if (!reserve) return { held: [], receipts: [] }
+    const [scaled, receipts] = await Promise.all([reconstructHolderScaled(reserve.token.aToken, b0), currencyReserveReceipts(aTokenAssetId)])
     // Every positive balance is a holder, pallet accounts included (the Treasury's
     // BIL, the Omnipool's aDOT): the substrate-side holder page keeps them too, and
-    // leaving them out made the rows sum short of the supply the page values.
-    return scaled
-      .map(s => ({ h160: s.holder, bal: settledAmount(s.scaled, reserve.liquidityIndex) }))
-      .filter(h => h.bal > 0n)
+    // leaving them out made the rows sum short of the supply the page values. The
+    // currency reserve's balance is the exception: it is its owners' receipts.
+    return {
+      held: scaled
+        .map(s => ({ h160: s.holder, bal: settledAmount(s.scaled, reserve.liquidityIndex) }))
+        .filter(h => h.bal > 0n),
+      receipts,
+    }
   })
-  return groupATokenHolderRows(held, viewerFoldRefFor(viewerFold), accountIdFromH160).slice(0, limit)
+  return groupATokenHolderRows(held.held, viewerFoldRefFor(viewerFold), accountIdFromH160, held.receipts).slice(0, limit)
 }
 
 interface HolderBalanceClaim { accountId: string; bal: bigint; lastBlock: number; memberKey?: string }
@@ -7556,6 +7560,48 @@ interface HolderBalanceClaim { accountId: string; bal: bigint; lastBlock: number
 // Supply & Borrow account instead of silently disappearing from total supply.
 export function unattributedCustodyBalance(custody: bigint, attributed: bigint): bigint {
   return custody > attributed ? custody - attributed : 0n
+}
+
+// The currency reserve (valuation.ts CURRENCY_RESERVE_ACCOUNT) holds the reserved
+// tokens of an ERC-20-bound asset whose owners hold them as Tokens receipts. Each
+// receipt is its owner's claim and the reserve keeps only its residual
+// (currencyReserveResidual), so an owner is listed once with everything it owns and
+// the rows still sum to the supply:
+//   Σ_{a ≠ reserve} bal_a + Σ receipts + residual = Σ_a bal_a   (pot ≥ Σ receipts).
+// A receipt's member key is the H160 its owner's EVM-side balance is keyed by, so a
+// tagged owner holding both counts as one member.
+export function withCurrencyReserveReceipts(claims: HolderBalanceClaim[], receipts: HolderBalanceClaim[]): HolderBalanceClaim[] {
+  const owned = receipts.filter(receipt => receipt.bal > 0n && !isCurrencyReserveAccount(receipt.accountId))
+  let unassigned = owned.reduce((sum, receipt) => sum + receipt.bal, 0n)
+  if (unassigned <= 0n) return claims
+  const out: HolderBalanceClaim[] = []
+  for (const claim of claims) {
+    if (!isCurrencyReserveAccount(claim.accountId)) { out.push(claim); continue }
+    const residual = currencyReserveResidual(claim.bal, unassigned)
+    unassigned -= claim.bal - residual
+    if (residual > 0n) out.push({ ...claim, bal: residual })
+  }
+  for (const receipt of owned) out.push({ ...receipt, memberKey: receipt.memberKey ?? mmH160ForAccount(receipt.accountId.toLowerCase()) ?? receipt.accountId })
+  return out
+}
+
+// The Tokens-side balances of an aToken: every one is a currency-reserve receipt,
+// since an aToken's own balances live in the EVM (asset-first projection, one
+// asset's key range).
+async function currencyReserveReceipts(assetId: number): Promise<HolderBalanceClaim[]> {
+  const res = await client.query({
+    query: `
+      SELECT account_id, toString(bal) AS bal, last_block FROM (
+        SELECT account_id, toUInt256OrZero(argMaxMerge(total_state)) AS bal, maxMerge(last_block_state) AS last_block
+        FROM price_data.asset_account_latest_balances
+        WHERE asset_id = {asset:String}
+        GROUP BY account_id
+      ) WHERE bal > 0`,
+    query_params: { asset: String(assetId) },
+    format: 'JSONEachRow',
+  })
+  return (await res.json<{ account_id: string; bal: string; last_block: number | string }>())
+    .map(row => ({ accountId: row.account_id.toLowerCase(), bal: BigInt(row.bal), lastBlock: Number(row.last_block) || 0 }))
 }
 
 // Combine wallet and receipt-token claims by their canonical displayed account,
@@ -7665,7 +7711,11 @@ async function getFoldedDisplayAssetHolders(displayAssetId: number, shareAssetId
     const displayHoldersPromise = displayToken && b0 > 0 && displayLiquidityIndex > 0n
       ? reconstructHolderScaled(displayToken.aToken, b0)
       : Promise.resolve([])
-    const [directRes, reconstructed, displayHolders] = await Promise.all([directPromise, reconstructedPromise, displayHoldersPromise])
+    // The display aToken's Tokens-side balances are currency-reserve receipts.
+    const displayReceiptsPromise = displayToken && b0 > 0 && displayLiquidityIndex > 0n
+      ? currencyReserveReceipts(displayAssetId)
+      : Promise.resolve([])
+    const [directRes, reconstructed, displayHolders, displayReceipts] = await Promise.all([directPromise, reconstructedPromise, displayHoldersPromise, displayReceiptsPromise])
 
     // The aToken contract is the on-chain custodian of supplied pool shares. Its
     // direct Tokens balance is replaced only to the extent that the indexed
@@ -7678,16 +7728,18 @@ async function getFoldedDisplayAssetHolders(displayAssetId: number, shareAssetId
       tokenByCustody.set(`${reserveId}:${custody.toLowerCase()}`, token)
     }
 
-    const claims: HolderBalanceClaim[] = []
     // Holders of the display asset itself. Already in its own decimals, so no
     // rescale, and the memberKey keeps a tagged holder's members distinguishable
-    // the same way groupATokenHolderRows does.
+    // the same way groupATokenHolderRows does. The currency reserve's balance of it
+    // goes to the receipts' owners, as on a plain aToken's page.
+    const displayClaims: HolderBalanceClaim[] = []
     for (const holder of displayHolders) {
       const accountId = accountIdFromH160(holder.holder)
       if (!accountId || holder.scaled <= 0n) continue
       const bal = settledAmount(holder.scaled, displayLiquidityIndex)
-      if (bal > 0n) claims.push({ accountId, bal, lastBlock: 0, memberKey: holder.holder })
+      if (bal > 0n) displayClaims.push({ accountId, bal, lastBlock: 0, memberKey: holder.holder })
     }
+    const claims: HolderBalanceClaim[] = withCurrencyReserveReceipts(displayClaims, displayReceipts)
     const custodyByContract = new Map<string, HolderBalanceClaim>()
     for (const row of await directRes.json<{ account_id: string; asset_id: string; balance: string; last_block: number }>()) {
       const sourceId = Number(row.asset_id)
@@ -7744,13 +7796,14 @@ export function groupATokenHolderRows(
   held: { h160: string; bal: bigint }[],
   refFor: (accountId: string) => AccountRef,
   toAccountId: (h160: string) => string | null,
+  receipts: HolderBalanceClaim[] = [],
 ): HolderRow[] {
   const claims: HolderBalanceClaim[] = []
   for (const holder of held) {
     const accountId = toAccountId(holder.h160)
     if (accountId) claims.push({ accountId, bal: holder.bal, lastBlock: 0, memberKey: holder.h160 })
   }
-  return groupHolderBalanceClaims(claims, refFor)
+  return groupHolderBalanceClaims(withCurrencyReserveReceipts(claims, receipts), refFor)
 }
 
 // Rank a health factor for "riskiest first" sorting: lower = more at risk; 'inf'
@@ -10231,10 +10284,10 @@ async function getAssetTotals(): Promise<Map<number, bigint>> {
           FROM price_data.account_asset_latest_balances
           GROUP BY account_id, asset_id
           UNION ALL
-          -- ERC-20-side holdings — separate pot, see erc20WalletService.
-          SELECT account_id, asset_id, toUInt256OrZero(argMax(total, updated_at)) AS bal
-          FROM price_data.erc20_wallet_balances
-          GROUP BY account_id, asset_id
+          -- ERC-20-side holdings — separate pot, see erc20WalletService — the
+          -- currency reserve's custody of reserved tokens left to the owners'
+          -- receipts above, so the total is the contract's totalSupply.
+          SELECT account_id, asset_id, bal FROM (${erc20WalletPotSql('1')})
         ) GROUP BY asset_id`,
       format: 'JSONEachRow',
     })
@@ -10273,9 +10326,7 @@ export async function getAssetHolderCounts(): Promise<Map<number, number>> {
             FROM price_data.account_asset_latest_balances
             GROUP BY account_id, asset_id
             UNION ALL
-            SELECT account_id, asset_id, toUInt256OrZero(argMax(total, updated_at)) AS bal
-            FROM price_data.erc20_wallet_balances
-            GROUP BY account_id, asset_id
+            SELECT account_id, asset_id, bal FROM (${erc20WalletPotSql('1')})
           ) l
           LEFT JOIN bind b ON b.eth_id = l.account_id
           GROUP BY holder_id, asset_id
@@ -10287,8 +10338,18 @@ export async function getAssetHolderCounts(): Promise<Map<number, number>> {
     const m = new Map<number, number>()
     for (const r of await res.json<{ asset_id: string; n: string | number }>()) m.set(parseInt(r.asset_id, 10), Number(r.n))
     const knownATokenIds = Object.keys(ATOKEN_UNDERLYING_ID).map(Number)
-    const withFolded = (counts: Map<number, number>, folded: Map<number, number>) => {
+    // An aToken's Tokens-side holders above are currency-reserve receipt owners (its
+    // own balances live in the EVM). Where there are any, the EVM count names the
+    // reserve instead of them, so the count is the holder page's own, which gives
+    // each receipt to its owner (withCurrencyReserveReceipts); folded display
+    // assets already count their page below.
+    const foldedDisplayIds = new Set(foldedShareEntries().map(([, displayId]) => displayId))
+    const receiptATokenIds = knownATokenIds.filter(id => (m.get(id) ?? 0) > 0 && !foldedDisplayIds.has(id))
+    const receiptCountsPromise = Promise.all(receiptATokenIds.map(async id => [id, holderAccountCount(await getATokenHolders(id, 1_000_000))] as const))
+      .catch(error => { console.error('[Explorer] aToken receipt holder counts failed:', error); return [] as (readonly [number, number])[] })
+    const withFolded = async (counts: Map<number, number>, folded: Map<number, number>) => {
       for (const [displayId, count] of folded) counts.set(displayId, count)
+      for (const [id, count] of await receiptCountsPromise) if (count > 0) counts.set(id, count)
       return counts
     }
     const foldedPromise = foldedDisplayHolderCounts()
@@ -33443,12 +33504,14 @@ async function loadAccountDirectorySnapshot(
 // where a reserve is unstated (mmSnapshotCollateralSql); `-r6` carries each row's
 // User Revenue; `-r7` leaves a strategy custody account's holdings and money-market
 // positions out; `-r8` leaves the Bonds pot out too (a custody account); `-r9` values a
-// bond by the bond rule (bonds.ts: an open sale's price, then accreting to face). Part
+// bond by the bond rule (bonds.ts: an open sale's price, then accreting to face); `-r10`
+// leaves the currency reserve out (a custody account: its reserved tokens are their
+// owners' receipts). Part
 // of every page and tag-detail key, so a payload persisted under an earlier value
 // definition is never served as this one.
 function accountDirectoryModelVersion(): string {
-  if (omnipoolAccountClaimsReady && moneyMarketAccountValuesReady) return 'v3-r9'
-  return omnipoolAccountClaimsReady ? 'v2-r9' : 'v1-r9'
+  if (omnipoolAccountClaimsReady && moneyMarketAccountValuesReady) return 'v3-r10'
+  return omnipoolAccountClaimsReady ? 'v2-r10' : 'v1-r10'
 }
 
 // The snapshot's counted collateral for one (account, pool) group, base-8 USD:

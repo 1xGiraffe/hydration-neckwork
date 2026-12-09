@@ -4,7 +4,7 @@ import { allExplorerAssets, assetDecimalsOrNull, isStableswapShareToken, type Ex
 import { SHARE_POOL_MAX_AGE_SECONDS } from '../../services/lpMath.ts'
 import { STRATEGY_SHARE_ASSET_IDS, loadStrategyShareRates, withDerivedSharePrices } from '../../services/strategySharePrice.ts'
 import { queryOHLCV, type OHLCVInterval } from '../../services/ohlcvService.ts'
-import { formatUnits, scaledUsd } from '../../services/valuation.ts'
+import { erc20WalletPotSql, formatUnits, scaledUsd } from '../../services/valuation.ts'
 import { iso } from '../schemas/common.ts'
 import { dataStatus } from './head.ts'
 import { poolSnapshot, type PoolSnapshot } from './poolSnapshot.ts'
@@ -334,11 +334,11 @@ export async function assetHolders(client: ClickHouseClient, assetId: number, li
             WHERE asset_id = {assetId:String}
             GROUP BY account_id
             UNION ALL
-            -- The ERC-20-side pot carries no observation block.
-            SELECT account_id, toUInt256OrZero(argMax(total, updated_at)) AS pot_bal, toUInt32(0) AS pot_block
-            FROM price_data.erc20_wallet_balances
-            WHERE asset_id = {assetId:String}
-            GROUP BY account_id
+            -- The ERC-20-side pot carries no observation block. The currency
+            -- reserve keeps only what the owners' receipts above do not name
+            -- (erc20WalletPotSql), so reserved tokens are listed once, at their owners.
+            SELECT account_id, bal AS pot_bal, toUInt32(0) AS pot_block
+            FROM (${erc20WalletPotSql('asset_id = {assetId:String}')})
           )
           GROUP BY account_id
           HAVING bal > 0

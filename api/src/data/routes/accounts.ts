@@ -42,7 +42,7 @@ const zBalanceItem = z.object({
   free: z.string().nullable(),
   reserved: z.string().nullable(),
   valueUsd: z.string().nullable().describe('At the CURRENT price (balances are positions, not flows); null when the asset has no fresh price.'),
-  uncounted: z.enum(['pool-hub-reserve', 'strategy-custody']).optional().describe('Present on a holding no total counts: `pool-hub-reserve` — the Omnipool pallet account\'s own H2O reserve (H2O is priced off the assets that pool holds, so its `valueUsd` restates the pool\'s TVL); `strategy-custody` — any holding or position of a strategy custody account (the Juicer vaults, their loop and yield fund; the BIL vault and the Decentral pool it invests in; the Bonds pallet pot), which their share holders\' jETH, jBTC, uBIL and BIL — and the bond holders\' bonds — already value. The item keeps its `valueUsd`, `totals` leave it out.'),
+  uncounted: z.enum(['pool-hub-reserve', 'strategy-custody']).optional().describe('Present on a holding no total counts: `pool-hub-reserve` — the Omnipool pallet account\'s own H2O reserve (H2O is priced off the assets that pool holds, so its `valueUsd` restates the pool\'s TVL); `strategy-custody` — any holding or position of a strategy custody account (the Juicer vaults, their loop and yield fund; the BIL vault and the Decentral pool it invests in; the Bonds pallet pot; the currency reserve, which holds the ERC-20-bound tokens reserved by orders and intents), which their share holders\' jETH, jBTC, uBIL and BIL — the bond holders\' bonds, the reserving owners\' `reserved` balances — already value. The item keeps its `valueUsd`, `totals` leave it out.'),
 })
 
 const zBalanceTotals = z.object({

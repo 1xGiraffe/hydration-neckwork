@@ -4,7 +4,7 @@ import { bindCteSql, boundAccountSql, ensurePrices, getAtokenSuppliedHistory, ge
 import { displayDescriptor } from './explorerAssets.ts'
 import { usdOfRaw } from './assetValue.ts'
 import { HOLLAR_ASSET_ID } from './revenueStreams.ts'
-import { OMNIPOOL_ACCOUNT } from './valuation.ts'
+import { CURRENCY_RESERVE_ACCOUNT, OMNIPOOL_ACCOUNT, erc20WalletPotSql } from './valuation.ts'
 import { parsePoolAssetIds } from './stableswapSnapshot.ts'
 import { alignToGrid, carryForwardValues, fullChartGrid, serveChartWindow, sumCarriedStates, type ChartGrid, type ChartWindowRequest, type ChartWindowResponse } from './chartWindow.ts'
 import { DAILY_GRAIN, MONTHLY_GRAIN, WEEKLY_MONDAY_GRAIN, grainBucketEndSec } from './historyGrain.ts'
@@ -237,7 +237,10 @@ async function loadPeg(): Promise<HollarDashboard['peg']> {
 // two pots are folded before it is counted, so a holder with both is one holder,
 // and an account's bound EVM-side pot folds onto it — the explorer's one holder
 // definition (HoldersPage in explorerService), which getAssetHolderCounts gives
-// the asset directory and the asset page states.
+// the asset directory and the asset page states. HOLLAR reserved by an order or an
+// intent sits in the currency reserve's ERC-20 balance AND as its owner's Tokens
+// receipt; the receipt is the owner's, so the reserve keeps only its residual and
+// the total is the contract's totalSupply.
 export function hollarSupplySql(): string {
   return `
       WITH bind AS (
@@ -253,9 +256,9 @@ export function hollarSupplySql(): string {
           FROM price_data.account_asset_latest_balances WHERE asset_id = {id:String}
           GROUP BY account_id
           UNION ALL
-          SELECT account_id, toUInt256OrZero(argMax(total, updated_at)) AS bal
-          FROM price_data.erc20_wallet_balances WHERE asset_id = {id:String}
-          GROUP BY account_id
+          -- The ERC-20 side, the currency reserve's custody of reserved HOLLAR
+          -- left to the owners' receipts above (erc20WalletPotSql).
+          SELECT account_id, bal FROM (${erc20WalletPotSql('asset_id = {id:String}')})
         ) l
         LEFT JOIN bind b ON b.eth_id = l.account_id
         GROUP BY account_id
@@ -477,6 +480,8 @@ async function loadTradesDaily(): Promise<HollarTradeDay[]> {
 const HOLLAR_LAUNCH_MONDAY = '2025-09-22' // the genesis mint's week (a Monday)
 const HOLLAR_ERC20 = '0x531a654d1696ed52e7275a8cede955e82620f99a'
 const ZERO_H160 = '0x0000000000000000000000000000000000000000'
+/** The currency reserve's H160, the key its ERC-20 balance is indexed under. */
+const CURRENCY_RESERVE_H160 = CURRENCY_RESERVE_ACCOUNT.slice(0, 42)
 // The stable assets HOLLAR competes with (USDT/USDC/aUSD*/sUSD*/HUSD*
 // families, decimals-normalized in-query). LP share tokens are excluded so a
 // pool deposit doesn't double-count as volume.
@@ -555,7 +560,10 @@ export function hollarCompositionSql(g: ChartGrid): string {
       ${COMPOSITION_KEYS.map(c => `toString(sum(sumIf(d, cat = '${c}')) OVER (ORDER BY k)) AS ${c}`).join(',\n      ')}
     FROM (
       SELECT
-        multiIf(t.lbl = 'stableswap-pools', 'stableswap',
+        -- The currency reserve's HOLLAR is its owners' reserved HOLLAR (their
+        -- Tokens receipts; CURRENCY_RESERVE_ACCOUNT): wallets, not the protocol.
+        multiIf(b.holder = '${CURRENCY_RESERVE_H160}', 'wallets',
+                t.lbl = 'stableswap-pools', 'stableswap',
                 t.lbl = 'omnipool', 'omnipool',
                 t.lbl = 'sovereigns', 'bridged',
                 t.lbl != '' OR startsWith(b.holder, '0x6d6f646c') OR startsWith(b.holder, '0x7369626c'), 'protocol',
@@ -579,14 +587,15 @@ async function compositionSeries(g: ChartGrid): Promise<Record<CompositionKey, n
 /**
  * Holders over 0.01 HOLLAR at each bucket end: per-holder running balance, then
  * a running sum of the 0/1 threshold crossings. Integer balances; the threshold
- * is 10^16 wei.
+ * is 10^16 wei. The currency reserve is no holder: it holds its owners' reserved
+ * HOLLAR (CURRENCY_RESERVE_ACCOUNT).
  */
 export function hollarHoldersSql(g: ChartGrid): string {
   return `
     WITH per AS (
       SELECT holder, ${g.grain.keySql('block_timestamp')} AS k, sum(balance_delta) AS d
       FROM price_data.erc20_transfer_deltas FINAL
-      WHERE holder != '${ZERO_H160}' AND contract_address = '${HOLLAR_ERC20}' AND ${stateBoundsSql('block_timestamp', 'block_height')}
+      WHERE holder NOT IN ('${ZERO_H160}', '${CURRENCY_RESERVE_H160}') AND contract_address = '${HOLLAR_ERC20}' AND ${stateBoundsSql('block_timestamp', 'block_height')}
       GROUP BY holder, k),
     states AS (
       SELECT holder, k, sum(d) OVER (PARTITION BY holder ORDER BY k) AS bal FROM per),

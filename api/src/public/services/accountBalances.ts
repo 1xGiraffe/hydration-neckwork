@@ -1021,9 +1021,10 @@ export async function queryLatestBalances(client: ClickHouseClient, accounts: st
     let seen = false
 
     for (const form of formsByAccount.get(account) ?? []) {
-      // A strategy's custody account (isCustodyAccount: the Juicer vault, its loop and
-      // its yield fund) holds what its share token's holders own, and the share token
-      // is valued in theirs: its holdings and positions are balances, never value.
+      // A custody account (isCustodyAccount: the Juicer vault, its loop and its yield
+      // fund, …, the currency reserve) holds what others own — a share token's holders,
+      // the owners of reserved tokens — valued in theirs: its holdings and positions
+      // are balances, never value.
       const custody = isCustodyAccount(form)
       for (const row of substrateByForm.get(form) ?? []) {
         seen = true

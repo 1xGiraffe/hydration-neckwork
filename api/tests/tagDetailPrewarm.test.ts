@@ -33,8 +33,9 @@ describe('tag membership keys', () => {
     // market's aggregate standing in only where a reserve is unstated; `-r6`
     // carries each row's User Revenue; `-r7` leaves a strategy custody account's
     // holdings and money-market positions out (the share token's holders carry them);
-    // `-r8` leaves the Bonds pot out too; `-r9` values a bond by the bond rule.
-    expect(key.slice(0, key.indexOf('|'))).toMatch(/^v[123]-r9$/)
+    // `-r8` leaves the Bonds pot out too; `-r9` values a bond by the bond rule;
+    // `-r10` leaves the currency reserve out (its tokens are their owners' receipts).
+    expect(key.slice(0, key.indexOf('|'))).toMatch(/^v[123]-r10$/)
     expect(key).not.toBe(list)
   })
 

@@ -563,10 +563,11 @@ export interface UncountedBalance { amount: string; reason: 'pool-hub-reserve' |
 // Why a balance is shown and counted in no value, as the Balances tab and the
 // Value hint both phrase it: the Omnipool's own hub reserve, and what a strategy's
 // custody account (the Juicer vault, its loop, its yield fund; the BIL vault and the
-// Decentral pool it invests in; the Bonds pallet pot) holds for its share or bond holders.
+// Decentral pool it invests in; the Bonds pallet pot) holds for its share or bond holders,
+// and what the currency reserve holds for the owners of reserved tokens (their receipts).
 export const UNCOUNTED_REASON: Record<UncountedBalance['reason'], string> = {
   'pool-hub-reserve': 'the pool\'s own hub reserve — H2O is priced off the assets the pool holds, which the value already counts',
-  'strategy-custody': 'held in custody for a strategy\'s share holders or a bond\'s holders — their shares and bonds are valued for it',
+  'strategy-custody': 'held in custody for others — a strategy\'s share holders, a bond\'s holders or the owners of reserved tokens, whose shares, bonds and reserved balances are valued for it',
 }
 export interface MmReserve {
   assetId: number

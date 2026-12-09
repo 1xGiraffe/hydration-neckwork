@@ -72,6 +72,70 @@ export function poolOwnHubHoldingSql(accountExpr: string, assetExpr: string): st
 }
 
 /**
+ * pallet-currencies' `ReserveAccount`, `modl` + `curreser`. For a currency bound to an
+ * ERC-20 contract (HOLLAR, the money-market aTokens, …) `reserve_named` — an OTC order,
+ * an intent, any named reserve — moves the real tokens from the owner to this account
+ * and mints the owner an orml Tokens receipt for the same amount, reserved; unreserve
+ * burns the receipt and moves the tokens back. So the account's ERC-20 balance and the
+ * owners' Tokens balances of the asset are the SAME tokens: the pallet keeps
+ * Σ receipts = the account's ERC-20 balance (a rebasing aToken's balance here also
+ * accrues interest no receipt names). Every Tokens balance of a bound currency is such
+ * a receipt. The owners keep them (their pages show them as `reserved`); the account
+ * is custody (CUSTODY_ACCOUNT_IDS) and, in every supply and holder list, keeps only
+ * its residual: currencyReserveResidual.
+ */
+export const CURRENCY_RESERVE_ACCOUNT = '0x6d6f646c63757272657365720000000000000000000000000000000000000000'
+const CURRENCY_RESERVE_ETH_FORM = '0x45544800' + CURRENCY_RESERVE_ACCOUNT.slice(2, 42) + '0'.repeat(16)
+export function isCurrencyReserveAccount(accountId: string): boolean {
+  const account = accountId.toLowerCase()
+  return account === CURRENCY_RESERVE_ACCOUNT || account === CURRENCY_RESERVE_ETH_FORM
+}
+
+/**
+ * What the currency reserve holds of an asset beyond the receipts its owners hold:
+ * pot − Σ receipts, never below zero. With it the holder rows of a bound currency
+ * conserve the supply exactly —
+ *   Σ_{a ≠ reserve} bal_a + Σ receipts + residual = Σ_a bal_a = totalSupply
+ * whenever pot ≥ Σ receipts (the pallet's invariant; a lagging index can only state
+ * fewer receipts, never more tokens).
+ */
+export function currencyReserveResidual(pot: bigint, receipts: bigint): bigint {
+  return pot > receipts ? pot - receipts : 0n
+}
+
+/**
+ * The SQL twin of currencyReserveResidual over the ERC-20 wallet pot: rows
+ * (account_id, asset_id, bal UInt256) of `erc20_wallet_balances` for the assets
+ * `assetPredicate` selects (a predicate on a bare `asset_id`), the currency reserve's
+ * row reduced to its residual over the asset's receipts (every Tokens-side balance of
+ * the asset, from the asset-first latest-balance projection). The one ERC-20 side of
+ * every supply and holder union, so the reserved tokens count once, at their owners.
+ */
+export function erc20WalletPotSql(assetPredicate: string): string {
+  // ifNull: an asset with no receipts finds no row in `r`, NULL under join_use_nulls.
+  const receipts = 'ifNull(r.receipts, toUInt256(0))'
+  return `SELECT e.account_id AS account_id, e.asset_id AS asset_id,
+            if(e.account_id = '${CURRENCY_RESERVE_ACCOUNT}',
+               if(e.bal > ${receipts}, toUInt256(e.bal - ${receipts}), toUInt256(0)), e.bal) AS bal
+          FROM (
+            SELECT account_id, asset_id, toUInt256OrZero(argMax(total, updated_at)) AS bal
+            FROM price_data.erc20_wallet_balances
+            WHERE ${assetPredicate}
+            GROUP BY account_id, asset_id
+          ) AS e
+          LEFT JOIN (
+            SELECT asset_id, sum(b) AS receipts FROM (
+              SELECT asset_id, account_id, toUInt256OrZero(argMaxMerge(total_state)) AS b
+              FROM price_data.asset_account_latest_balances
+              WHERE asset_id IN (
+                SELECT asset_id FROM price_data.erc20_wallet_balances
+                WHERE account_id = '${CURRENCY_RESERVE_ACCOUNT}' AND ${assetPredicate})
+              GROUP BY asset_id, account_id
+            ) GROUP BY asset_id
+          ) AS r ON r.asset_id = e.asset_id`
+}
+
+/**
  * A strategy's CUSTODY account holds what its share token's holders own: the Juicer
  * vault (Main's collateral, its synthetic and debt, the escrowed shares), the SubLoop
  * (the PRIME loop Main's debt funds) and the yield accounting (the funded earnings
@@ -84,12 +148,18 @@ export function poolOwnHubHoldingSql(accountExpr: string, assetExpr: string): st
  * positions included, is a balance and never a value: counting both would state the
  * strategy twice. The Bonds pallet pot (BONDS_POT_ACCOUNT) is one too: it holds the
  * underlying of every outstanding bond until it is redeemed, and the bond holders' bonds
- * — valued by the bond rule (bonds.ts) — are that claim. Same surfaces and the same
- * `uncounted` mechanics as the hub rule above.
+ * — valued by the bond rule (bonds.ts) — are that claim. The currency reserve
+ * (CURRENCY_RESERVE_ACCOUNT) is one too: it holds the reserved ERC-20-bound tokens whose
+ * owners keep them as `reserved` receipts. Same surfaces and the same `uncounted`
+ * mechanics as the hub rule above.
  */
 export const CUSTODY_ACCOUNT_IDS: ReadonlySet<string> = new Set([
   ...[...JUICER_CUSTODY_CONTRACTS, ...BIL_CUSTODY_CONTRACTS].map(h => '0x45544800' + h.slice(2).toLowerCase() + '0'.repeat(16)),
   BONDS_POT_ACCOUNT,
+  // Both forms: its Tokens and ERC-20 rows are keyed by the substrate id, its
+  // money-market (aToken) positions by the ETH form of its first 20 bytes.
+  CURRENCY_RESERVE_ACCOUNT,
+  CURRENCY_RESERVE_ETH_FORM,
 ])
 export function isCustodyAccount(accountId: string): boolean {
   return CUSTODY_ACCOUNT_IDS.has(accountId.toLowerCase())
