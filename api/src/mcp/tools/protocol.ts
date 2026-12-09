@@ -6,7 +6,7 @@ import type {
   AccountRef, AssetRef, PlatformVolume, PoolListEntry, PoolsIndex, RevenueDashboard, StakerDistributions, UserRevenueSummary,
 } from '../types.ts'
 import { CUT_NOTE, WINDOW_KEYS, WINDOW_LABEL, changeCell, ratioPct, venueLabel } from '../format/volume.ts'
-import { DASH, formatAmount, formatCount, formatNumber, formatPercent, formatPercentChange, formatUsd, scaleAmount } from '../format/units.ts'
+import { DASH, formatAmount, formatCount, formatNumber, formatPercent, formatPercentChange, formatUnitsFixed, formatUsd, scaleAmount } from '../format/units.ts'
 import { bilWaitText, formatTime, formatUnixSeconds, relativeAge, type BilWait } from '../format/time.ts'
 import { accountLabel, accountUrl, assetLabel, assetLabelWithId, assetUrl, explorerLink, poolUrl, v3PoolUrl } from '../format/refs.ts'
 import { bullets, h2, h3, joinBlocks, kv, note, table } from '../format/md.ts'
@@ -25,6 +25,8 @@ interface HdxDashboard {
   change24h: number | null
   supply: {
     totalHdx: number; protocolHdx: number; userHdx: number; holders: number
+    // The exact planck figures behind totalHdx and issuanceHdx; absent from an older api.
+    totalRaw?: string | null; issuanceRaw?: string | null
     // Absent from an api older than the issuance read.
     issuanceHdx?: number | null; issuanceBlock?: number | null
   }
@@ -143,6 +145,34 @@ const RANGES = ['30d', '1y', 'all'] as const
 
 const hdx = (n: number | null | undefined): string =>
   n == null || !Number.isFinite(n) ? DASH : `${formatNumber(n)} HDX`
+
+/**
+ * The two HDX supply figures differ by a few thousand HDX on ~6.4B, which the
+ * rough scale renders identically, so each is stated to the hundredth beside its
+ * rough value and the issuance line names the gap exactly (BigInt over the planck
+ * figures; the scaled numbers when an older api sends no raw ones).
+ */
+const HDX_DECIMALS = 12
+const hdxFixed = (raw: string | null | undefined, n: number | null | undefined): string => {
+  if (n == null || !Number.isFinite(n)) return DASH
+  const fixed = raw ? formatUnitsFixed(raw, HDX_DECIMALS) : DASH
+  return `${formatNumber(n)} HDX (${fixed !== DASH ? fixed : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} HDX)`
+}
+/** How far the issuance counter stands from the accounts' sum, as a phrase: "4,060.84 HDX below the accounts' sum". */
+function hdxSupplyGap(s: HdxDashboard['supply']): string {
+  let gap: string | null = null
+  let above = false
+  if (s.totalRaw && s.issuanceRaw && /^\d+$/.test(s.totalRaw) && /^\d+$/.test(s.issuanceRaw)) {
+    const d = BigInt(s.totalRaw) - BigInt(s.issuanceRaw)
+    above = d < 0n
+    gap = formatUnitsFixed((above ? -d : d).toString(), HDX_DECIMALS)
+  } else if (s.issuanceHdx != null && Number.isFinite(s.totalHdx - s.issuanceHdx)) {
+    const d = s.totalHdx - s.issuanceHdx
+    above = d < 0
+    gap = Math.abs(d).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  }
+  return gap == null ? "below the accounts' sum" : `${gap} HDX ${above ? 'above' : 'below'} the accounts' sum`
+}
 
 const omnipoolPageUrl = (base: string): string => `${base.replace(/\/+$/, '')}/omnipool`
 const liquidityPageUrl = (base: string): string => `${base.replace(/\/+$/, '')}/liquidity`
@@ -609,12 +639,12 @@ function renderHdx(d: HdxDashboard, ctx: ToolContext): string {
     h2('HDX'),
     kv([
       ['Price', `${formatUsd(d.price)} (${formatPercentChange(d.change24h)} in 24H)`],
-      ['Total supply', s ? `${hdx(s.totalHdx)} — every account's HDX (free + reserved) summed` : null],
+      ['Total supply', s ? `${hdxFixed(s.totalRaw, s.totalHdx)} — every account's HDX (free + reserved) summed` : null],
       // The chain's own counter, beside the sum it should equal: it runs below it by the
       // native dust the runtime has paid to the Treasury since spec 205 (the dust credit
       // is dropped after the Treasury is paid, which decreases the counter a second time).
       ['Chain total issuance', s?.issuanceHdx != null
-        ? `${hdx(s.issuanceHdx)} — Balances.TotalIssuance${s.issuanceBlock != null ? ` at block ${formatCount(s.issuanceBlock)}` : ''}; below the accounts' sum by the native dust paid to the Treasury since runtime 205, which the counter dropped`
+        ? `${hdxFixed(s.issuanceRaw, s.issuanceHdx)} — Balances.TotalIssuance${s.issuanceBlock != null ? ` at block ${formatCount(s.issuanceBlock)}` : ''}; ${hdxSupplyGap(s)} — the native dust paid to the Treasury since runtime 205, which the counter dropped`
         : null],
       ['Protocol-held', s ? `${hdx(s.protocolHdx)} (${formatPercent((s.protocolHdx / s.totalHdx) * 100)} of supply)` : null],
       ['User-held', hdx(s?.userHdx)],

@@ -28,7 +28,7 @@ import { compactAmount, compactUsd } from '../../src/notifications/render.ts'
 import type { ActivityRow } from '../../src/mcp/types.ts'
 import {
   scaleAmount, formatAmount, formatCount, formatNumber, formatUsd, formatPercent, formatPercentChange,
-  formatBase1e8, formatBasisPoints, formatHealthFactor, subscriptZero,
+  formatBase1e8, formatBasisPoints, formatHealthFactor, formatUnitsFixed, subscriptZero,
 } from '../../src/mcp/format/units.ts'
 import {
   parseChainTime, formatTime, formatUnixSeconds, relativeAge, formatDuration, blocksToDuration,
@@ -512,6 +512,22 @@ describe('rough display scale', () => {
 })
 
 /* ============ raw amounts ============ */
+
+describe('formatUnitsFixed', () => {
+  it('groups the whole part and rounds half up at the asked precision, exactly at any width', () => {
+    expect(formatUnitsFixed('6423147860937832612614', 12)).toBe('6,423,147,860.94')
+    expect(formatUnitsFixed('6423143800096829574099', 12)).toBe('6,423,143,800.10')
+    expect(formatUnitsFixed('4060841003099038515', 12, 4)).toBe('4,060,841.0031')
+    expect(formatUnitsFixed('995', 3, 2)).toBe('1.00')
+    expect(formatUnitsFixed('340282366920938463463374607431768211455', 18, 0)).toBe('340,282,366,920,938,463,463')
+    expect(formatUnitsFixed('-1500', 3, 0)).toBe('-2')
+    expect(formatUnitsFixed('12', 0, 2)).toBe('12')
+  })
+
+  it('states nothing for an absent or malformed amount', () => {
+    for (const v of [null, undefined, '', '1.5', 'abc']) expect(formatUnitsFixed(v, 12)).toBe('—')
+  })
+})
 
 describe('scaleAmount', () => {
   it('keeps the leading digits of a 128-bit amount', () => {

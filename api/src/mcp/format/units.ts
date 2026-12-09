@@ -157,6 +157,29 @@ export function formatAmount(raw: string | number | null | undefined, decimals: 
 }
 
 /**
+ * A raw amount at a fixed precision, digits grouped by thousands and rounded half
+ * up at `fractionDigits` (6,423,147,860.94): for the figures that exist to be
+ * compared — two supply counters a few thousand apart on billions read the same
+ * on the rough scale. BigInt throughout, so no digit is lost at any width.
+ * DASH for an absent or malformed input.
+ */
+export function formatUnitsFixed(raw: string | null | undefined, decimals: number, fractionDigits = 2): string {
+  const trimmed = raw?.trim()
+  if (!trimmed || !isIntegerString(trimmed)) return DASH
+  const dec = Number.isFinite(decimals) && decimals > 0 ? Math.floor(decimals) : 0
+  const keep = Math.min(Math.max(0, Math.floor(fractionDigits)), dec)
+  let value = BigInt(trimmed)
+  const negative = value < 0n
+  if (negative) value = -value
+  const drop = 10n ** BigInt(dec - keep)
+  const kept = (value + drop / 2n) / drop
+  const unit = 10n ** BigInt(keep)
+  const whole = (kept / unit).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  const frac = keep > 0 ? `.${(kept % unit).toString().padStart(keep, '0')}` : ''
+  return `${negative && kept > 0n ? '-' : ''}${whole}${frac}`
+}
+
+/**
  * A value the API already expresses in PERCENT units (0–100): a pool share, a
  * utilisation, an LTV. For a fractional change (`change24h` is 0.064 for
  * +6.4%) use `formatPercentChange`.

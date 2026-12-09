@@ -347,6 +347,25 @@ describe('get_protocol_stats', () => {
     expect(JSON.stringify(out.json)).not.toContain('week-150')
   })
 
+  // Total supply and the issuance counter are a few thousand HDX apart on ~6.4B:
+  // both read "6.42B" on the rough scale, so each is stated to the hundredth and
+  // the gap named exactly, from the planck figures.
+  it('states both HDX supply figures precisely enough to tell them apart', async () => {
+    const supply = {
+      ...HDX_DASH.supply, totalHdx: 6_423_147_860.937833, totalRaw: '6423147860937832612614',
+      issuanceHdx: 6_423_143_800.096829, issuanceRaw: '6423143800096829574099', issuanceBlock: 17_962_193,
+    }
+    const out = await run(protocol, { dashboard: 'hdx' }, { '/explorer/hdx': { ...HDX_DASH, supply } })
+    expect(out.markdown).toContain('6.42B HDX (6,423,147,860.94 HDX)')
+    expect(out.markdown).toContain('6.42B HDX (6,423,143,800.10 HDX)')
+    expect(out.markdown).toContain("4,060.84 HDX below the accounts' sum")
+    // An older api without the raw figures still shows them apart.
+    const old = { ...supply, totalRaw: undefined, issuanceRaw: undefined }
+    const legacy = await run(protocol, { dashboard: 'hdx' }, { '/explorer/hdx': { ...HDX_DASH, supply: old } })
+    expect(legacy.markdown).toContain('(6,423,147,860.94 HDX)')
+    expect(legacy.markdown).toContain("4,060.84 HDX below the accounts' sum")
+  })
+
   it('names GIGAHDX as an isolated market on the HDX dashboard', async () => {
     const out = await run(protocol, { dashboard: 'hdx' }, { '/explorer/hdx': HDX_DASH })
     expect(out.markdown).toContain('GIGAHDX is an ISOLATED lending market')
