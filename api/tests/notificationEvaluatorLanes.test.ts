@@ -12,7 +12,10 @@ vi.mock('../src/services/securityService.ts', () => ({
   getSecurityDashboard: async () => ({ timeline: [...timeline] }),
 }))
 
-interface ActivityCall { kind: 'address' | 'recent'; address?: string; type?: string; action?: string; filters?: Record<string, unknown>; opts?: Record<string, unknown>; from?: string; to?: string }
+interface ActivityCall { kind: 'address' | 'recent'; address?: string; type?: string; action?: string; filters?: Record<string, unknown>; opts?: Record<string, unknown>; from?: string; to?: string; logComment?: string }
+// The log_comment a read started here would carry (db/client.ts withLogComment).
+const scopeLogComment = (): string | undefined =>
+  withLogComment<{ query: string; query_params: object; clickhouse_settings?: { log_comment?: string } }>({ query: 'SELECT 1', query_params: {} }).clickhouse_settings?.log_comment
 const activityCalls: ActivityCall[] = []
 let activityRows: Record<string, unknown>[] = []
 let failAddress: string | null = null
@@ -26,7 +29,7 @@ vi.mock('../src/services/explorerService.ts', async importOriginal => {
       return activityRows
     },
     getRecentActivity: async (_limit: number, from?: string, to?: string, _offset = 0, type = 'all', filters: Record<string, unknown> = {}, _action?: string, opts: Record<string, unknown> = {}) => {
-      activityCalls.push({ kind: 'recent', type, filters, opts, from, to })
+      activityCalls.push({ kind: 'recent', type, filters, opts, from, to, logComment: scopeLogComment() })
       return activityRows
     },
     getMarketHealthFactor: async (address: string, market: string) => {
@@ -64,6 +67,7 @@ import { resetDeliveryStateForTests } from '../src/notifications/delivery.ts'
 import { mmMarkets, type ActivityRow } from '../src/services/explorerService.ts'
 import type { CapChange, ReserveCapState } from '../src/services/moneyMarketCaps.ts'
 import { fakeClient, insertedRows, type FakeClient } from './helpers/userFakes.ts'
+import { withLogComment } from '../src/db/client.ts'
 
 const OWNER = '0x' + 'aa'.repeat(32)
 const ADDRESSES = [
@@ -254,6 +258,17 @@ describe('activity source fan-out', () => {
       { min: 1_000, unit: 'usd' },
       { min: 5_000, unit: 'usd', token: '0' },
     ])
+  })
+
+  // The loop runs outside any request, so its reads carry no route: each lane names
+  // itself in system.query_log, or its cost is unattributable.
+  it('logs every read a lane starts under the lane it belongs to', async () => {
+    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 1_000 } })
+    await runEvaluatorTick()
+    setHead(1_010)
+    activityCalls.length = 0
+    await runEvaluatorTick()
+    expect(activityCalls.map(c => c.logComment)).toEqual(['notifications:large-trade'])
   })
 
   // The cap bounds one tick; the rotation is what keeps the groups it skipped

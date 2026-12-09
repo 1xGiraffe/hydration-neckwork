@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import type { ClickHouseClient } from '../db/client.ts'
+import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { normalizeAddress } from '../services/addressIdentity.ts'
 import { assetDescriptor, displayDescriptor, idsDisplayedAs } from '../services/explorerAssets.ts'
 import { avgBlockMsSql, clampBlockMs, NOMINAL_PARA_BLOCK_MS } from '../services/blockTime.ts'
@@ -1853,7 +1853,7 @@ export function evaluatorIntervalMs(): number {
 
 export function startNotificationEvaluator(intervalMs = evaluatorIntervalMs()): void {
   if (timer) return
-  timer = setInterval(() => { void runEvaluatorTick() }, intervalMs)
+  timer = setInterval(() => { void withQueryLogComment('notifications:tick', runEvaluatorTick) }, intervalMs)
   // Never a reason to hold the process open: the loop is a follower, not work
   // anybody is waiting on.
   timer.unref?.()
@@ -1953,7 +1953,7 @@ export async function runEvaluatorTick(): Promise<void> {
     const security = onRhythm || generation !== lastSecurityGeneration
     if (security) lastSecurityGeneration = generation
     const snapshot = onRhythm || security
-      ? await runSnapshotLane({ values: onRhythm, security })
+      ? await withQueryLogComment('notifications:snapshot', () => runSnapshotLane({ values: onRhythm, security }))
       : { matches: [] as RuleMatch[], commit: async () => {} }
     // Block alerts cost no I/O — a compare against the two heads this tick has
     // already read — so they run every tick rather than on the snapshot rhythm.
@@ -1997,8 +1997,12 @@ export async function runEvaluatorTick(): Promise<void> {
   }
 }
 
+// Every read a lane starts — its feed fetches and the cache fills they trigger included —
+// is logged as `notifications:<lane>` (system.query_log.log_comment), and the tick's own
+// reads as `notifications:tick`: the loop runs outside any request, so nothing else would
+// name it.
 async function guard(what: string, run: () => Promise<void>): Promise<void> {
-  try { await run() } catch (err) {
+  try { await withQueryLogComment(`notifications:${what}`, run) } catch (err) {
     counters.errors++
     markLaneFailed(what)
     console.error(`[notifications] ${what} lane failed: ${describeError(err)}`)
