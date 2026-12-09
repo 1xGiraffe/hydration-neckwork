@@ -14,7 +14,7 @@ import { tallyChartLegend } from './terms'
 //
 // A track page draws the same panels with the curves alone (no trajectory).
 //
-// Lazy-loaded (React.lazy) by the pages that use it, so the landing bundle never
+// Lazy-loaded (lazyView) by the pages that use it, so the landing bundle never
 // carries it.
 
 const PERBILL = 1e9

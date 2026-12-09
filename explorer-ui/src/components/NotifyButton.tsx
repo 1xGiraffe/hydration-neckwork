@@ -1,4 +1,4 @@
-import { Suspense, useState } from 'react'
+import { useState } from 'react'
 import { userApi } from '../api/explorer'
 import { useSession } from '../session'
 import { useNotificationMutation, useNotificationsOverview } from '../hooks/useNotifications'
@@ -6,11 +6,11 @@ import { deleteRuleConfirmBody, findEquivalentRule, subscribedLabel } from '../n
 import { requestConnect } from '../connectDialog'
 import { stashPendingNotification, type PendingNotification } from '../pendingNotification'
 import { Link, paths } from '../router'
-import { lazyWithReload } from '../lazyWithReload'
+import { lazyView } from '../lazyWithReload'
 
 // The confirm step (and the Radix dialog stack under it) loads the first time a
 // reader asks to delete an alert, not with every page that carries the button.
-const ConfirmDialog = lazyWithReload(() => import('./ConfirmDialog').then(m => ({ default: m.ConfirmDialog })))
+const ConfirmDialog = lazyView(() => import('./ConfirmDialog').then(m => ({ default: m.ConfirmDialog })), null)
 
 // The subscribe affordance every surface carries: one click turns whatever the
 // reader is looking at — a safety timeline, an address, a tag, a token, the
@@ -88,7 +88,7 @@ export function NotifyButton({ rule, label = 'Get notified', title, variant = 'b
       {/* While the confirm is open it carries the error itself. */}
       {error && !confirming && <span className="notify-error" role="alert">{error}</span>}
       {existing && confirmLoaded && (
-        <Suspense fallback={null}><ConfirmDialog
+        <ConfirmDialog
           open={confirming}
           onOpenChange={setConfirming}
           title="Delete alert"
@@ -101,7 +101,7 @@ export function NotifyButton({ rule, label = 'Get notified', title, variant = 'b
               .then(() => setConfirming(false))
               .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Couldn’t remove the alert'))
           }}
-        /></Suspense>
+        />
       )}
     </span>
   )

@@ -1,5 +1,5 @@
-import { Suspense, useState } from 'react'
-import { lazyWithReload } from '../lazyWithReload'
+import { useState } from 'react'
+import { lazyView } from '../lazyWithReload'
 import { userApi } from '../api/explorer'
 import { useSession } from '../session'
 import { useLists, useMe, useUserMutation } from '../hooks/useUser'
@@ -10,7 +10,7 @@ import { Crumbs } from '../components/ui'
 import { PublicListsPanel } from '../components/PublicListsPanel'
 import type { ListSummaryRef, MeResponse } from '../types'
 
-const ListFormDialog = lazyWithReload(() => import('../components/ListFormDialog').then(m => ({ default: m.ListFormDialog })))
+const ListFormDialog = lazyView(() => import('../components/ListFormDialog').then(m => ({ default: m.ListFormDialog })), null)
 
 // Always public/private — `isPersonal` (auto-created, not deletable) is a
 // backend/ownership fact, not a visibility state; a "personal" chip read as
@@ -247,21 +247,19 @@ export function Lists() {
       <PublicListsPanel lists={libs.data ?? []} isLoading={libs.isLoading} me={me.data} session={session} />
 
       {newLibMounted && (
-        <Suspense fallback={null}>
-          <ListFormDialog
-            open={newLibOpen}
-            onOpenChange={setNewLibOpen}
-            title="New list"
-            hint="A named collection of tags for organizing accounts you follow."
-            submitLabel="Create"
-            pending={createMutation.isPending}
-            onSubmit={async values => {
-              const lib = await createMutation.mutateAsync([{ name: values.name, note: values.note || undefined, visibility: values.visibility }])
-              setNewLibOpen(false)
-              navigate(paths.list(lib.listId))
-            }}
-          />
-        </Suspense>
+        <ListFormDialog
+          open={newLibOpen}
+          onOpenChange={setNewLibOpen}
+          title="New list"
+          hint="A named collection of tags for organizing accounts you follow."
+          submitLabel="Create"
+          pending={createMutation.isPending}
+          onSubmit={async values => {
+            const lib = await createMutation.mutateAsync([{ name: values.name, note: values.note || undefined, visibility: values.visibility }])
+            setNewLibOpen(false)
+            navigate(paths.list(lib.listId))
+          }}
+        />
       )}
     </div>
   )

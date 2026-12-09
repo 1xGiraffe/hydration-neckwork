@@ -1,5 +1,5 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { lazyWithReload } from '../lazyWithReload'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazyView } from '../lazyWithReload'
 import * as Dialog from '@radix-ui/react-dialog'
 import { api, userApi } from '../api/explorer'
 import { setSession } from '../session'
@@ -15,7 +15,7 @@ import type { AccountRef } from '../types'
 
 // The jsQR decoder only loads when someone actually picks "Scan QR code" —
 // wallet sign-ins never pay for it.
-const QrScanner = lazyWithReload(() => import('./QrScanner').then(m => ({ default: m.QrScanner })))
+const QrScanner = lazyView(() => import('./QrScanner').then(m => ({ default: m.QrScanner })), <div className="qr-scan-fallback">Starting camera…</div>)
 
 // The extension handle or EVM provider a chosen address will sign with, kept
 // around from the connect step so the account picker and a signing retry both
@@ -324,14 +324,12 @@ export function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenCha
                 {scanUnavailable ? (
                   <div className="qr-scan-fallback">{scanUnavailable}</div>
                 ) : (
-                  <Suspense fallback={<div className="qr-scan-fallback">Starting camera…</div>}>
-                    <QrScanner
-                      onCode={text => void claimScanned(text)}
-                      onUnavailable={reason => setScanUnavailable(reason === 'unsupported'
-                        ? 'No camera is available here (it needs an HTTPS connection). Scan the QR code with your phone’s camera app instead — it opens the explorer already signed in.'
-                        : 'Camera access was denied. Allow it in the browser settings, or scan the QR code with your phone’s camera app instead.')}
-                    />
-                  </Suspense>
+                  <QrScanner
+                    onCode={text => void claimScanned(text)}
+                    onUnavailable={reason => setScanUnavailable(reason === 'unsupported'
+                      ? 'No camera is available here (it needs an HTTPS connection). Scan the QR code with your phone’s camera app instead — it opens the explorer already signed in.'
+                      : 'Camera access was denied. Allow it in the browser settings, or scan the QR code with your phone’s camera app instead.')}
+                  />
                 )}
                 <button type="button" className="btn" onClick={backToWallets}>Back</button>
               </>

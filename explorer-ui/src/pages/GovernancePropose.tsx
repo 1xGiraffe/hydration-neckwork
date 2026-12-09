@@ -1,10 +1,10 @@
-import { Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useDocumentTitle, useNoindex } from '../hooks/useDocumentTitle'
 import { useGovClock, useGovTracks } from '../hooks/useGovernance'
 import { govApi } from '../api/explorer'
 import { Link, paths } from '../router'
-import { lazyWithReload } from '../lazyWithReload'
+import { lazyView } from '../lazyWithReload'
 import { CopyTextButton, Crumbs, SkeletonRows } from '../components/ui'
 import { MarkdownEditor } from '../markdown/MarkdownEditor'
 import { GovDetails, InfoTip } from '../components/gov/Disclosure'
@@ -36,8 +36,8 @@ import '../vote/vote.css'
 // built and checked against the live metadata, and the signing engine loads only for
 // the last step; nothing is signed before the wallet asks.
 
-const ProposeSigner = lazyWithReload(() => import('../vote/ProposeSigner').then(m => ({ default: m.ProposeSigner })))
-const Submitted = lazyWithReload(() => import('../vote/ProposeSigner').then(m => ({ default: m.Submitted })))
+const ProposeSigner = lazyView(() => import('../vote/ProposeSigner').then(m => ({ default: m.ProposeSigner })), <SkeletonRows rows={4} />)
+const Submitted = lazyView(() => import('../vote/ProposeSigner').then(m => ({ default: m.Submitted })), <SkeletonRows rows={3} />)
 
 const STEPS = ['Describe', 'The call', 'Preimage', 'Track', 'Submit'] as const
 const TITLE_MAX = 160
@@ -502,11 +502,9 @@ function SubmitStep({ draft, set, built, preimage, tracks, undecidingTimeout, si
           <button type="button" className="gov-btn" onClick={() => set({ signedAt: null })}>It was not submitted — sign again</button>
         </div>
       ) : t ? (
-        <Suspense fallback={<SkeletonRows rows={4} />}>
-          <ProposeSigner callHex={built.callHex} hash={built.hash} len={built.len} noted={preimage.noted} preimageDeposit={depositToNote(built.len, preimage)}
-            track={{ id: t.id, name: t.name, decisionDeposit: t.decisionDeposit }} enactment={enactment}
-            onSigning={onSigning} onSubmitted={index => set({ submitted: index, signedAt: null })} />
-        </Suspense>
+        <ProposeSigner callHex={built.callHex} hash={built.hash} len={built.len} noted={preimage.noted} preimageDeposit={depositToNote(built.len, preimage)}
+          track={{ id: t.id, name: t.name, decisionDeposit: t.decisionDeposit }} enactment={enactment}
+          onSigning={onSigning} onSubmitted={index => set({ submitted: index, signedAt: null })} />
       ) : <p className="gov-empty">Choose a track first.</p>}
       <div className="pp-foot"><button type="button" className="gov-btn" onClick={onBack} disabled={signing}>Back</button></div>
     </section>
@@ -562,10 +560,10 @@ export function GovernancePropose() {
         // Submitted: the description and the decision deposit are what is left. The draft
         // keeps the index (and the text) until the reader starts another proposal, so a
         // reload never offers to submit the same proposal twice.
-        <Suspense fallback={<SkeletonRows rows={3} />}>
+        <>
           <Submitted index={draft.submitted} title={draft.title} body={draft.body} decisionDeposit={decisionDeposit} onWritten={() => undefined} />
           <p className="pp-meta pp-draft-note"><button type="button" className="link-btn" onClick={clear}>Start a new proposal</button></p>
-        </Suspense>
+        </>
       ) : body}
       {draft.submitted == null && !signing && (draft.title || draft.body || step > 0) && (
         <p className="pp-meta pp-draft-note">The draft is kept in this browser. <button type="button" className="link-btn" onClick={clear}>Discard it</button></p>

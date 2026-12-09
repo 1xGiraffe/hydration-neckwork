@@ -1,5 +1,5 @@
-import { Suspense, useEffect, useState } from 'react'
-import { lazyWithReload } from '../lazyWithReload'
+import { useEffect, useState } from 'react'
+import { lazyView } from '../lazyWithReload'
 import { blockRangeForWindow } from '../utils/chartRefine'
 import { useAccountBil, useAccountBonds, useAccountJuicer, useAddress, useAddressHistory, useAddressValueEvents, useAccountActivityCounts, useAccountListCount, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
@@ -34,12 +34,12 @@ import type { ListSummaryRef } from '../types'
 // Radix + the dialog are only needed once the account owner actually opens the
 // editor, so it's a route-chunk-style lazy import (matching ConnectDialog from
 // the Topbar) rather than a static one carried by every visitor's entry chunk.
-const EditProfileDialog = lazyWithReload(() => import('../components/EditProfileDialog').then(m => ({ default: m.EditProfileDialog })))
+const EditProfileDialog = lazyView(() => import('../components/EditProfileDialog').then(m => ({ default: m.EditProfileDialog })), null)
 
 // The contract tab (source viewer, verify form, read panel) is only relevant on
 // the few hundred contract accounts — a lazy chunk keeps it (and, one dynamic
 // import deeper, the viem ABI codec) out of every other account page load.
-const ContractTab = lazyWithReload(() => import('../components/ContractTab').then(m => ({ default: m.ContractTab })))
+const ContractTab = lazyView(() => import('../components/ContractTab').then(m => ({ default: m.ContractTab })), null)
 
 // Hydration opens any route with the account preselected, so the app shows this
 // account's balances and positions. Deep-link to the swap page: it is the app's
@@ -320,9 +320,7 @@ export function Account({ address }: { address: string }) {
                 )}
 
                 {activeView === 'contract' && data.contract && (
-                  <Suspense fallback={null}>
-                    <ContractTab address={data.evmAddress ?? data.contract.address} contract={data.contract} />
-                  </Suspense>
+                  <ContractTab address={data.evmAddress ?? data.contract.address} contract={data.contract} />
                 )}
 
                 {activeView === 'activity' && <ScopedActivity scope={{ kind: 'account', address }} tab="activity" />}
@@ -339,13 +337,9 @@ export function Account({ address }: { address: string }) {
             </>
           )
         })()}
-      {editMounted && (
-        <Suspense fallback={null}>
-          {/* The page's own data prefills the form — no /user/me round trip to
-              race against, which a cold me query loses by opening blank. */}
-          {data && <EditProfileDialog open={editOpen} onOpenChange={setEditOpen} account={data} profile={data.profile ?? null} />}
-        </Suspense>
-      )}
+      {/* The page's own data prefills the form — no /user/me round trip to
+          race against, which a cold me query loses by opening blank. */}
+      {editMounted && data && <EditProfileDialog open={editOpen} onOpenChange={setEditOpen} account={data} profile={data.profile ?? null} />}
     </div>
     </TagScope>
   )

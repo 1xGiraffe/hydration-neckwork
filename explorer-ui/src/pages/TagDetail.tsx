@@ -1,5 +1,5 @@
-import { Suspense, useState } from 'react'
-import { lazyWithReload } from '../lazyWithReload'
+import { useState } from 'react'
+import { lazyView } from '../lazyWithReload'
 import { blockRangeForWindow } from '../utils/chartRefine'
 import { useTag, useTagActivityCounts, useTagListCount, useTagMembers, useTagValueEvents, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
@@ -28,7 +28,7 @@ import { ListTagDetail } from './ListTagDetail'
 import { TagScope } from '../components/tagScope'
 import { usePublicListTagList } from '../hooks/useUser'
 
-const ConnectDialog = lazyWithReload(() => import('../components/ConnectDialog').then(m => ({ default: m.ConnectDialog })))
+const ConnectDialog = lazyView(() => import('../components/ConnectDialog').then(m => ({ default: m.ConnectDialog })), null)
 
 // While a session exists but /user/tag-map hasn't answered yet, a UUID-shaped
 // id might still turn out to be a user tag — showing the plain page skeleton
@@ -58,9 +58,7 @@ function LoginToViewTag() {
         <button type="button" className="btn primary" style={{ marginTop: 16 }} onClick={() => { setMounted(true); setOpen(true) }}>Sign in</button>
       </div>
       {mounted && (
-        <Suspense fallback={null}>
-          <ConnectDialog open={open} onOpenChange={setOpen} />
-        </Suspense>
+        <ConnectDialog open={open} onOpenChange={setOpen} />
       )}
     </div>
   )

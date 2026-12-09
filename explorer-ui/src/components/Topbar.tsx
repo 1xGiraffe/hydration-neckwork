@@ -1,5 +1,5 @@
-import { Suspense, useEffect, useRef, useState } from 'react'
-import { lazyWithReload } from '../lazyWithReload'
+import { useEffect, useRef, useState } from 'react'
+import { lazyView } from '../lazyWithReload'
 import type { Route } from '../router'
 import { Link, paths } from '../router'
 import { SearchBar } from './SearchBar'
@@ -17,13 +17,13 @@ import type { AccountRef } from '../types'
 // sign in, so it's a route-chunk-style lazy import (like every page in App.tsx)
 // rather than a static one — otherwise every visitor's entry chunk would carry
 // it, logged in or out.
-const ConnectDialog = lazyWithReload(() => import('./ConnectDialog').then(m => ({ default: m.ConnectDialog })))
+const ConnectDialog = lazyView(() => import('./ConnectDialog').then(m => ({ default: m.ConnectDialog })), null)
 // Same lazy treatment: the devices list (and its QR renderer) only loads when
 // a logged-in visitor opens it.
-const DevicesDialog = lazyWithReload(() => import('./DevicesDialog').then(m => ({ default: m.DevicesDialog })))
+const DevicesDialog = lazyView(() => import('./DevicesDialog').then(m => ({ default: m.DevicesDialog })), null)
 // The needs-your-vote count beside "My governance" reads the connected wallets and
 // followed addresses, so it is its own chunk too.
-const NavNeedsVote = lazyWithReload(() => import('./gov/NavNeedsVote').then(m => ({ default: m.NavNeedsVote })))
+const NavNeedsVote = lazyView(() => import('./gov/NavNeedsVote').then(m => ({ default: m.NavNeedsVote })), null)
 const GOVERNANCE_ROUTES = new Set(['governance', 'referendum', 'discussions', 'discussion', 'discussionNew', 'governanceSubject', 'governanceMe', 'governanceModeration', 'governancePropose'])
 
 function matches(item: NavItem, route: Route): boolean {
@@ -49,7 +49,7 @@ function NavDestination({ item, route, onClick, count }: { item: NavItem; route:
   return (
     <Link to={item.to} className={className} onClick={onClick}>
       {item.label}
-      {count && item.to === paths.governanceMe() && <Suspense fallback={null}><NavNeedsVote /></Suspense>}
+      {count && item.to === paths.governanceMe() && <NavNeedsVote />}
     </Link>
   )
 }
@@ -212,8 +212,8 @@ export function Topbar({ route }: { route: Route }) {
   const [drawer, setDrawer] = useState(false)
   const [connectOpen, setConnectOpen] = useState(false)
   // Once true, stays true: the dialog module is only fetched the first time a
-  // visitor opens it, then stays mounted (closing just hides it) so reopening
-  // doesn't re-import or lose Suspense's already-resolved chunk.
+  // visitor opens it, then stays mounted (closing just hides it), so reopening
+  // keeps its state.
   const [connectMounted, setConnectMounted] = useState(false)
   const openConnect = () => { setConnectMounted(true); setConnectOpen(true) }
   const [devicesOpen, setDevicesOpen] = useState(false)
@@ -359,16 +359,8 @@ export function Topbar({ route }: { route: Route }) {
           </nav>
         </div>
       )}
-      {connectMounted && (
-        <Suspense fallback={null}>
-          <ConnectDialog open={connectOpen} onOpenChange={setConnectOpen} />
-        </Suspense>
-      )}
-      {devicesMounted && (
-        <Suspense fallback={null}>
-          <DevicesDialog open={devicesOpen} onOpenChange={setDevicesOpen} />
-        </Suspense>
-      )}
+      {connectMounted && <ConnectDialog open={connectOpen} onOpenChange={setConnectOpen} />}
+      {devicesMounted && <DevicesDialog open={devicesOpen} onOpenChange={setDevicesOpen} />}
     </>
   )
 }

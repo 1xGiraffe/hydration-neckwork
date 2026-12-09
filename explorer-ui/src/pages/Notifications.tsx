@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- the page plus the pure tab helpers its tests exercise directly */
-import { Suspense, useEffect, useRef, useState } from 'react'
-import { lazyWithReload } from '../lazyWithReload'
+import { useEffect, useRef, useState } from 'react'
+import { lazyView } from '../lazyWithReload'
 import { useQueryClient } from '@tanstack/react-query'
 import { userApi } from '../api/explorer'
 import { useSession } from '../session'
@@ -25,7 +25,7 @@ import type { NotificationChannel, NotificationInboxRow, NotificationRule, Notif
 // alerts are FOR, not merely that they exist — and carries no tabs at all,
 // since none of the three has anything to show without a session.
 
-const NewAlertDialog = lazyWithReload(() => import('../components/NewAlertDialog').then(m => ({ default: m.NewAlertDialog })))
+const NewAlertDialog = lazyView(() => import('../components/NewAlertDialog').then(m => ({ default: m.NewAlertDialog })), null)
 
 const INBOX_PAGE = 50
 
@@ -125,26 +125,24 @@ export function Notifications() {
       )}
 
       {dialogMounted && (
-        <Suspense fallback={null}>
-          <NewAlertDialog
-            open={dialogOpen}
-            onOpenChange={open => { setDialogOpen(open); if (!open) setEditRule(null) }}
-            assets={assets.data ?? []}
-            pending={createRule.isPending || patchRule.isPending}
-            editRule={editRule}
-            onSubmit={async (input: NotificationRuleInput) => {
-              if (editRule) {
-                // The dialog rebuilt the full params, so the patch replaces them
-                // wholesale; name and frequency arrive always, so clearing sticks.
-                await patchRule.mutateAsync([editRule.id, { params: input.params, name: input.name ?? '', cooldownS: input.cooldownS ?? 0 }])
-              } else {
-                await createRule.mutateAsync([input])
-              }
-              setDialogOpen(false)
-              setEditRule(null)
-            }}
-          />
-        </Suspense>
+        <NewAlertDialog
+          open={dialogOpen}
+          onOpenChange={open => { setDialogOpen(open); if (!open) setEditRule(null) }}
+          assets={assets.data ?? []}
+          pending={createRule.isPending || patchRule.isPending}
+          editRule={editRule}
+          onSubmit={async (input: NotificationRuleInput) => {
+            if (editRule) {
+              // The dialog rebuilt the full params, so the patch replaces them
+              // wholesale; name and frequency arrive always, so clearing sticks.
+              await patchRule.mutateAsync([editRule.id, { params: input.params, name: input.name ?? '', cooldownS: input.cooldownS ?? 0 }])
+            } else {
+              await createRule.mutateAsync([input])
+            }
+            setDialogOpen(false)
+            setEditRule(null)
+          }}
+        />
       )}
     </div>
   )

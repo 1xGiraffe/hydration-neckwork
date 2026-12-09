@@ -1,5 +1,5 @@
-import { Suspense, useEffect, useState } from 'react'
-import { lazyWithReload } from '../lazyWithReload'
+import { useEffect, useState } from 'react'
+import { lazyView } from '../lazyWithReload'
 import { useActivityCount, useAsset, useAssetActivity, useAssetDcas, useAssetLimitOrders, useHolders, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
@@ -30,7 +30,7 @@ import type { AssetListItem, NotificationKind, NotificationRuleInput, WormholeAs
 // The alert dialog is only reached by clicking one of the header's buttons, so it
 // costs this page nothing until then — the same lazy mount the notifications page
 // gives it.
-const NewAlertDialog = lazyWithReload(() => import('../components/NewAlertDialog').then(m => ({ default: m.NewAlertDialog })))
+const NewAlertDialog = lazyView(() => import('../components/NewAlertDialog').then(m => ({ default: m.NewAlertDialog })), null)
 
 const PREIS_URL = (import.meta.env.VITE_PREIS_URL as string | undefined) || 'http://localhost:5173'
 const PREIS_DEFAULT_QUOTE_ID = 10
@@ -364,35 +364,33 @@ function AssetAlertActions({ asset }: { asset: AssetListItem }) {
       })}
 
       {mounted && preset && (
-        <Suspense fallback={null}>
-          <NewAlertDialog
-            open={open}
-            onOpenChange={setOpen}
-            // The token is locked, so the dialog needs no token directory here.
-            assets={[]}
-            pending={createRule.isPending}
-            preset={preset}
-            submitLabel={session ? undefined : 'Sign in to save this alert'}
-            onSubmit={async (input: NotificationRuleInput) => {
-              // Logged out this is still a real save: the rule the dialog just
-              // built is parked and the login dialog takes over, and the pending
-              // handoff creates it once the wallet round trip finishes. A "log in
-              // first" dead end would throw away the numbers just chosen.
-              if (!session) {
-                stashPendingNotification({ kind: input.kind, params: input.params, ...(input.name ? { name: input.name } : {}) })
-                setOpen(false)
-                requestConnect()
-                return
-              }
-              const created = await createRule.mutateAsync([input])
-              // Already had exactly this one: the dialog stays open and says so,
-              // which is a gentler answer than a closed dialog that appears to
-              // have made a duplicate.
-              if (created.existing) return { existing: true }
+        <NewAlertDialog
+          open={open}
+          onOpenChange={setOpen}
+          // The token is locked, so the dialog needs no token directory here.
+          assets={[]}
+          pending={createRule.isPending}
+          preset={preset}
+          submitLabel={session ? undefined : 'Sign in to save this alert'}
+          onSubmit={async (input: NotificationRuleInput) => {
+            // Logged out this is still a real save: the rule the dialog just
+            // built is parked and the login dialog takes over, and the pending
+            // handoff creates it once the wallet round trip finishes. A "log in
+            // first" dead end would throw away the numbers just chosen.
+            if (!session) {
+              stashPendingNotification({ kind: input.kind, params: input.params, ...(input.name ? { name: input.name } : {}) })
               setOpen(false)
-            }}
-          />
-        </Suspense>
+              requestConnect()
+              return
+            }
+            const created = await createRule.mutateAsync([input])
+            // Already had exactly this one: the dialog stays open and says so,
+            // which is a gentler answer than a closed dialog that appears to
+            // have made a duplicate.
+            if (created.existing) return { existing: true }
+            setOpen(false)
+          }}
+        />
       )}
     </div>
   )

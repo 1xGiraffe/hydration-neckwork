@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useReferendum } from '../hooks/useExplorerData'
 import { REFERENDUM_VOTES_PAGE, useForumPost, useForumThread, useGovClock, useGovConvictions, useNeedsVote, useReferendumVotes, useTallyHistory, waitingForSnapshot } from '../hooks/useGovernance'
@@ -7,7 +7,7 @@ import { clockAsStats, clockEta, projectBlock, type GovClock } from '../governan
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { Link, paths } from '../router'
-import { lazyWithReload } from '../lazyWithReload'
+import { lazyView } from '../lazyWithReload'
 import { AddrPill, Amt, ChartSkeleton, Crumbs, F, Pager, SkeletonRows, MomentLink } from '../components/ui'
 import { VoteBubbles } from '../components/VoteBubbles'
 import { VotesTable, type VoteTableRow } from '../components/VotesTable'
@@ -35,7 +35,7 @@ import type { TallyHistory } from '../governanceTypes'
 
 // The chart (SVG + its hover layer) is its own chunk: it loads with this page's
 // Status section, never with the landing bundle.
-const TallyChart = lazyWithReload(() => import('../components/gov/CurveChart').then(m => ({ default: m.TallyChart })))
+const TallyChart = lazyView(() => import('../components/gov/CurveChart').then(m => ({ default: m.TallyChart })), <ChartSkeleton h={208} />)
 
 const PALLET_LABEL: Record<string, string> = { opengov: 'OpenGov', democracy: 'Democracy' }
 
@@ -220,9 +220,7 @@ function Curves({ data, clock }: { data: ReferendumDetail; clock: GovClock | und
   if (!history.data || !Array.isArray(history.data.points) || !Array.isArray(history.data.thresholds)) return <p className="gov-empty">The tally history could not be loaded.</p>
   if (!history.data.thresholds.length && !history.data.points.length) return <p className="gov-empty">No votes yet, and the decision period has not started — there is nothing to chart.</p>
   return (
-    <Suspense fallback={<ChartSkeleton h={208} />}>
-      <TallyChart history={history.data} headBlock={headBlock} headMs={clock ? Date.parse(clock.headTs) : null} msPerBlock={msPerBlock} legend={false} />
-    </Suspense>
+    <TallyChart history={history.data} headBlock={headBlock} headMs={clock ? Date.parse(clock.headTs) : null} msPerBlock={msPerBlock} legend={false} />
   )
 }
 

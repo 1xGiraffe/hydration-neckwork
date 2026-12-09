@@ -1,4 +1,4 @@
-import { Suspense, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { useGovernanceMotions, useGovernanceOverview, useGovernanceReferenda, useGovernanceTips, useTechCommittee } from '../hooks/useExplorerData'
 import { snapshotRetry, useDiscussions, useGovCalendar, useGovClock, waitingForSnapshot } from '../hooks/useGovernance'
@@ -16,11 +16,11 @@ import { govApi } from '../api/explorer'
 import { SUBJECT_ROUTES, forumPostPath } from '../governanceSubjects'
 import type { ListedPostKind } from '../governanceTypes'
 import type { ActiveReferendumCard, CollectiveMotionRow, GovernanceReferendumRow, TreasuryTipRow } from '../types'
-import { lazyWithReload } from '../lazyWithReload'
+import { lazyView } from '../lazyWithReload'
 import { UNTRUSTED_REL, untrustedWebHref } from '../utils/untrustedLinks'
 
 // The Stats view's charts are their own chunk: the other tabs never load them.
-const GovStats = lazyWithReload(() => import('../components/gov/GovStats'))
+const GovStats = lazyView(() => import('../components/gov/GovStats'), <ChartSkeleton h={220} />)
 
 // /governance — the hub. It is ordered by what needs attention: the referenda being
 // decided now (each with its verdict and the reader's own state: how they voted, or
@@ -466,7 +466,7 @@ export function Governance() {
           <MotionsTable body="tc" page={page} onPage={setPage} />
         </>
       )}
-      {tab === 'stats' && <Suspense fallback={<ChartSkeleton h={220} />}><GovStats /></Suspense>}
+      {tab === 'stats' && <GovStats />}
       {tab === 'archive' && (
         <>
           <p className="gov-era-note">Pre-OpenGov governance, July 2022 – August 2025, read-only.</p>

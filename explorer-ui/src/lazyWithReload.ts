@@ -1,10 +1,10 @@
-import { createElement, lazy, useSyncExternalStore, type ComponentProps, type ComponentType, type LazyExoticComponent, type ReactNode } from 'react'
+import { createElement, useSyncExternalStore, type ComponentProps, type ComponentType, type ReactNode } from 'react'
 
-// Every lazily loaded chunk goes through here: `lazyWithReload` for components
-// inside a page's own Suspense boundary, `lazyView` for routes. After a redeploy
-// the content-hashed chunk names change, so a tab that was opened before it asks
-// for files the new container no longer has, and the import rejects. The page
-// then reloads ONCE to pick up the current shell and its chunk names.
+// Every lazily loaded component — a route, a dialog, a chart, a tab — goes
+// through `lazyView` here. After a redeploy the content-hashed chunk names
+// change, so a tab that was opened before it asks for files the new container
+// no longer has, and the import rejects. The page then reloads ONCE to pick up
+// the current shell and its chunk names.
 //
 // The loop guard is a sessionStorage flag set just before that reload. A page
 // that boots with the flag already present is itself the product of a chunk
@@ -75,7 +75,7 @@ export function createChunkReloader(env: ChunkReloadEnv) {
     } catch (error) {
       if (!isChunkLoadError(error) || !armReload()) throw error
       env.reload()
-      // Keep the Suspense fallback up while the browser navigates away.
+      // Keep the fallback up while the browser navigates away.
       return new Promise<T>(() => {})
     }
     clearFlag()
@@ -88,30 +88,24 @@ const loadChunk = createChunkReloader({
   reload: () => window.location.reload(),
 })
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- mirrors React.lazy's own constraint
-export function lazyWithReload<T extends ComponentType<any>>(
-  importer: () => Promise<{ default: T }>,
-): LazyExoticComponent<T> {
-  return lazy(() => loadChunk(importer))
-}
-
-// A route-level chunk that renders its own fallback instead of suspending.
+// A lazily loaded component that renders its own fallback instead of suspending.
 //
 // React holds back the commit that replaces a Suspense fallback until 300 ms
 // after that fallback appeared (FALLBACK_THROTTLE_MS, any boundary). A lazy()
-// page always suspends on its first mount — even a chunk already in the module
-// cache resolves through a promise — so every first visit to a route showed the
-// skeleton for 300 ms, and its first API request started only after it. Here
-// the component reads its chunk from a store instead: the fallback is ordinary
+// component always suspends on its first mount — even a chunk already in the
+// module cache resolves through a promise — so every first visit to a route
+// showed the skeleton for 300 ms (and its first API request started only after
+// it), and every first open of a lazy dialog or chart waited as long. Here the
+// component reads its chunk from a store instead: the fallback is ordinary
 // output, and the chunk's arrival is an ordinary (unthrottled) update.
 //
-// Once loaded, every later mount renders the page synchronously, with no
+// Once loaded, every later mount renders the component synchronously, with no
 // fallback frame. A failed load stays failed for the page's lifetime and is
-// thrown during render, as lazy() does, so the same boundaries see it (a chunk
-// failure reaches RootErrorBoundary through the route's SectionBoundary). The
-// reload-once guard is loadChunk's, unchanged: while the browser navigates away
-// the fallback stays up. Anything inside the page that still suspends falls
-// back to the nearest Suspense boundary as before.
+// thrown during render, as lazy() does, so the same boundaries see it (a route's
+// chunk failure reaches RootErrorBoundary through the route's SectionBoundary).
+// The reload-once guard is loadChunk's, unchanged: while the browser navigates
+// away the fallback stays up. Anything inside that still suspends falls back to
+// the nearest Suspense boundary.
 //
 // `preload()` starts the import (once) and resolves when the view can render.
 // It reloads the tab on a stale-chunk failure exactly as a render would.

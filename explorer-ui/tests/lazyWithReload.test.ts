@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createElement, lazy, Suspense, type ReactNode } from 'react'
 import { renderToString } from 'react-dom/server'
 import { createChunkReloader, isChunkLoadError, lazyView } from '../src/lazyWithReload'
@@ -163,5 +166,24 @@ describe('lazyView', () => {
     let thrown: unknown = null
     try { renderToString(createElement(View)) } catch (e) { thrown = e }
     expect(thrown).toBe(error)
+  })
+})
+
+// A component that suspends on its chunk pays React's 300 ms fallback throttle on
+// its first mount, however fast the chunk arrives — a dialog opens late, a chart
+// tab shows its skeleton for 300 ms. Every lazily loaded component is a lazyView,
+// which renders its own fallback instead.
+describe('lazily loaded components', () => {
+  const src = fileURLToPath(new URL('../src/', import.meta.url))
+  const files = readdirSync(src, { recursive: true, encoding: 'utf8' })
+    .filter(file => /\.tsx?$/.test(file))
+    .map(file => ({ file, text: readFileSync(join(src, file), 'utf8') }))
+
+  it('never suspend on their chunk', () => {
+    const suspending = files
+      .filter(({ text }) => /import\s*\{[^}]*\blazy\b[^}]*\}\s*from 'react'|React\.lazy\(|\blazyWithReload\(/.test(text))
+      .map(({ file }) => file)
+    expect(suspending).toEqual([])
+    expect(files.filter(({ text }) => /=\s*lazyView\(/.test(text)).length).toBeGreaterThan(10)
   })
 })

@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- the page plus the pure tag-order helper its tests exercise directly */
-import { Suspense, useState } from 'react'
-import { lazyWithReload } from '../lazyWithReload'
+import { useState } from 'react'
+import { lazyView } from '../lazyWithReload'
 import * as Dialog from '@radix-ui/react-dialog'
 import { userApi } from '../api/explorer'
 import { AccountPicker } from '../components/AccountPicker'
@@ -13,7 +13,7 @@ import { AddrPill, Crumbs, DetailTabs, ProfilePageSkeleton, TagIcon, noAutofill 
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import type { AccountRef, ListSummaryRef, ListTagDetail } from '../types'
 
-const ListFormDialog = lazyWithReload(() => import('../components/ListFormDialog').then(m => ({ default: m.ListFormDialog })))
+const ListFormDialog = lazyView(() => import('../components/ListFormDialog').then(m => ({ default: m.ListFormDialog })), null)
 
 // Duplicated (in full) from Lists.tsx rather than imported: both pages are
 // separate route chunks, and importing across them would drag the whole
@@ -592,18 +592,16 @@ export function ListDetail({ listId }: { listId: string }) {
               <DeleteListDialog open={deleteOpen} onOpenChange={closeDelete} name={data.name} pending={deleteMutation.isPending} error={deleteError} onConfirm={() => void confirmDelete()} />
             )}
             {editMounted && (
-              <Suspense fallback={null}>
-                <ListFormDialog
-                  open={editOpen}
-                  onOpenChange={setEditOpen}
-                  title="Edit list"
-                  hint="Rename it, add a note, or change who can see it."
-                  initial={{ name: data.name, note: data.note, visibility: data.visibility }}
-                  submitLabel="Save"
-                  pending={updateMutation.isPending}
-                  onSubmit={async values => { await updateMutation.mutateAsync([listId, values]); setEditOpen(false) }}
-                />
-              </Suspense>
+              <ListFormDialog
+                open={editOpen}
+                onOpenChange={setEditOpen}
+                title="Edit list"
+                hint="Rename it, add a note, or change who can see it."
+                initial={{ name: data.name, note: data.note, visibility: data.visibility }}
+                submitLabel="Save"
+                pending={updateMutation.isPending}
+                onSubmit={async values => { await updateMutation.mutateAsync([listId, values]); setEditOpen(false) }}
+              />
             )}
           </>
         )
