@@ -1,0 +1,43 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+
+const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
+
+const fn = (name: string) => {
+  const at = explorerService.indexOf(`async function ${name}(`)
+  expect(at, name).toBeGreaterThan(-1)
+  return explorerService.slice(at, explorerService.indexOf('\n}\n', at))
+}
+
+// Every value-event read ASOF-joins its rows to the hourly closes. Unnarrowed,
+// that relation folds all of ohlc_1h (every asset's every hour, ~1.3M rows) in
+// each of the build's five joins, which was most of what a cold build read. Each
+// join now folds only the closes its own rows can match: the price ids of the
+// assets the read's source holds for the scoped accounts — a superset of what the
+// join asks for, so every match is the one the whole relation would have made.
+describe('value-event closes are narrowed to the assets the rows can match', () => {
+  const body = fn('getAccountValueEvents')
+
+  it('never joins the unnarrowed closes relation', () => {
+    expect(body).not.toContain('historicalClosesRelationSql({ joinKey: true })')
+    for (const m of body.matchAll(/ASOF LEFT JOIN \$\{(\w+)\} (\w+)/g)) {
+      expect(['activityCloses', 'liquidationCloses', 'dcaOutCloses'], `${m[2]} joins ${m[1]}`).toContain(m[1])
+    }
+  })
+
+  it('narrows each relation by its own source, keyed by price id', () => {
+    expect(body).toContain("narrowTo: `SELECT DISTINCT ${priceAliasIdSql('asset_id')} FROM price_data.account_activity_v3 WHERE account IN (${list}) AND has_amount = 1`")
+    expect(body).toContain("narrowTo: `SELECT DISTINCT ${priceAliasIdSql(mmAssetIdSql('asset_address'))} FROM price_data.account_money_market_activity WHERE account_id IN (${mmList}) AND event_name = 'LiquidationCall'`")
+    expect(body).toContain("narrowTo: `SELECT DISTINCT ${priceAliasIdSql('asset_out')} FROM price_data.dca_schedules WHERE who IN (${list})`")
+    expect(body).toMatch(/ASOF LEFT JOIN \$\{liquidationCloses\} liq_price/)
+    expect(body).toMatch(/ASOF LEFT JOIN \$\{dcaOutCloses\} out_price/)
+  })
+
+  // The schedule read joins each execution to the owner's hook-context swap legs
+  // in its block; the legs of every other block can never match and are not read.
+  it('reads the DCA executions\' swap legs at their blocks only', () => {
+    const at = body.indexOf('AND a.has_amount = 1 AND a.extrinsic_index IS NULL')
+    expect(at).toBeGreaterThan(-1)
+    expect(body.slice(at, at + 400)).toContain('AND a.block_height IN (SELECT block_height FROM (${dcaExecsSql}))')
+  })
+})

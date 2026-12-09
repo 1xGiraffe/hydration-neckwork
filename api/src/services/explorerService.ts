@@ -30813,7 +30813,6 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
     // candidates), pool/MM-leg counterparties and same-extrinsic swap echoes are
     // dropped below and must not leave the chart short.
     const fetch = limit * 4
-    const closes = historicalClosesRelationSql({ joinKey: true })
     const namedEvents = [...SWAP_EVENTS, ...VALUE_EVENT_LIQUIDITY_NAMES].map(n => `'${n}'`).join(',')
     const transferNames = VALUE_EVENT_TRANSFER_NAMES.map(n => `'${n}'`).join(',')
     const xcmInNames = VALUE_EVENT_XCM_IN_NAMES.map(n => `'${n}'`).join(',')
@@ -30830,6 +30829,22 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
                       AND extrinsic_index IS NOT NULL AND (${windowCondFor('block_height')})`
     const mmList = sqlAccountList([...new Set(accounts.map(evmAccountForm).filter(Boolean) as string[])])
     const mmAssetExpr = mmAssetIdSql('m.asset_address')
+    // Each read's hourly closes, narrowed to the price ids of the assets its source
+    // holds for these accounts: a superset of what its join can match, so every
+    // match is the one the whole relation would make, without folding every
+    // asset's every hour of ohlc_1h (~1.3M rows) in each of the five joins.
+    const activityCloses = historicalClosesRelationSql({
+      joinKey: true,
+      narrowTo: `SELECT DISTINCT ${priceAliasIdSql('asset_id')} FROM price_data.account_activity_v3 WHERE account IN (${list}) AND has_amount = 1`,
+    })
+    const liquidationCloses = historicalClosesRelationSql({
+      joinKey: true,
+      narrowTo: `SELECT DISTINCT ${priceAliasIdSql(mmAssetIdSql('asset_address'))} FROM price_data.account_money_market_activity WHERE account_id IN (${mmList}) AND event_name = 'LiquidationCall'`,
+    })
+    const dcaOutCloses = historicalClosesRelationSql({
+      joinKey: true,
+      narrowTo: `SELECT DISTINCT ${priceAliasIdSql('asset_out')} FROM price_data.dca_schedules WHERE who IN (${list})`,
+    })
     // A DCA schedule executes as many small block-hook trades; each would rank as
     // its own swap (+ mirrored liquidity leg) and a long-running schedule floods
     // the chart with identical markers. Its executions collapse into ONE 'dca'
@@ -30849,7 +30864,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
                    a.asset_id AS asset_id, toString(a.amount) AS amount,
                    toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * value_price.close AS value_usd
             FROM price_data.account_activity_v3 AS a FINAL
-            ASOF LEFT JOIN ${closes} value_price
+            ASOF LEFT JOIN ${activityCloses} value_price
               ON value_price.asof_join_key = toUInt8(isNotNull(a.block_timestamp))
              AND value_price.asset_id = ${priceAliasIdSql('a.asset_id')}
              AND value_price.price_time <= a.block_timestamp
@@ -30878,7 +30893,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
                    ${mmAssetExpr} AS asset_id,
                    toFloat64OrZero(m.liquidated_collateral_amount) / ${assetDecimalsPowSql(mmAssetExpr)} * liq_price.close AS value_usd
             FROM price_data.account_money_market_activity AS m FINAL
-            ASOF LEFT JOIN ${closes} liq_price
+            ASOF LEFT JOIN ${liquidationCloses} liq_price
               ON liq_price.asof_join_key = toUInt8(isNotNull(m.block_timestamp))
              AND liq_price.asset_id = ${priceAliasIdSql(mmAssetExpr)}
              AND liq_price.price_time <= m.block_timestamp
@@ -30921,7 +30936,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
               FROM (${dcaExecsSql}) AS d0
               LEFT JOIN (SELECT id, asset_out, direction FROM price_data.dca_schedules FINAL WHERE who IN (${list})) AS sched
                 ON sched.id = d0.id
-              ASOF LEFT JOIN ${closes} out_price
+              ASOF LEFT JOIN ${dcaOutCloses} out_price
                 ON out_price.asof_join_key = toUInt8(isNotNull(d0.block_timestamp))
                AND out_price.asset_id = ${priceAliasIdSql('sched.asset_out')}
                AND out_price.price_time <= d0.block_timestamp
@@ -30931,12 +30946,13 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
                      a.asset_id AS asset_id,
                      toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * value_price.close AS value_usd
               FROM price_data.account_activity_v3 AS a FINAL
-              ASOF LEFT JOIN ${closes} value_price
+              ASOF LEFT JOIN ${activityCloses} value_price
                 ON value_price.asof_join_key = toUInt8(isNotNull(a.block_timestamp))
                AND value_price.asset_id = ${priceAliasIdSql('a.asset_id')}
                AND value_price.price_time <= a.block_timestamp
               WHERE a.account IN (${list}) AND ${bound}
                 AND a.has_amount = 1 AND a.extrinsic_index IS NULL
+                AND a.block_height IN (SELECT block_height FROM (${dcaExecsSql}))
                 AND a.event_name IN (${SWAP_EVENTS.map(n => `'${n}'`).join(',')})
             ) AS s ON s.block_height = d.block_height AND s.account = d.who
             GROUP BY schedule_id, block_height
@@ -30964,7 +30980,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
                    a.asset_id AS asset_id, toString(a.amount) AS amount,
                    toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * value_price.close AS value_usd
             FROM price_data.account_activity_v3 AS a FINAL
-            ASOF LEFT JOIN ${closes} value_price
+            ASOF LEFT JOIN ${activityCloses} value_price
               ON value_price.asof_join_key = toUInt8(isNotNull(a.block_timestamp))
              AND value_price.asset_id = ${priceAliasIdSql('a.asset_id')}
              AND value_price.price_time <= a.block_timestamp

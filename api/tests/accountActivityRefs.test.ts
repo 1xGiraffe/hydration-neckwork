@@ -140,8 +140,9 @@ describe('the account activity index has exactly one table behind it', () => {
     // leaderboard's per-tag reference sums (activityLeaderboardTagRefs), the bound
     // an uncounted tag row is held to. 11: the activity totals' source watermark
     // (activitySourceRefs: rows at or below a count's head, so backward ingestion
-    // re-queues the entity). 12: the events total's one-account FINAL count.
-    expect(occurrences(explorerService, 'price_data.account_activity_v3')).toBe(12)
+    // re-queues the entity). 12: the events total's one-account FINAL count. 13: the
+    // value events' closes, narrowed to the price ids of the assets the account holds.
+    expect(occurrences(explorerService, 'price_data.account_activity_v3')).toBe(13)
     expect(occurrences(affinityService, 'price_data.account_activity_v3')).toBe(2)
   })
 
