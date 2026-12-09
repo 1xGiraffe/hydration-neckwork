@@ -190,7 +190,7 @@ export function Volume() {
           <SecTitle title="Top assets" subtitle="asset volume, last 7 days" />
           <div className="panel">
             <table className="tbl">
-              <thead><tr><th>Asset</th><th className="r">7D volume</th><th className="r">Share</th></tr></thead>
+              <thead><tr><th>Asset</th><th className="r">7D volume</th><th className="r" title="Share of the 7D venue volume (all venues) in which the asset was one of the two sides. Every swap has two assets, so the shares add up to about 200 %; an asset in every swap would be at 100 %.">Share</th></tr></thead>
               <tbody>
                 {!d ? <TableSkeleton cols={3} rows={10} /> : !d.topAssets.length ? <EmptyRow cols={3}>No asset traded in the last 7 days</EmptyRow> : d.topAssets.map(a => (
                   <tr key={a.asset.assetId} {...rowNav(paths.asset(a.asset.assetId))}>
@@ -222,8 +222,9 @@ export function Volume() {
         </div>
       </div>
 
-      <p className="rev-note" title="An asset's money-market aToken counts with it (DOT includes aDOT), so asset shares sum to twice the traded value. A trader's volume is netted per trade across its route; protocol pools, pots and pallet accounts are left out. Every figure is valued at the hourly price closed when the trade happened.">
-        Asset volume counts both sides of a swap, trader volume each trade once; aToken wraps are never volume.
+      <p className="rev-note" title="An asset's money-market aToken counts with it (DOT includes aDOT). Asset volumes sum to twice the venue volume, so each share is of the venue volume and the shares add up to about 200 %. A trader's volume is netted per trade across its route; protocol pools, pots and pallet accounts are left out. Every figure is valued at the hourly price closed when the trade happened.">
+        Asset volume counts both sides of a swap, so an asset's share is of the venue volume and the shares add up to about
+        200 %; trader volume counts each trade once; aToken wraps are never volume.
       </p>
     </div>
   )
