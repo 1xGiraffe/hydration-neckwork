@@ -950,27 +950,28 @@ export function pageMeta(path: string): PageMeta {
       }
     }
     // A stableswap pool or an XYK pair is addressed by its share token's id, and
-    // the page titles itself by that token's display symbol (GDOT for pool 690).
-    // An id the loaded registry lacks is no token at all, so no pool; a registry
-    // token that is not a pool share is not knowable from memory, so it keeps the
-    // generic copy rather than being called missing.
+    // the page titles itself as its pool does (GDOT for pool 690, "WUD / DOT" for an
+    // XYK pair) — the pool index's name when a reader has had it built, else the
+    // share token's display symbol. An XYK share token need not be in the explorer's
+    // registry, so absence is claimed only when neither the loaded registry nor the
+    // loaded pool index has the id; a registry token that is not a pool share is not
+    // knowable from memory, so it keeps the generic copy rather than being missing.
     const id = /^\d+$/.test(a) ? Number(a) : NaN
-    if (!(Number.isFinite(id) && knownExplorerAsset(id))) {
-      return allExplorerAssets().length > 0 ? missing(poolCrumbs) : unknownYet(poolCrumbs)
+    const entry = Number.isFinite(id) ? poolEntry(e => e.poolId === id && (e.kind === 'stableswap' || e.kind === 'xyk')) : null
+    const registered = Number.isFinite(id) && knownExplorerAsset(id)
+    if (!entry && !registered) {
+      return allExplorerAssets().length > 0 && (peekPoolsIndex() != null || !Number.isFinite(id)) ? missing(poolCrumbs) : unknownYet(poolCrumbs)
     }
-    const share = displayDescriptor(id)
-    // The pool's own name as its page states it (an XYK pair's two symbols), from
-    // the pool index when a reader has had it built, else its share token's symbol.
-    const entry = poolEntry(e => e.poolId === id && (e.kind === 'stableswap' || e.kind === 'xyk'))
-    const poolName = entry?.name ?? share.symbol
+    const share = registered ? displayDescriptor(id) : null
+    const poolName = entry?.name ?? share!.symbol
     // The on-chain name stays beside the product face (GDOT and 2-Pool-GDOT).
-    const named = share.name && share.name !== poolName ? `${poolName} (${share.name})` : poolName
+    const named = share?.name && share.name !== poolName ? `${poolName} (${share.name})` : poolName
     const kind = entry?.kind === 'xyk' ? 'an XYK pool' : isStableswapShareToken(id) ? 'a stableswap pool' : 'a liquidity pool'
     return {
       title: poolTitle(poolName),
       heading: `${poolName} pool`,
       description: clamp(`${named}, ${kind} on Hydration${entry?.tvlUsd != null ? ` holding ${usd(entry.tvlUsd)}` : ''} — its reserves, volume, fees and the liquidity providers behind them.`),
-      facts: [['Pool', poolName], ...(share.name ? [['Name', share.name] as [string, string]] : []), ['Share token ID', String(id)], ...(entry?.tvlUsd != null ? [['TVL', usd(entry.tvlUsd)] as [string, string]] : [])],
+      facts: [['Pool', poolName], ...(share?.name ? [['Name', share.name] as [string, string]] : []), ['Share token ID', String(id)], ...(entry?.tvlUsd != null ? [['TVL', usd(entry.tvlUsd)] as [string, string]] : [])],
       crumbs: poolCrumbs,
     }
   }

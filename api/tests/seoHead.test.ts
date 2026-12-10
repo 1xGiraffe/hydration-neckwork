@@ -747,6 +747,17 @@ describe('a page head preloads what its first render needs', () => {
   })
 })
 
+describe('an XYK pool whose share token the registry does not carry', () => {
+  afterEach(() => resetCacheForTests())
+  it('is named from the pool index rather than called missing', () => {
+    cacheInstall('explorer:pools:index', { totalTvlUsd: 1, nestedTvlUsd: 0, pools: [{ kind: 'xyk', poolId: 1000086, name: 'WUD / DOT', tvlUsd: 2500, sharePct: 100, composition: [], hasPegs: false }] }, 60_000)
+    const meta = pageMeta('/pool/1000086')
+    expect(meta.notFound).toBeUndefined()
+    expect(meta.title).toBe('WUD / DOT pool on Hydration')
+    expect(meta.facts).toContainEqual(['TVL', '$2.5k'])
+  })
+})
+
 describe('a concentrated-liquidity pool', () => {
   afterEach(() => resetCacheForTests())
   it('is missing only once the v3 registry is loaded and lacks it', async () => {
