@@ -13,7 +13,7 @@ import { referendumTitleFor, isGenericReferendumTitle, highestReferendumIndex } 
 import { getPlatformVolume } from '../services/volumeHistory.ts'
 import { forumGeneration, forumPost, forumReady, forumThreadCounts, type ForumPostMeta } from '../services/forumStore.ts'
 import { listDiscussions } from '../services/forumRead.ts'
-import { getReferenda } from '../services/governanceService.ts'
+import { referendumStatusSnapshot } from '../services/governanceService.ts'
 import { pendingBestHeight } from '../services/pendingHeadService.ts'
 import { peekHdxDashboard } from '../services/hdxService.ts'
 import { peekPoolsIndex, type PoolListEntry } from '../services/poolService.ts'
@@ -356,13 +356,13 @@ function forumPageMeta(postId: string, fallbackTitle: string, about: string, cru
 }
 
 // Each referendum's lifecycle word ('deciding', 'confirming', 'executed', …) for the
-// share card, copied out of the referendum directory the governance pages read — the
-// same single-flight cache entry (`explorer:referenda:directory`, via getReferenda),
-// so this asks ClickHouse nothing of its own — by a refresh nothing awaits: the head
-// is built synchronously from memory. Until the first copy lands a card simply
-// carries no status.
+// share card, and its track, by the referendum directory's own rule over the same
+// lifecycle summaries (referendumStatusSnapshot), which are read again only when a
+// lifecycle event or an enactment landed — so a refresh while nothing moved is one
+// mark read — by a refresh nothing awaits: the head is built synchronously from
+// memory. Until the first copy lands a card simply carries no status.
 let referendumStatuses: Map<string, string> | null = null
-// Each OpenGov referendum's track, copied out of the same directory read.
+// Each OpenGov referendum's track, copied out of the same snapshot.
 let referendumTracks: Map<string, string> = new Map()
 let referendumStatusesAt = 0
 const REFERENDUM_STATUS_MS = 60_000
@@ -370,9 +370,9 @@ const REFERENDUM_STATUS_MS = 60_000
 export function refreshReferendumStatuses(now = Date.now()): void {
   if (now - referendumStatusesAt < REFERENDUM_STATUS_MS) return
   referendumStatusesAt = now
-  getReferenda(Number.MAX_SAFE_INTEGER, 0).then(rows => {
-    referendumStatuses = new Map(rows.map(r => [`${r.pallet}:${r.index}`, r.status]))
-    referendumTracks = new Map(rows.flatMap(r => (r.track ? [[`${r.pallet}:${r.index}`, r.track.name.replace(/_/g, ' ')] as [string, string]] : [])))
+  referendumStatusSnapshot().then(({ statuses, tracks }) => {
+    referendumStatuses = statuses
+    referendumTracks = new Map([...tracks].map(([key, track]) => [key, track.name.replace(/_/g, ' ')] as [string, string]))
   }).catch(err => { console.error('[seo] referendum status snapshot failed:', err) })
 }
 

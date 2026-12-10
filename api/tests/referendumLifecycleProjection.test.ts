@@ -26,8 +26,11 @@ describe('the referendum lifecycle projection replaces the raw_events scans', ()
 
   it('reads the lifecycle from the projection at each of its API sites', () => {
     // The detail page, the directory and the whole-OpenGov read the governance hub's
-    // tracks, calendar and vote state share (allOpengovLifecycle).
-    expect(occurrences(governanceService, 'price_data.referendum_lifecycle_events')).toBe(3)
+    // tracks, calendar and vote state share (allOpengovLifecycle) — plus the directory
+    // inputs' content mark, which reads every physical row (no FINAL) on purpose: a
+    // replayed or replaced row moves it, and only a moved mark re-reads the lifecycle.
+    expect(occurrences(governanceService, 'price_data.referendum_lifecycle_events')).toBe(4)
+    expect(governanceService).toContain('FROM price_data.referendum_lifecycle_events) AS lifecycle')
   })
 
   it('looks a referendum up by its decoded key rather than re-parsing args_json', () => {

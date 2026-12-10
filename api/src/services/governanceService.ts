@@ -1801,11 +1801,39 @@ async function submittersOf(pairs: Array<[number, number]>): Promise<Map<string,
   return out
 }
 
-// The whole directory (~600 rows), sorted by last activity. Built whole because
-// the sort key is not a column: the enactment and the scheduled executions it
-// files live in the scheduler's tables, not the referendum's lifecycle.
-async function referendumDirectory(): Promise<ReferendumListRow[]> {
-  return cached('explorer:referenda:directory', 60_000, async () => {
+// Every referendum's lifecycle and every enactment outcome — what a referendum's
+// status and track are decided from — read again only when either table's content
+// moved. The mark (row count and an XOR of every row's identity and payload, over
+// both small tables) is read BEFORE the summaries, so a change landing during their
+// read moves the mark again and the next call re-reads: a held summary is never older
+// than the mark it is held under. The directory (60 s) and the head renderer's status
+// snapshot share it; a quiet minute costs the one mark read instead of the lifecycle
+// aggregate and the dispatch table.
+interface LifecycleSummaryRow { pallet: string; ref_index: number; events: string[]; block_height: number; ts: string; track_id: number; submit_block: number; submit_ext: number }
+interface ReferendumLifecycleSummaries {
+  raw: LifecycleSummaryRow[]
+  enactments: Map<number, { outcome: ReferendumEnactmentOutcome; row: EnactmentRow }>
+}
+let heldLifecycleSummaries: { mark: string; value: ReferendumLifecycleSummaries } | null = null
+let lifecycleSummariesFlight: Promise<ReferendumLifecycleSummaries> | null = null
+
+async function referendumInputsMark(): Promise<string> {
+  const res = await client.query({
+    query: `SELECT
+              (SELECT concat(toString(count()), ':', toString(groupBitXor(cityHash64(pallet, ref_index, block_height, event_index, event_name, args_json))))
+               FROM price_data.referendum_lifecycle_events) AS lifecycle,
+              (SELECT concat(toString(count()), ':', toString(groupBitXor(cityHash64(task_id, block_height, event_index, event_name, args_json))))
+               FROM price_data.scheduler_named_dispatches) AS dispatches`,
+    format: 'JSONEachRow',
+  })
+  const row = (await res.json<{ lifecycle: string; dispatches: string }>())[0]
+  return `${row?.lifecycle ?? ''}|${row?.dispatches ?? ''}`
+}
+
+function referendumLifecycleSummaries(): Promise<ReferendumLifecycleSummaries> {
+  lifecycleSummariesFlight ??= (async () => {
+    const mark = await referendumInputsMark()
+    if (heldLifecycleSummaries?.mark === mark) return heldLifecycleSummaries.value
     const res = await client.query({
       query: `
         SELECT pallet, ref_index, events, last_block AS block_height, ts, track_id, submit_block, submit_ext
@@ -1835,21 +1863,66 @@ async function referendumDirectory(): Promise<ReferendumListRow[]> {
         ORDER BY block_height DESC, pallet ASC, ref_index DESC`,
       format: 'JSONEachRow',
     })
-    const raw = await res.json<{ pallet: string; ref_index: number; events: string[]; block_height: number; ts: string; track_id: number; submit_block: number; submit_ext: number }>()
+    const raw = await res.json<LifecycleSummaryRow>()
+    const maxOpengovIndex = raw.reduce((m, r) => (r.pallet === 'opengov' ? Math.max(m, Number(r.ref_index)) : m), -1)
+    const enactments = maxOpengovIndex >= 0 ? await loadEnactmentOutcomes(maxOpengovIndex) : new Map<number, { outcome: ReferendumEnactmentOutcome; row: EnactmentRow }>()
+    const value = { raw, enactments }
+    heldLifecycleSummaries = { mark, value }
+    return value
+  })().finally(() => { lifecycleSummariesFlight = null })
+  return lifecycleSummariesFlight
+}
+
+// A directory row's track: the OpenGov track the submission named, by its definition
+// when known, else by number; a Democracy referendum has none.
+function directoryTrack(pallet: ReferendumPallet, trackId: number): { id: number; name: string } | null {
+  const track = pallet === 'opengov' && trackId >= 0 ? trackById(trackId) : null
+  return track ? { id: track.id, name: track.name } : trackId >= 0 ? { id: trackId, name: `track ${trackId}` } : null
+}
+
+// A directory row's status: the lifecycle's own, except that an approved referendum
+// whose call has run reads 'executed' — its true final state. A CallUnavailable is not
+// an execution, so it stays 'approved' with the fault carried in `enactment`.
+function directoryStatus(pallet: ReferendumPallet, events: string[], enactment: ReferendumEnactmentOutcome | null): string {
+  const status = referendumStatusFrom(pallet, events)
+  return status === 'approved' && (enactment === 'ok' || enactment === 'failed') ? 'executed' : status
+}
+
+/**
+ * Every referendum's status and track, keyed `pallet:index` — the directory's own rule
+ * over the same summaries (directoryStatus, directoryTrack), without the activity
+ * ordering, submitters and scheduled executions the directory adds. A refresh costs one
+ * mark read while no lifecycle event or enactment landed.
+ */
+export async function referendumStatusSnapshot(): Promise<{ statuses: Map<string, string>; tracks: Map<string, { id: number; name: string }> }> {
+  const { raw, enactments } = await referendumLifecycleSummaries()
+  const statuses = new Map<string, string>()
+  const tracks = new Map<string, { id: number; name: string }>()
+  for (const row of raw) {
+    const pallet = row.pallet as ReferendumPallet
+    const key = `${pallet}:${Number(row.ref_index)}`
+    statuses.set(key, directoryStatus(pallet, row.events, pallet === 'opengov' ? enactments.get(Number(row.ref_index))?.outcome ?? null : null))
+    const track = directoryTrack(pallet, Number(row.track_id))
+    if (track) tracks.set(key, track)
+  }
+  return { statuses, tracks }
+}
+
+// The whole directory (~600 rows), sorted by last activity. Built whole because
+// the sort key is not a column: the enactment and the scheduled executions it
+// files live in the scheduler's tables, not the referendum's lifecycle.
+async function referendumDirectory(): Promise<ReferendumListRow[]> {
+  return cached('explorer:referenda:directory', 60_000, async () => {
+    const { raw, enactments } = await referendumLifecycleSummaries()
     // Every submit extrinsic's submitter in one primary-key batch (~400 tuples);
     // the directory result is cached, so this is not a per-request read.
     const submitPairs = raw.filter(r => r.pallet === 'opengov' && Number(r.submit_ext) >= 0)
       .map((r): [number, number] => [Number(r.submit_block), Number(r.submit_ext)])
-    const maxOpengovIndex = raw.reduce((m, r) => (r.pallet === 'opengov' ? Math.max(m, Number(r.ref_index)) : m), -1)
-    const enactments = maxOpengovIndex >= 0 ? await loadEnactmentOutcomes(maxOpengovIndex) : new Map<number, { outcome: ReferendumEnactmentOutcome; row: EnactmentRow }>()
     const scheduled = await scheduledActivityByReferendum(enactments)
     const signerByKey = await submittersOf(submitPairs)
     return raw.map(row => {
       const pallet = row.pallet as ReferendumPallet
-      const trackId = Number(row.track_id)
-      const track = pallet === 'opengov' && trackId >= 0 ? trackById(trackId) : null
       const who = signerByKey.get(`${row.submit_block}:${row.submit_ext}`)
-      const status = referendumStatusFrom(pallet, row.events)
       const enacted = pallet === 'opengov' ? enactments.get(Number(row.ref_index)) ?? null : null
       const enactment = enacted?.outcome ?? null
       // Last activity: the lifecycle's own (refunds excluded, in SQL), the enactment
@@ -1864,15 +1937,12 @@ async function referendumDirectory(): Promise<ReferendumListRow[]> {
         pallet,
         index: Number(row.ref_index),
         title: null,  // laid over at read time (getReferenda)
-        // An approved referendum whose call has run reads 'executed' — its true
-        // final state. A CallUnavailable is not an execution, so it stays
-        // 'approved' with the fault carried in `enactment`.
-        status: status === 'approved' && (enactment === 'ok' || enactment === 'failed') ? 'executed' : status,
+        status: directoryStatus(pallet, row.events, enactment),
         enactment,
         voters: null,
         blockHeight: activity.blockHeight,
         timestamp: activity.timestamp,
-        track: track ? { id: track.id, name: track.name } : trackId >= 0 ? { id: trackId, name: `track ${trackId}` } : null,
+        track: directoryTrack(pallet, Number(row.track_id)),
         proposer: who ? accountRef(who) : null,
       }
     }).sort((a, b) => b.blockHeight - a.blockHeight || a.pallet.localeCompare(b.pallet) || b.index - a.index)
