@@ -698,3 +698,13 @@ describe('a page head preloads what its first render needs', () => {
     expect(twice.match(/rel="modulepreload"[^>]*data-route/g)?.length ?? 0).toBe(twice.match(/rel="modulepreload"/g)!.length - own)
   })
 })
+
+describe('a block beyond the chain', () => {
+  it('is missing only once the head is known and the height is far past it', async () => {
+    const { beyondHead } = await import('../src/routes/seo.ts')
+    expect(beyondHead(999_999_999, 0)).toBe(false)
+    expect(beyondHead(999_999_999, 17_000_000)).toBe(true)
+    expect(beyondHead(17_000_500, 17_000_000)).toBe(false)
+    expect(beyondHead(null, 17_000_000)).toBe(false)
+  })
+})

@@ -4,7 +4,7 @@ import { routePage, SUBJECT_ROUTES } from './routePages.ts'
 import { pageApiReads } from './pageReads.ts'
 import { chunkPreloadLink } from './routePreloads.ts'
 import { iconPreconnectLinks } from './pagePreconnects.ts'
-import { accountRef, peekAssetsDirectory, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
+import { accountRef, knownIndexedRawHead, peekAssetsDirectory, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress } from '../services/addressIdentity.ts'
 import { BOND_SALES, BOND_SALE_TRADES, BOND_SALE_TRADES_BY_EXTRINSIC, bondSaleTradeKey, displayDescriptor, knownExplorerAsset, allExplorerAssets, isStableswapShareToken } from '../services/explorerAssets.ts'
 import { getTag as getSystemTag, allTags } from '../services/tagService.ts'
@@ -14,6 +14,7 @@ import { getPlatformVolume } from '../services/volumeHistory.ts'
 import { forumGeneration, forumPost, forumReady } from '../services/forumStore.ts'
 import { listDiscussions } from '../services/forumRead.ts'
 import { getReferenda } from '../services/governanceService.ts'
+import { pendingBestHeight } from '../services/pendingHeadService.ts'
 import { PAGE_TITLES, SITE_NAME, accountTitle, assetTitle, documentTitle, holdersTitle, poolTitle, postTitle, referendumTitle, securityTitle, xcDestinationTitle } from './pageTitles.ts'
 
 // The explorer is a client-rendered SPA: nginx answers every page URL with one
@@ -539,6 +540,19 @@ const unknownYet = (crumbs: [string, string][]): PageMeta =>
 const missing = (crumbs: [string, string][]): PageMeta =>
   ({ title: SITE_NAME, description: DEFAULT_DESCRIPTION, notFound: true, crumbs })
 
+// Blocks past the newest known head that a page may still legitimately name: the
+// indexer follows finality, a wallet links a block it just saw, and the pending
+// head can trail a restart. Far below what a fabricated number overshoots by.
+const HEAD_SLACK_BLOCKS = 1_000
+
+/** Whether a block height is past the chain, as far as memory can tell (false when it cannot). */
+export function beyondHead(height: number | null, head = Math.max(knownIndexedRawHead(), pendingBestHeight())): boolean {
+  return height != null && head > 0 && height > head + HEAD_SLACK_BLOCKS
+}
+
+// The height of a `<height>-<index>` id (an extrinsic's or event's); null for a hash.
+const heightOf = (id: string): number | null => (/^\d{1,15}-\d{1,6}$/.test(id) ? Number(id.split('-')[0]) : null)
+
 export function pageMeta(path: string): PageMeta {
   const clean = path.length > 1 ? path.replace(/\/+$/, '') : path
   if (clean === '/volume') return volumeMeta()
@@ -559,13 +573,19 @@ export function pageMeta(path: string): PageMeta {
 
   // A route whose id space is unbounded describes itself from the id alone —
   // no lookup, because there is nothing a Map could add to "block 14,871,261".
+  // The one thing memory CAN say is that a height is beyond the chain: past the
+  // newest head this process has seen (indexed or pending) by more than the
+  // finality lag could explain. Unknown head (0): nothing is claimed.
   if (head === 'block' && a) {
+    if (!/^\d{1,15}$/.test(a) || beyondHead(Number(a))) return missing([CRUMB_HOME, ['Blocks', '/blocks']])
     return { title: `Block #${num(Number(a))}`, description: `Hydration block ${num(Number(a))}: its extrinsics, events, author and timestamp.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Blocks', '/blocks']] }
   }
   if (head === 'extrinsic' && a) {
+    if (beyondHead(heightOf(a))) return missing([CRUMB_HOME, ['Extrinsics', '/extrinsics']])
     return { title: `Extrinsic ${a}`, description: `Hydration extrinsic ${a}: call, origin, signer, fee, result and the events it emitted.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Extrinsics', '/extrinsics']] }
   }
   if (head === 'event' && a) {
+    if (beyondHead(heightOf(a))) return missing([CRUMB_HOME, ['Events', '/events']])
     return { title: `Event ${a}`, description: `Hydration runtime event ${a}, with its decoded arguments and the extrinsic that emitted it.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Events', '/events']] }
   }
 
@@ -1037,8 +1057,7 @@ export function renderPreloads(path: string, chunks: RouteChunks | null): string
   ]
 }
 
-export function renderPage(shellHtml: string, path: string, chunks: RouteChunks | null = null): string {
-  const meta = pageMeta(path)
+export function renderPage(shellHtml: string, path: string, chunks: RouteChunks | null = null, meta: PageMeta = pageMeta(path)): string {
   const body = renderBody(meta)
   const stripped = shellHtml.replace(MANAGED_TAG_RE, '')
   // Function replacers: the head carries user-written text, and a string replacement
@@ -1074,7 +1093,14 @@ export async function seoRoutes(fastify: FastifyInstance): Promise<void> {
       else console.error('[seo] no shell available:', err)
       return reply.status(502).send({ error: 'Shell unavailable' })
     }
+    // A path nginx's page allowlist does not route (explorer-ui/nginx.conf, @unrouted)
+    // is no page of the app's, whatever shape it has: rendered as missing.
+    const meta = req.headers['x-page-unrouted'] === '1' ? missing([CRUMB_HOME]) : pageMeta(path)
     return reply
+      // A page whose id names nothing answers 404 with the full page — the app's own
+      // "not found" view and a noindex — so a crawler drops it instead of counting a
+      // soft 404 against the site. nginx passes the status and the body on.
+      .status(meta.notFound ? 404 : 200)
       .type('text/html; charset=utf-8')
       // The page HTML is revalidated on every load, like nginx's own index.html
       // (`expires -1`): it names the entry chunk, and a browser holding an old
@@ -1083,7 +1109,7 @@ export async function seoRoutes(fastify: FastifyInstance): Promise<void> {
       // copy regardless (seo_page.conf ignores this header for its cache). The
       // server-wide cache-control hook only stamps replies that carry none.
       .header('cache-control', 'no-cache, must-revalidate')
-      .send(renderPage(shellHtml, path, routeChunksFor(shellHtml)))
+      .send(renderPage(shellHtml, path, routeChunksFor(shellHtml), meta))
   })
 }
 

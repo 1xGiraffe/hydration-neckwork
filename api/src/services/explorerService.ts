@@ -1797,7 +1797,18 @@ export async function indexedRawHead(): Promise<number> {
     })
     return Number((await res.json<{ head: number | null }>())[0]?.head ?? 0)
   })
+  if (probed > probedRawHead) probedRawHead = probed
   return Math.max(probed, pushedRawHead)
+}
+let probedRawHead = 0
+
+/**
+ * The newest indexed head this process has seen — probed by a feed or pushed by the
+ * SSE broadcaster — without a read; 0 before either happened. A floor, never ahead
+ * of the chain: what a synchronous renderer may compare a block number against.
+ */
+export function knownIndexedRawHead(): number {
+  return Math.max(probedRawHead, pushedRawHead)
 }
 
 /**

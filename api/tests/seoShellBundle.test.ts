@@ -98,3 +98,36 @@ describe('seo shell bundle handshake', () => {
     expect(routeChunksFor(await loadShell('aaaa1111'))).toBeNull()
   })
 })
+
+describe('page status', () => {
+  // The renderer answers a page whose id names nothing with 404 and the full page
+  // (nginx passes both on), so a crawler drops the URL instead of a soft 404.
+  async function get(path: string, headers: Record<string, string> = {}) {
+    mockFetch([html('aaaa1111')])
+    const { default: Fastify } = await import('fastify')
+    const { seoRoutes } = await import('../src/routes/seo.ts')
+    const app = Fastify()
+    await app.register(seoRoutes)
+    try {
+      const res = await app.inject({ method: 'GET', url: `/seo/page${path}`, headers: { 'x-bundle-id': 'aaaa1111', ...headers } })
+      return { status: res.statusCode, body: res.body }
+    } finally {
+      await app.close()
+    }
+  }
+
+  it('answers 200 for a page that exists and 404, with the page, for one that does not', async () => {
+    expect((await get('/assets')).status).toBe(200)
+    const missing = await get('/foo/bar')
+    expect(missing.status).toBe(404)
+    expect(missing.body).toContain('<meta name="robots" content="noindex" />')
+    expect(missing.body).toContain('index-aaaa1111')
+    expect((await get('/block/not-a-height')).status).toBe(404)
+  })
+
+  it('answers 404 for any path nginx did not route as a page, whatever its shape', async () => {
+    const res = await get('/asset/5/extra', { 'x-page-unrouted': '1' })
+    expect(res.status).toBe(404)
+    expect(res.body).toContain('<h1 class="page-title">Page not found</h1>')
+  })
+})
