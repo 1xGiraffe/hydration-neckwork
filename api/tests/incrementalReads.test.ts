@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { assetPageHoldable, eventValueAlternativesFilterSql, sealedPartitionsBelow } from '../src/services/explorerService.ts'
+import { ASSET_PAGE_RECENT_WINDOWS, assetPageHoldable, eventValueAlternativesFilterSql, nextRecentWindow, sealedPartitionsBelow } from '../src/services/explorerService.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 const evaluator = readFileSync(new URL('../src/notifications/evaluator.ts', import.meta.url), 'utf8')
@@ -110,6 +110,48 @@ describe('held asset first page', () => {
     expect(rows).toContain('if (!(error instanceof AssetPageAboveSaturated)) throw error')
     // Rebuilt whole on a timer, so a row landing later than the margin is bounded.
     expect(rows).toContain('now - held.fullAt < ASSET_PAGE_FULL_MS')
+  })
+})
+
+// A whole build reads the narrowest recent window that holds the page before it reads
+// every source's newest thousand candidates across its history.
+describe('asset feed recent window first', () => {
+  it('starts at the narrowest window', () => {
+    expect(nextRecentWindow(40, null)).toBe(ASSET_PAGE_RECENT_WINDOWS[0])
+  })
+
+  it('widens to the narrowest window the shorter one’s rate says can hold the page', () => {
+    const [first, second] = ASSET_PAGE_RECENT_WINDOWS
+    // 30 rows in the first window: 40 need a third more of it, so the next window.
+    expect(nextRecentWindow(40, { span: first, rows: 30 })).toBe(second)
+    // Five rows: 40 need eight first windows, which the second is.
+    expect(nextRecentWindow(40, { span: first, rows: 5 })).toBe(second)
+    // A later page needs proportionally more.
+    expect(nextRecentWindow(120, { span: first, rows: 15 })).toBe(second)
+  })
+
+  it('builds whole once no window could hold the page', () => {
+    const [first, second] = ASSET_PAGE_RECENT_WINDOWS
+    expect(nextRecentWindow(40, { span: first, rows: 0 })).toBeNull()
+    expect(nextRecentWindow(40, { span: first, rows: 4 })).toBeNull()
+    expect(nextRecentWindow(120, { span: first, rows: 14 })).toBeNull()
+    expect(nextRecentWindow(40, { span: second, rows: 39 })).toBeNull()
+  })
+
+  it('returns a window only when it holds the page, else reads whole', () => {
+    const first = body(explorerService, 'async function recentWindowFirst(')
+    expect(first).toContain('const rows = await build({ block, day })')
+    expect(first).toContain('if (rows.length >= want) return rows')
+    // A saturated source stops the widening; the whole build answers.
+    expect(first).toContain('if (!(error instanceof AssetPageAboveSaturated)) throw error')
+    expect(first.trimEnd().endsWith('return build()')).toBe(true)
+  })
+
+  it('serves the first page, later pages and undated filtered pages, never a dated window', () => {
+    expect(body(explorerService, 'async function heldAssetPageRows(')).toContain('await recentWindowFirst(head, limit, build)')
+    const page = body(explorerService, 'async function assetActivityPage(')
+    expect(page).toContain('await recentWindowFirst(head, offset + limit, above => assetActivityRows(')
+    expect(page).toContain('const rows = tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)')
   })
 })
 

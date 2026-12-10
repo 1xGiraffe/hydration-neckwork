@@ -24861,13 +24861,16 @@ async function assetActivityPage(assetId: number, type = 'all', limit = 40, offs
     const head = await indexedRawHead()
     const firstKey = `explorer:asset-activity:${assetId}:${type}:${limit}:0:${action ?? ''}:${filterKey(filters)}:${from ?? ''}:${to ?? ''}`
     return cached(`${key}:h${head}`, 8000, async () => {
-      const rows = await assetActivityRows(assetId, type, offset + limit, action, filters, from, to)
+      const rows = await recentWindowFirst(head, offset + limit, above => assetActivityRows(assetId, type, offset + limit, action, filters, from, to, above))
       holdAssetFirstPage(firstKey, { head, fullAt: Date.now(), rows: rows.slice(0, limit), short: rows.length < limit })
       return enrichAssetActivityPage(rows.slice(offset, offset + limit))
     })
   }
-  return cached(key, tw ? 30000 : 8000, async () =>
-    enrichAssetActivityPage((await assetActivityRows(assetId, type, offset + limit, action, filters, from, to)).slice(offset, offset + limit)))
+  return cached(key, tw ? 30000 : 8000, async () => {
+    const build = (above?: AssetPageAbove) => assetActivityRows(assetId, type, offset + limit, action, filters, from, to, above)
+    const rows = tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)
+    return enrichAssetActivityPage(rows.slice(offset, offset + limit))
+  })
 }
 
 // The asset feed's classified, filtered rows, newest first — at least the newest
@@ -25519,6 +25522,9 @@ const ASSET_PAGE_MARGIN_BLOCKS = 50
 const ASSET_PAGE_FULL_MS = 600_000
 // A step wider than this reads like a cold build anyway; it builds whole.
 const ASSET_PAGE_MAX_STEP_BLOCKS = 600
+// The recent windows (in blocks under the head) a whole build tries first, narrowest
+// first; see recentWindowFirst.
+export const ASSET_PAGE_RECENT_WINDOWS = [4_000, 32_000] as const
 const HELD_ASSET_PAGES = 64
 const heldAssetPages = new Map<string, HeldAssetPage>()
 const heldAssetPageFlights = new Map<string, Promise<ActivityRow[]>>()
@@ -25567,7 +25573,7 @@ async function heldAssetPageRows(key: string, limit: number, head: number, build
     }
   }
   if (!next) {
-    const rows = (await build()).slice(0, limit)
+    const rows = (await recentWindowFirst(head, limit, build)).slice(0, limit)
     next = { head, fullAt: now, rows, short: rows.length < limit }
   }
   holdAssetFirstPage(key, next)
@@ -25585,6 +25591,47 @@ function holdAssetFirstPage(key: string, next: HeldAssetPage): void {
     if (heldAssetPages.size <= HELD_ASSET_PAGES) break
     heldAssetPages.delete(stale)
   }
+}
+
+// The newest `want` rows of the asset feed, read from the narrowest recent window that
+// holds them. A read above a block holds every row of every source in that range or
+// throws (assetActivityRows' `above`), and classification is block-local, so a window
+// holding `want` rows holds exactly the newest `want` of the whole feed: a cold page no
+// longer reads each source's newest thousand candidates across its whole history, and
+// enriches them, to show the few dozen rows of the last hours. A window that comes up
+// short widens, skipping any window its own row rate says cannot hold the page
+// (nextRecentWindow); one a source saturates, or a feed thinner than the widest window,
+// builds whole as before. Only the read is narrowed — the page is the same rows.
+async function recentWindowFirst(head: number, want: number, build: (above?: AssetPageAbove) => Promise<ActivityRow[]>): Promise<ActivityRow[]> {
+  let tried: { span: number; rows: number } | null = null
+  for (;;) {
+    const span = nextRecentWindow(want, tried)
+    if (span == null) break
+    const block = head - span
+    if (block <= 0) break
+    const day = await blockDay(block)
+    if (!day) break
+    try {
+      const rows = await build({ block, day })
+      if (rows.length >= want) return rows
+      tried = { span, rows: rows.length }
+    } catch (error) {
+      if (!(error instanceof AssetPageAboveSaturated)) throw error
+      break
+    }
+  }
+  return build()
+}
+
+// The next recent window to read for `want` rows after `tried` came up short (null
+// when none is worth reading): the narrowest wider window that the rate of the
+// shorter one says could hold `want` rows. A window with no rows at all says the feed
+// is too thin for any of them.
+export function nextRecentWindow(want: number, tried: { span: number; rows: number } | null): number | null {
+  if (!tried) return ASSET_PAGE_RECENT_WINDOWS[0]
+  if (tried.rows <= 0) return null
+  const need = tried.span * want / tried.rows
+  return ASSET_PAGE_RECENT_WINDOWS.find(span => span > tried.span && span >= need) ?? null
 }
 
 // The UTC day a block was produced in, from the blocks table (null when it has no row).
