@@ -20,6 +20,11 @@ COPY . .
 ARG VITE_EXPLORER_URL
 ENV VITE_EXPLORER_URL=$VITE_EXPLORER_URL
 RUN npm run build
+# A gzip (level 9) and a brotli (quality 11) copy of every text asset beside the
+# original, served as is by nginx.conf's /assets/ location (gzip_static and its
+# brotli redirect), never compressed per request (ops/precompress-assets.mjs).
+COPY --from=ops precompress-assets.mjs /ops/
+RUN node /ops/precompress-assets.mjs dist/assets
 
 # The CSP's script-src allows index.html's one inline script (the theme bootstrap) by
 # its hash instead of 'unsafe-inline'. Every other <script> must load from a file; the
