@@ -63,7 +63,13 @@ describe('images and containment', () => {
       expect(m[1]).toMatch(/:v?\d[^@]*@sha256:[0-9a-f]{64}$/)
     }
     for (const f of ['Dockerfile', 'api/Dockerfile', 'ops/supervisor.Dockerfile', 'clickhouse/Dockerfile', 'public-nginx/Dockerfile', 'explorer-ui/Dockerfile', 'preis-ui/Dockerfile']) {
-      for (const m of read(f).matchAll(/^FROM (\S+)/gm)) expect(m[1], f).toMatch(/@sha256:[0-9a-f]{64}$/)
+      const text = read(f)
+      for (const m of text.matchAll(/^FROM (\S+)/gm)) {
+        // A stage named by a build arg (explorer-ui's PREVIOUS_ASSETS_FROM) is held to the arg's default.
+        const arg = /^\$\{(\w+)\}$/.exec(m[1])?.[1]
+        const image = arg ? new RegExp(`^ARG ${arg}=(\\S+)$`, 'm').exec(text)?.[1] : m[1]
+        expect(image, `${f}: ${m[1]}`).toMatch(/:v?\d[^@]*@sha256:[0-9a-f]{64}$/)
+      }
     }
   })
 
