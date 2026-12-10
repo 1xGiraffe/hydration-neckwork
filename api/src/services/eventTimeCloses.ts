@@ -1,6 +1,7 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { assetDescriptor, priceAssetId } from './explorerAssets.ts'
 import { tagged } from './queryTag.ts'
+import { candleClosesSql, loadOracleFillIds } from './oracleFill.ts'
 import { PRICE_LOOKBACK_SEC, priceIsFresh, scaledUsd } from './valuation.ts'
 
 // Event-time USD for a set of historical flows grouped by the hour they happened in.
@@ -64,6 +65,7 @@ export async function loadHourlyFlowPricer(
     pairs.set(flowCloseKey(feed, f.hourSec), [feed, f.hourSec])
   }
   const all = [...pairs.values()]
+  if (all.length) await loadOracleFillIds(client)
   for (let i = 0; i < all.length; i += FLOW_CHUNK) {
     const chunk = all.slice(i, i + FLOW_CHUNK)
     const ids = [...new Set(chunk.map(p => p[0]))]
@@ -77,12 +79,8 @@ export async function loadHourlyFlowPricer(
                 FROM (SELECT arrayJoin(arrayZip({feeds:Array(UInt32)}, {hours:Array(UInt32)})) AS t)
               ) AS f
               ASOF LEFT JOIN (
-                SELECT asset_id, toUInt32(toUnixTimestamp(interval_start)) + 3600 AS closed_at, argMaxMerge(close_state) AS px
-                FROM price_data.ohlc_1h
-                WHERE asset_id IN {ids:Array(UInt32)}
-                  AND interval_start >= toDateTime({minT:UInt32})
-                  AND interval_start <= toDateTime({maxT:UInt32})
-                GROUP BY asset_id, interval_start
+                SELECT asset_id, toUInt32(toUnixTimestamp(interval_start)) + 3600 AS closed_at, close AS px
+                FROM ${candleClosesSql('1h', '{ids:Array(UInt32)}', 'toDateTime({minT:UInt32})', 'toDateTime({maxT:UInt32})')}
               ) AS p ON p.asset_id = f.feed AND p.closed_at <= f.h`,
       query_params: { feeds: chunk.map(p => p[0]), hours: chunk.map(p => p[1]), ids, minT: Math.max(0, minT - PRICE_LOOKBACK_SEC - 3_600), maxT: Math.max(0, maxT - 3_600) },
       format: 'JSONEachRow',

@@ -106,6 +106,10 @@ const ALLOWED_SHARED = new Set([
   // /revenue rivers state the same windows from the same query.
   'services/userRevenueStreams.ts',
   'services/userRevenueRead.ts',
+  // The historical oracle fill: /v1/accounts/{address}/balances/history values a
+  // reserve no venue prices at the primary market's oracle by the same series and
+  // precedence the explorer's and the Data API's historical valuation read.
+  'services/oracleFill.ts',
 ])
 
 // Not a shared source module: the api package manifest, imported for the

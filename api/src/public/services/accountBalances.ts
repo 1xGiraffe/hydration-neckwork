@@ -9,6 +9,7 @@ import { loadMmIncentives } from '../../services/mmIncentiveSnapshot.ts'
 import { currentStableswapSharePools } from '../../services/stableswapSharePools.ts'
 import { loadV3AccountHistory, v3AccountPositions, v3AccountPositionsRawAt } from '../../services/uniswapV3Positions.ts'
 import { PRICE_LOOKBACK_SEC, isCustodyAccount, isPoolOwnHubHolding, priceIsFresh, scaledDecimal } from '../../services/valuation.ts'
+import { candleClosesSql, loadOracleFillIds } from '../../services/oracleFill.ts'
 import { iso } from '../schemas/common.ts'
 
 // Account valuation for GET /v1/accounts/balances and
@@ -1344,6 +1345,9 @@ export async function queryBalanceHistory(
   const heldAssets = [...new Set([...bucketed, ...seeds].map(row => Number(row.asset_id)))]
   const priceAssets = [...new Set(heldAssets.map(priceAssetId))].sort((a, b) => a - b)
 
+  // The venue's candles and the primary market's oracle where no venue prices a
+  // reserve (services/oracleFill.ts): the explorer's series, read by its own rule.
+  if (priceAssets.length) await loadOracleFillIds(client)
   const [candleRes, candleSeedRes, debtBucketRes] = await Promise.all([
     priceAssets.length
       ? client.query({
@@ -1359,11 +1363,8 @@ export async function queryBalanceHistory(
               toString(argMax(close, candle_ts)) AS close,
               max(candle_ts) AS ts
             FROM (
-              SELECT asset_id, toUnixTimestamp(interval_start) AS candle_ts, argMaxMerge(close_state) AS close
-              FROM price_data.ohlc_1h
-              WHERE asset_id IN ({assets:Array(UInt32)})
-                AND interval_start >= toDateTime({from:UInt32}) AND interval_start < toDateTime({to:UInt32})
-              GROUP BY asset_id, interval_start
+              SELECT asset_id, toUnixTimestamp(interval_start) AS candle_ts, close
+              FROM ${candleClosesSql('1h', '({assets:Array(UInt32)})', 'toDateTime({from:UInt32})', 'toDateTime({to:UInt32}) - INTERVAL 1 SECOND')}
             )
             GROUP BY asset_id, bucket
             ORDER BY asset_id, bucket
@@ -1378,11 +1379,8 @@ export async function queryBalanceHistory(
       ? client.query({
         query: `
             SELECT asset_id, toString(argMax(close, candle_ts)) AS close, max(candle_ts) AS ts FROM (
-              SELECT asset_id, toUnixTimestamp(interval_start) AS candle_ts, argMaxMerge(close_state) AS close
-              FROM price_data.ohlc_1h
-              WHERE asset_id IN ({assets:Array(UInt32)})
-                AND interval_start >= toDateTime({lookback:UInt32}) AND interval_start < toDateTime({from:UInt32})
-              GROUP BY asset_id, interval_start
+              SELECT asset_id, toUnixTimestamp(interval_start) AS candle_ts, close
+              FROM ${candleClosesSql('1h', '({assets:Array(UInt32)})', 'toDateTime({lookback:UInt32})', 'toDateTime({from:UInt32}) - INTERVAL 1 SECOND')}
             )
             GROUP BY asset_id
           `,

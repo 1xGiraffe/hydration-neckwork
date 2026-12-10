@@ -98,6 +98,8 @@ function closesClient(series: Record<number, Array<[string, string]>>) {
   const queries: string[] = []
   const client = {
     query: async ({ query }: { query: string }) => {
+      // The oracle fill's set (oracleFill.ts) is loaded first; no reserve needs it here.
+      if (query.includes('-- oracle-fill:')) return { json: async () => [] }
       queries.push(query)
       return {
         json: async () => [...query.matchAll(/\((\d+),'([^']+)'\)/g)].map(([, id, ts]) => {

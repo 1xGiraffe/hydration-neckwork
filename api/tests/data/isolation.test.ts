@@ -21,6 +21,9 @@ const ALLOWED_SHARED = new Set([
   'services/cache.ts',
   'services/explorerAssets.ts',
   'services/valuation.ts',
+  // The historical oracle fill: the Data API's event-time prices read the same
+  // series and precedence as the explorer's historical valuation.
+  'services/oracleFill.ts',
   'services/strategySharePrice.ts',
   'services/lpMath.ts',
   // The nested-liquidity rule /v1/stats/tvl's total shares with the explorer's

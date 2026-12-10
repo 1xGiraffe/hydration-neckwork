@@ -47,7 +47,8 @@ describe('the shared reconstruction outlives an account-value generation', () =>
 
     expect(body).not.toContain('ensureAccountValuePrices')
     expect(body).not.toContain('accountValuePriceMap')
-    expect(body).toContain('FROM price_data.ohlc_1d')
+    // ohlc_1d's closes, with the oracle fill where no venue prices a reserve (oracleFill.ts).
+    expect(body).toContain("candleClosesSql('1d',")
     // The one current-price read it does make ranks the per-asset chip list; it never
     // values a bucket.
     expect([...body.matchAll(/ensurePrices\(\)/g)]).toHaveLength(1)

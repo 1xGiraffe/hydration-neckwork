@@ -69,6 +69,7 @@ import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, priceIsFresh
 import { bridgeLabel, xcmJourneySourcesFor, xcmJourneysByOriginTx, type XcmJourneySource } from './xcmJourneyService.ts'
 import { queryLockBreakdowns, type AssetLockBreakdown, type BalanceLockComponent, type BalanceLockTranche, type BalanceUnlockSlice } from './lockBreakdownService.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
+import { candleClosesSql, loadOracleFillIds, oracleFillGeneration, oracleFillIds, oracleFillReserves, oracleFillRowsSql } from './oracleFill.ts'
 import { ICE_POT_ACCOUNT as ICE_SETTLEMENT_POT, readIceSettlements, type IceSettlementAmounts } from './iceSettlement.ts'
 import { FAST_RELAY_FILLED_TOPIC, FastRelayIndexStore, fastRelayFeeRaw, fastRelayLegExclusionSql, isFastRelayLeg, type FastRelayDeposit, type FastRelayFill, type FastRelayIndex, type FastRelayLeg } from './wormholeFastRelay.ts'
 import { ERC20_TRANSFER_TOPIC, buildNttManagers, decodeErc20Transfer, type Erc20Transfer, nttErc20ManagerOf, nttLegExclusionSql, nttLegPairsSql, nttManagerAccount, nttManagerH160, nttManagerOfLeg, resolveLockManagers, type NttLockObservation, type NttManagerRef, type ResolvedLockManager } from './wormholeNttManagers.ts'
@@ -1576,7 +1577,14 @@ function historicalClosesRelationSql(options: { priceIds?: string; narrowTo?: st
     ?? [...new Set(allExplorerAssets().flatMap(a => [a.assetId, historicalPriceAssetId(a.assetId)]))].join(',')
   const assets = `asset_id IN (${priceIds || '0'})${options.narrowTo ? ` AND asset_id IN (${options.narrowTo})` : ''}`
   const select = `SELECT asset_id, interval_start + INTERVAL 1 HOUR AS price_time, argMaxMerge(close_state) AS close${options.joinKey ? ', toUInt8(1) AS asof_join_key' : ''} FROM price_data.ohlc_1h`
-  if (!options.since) return `(${select} WHERE ${assets} GROUP BY asset_id, interval_start)`
+  // The primary market's oracle where no venue prices a reserve (oracleFill.ts): its
+  // changes join the series labelled with the moment they were observed, only where
+  // the venue had been silent for the staleness bound, so a fresh venue close always
+  // wins and freshCloseSql judges a filled value exactly as it judges a close.
+  const fill = (from?: string) => oracleFillIds().length
+    ? `\n           UNION ALL\n           SELECT asset_id, t AS price_time, close${options.joinKey ? ', toUInt8(1) AS asof_join_key' : ''} FROM ${oracleFillRowsSql(oracleFillReserves(), from ? { from } : {})} WHERE ${assets}`
+    : ''
+  if (!options.since) return `(${select} WHERE ${assets} GROUP BY asset_id, interval_start${fill()})`
   // A caller whose rows all lie at or after `since` needs only the closes from the
   // hour before it on, plus each asset's newest close older than that — the one an
   // ASOF match of an early row in a quiet asset still lands on. The match is judged
@@ -1603,7 +1611,7 @@ function historicalClosesRelationSql(options: { priceIds?: string; narrowTo?: st
              UNION ALL
              SELECT asset_id, max(last_hour) AS hour, argMaxMerge(close_state) AS hour_close FROM price_data.ohlc_1h_day_closes
              WHERE ${assets} AND day < ${boundaryDay} AND day >= ${oldestUsableDay} GROUP BY asset_id, day
-           ) GROUP BY asset_id)`
+           ) GROUP BY asset_id${fill(`${boundary} - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY`)})`
 }
 
 /**
@@ -1946,6 +1954,9 @@ export async function ensurePrices(): Promise<Map<number, PriceInfo>> {
 // see a new head share one recompose (one ~2 ms read plus in-memory work). A
 // failed recompose serves the previous generation; only a cold start waits.
 export async function ensurePriceState(): Promise<PriceState> {
+  // Every surface builds its historical valuation SQL after reading prices; the oracle
+  // fill's set (oracleFill.ts, cached per process) is loaded by then.
+  await loadOracleFillIds(client)
   let head: number
   let base: PriceBase | null
   try {
@@ -2405,7 +2416,15 @@ function cacheHistoricalClose(key: string, close: string | null): void {
   }
 }
 
+let historicalCloseFillGeneration = -1
 async function historicalCloses(pairs: { assetId: number; ts: string }[]): Promise<Map<string, string>> {
+  // The oracle fill's set decides which closes exist; closes cached under another set
+  // are dropped rather than served.
+  await loadOracleFillIds(client)
+  if (historicalCloseFillGeneration !== oracleFillGeneration()) {
+    historicalCloseByHour.clear()
+    historicalCloseFillGeneration = oracleFillGeneration()
+  }
   const requested = new Map<string, { priceId: number; hour: string; hourKey: string }>()
   const missingHours = new Map<string, { priceId: number; ts: string }>()
   for (const p of pairs) {
@@ -26458,14 +26477,11 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // so a chart point can never see a future price.  This differs by at most one
   // UTC day from the latest raw observation and retains historical (never current)
   // valuation for every bucket.
+  await loadOracleFillIds(client)
   const pxRes = await client.query({
-    query: `SELECT toString(asset_id) AS asset_id, toString(interval_start) AS ts,
-              toFloat64(argMaxMerge(close_state)) AS px
-            FROM price_data.ohlc_1d
-            WHERE asset_id IN (${priceIds.join(',')})
-              AND interval_start >= toStartOfDay({priceStart:DateTime})
-              AND interval_start <= toStartOfDay({priceEnd:DateTime})
-            GROUP BY asset_id, interval_start ORDER BY asset_id, interval_start`,
+    query: `SELECT toString(asset_id) AS asset_id, toString(interval_start) AS ts, toFloat64(close) AS px
+            FROM ${candleClosesSql('1d', `(${priceIds.join(',')})`, 'toStartOfDay({priceStart:DateTime})', 'toStartOfDay({priceEnd:DateTime})')}
+            ORDER BY asset_id, interval_start`,
     query_params: { priceStart: tsAt(0), priceEnd: tsAt(N) },
     format: 'JSONEachRow',
   })
@@ -35572,15 +35588,12 @@ async function enrichAccountRows(
   const priceIds = sqlUIntList([...priceIdFor.values()])
   const pricesByPriceId = new Map<string, Map<number, number>>()
   if (priceIds) {
+    await loadOracleFillIds(client)
     const pxRes = await client.query({
       query: `SELECT toString(asset_id) AS asset_id,
                 toUInt32(greatest(least(dateDiff('week', {ws:Date}, toDate(interval_start)), ${SPARK_WEEKS - 1}), 0)) AS b,
-                toFloat64(argMaxMerge(close_state)) AS close
-              FROM price_data.ohlc_1w
-              WHERE interval_start >= toDateTime({ws:Date}) - INTERVAL 7 DAY
-                AND interval_start < addWeeks(toDateTime({ws:Date}), ${SPARK_WEEKS})
-                AND asset_id IN (${priceIds})
-              GROUP BY asset_id, interval_start
+                toFloat64(close) AS close
+              FROM ${candleClosesSql('1w', `(${priceIds})`, 'toDateTime({ws:Date}) - INTERVAL 7 DAY', `addWeeks(toDateTime({ws:Date}), ${SPARK_WEEKS}) - INTERVAL 1 SECOND`)}
               ORDER BY asset_id, interval_start`,
       query_params: { ws: winStart }, format: 'JSONEachRow',
     })

@@ -10,6 +10,7 @@ import {
 } from './lpMath.ts'
 import { loadV3AccountHistory, v3AccountPositions, v3AccountPositionsRawAt, type V3AccountHistoryRaw } from './uniswapV3Positions.ts'
 import { PRICE_LOOKBACK_SEC, priceIsFresh, scaledUsd } from './valuation.ts'
+import { candleClosesSql, loadOracleFillIds } from './oracleFill.ts'
 
 // Per-account liquidity-position history on a wall-clock bucket grid: for every
 // position the accounts economically held at a bucket's END, the legs redeeming it
@@ -655,15 +656,11 @@ export async function bucketClosePrices(client: ClickHouseClient, assetIds: Iter
   const closes = new Map<number, CandleClose[]>()
   if (aliasIds.length) {
     const candle = GRAIN_SEC[grain]
-    const table = grain === '1h' ? 'price_data.ohlc_1h' : 'price_data.ohlc_1d'
+    await loadOracleFillIds(client)
     const res = await client.query(tagged({
       query: `-- lp:bucket-closes
-              SELECT asset_id, toUInt32(toUnixTimestamp(interval_start)) + ${candle} AS closed_at, toString(argMaxMerge(close_state)) AS px
-              FROM ${table}
-              WHERE asset_id IN {ids:Array(UInt32)}
-                AND interval_start >= toDateTime({minT:UInt32})
-                AND interval_start <= toDateTime({maxT:UInt32})
-              GROUP BY asset_id, interval_start
+              SELECT asset_id, toUInt32(toUnixTimestamp(interval_start)) + ${candle} AS closed_at, toString(close) AS px
+              FROM ${candleClosesSql(grain, '{ids:Array(UInt32)}', 'toDateTime({minT:UInt32})', 'toDateTime({maxT:UInt32})')}
               ORDER BY asset_id, interval_start`,
       query_params: { ids: aliasIds, minT: Math.max(0, bk.endSec(0) - PRICE_LOOKBACK_SEC - candle), maxT: Math.max(0, bk.endSec(bk.N) - candle) },
       format: 'JSONEachRow',

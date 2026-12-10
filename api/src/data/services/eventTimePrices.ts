@@ -1,6 +1,7 @@
 import type { ClickHouseClient } from '../../db/client.ts'
 import { assetDescriptor, bondFactorWadAt, priceAssetId } from '../../services/explorerAssets.ts'
 import { PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, priceIsFresh, scaledUsd } from '../../services/valuation.ts'
+import { candleClosesSql, loadOracleFillIds } from '../../services/oracleFill.ts'
 
 // Event-time USD for a PAGE of historical flows (trades, transfers): the newest
 // CLOSED hourly candle at or before each row's time, at most PRICE_LOOKBACK_DAYS
@@ -21,14 +22,13 @@ export async function eventTimePricer(client: ClickHouseClient, assetIds: Iterab
   for (const id of assetIds) aliasIds.add(priceAssetId(id))
   const closes = new Map<number, Array<{ t: number; close: bigint }>>()
   if (aliasIds.size && Number.isFinite(minTimeSec) && Number.isFinite(maxTimeSec)) {
+    // The venue's closed hourly candles, and the primary market's oracle where no
+    // venue prices a reserve (services/oracleFill.ts), the explorer's own series.
+    await loadOracleFillIds(client)
     const res = await client.query({
       query: `-- data:prices:event-time-closes
-          SELECT asset_id, toUnixTimestamp(interval_start) + 3600 AS price_time, toString(argMaxMerge(close_state)) AS close
-          FROM price_data.ohlc_1h
-          WHERE asset_id IN {ids:Array(UInt32)}
-            AND interval_start >= toDateTime({minT:UInt32}) - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY - INTERVAL 2 HOUR
-            AND interval_start < toDateTime({maxT:UInt32})
-          GROUP BY asset_id, interval_start
+          SELECT asset_id, toUnixTimestamp(interval_start) + 3600 AS price_time, toString(close) AS close
+          FROM ${candleClosesSql('1h', '{ids:Array(UInt32)}', `toDateTime({minT:UInt32}) - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY - INTERVAL 2 HOUR`, 'toDateTime({maxT:UInt32}) - INTERVAL 1 SECOND')}
           ORDER BY asset_id, price_time`,
       query_params: { ids: [...aliasIds], minT: minTimeSec, maxT: maxTimeSec },
       format: 'JSONEachRow',

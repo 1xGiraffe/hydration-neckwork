@@ -6,6 +6,7 @@ import { mmPrimaryMarket, type MmIncentiveSource } from './mmIncentiveSnapshot.t
 import { REWARDS_PROGRAM_MARKET } from './mmRewardsProgram.ts'
 import { tagged } from './queryTag.ts'
 import { PRICE_LOOKBACK_SEC, scaledUsd } from './valuation.ts'
+import { candleClosesSql, loadOracleFillIds } from './oracleFill.ts'
 
 // Claimed money-market (lending) incentives: every RewardsClaimed of the holders over
 // all indexed history (price_data.mm_incentive_claims, user-first), totalled per market
@@ -117,14 +118,11 @@ export async function loadMmIncentiveClaims(
   const aliasIds = [...new Set(rows.map(r => assetIdFromMmAddress(r.reward)).filter((id): id is number => id != null).map(id => priceAssetId(id)))]
   const closes = new Map<number, CandleClose[]>()
   if (aliasIds.length) {
+    await loadOracleFillIds(client)
     const candles = await client.query(tagged({
       query: `-- mm:incentive-claim-closes
-              SELECT asset_id, toUInt32(toUnixTimestamp(interval_start)) + 3600 AS closed_at, toString(argMaxMerge(close_state)) AS px
-              FROM price_data.ohlc_1h
-              WHERE asset_id IN {ids:Array(UInt32)}
-                AND interval_start >= toDateTime({minT:UInt32})
-                AND interval_start <= toDateTime({maxT:UInt32})
-              GROUP BY asset_id, interval_start
+              SELECT asset_id, toUInt32(toUnixTimestamp(interval_start)) + 3600 AS closed_at, toString(close) AS px
+              FROM ${candleClosesSql('1h', '{ids:Array(UInt32)}', 'toDateTime({minT:UInt32})', 'toDateTime({maxT:UInt32})')}
               ORDER BY asset_id, interval_start`,
       query_params: { ids: aliasIds, minT: Math.max(0, rows[0].ts - PRICE_LOOKBACK_SEC - 3_600), maxT: Math.max(0, rows[rows.length - 1].ts - 3_600) },
       format: 'JSONEachRow',

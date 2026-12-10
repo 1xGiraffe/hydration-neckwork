@@ -83,7 +83,7 @@ describe('bucketClosePrices — grain and bounds', () => {
     for (const [grain, table, candle] of [['1d', 'ohlc_1d', D], ['1h', 'ohlc_1h', H]] as const) {
       const client = fakeClient(q => (q.includes('-- lp:bucket-closes') ? [{ asset_id: 5, closed_at: 1001 * D, px: '1.5' }] : undefined))
       const pricer = await bucketClosePrices(client as never, [5], bk, grain)
-      const q = client.seen[0]
+      const q = client.seen.find(s => s.query.includes('-- lp:bucket-closes'))!
       expect(q.query).toContain(`price_data.${table}`)
       expect(q.params.minT).toBe(1001 * D - 7 * D - candle)
       expect(q.params.maxT).toBe(1003 * D - candle)

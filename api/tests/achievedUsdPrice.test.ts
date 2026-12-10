@@ -58,11 +58,13 @@ describe('loadAchievedUsd', () => {
     const { loadAchievedUsd, ACHIEVED_HOURS_PER_READ } = await import('../src/services/achievedUsdPrice.ts')
     const hours = Array.from({ length: ACHIEVED_HOURS_PER_READ * 2 + 1 }, (_, i) => ({ hourSec: 3_600 * (i + 1), amountIn: 1n, amountOut: 1n }))
     let reads = 0
-    const failing = { query: async () => { reads++; throw new Error('boom') } } as never
+    // The oracle fill's set (oracleFill.ts) is read first; no reserve needs it here.
+    const fill = (q: { query: string }) => q.query.includes('-- oracle-fill:')
+    const failing = { query: async (q: { query: string }) => { if (fill(q)) return { json: async () => [] }; reads++; throw new Error('boom') } } as never
     expect(await loadAchievedUsd(failing, hours, BIL, BTC)).toBeNull()
     expect(reads).toBe(1)
     const sizes: number[] = []
-    const empty = { query: async (q: { query_params: { hours: number[] } }) => { sizes.push(q.query_params.hours.length); return { json: async () => [] } } } as never
+    const empty = { query: async (q: { query: string; query_params: { hours: number[] } }) => { if (!fill(q)) sizes.push(q.query_params.hours.length); return { json: async () => [] } } } as never
     expect(await loadAchievedUsd(empty, hours, BIL, BTC)).toBeNull()
     expect(sizes).toEqual([ACHIEVED_HOURS_PER_READ * 2, ACHIEVED_HOURS_PER_READ * 2, 2])
   })
