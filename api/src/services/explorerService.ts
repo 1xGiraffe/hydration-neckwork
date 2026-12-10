@@ -10560,6 +10560,15 @@ export async function getAssets(): Promise<AssetListItem[]> {
   return rows
 }
 
+/**
+ * The priced asset directory as the last `getAssets` call left it (ordered by value
+ * held, largest first), or null before any reader asked for it. Never loads: the
+ * page-head renderer states these figures only when a reader already paid for them.
+ */
+export function peekAssetsDirectory(): readonly AssetListItem[] | null {
+  return assetsDirectoryMemo?.rows ?? null
+}
+
 interface AssetsDirectoryBase {
   totals: Awaited<ReturnType<typeof getAssetTotals>>
   holderCounts: Awaited<ReturnType<typeof getAssetHolderCounts>>

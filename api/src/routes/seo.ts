@@ -4,14 +4,15 @@ import { routePage, SUBJECT_ROUTES } from './routePages.ts'
 import { pageApiReads } from './pageReads.ts'
 import { chunkPreloadLink } from './routePreloads.ts'
 import { iconPreconnectLinks } from './pagePreconnects.ts'
-import { accountRef, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
+import { accountRef, peekAssetsDirectory, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress } from '../services/addressIdentity.ts'
 import { BOND_SALES, BOND_SALE_TRADES, BOND_SALE_TRADES_BY_EXTRINSIC, bondSaleTradeKey, displayDescriptor, knownExplorerAsset, allExplorerAssets, isStableswapShareToken } from '../services/explorerAssets.ts'
 import { getTag as getSystemTag, allTags } from '../services/tagService.ts'
 import { publicTagById, publicListSummary } from '../services/userListService.ts'
 import { referendumTitleFor, isGenericReferendumTitle, highestReferendumIndex } from '../services/referendumTitleService.ts'
 import { getPlatformVolume } from '../services/volumeHistory.ts'
-import { forumPost, forumReady } from '../services/forumStore.ts'
+import { forumGeneration, forumPost, forumReady } from '../services/forumStore.ts'
+import { listDiscussions } from '../services/forumRead.ts'
 import { getReferenda } from '../services/governanceService.ts'
 
 // The explorer is a client-rendered SPA: nginx answers every page URL with one
@@ -227,6 +228,12 @@ export interface PageMeta {
   // strings that appear nowhere else, so pasting one into a search engine
   // matches nothing.
   facts?: [string, string][]
+  // The page's own heading in the server-rendered body, when it reads better than
+  // the title (which is written for a search result). Absent: the title.
+  heading?: string
+  // A forum post's opening paragraphs as plain text (blank-line separated) — a
+  // referendum's or a discussion's description — for the server-rendered body.
+  bodyText?: string
   // Where the canonical should point when that is NOT this URL — two routes
   // rendering one page, or several views of it. Absent means "this URL".
   canonicalPath?: string
@@ -301,6 +308,7 @@ function forumPageMeta(postId: string, fallbackTitle: string, about: string, cru
   const title = post.title.trim() || fallbackTitle
   return {
     title: clamp(title, 90),
+    ...(post.bodyText ? { bodyText: post.bodyText } : {}),
     description: clamp(post.excerpt.trim() ? `${title} — ${post.excerpt}` : `${title} — ${about}`),
     crumbs,
     ...(post.createdAt ? { article: { publishedTime: new Date(post.createdAt).toISOString(), modifiedTime: post.editedAt ? new Date(post.editedAt).toISOString() : null } } : {}),
@@ -738,7 +746,8 @@ export function pageMeta(path: string): PageMeta {
       const named = title && !isGenericReferendumTitle(title) ? title : null
       // The description post's plain-text excerpt (hostile text, escaped by renderHead), when it is shown.
       const post = forumReady() ? forumPost(`${a}:${index}`) : null
-      const excerpt = post && !post.hidden && !post.deleted ? post.excerpt.trim() : ''
+      const shown = post && !post.hidden && !post.deleted ? post : null
+      const excerpt = shown ? shown.excerpt.trim() : ''
       // The verdict leads the card's text, so a link shared mid-vote says where it stands.
       refreshReferendumStatuses()
       const status = referendumStatuses?.get(`${a}:${index}`) ?? null
@@ -749,6 +758,7 @@ export function pageMeta(path: string): PageMeta {
           ? clamp(excerpt ? `${named} — ${verdict}${excerpt}` : `${named} — ${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`)
           : clamp(`${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`),
         ...(status ? { facts: [['Referendum', `${label} #${index}`], ['Status', status]] as [string, string][] } : {}),
+        ...(shown?.bodyText ? { bodyText: shown.bodyText } : {}),
         crumbs: [CRUMB_HOME, ['Governance', '/governance']],
       }
     }
@@ -904,23 +914,105 @@ function siteJsonLd(): string {
   return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`
 }
 
-// The entity, as plain HTML, for clients that do not run scripts — every AI
-// crawler, every chat unfurler, and Bing much of the time. They would otherwise
-// receive an empty <div id="root">.
+// The page, as plain HTML inside #root, for everything that reads a page without
+// running it — Bing much of the time, every AI crawler and chat unfurler, and
+// Google's first pass, which schedules its crawl from the links it finds in the
+// raw HTML. Before this the raw HTML was an empty #root with not one <a href>.
 //
-// It goes in <noscript>, not inside #root. Inside #root it WAS rendered: React
-// only replaces those children once its module script has loaded and mounted, so
-// every page load flashed a screenful of unstyled <h1> first. <noscript> is the
-// element that means exactly this — a browser running JavaScript never renders
-// it at all, so there is nothing to flash, and no CSS trick is needed to hide
-// text that would then be hidden from the clients it exists for.
+// It states what the app states and links where the app links: the page's
+// heading, its description, its key facts, a forum post's opening paragraphs,
+// and the site's hubs, top assets and newest referenda and discussions — all
+// read from the same in-memory indexes as the head, never from ClickHouse.
 //
-// It states the same facts the page itself renders, which is what keeps it a
-// prerender rather than a second, different page shown only to crawlers.
+// The app replaces it: createRoot clears #root on its first commit (no hydration,
+// so nothing has to match). global.css (.ssr) keeps it transparent for the first
+// moment of a load, so a reader whose app mounts in time never sees it flash
+// before the real page, while a reader without scripts, or on a link slow enough
+// to need it, gets it in place.
+const HUB_LINKS: [string, string][] = [
+  ['Assets', '/assets'], ['Pools and liquidity', '/liquidity'], ['Omnipool', '/omnipool'], ['HDX', '/hdx'], ['HOLLAR', '/hollar'],
+  ['Governance', '/governance'], ['Discussions', '/discussions'], ['Revenue', '/revenue'], ['Volume', '/volume'], ['Security', '/security'],
+  ['Activity', '/activity'], ['Accounts', '/accounts'], ['Tags', '/tags'], ['Oracles', '/oracles'], ['Intents', '/intents'], ['Blocks', '/blocks'],
+]
+const LINKED_ASSETS = 12
+const LINKED_REFERENDA = 8
+const LINKED_DISCUSSIONS = 8
+const SITE_LINKS_MS = 30_000
+
+interface LinkSection { heading: string; links: [string, string][] }
+
+// The asset directory's head, by value held — only once a reader has had the
+// directory built (peekAssetsDirectory never loads it).
+function topAssetLinks(): [string, string][] {
+  const rows = peekAssetsDirectory() ?? []
+  return rows.filter(r => !r.xcDestination && knownExplorerAsset(r.assetId)).slice(0, LINKED_ASSETS).map(r => {
+    const d = displayDescriptor(r.assetId)
+    return [d.name && d.name !== d.symbol ? `${d.symbol} (${d.name})` : d.symbol, `/asset/${r.assetId}`]
+  })
+}
+
+// The newest OpenGov referenda the title map knows, newest first.
+function latestReferendumLinks(): [string, string][] {
+  const highest = highestReferendumIndex('opengov')
+  if (highest == null) return []
+  const out: [string, string][] = []
+  for (let i = highest; i >= 0 && out.length < LINKED_REFERENDA; i--) {
+    const title = referendumTitleFor('opengov', i)
+    const named = title && !isGenericReferendumTitle(title) ? clamp(title, 90) : null
+    out.push([named ? `#${i} ${named}` : `OpenGov referendum #${i}`, `/referendum/opengov/${i}`])
+  }
+  return out
+}
+
+function latestDiscussionLinks(): [string, string][] {
+  if (!forumReady()) return []
+  return listDiscussions({ sort: 'new', offset: 0, limit: LINKED_DISCUSSIONS }).rows
+    .map(r => [clamp(r.title.trim() || 'Discussion', 90), `/discussions/${r.postId}`])
+}
+
+// Rebuilt at most every SITE_LINKS_MS, and at once when the forum moves (a hidden
+// title leaves the links as fast as it leaves the head) or the directory is rebuilt.
+let siteLinks: { at: number; generation: string; assets: unknown; sections: LinkSection[] } | null = null
+
+export function siteLinkSections(now = Date.now()): LinkSection[] {
+  const generation = forumGeneration()
+  const assets = peekAssetsDirectory()
+  if (siteLinks && now - siteLinks.at < SITE_LINKS_MS && siteLinks.generation === generation && siteLinks.assets === assets) return siteLinks.sections
+  const sections: LinkSection[] = [{ heading: 'Explore Hydration', links: HUB_LINKS }]
+  for (const [heading, links] of [['Top assets', topAssetLinks()], ['Latest referenda', latestReferendumLinks()], ['Latest discussions', latestDiscussionLinks()]] as [string, [string, string][]][]) {
+    if (links.length) sections.push({ heading, links })
+  }
+  siteLinks = { at: now, generation, assets, sections }
+  return sections
+}
+
+const link = ([label, to]: [string, string]): string => `<a href="${esc(to)}">${esc(label)}</a>`
+
 export function renderBody(meta: PageMeta): string {
-  if (!meta.facts?.length) return ''
-  const rows = meta.facts.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')
-  return `<noscript><h1>${esc(meta.title)}</h1><p>${esc(meta.description)}</p><dl>${rows}</dl></noscript>`
+  const notFound = meta.notFound === true
+  const heading = notFound ? 'Page not found' : meta.heading ?? meta.title
+  const lede = notFound ? 'There is no page at this address. The explorer’s main pages are linked below.' : meta.description
+  const crumbs = notFound || !meta.crumbs?.length ? '' : `<nav class="crumbs" aria-label="Breadcrumb">${[...meta.crumbs.map(link), `<span aria-current="page">${esc(heading)}</span>`].join('<span class="sep">/</span>')}</nav>`
+  const facts = !notFound && meta.facts?.length
+    ? `<dl class="ssr-facts">${meta.facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`
+    : ''
+  const text = !notFound && meta.bodyText
+    ? `<div class="ssr-text">${meta.bodyText.split(/\n{2,}/).map(p => p.trim()).filter(Boolean).map(p => `<p>${esc(p)}</p>`).join('')}</div>`
+    : ''
+  const sections = siteLinkSections().map(s => `<section><h2>${esc(s.heading)}</h2><ul>${s.links.map(l => `<li>${link(l)}</li>`).join('')}</ul></section>`).join('')
+  return [
+    '<div class="ssr">',
+    `<header class="topbar"><div class="wrap topbar-inner"><a class="brand" href="/"><span class="wm">Hydration</span> <span class="pr">explorer</span></a></div></header>`,
+    `<main class="ssr-view"><div class="wrap">`,
+    crumbs,
+    `<div class="page-head"><h1 class="page-title">${esc(heading)}</h1></div>`,
+    `<p class="ssr-lede">${esc(lede)}</p>`,
+    facts,
+    text,
+    `<nav class="ssr-links" aria-label="Explore">${sections}</nav>`,
+    '</div></main>',
+    '</div>',
+  ].join('')
 }
 
 // What a cold load of a page needs first, named in its head so the browser fetches
@@ -956,7 +1048,7 @@ export function renderPage(shellHtml: string, path: string, chunks: RouteChunks 
   const preloads = meta.notFound ? [] : renderPreloads(path, chunks)
   const head = [renderHead(meta, path), ...preloads.map(l => `    ${l}`)].join('\n')
   const withHead = stripped.replace('</head>', () => `${head}\n  </head>`)
-  return body ? withHead.replace('<div id="root"></div>', () => `<div id="root"></div>\n    ${body}`) : withHead
+  return withHead.replace('<div id="root"></div>', () => `<div id="root">${body}</div>`)
 }
 
 export async function seoRoutes(fastify: FastifyInstance): Promise<void> {

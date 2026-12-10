@@ -25,6 +25,12 @@ export interface ForumPostMeta {
   kind: string
   title: string
   excerpt: string
+  /**
+   * The body's opening as plain-text paragraphs (blank-line separated, at most
+   * BODY_TEXT_CHARS), for the server-rendered page body. Untrusted text, like the
+   * excerpt: escaped wherever it is written. Empty for a hidden or deleted post.
+   */
+  bodyText?: string
   bodyFormat: string
   bodyLength: number
   tldr: string
@@ -86,6 +92,9 @@ interface Snapshot {
 
 const FORUM_REFRESH_MS = 10_000
 const EXCERPT_CHARS = 240
+// The page body a crawler reads without running the app: the description's opening
+// paragraphs. Taken from the same 2,000-character head the excerpt is.
+export const BODY_TEXT_CHARS = 1_600
 
 let client: ClickHouseClient | null = null
 let snapshot: Snapshot | null = null
@@ -121,6 +130,32 @@ export function plainText(body: string, max = EXCERPT_CHARS): string {
   const cut = text.slice(0, max)
   const space = cut.lastIndexOf(' ')
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`
+}
+
+/**
+ * The body's opening as plain-text paragraphs joined by a blank line: block markup
+ * (an HTML paragraph, heading, list item or line break, a markdown blank line) ends
+ * a paragraph, everything else is stripped as `plainText` strips it. At most `max`
+ * characters of text, cut at a word. Still untrusted text — escaped where written.
+ */
+export function plainParagraphs(body: string, max = BODY_TEXT_CHARS): string {
+  const blocks = body
+    .replace(/<\/(?:p|div|h[1-6]|li|blockquote|pre|tr)\s*>|<br\s*\/?>/gi, '\n\n')
+    .split(/\n[ \t]*\n/)
+  const out: string[] = []
+  let used = 0
+  for (const block of blocks) {
+    const text = plainText(block, Number.MAX_SAFE_INTEGER)
+    if (!text) continue
+    const room = max - used
+    if (text.length > room) {
+      if (room >= 80) out.push(plainText(text, room))
+      break
+    }
+    out.push(text)
+    used += text.length
+  }
+  return out.join('\n\n')
 }
 
 async function readGeneration(c: ClickHouseClient): Promise<string> {
@@ -179,6 +214,7 @@ async function load(c: ClickHouseClient, generation: string): Promise<Snapshot> 
       kind: r.kind,
       title: r.title,
       excerpt: plainText(r.head),
+      bodyText: hidden || deleted ? '' : plainParagraphs(r.head),
       bodyFormat: r.body_format,
       bodyLength: Number(r.body_len),
       tldr: r.tldr,

@@ -289,7 +289,8 @@ describe('renderPage rewrites the shell rather than appending to it', () => {
     expect(out).toContain('apple-touch-icon')
     expect(out).toContain('GazpachoMedium-latin.woff2')
     expect(out).toContain("localStorage.getItem('explorer-theme')")
-    expect(out).toContain('<div id="root"></div>')
+    // The app's mount point, now holding the server-rendered page the app replaces.
+    expect(out).toContain('<div id="root"><div class="ssr">')
   })
 
   it('closes the head it opened', () => {
@@ -353,25 +354,93 @@ describe('every form of an address is stated, not just the one the page shows', 
     expect(values).toContain(POLKADOT)
   })
 
-  it('renders them where something that does not run JS can read them, and a browser never paints them', () => {
+  it('renders them inside #root, where a client that does not run scripts reads them', () => {
     const html = renderPage(shell, `/account/${POLKADOT}`)
-    // In <noscript>, NOT inside #root: React replaces #root's children only once
-    // its module script has mounted, so a block there flashed unstyled on every
-    // load. A browser running JavaScript does not render <noscript> at all.
-    expect(html).toContain('<div id="root"></div>')
-    const block = /<noscript>([\s\S]*?)<\/noscript>/.exec(html)
-    expect(block).not.toBeNull()
-    expect(block![1]).toContain(ACCOUNT_ID)
-    expect(block![1]).toContain(POLKADOT)
-    expect(html.indexOf('<noscript>')).toBeGreaterThan(html.indexOf('<div id="root">'))
+    // Inside #root, which createRoot clears on its first commit — not in a
+    // <noscript> that a reader with scripts never sees and a crawler weighs less.
+    expect(html).not.toContain('<noscript>')
+    const root = /<div id="root">([\s\S]*?)<\/div>\s*<script/.exec(html)
+    expect(root).not.toBeNull()
+    expect(root![1]).toContain(ACCOUNT_ID)
+    expect(root![1]).toContain(POLKADOT)
+    expect(root![1]).toContain('<h1 class="page-title">14gxC4…1ebc</h1>')
   })
 
   it('escapes a fact, which can carry a user-written name', () => {
     expect(renderBody({ title: 't', description: 'd', facts: [['Name', '<script>x</script>']] })).not.toContain('<script>')
   })
 
-  it('adds nothing at all for a page with nothing to state', () => {
-    expect(renderPage(shell, '/blocks')).not.toContain('<noscript>')
+  it('states no facts for a page with nothing to state', () => {
+    expect(renderPage(shell, '/blocks')).not.toContain('ssr-facts')
+  })
+})
+
+describe('the server-rendered body', () => {
+  const post = (p: Partial<ForumPostMeta> & { postId: string }): ForumPostMeta => ({
+    kind: 'discussion', title: 't', excerpt: '', bodyFormat: 'markdown', bodyLength: 1, tldr: '', labels: [], linked: [],
+    authorAccountId: '', authorLegacyName: '', authority: 'native', source: '', sourceId: '', sourceCid: '',
+    sourceRemoved: false, bannerCid: '', pollJson: '', revision: 0, hidden: false, hiddenReason: '', deleted: false, locked: false, moderated: false,
+    createdAt: 0, editedAt: null, lastActivityAt: 0, updatedAt: 0, ...p,
+  })
+  // #root's children as the page ships them: the app's entry script follows #root.
+  const rootOf = (html: string): string => /<div id="root">([\s\S]*?)<\/div>\s*<script/.exec(html)?.[1] ?? ''
+  afterEach(() => setForumSnapshotForTest(null))
+
+  it('gives every page a heading, its description and crawlable links to the hubs', () => {
+    for (const path of ['/', '/assets', '/hdx', '/blocks', '/governance', `/account/14gxC4rWay5HmsPuZtFtbapekZvnpcZ1ZZjKHafK3Z7H1ebc`]) {
+      const root = rootOf(renderPage(shell, path))
+      expect(root, path).toMatch(/<h1 class="page-title">[^<]+<\/h1>/)
+      expect(root, path).toContain(`<p class="ssr-lede">`)
+      for (const hub of ['/assets', '/liquidity', '/governance', '/discussions', '/hdx', '/hollar', '/revenue', '/security']) {
+        expect(root, `${path} → ${hub}`).toContain(`<a href="${hub}">`)
+      }
+    }
+  })
+
+  it('replaces the shell\'s empty #root rather than adding a second one beside it', () => {
+    const html = renderPage(shell, '/assets')
+    expect(html.match(/<div id="root">/g)).toHaveLength(1)
+    expect(html).not.toContain('<div id="root"></div>')
+    expect(rootOf(html).startsWith('<div class="ssr">')).toBe(true)
+  })
+
+  it('links the newest referenda and discussions from memory, escaped, and drops a hidden one at once', () => {
+    setForumSnapshotForTest({
+      posts: new Map([
+        ['opengov:433', post({ postId: 'opengov:433', kind: 'opengov', title: 'Convert <b>WBTC</b>' })],
+        ['opengov:432', post({ postId: 'opengov:432', kind: 'opengov', title: 'Referendum #432' })],
+        ['7', post({ postId: '7', title: 'Fees "&" <script>x</script>', createdAt: 2 })],
+        ['8', post({ postId: '8', title: 'Hidden one', hidden: true, createdAt: 3 })],
+      ]),
+    })
+    const root = rootOf(renderPage(shell, '/'))
+    expect(root).toContain('<a href="/referendum/opengov/433">#433 Convert &lt;b&gt;WBTC&lt;/b&gt;</a>')
+    // A placeholder title says nothing the index does not.
+    expect(root).toContain('<a href="/referendum/opengov/432">OpenGov referendum #432</a>')
+    expect(root).toContain('<a href="/discussions/7">Fees &quot;&amp;&quot; &lt;script&gt;x&lt;/script&gt;</a>')
+    expect(root).not.toContain('<script>x')
+    expect(root).not.toContain('Hidden one')
+  })
+
+  it('states a referendum\'s and a discussion\'s opening paragraphs as escaped text', () => {
+    setForumSnapshotForTest({
+      posts: new Map([
+        ['opengov:433', post({ postId: 'opengov:433', kind: 'opengov', title: 'Convert', excerpt: 'Swap it', bodyText: 'Swap the <img src=x onerror=alert(1)> WBTC.\n\nThen hold tBTC.' })],
+        ['9', post({ postId: '9', title: 'Plan', bodyText: 'One.\n\nTwo & three.' })],
+        ['10', post({ postId: '10', title: 'Gone', hidden: true, bodyText: 'secret text' })],
+      ]),
+    })
+    const ref = rootOf(renderPage(shell, '/referendum/opengov/433'))
+    expect(ref).toContain('<div class="ssr-text"><p>Swap the &lt;img src=x onerror=alert(1)&gt; WBTC.</p><p>Then hold tBTC.</p></div>')
+    expect(rootOf(renderPage(shell, '/discussions/9'))).toContain('<p>One.</p><p>Two &amp; three.</p>')
+    expect(renderPage(shell, '/discussions/10')).not.toContain('secret text')
+  })
+
+  it('says plainly that a missing page is missing, with the hubs to go on to', () => {
+    const root = rootOf(renderPage(shell, '/foo/bar'))
+    expect(root).toContain('<h1 class="page-title">Page not found</h1>')
+    expect(root).not.toContain('ssr-facts')
+    expect(root).toContain('<a href="/assets">')
   })
 })
 

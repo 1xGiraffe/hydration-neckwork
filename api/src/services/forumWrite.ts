@@ -8,7 +8,7 @@ import { multisigCompositionFor, proxyInfoFor } from './proxyMultisigService.ts'
 import { isApiAdmin } from './userApiTokenService.ts'
 import { mintHoldingsUsd, parseUsdThreshold } from './apiTokenMintGate.ts'
 import {
-  applyLocalComment, applyLocalPost, forumComment, forumComments, forumPost, forumPosts, forumReady, plainText,
+  applyLocalComment, applyLocalPost, forumComment, forumComments, forumPost, forumPosts, forumReady, plainParagraphs, plainText,
   type ForumCommentMeta, type ForumPostMeta, forumMediaUrlMap,
 } from './forumStore.ts'
 import { commentFromRow, getForumPost, imageUrlsIn, threadKeyFor, type CommentRow, type ForumComment, type ForumPostDetail, type ForumPostStub } from './forumRead.ts'
@@ -206,7 +206,8 @@ function revisionRow(targetId: string, revision: number, title: string, body: st
 
 function postMeta(r: PostRow): ForumPostMeta {
   return {
-    postId: r.post_id, kind: r.kind, title: r.title, excerpt: r.hidden || r.deleted ? '' : plainText(r.body.slice(0, 2000)), bodyFormat: r.body_format,
+    postId: r.post_id, kind: r.kind, title: r.title, excerpt: r.hidden || r.deleted ? '' : plainText(r.body.slice(0, 2000)),
+    bodyText: r.hidden || r.deleted ? '' : plainParagraphs(r.body.slice(0, 2000)), bodyFormat: r.body_format,
     bodyLength: r.body.length, tldr: r.tldr, labels: r.labels, linked: r.linked, authorAccountId: r.author_account_id,
     authorLegacyName: r.author_legacy_name, authority: r.authority, source: r.source, sourceId: r.source_id, sourceCid: r.source_cid,
     sourceRemoved: r.source_removed === 1, bannerCid: r.banner_cid, pollJson: r.poll_json, revision: r.revision,
