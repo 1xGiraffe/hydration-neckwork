@@ -97,7 +97,7 @@ describe('account-activity reference reads limit per account, then merge', () =>
     const helperEnd = explorerService.indexOf('function accountActivityRefsSql', helperStart)
     expect(helperStart).toBeGreaterThan(-1)
 
-    expect(occurrences(explorerService, 'FROM price_data.account_activity_v3\n')).toBe(7) // + the FINAL source-watermark read (activitySourceRefs)
+    expect(occurrences(explorerService, 'FROM price_data.account_activity_v3\n')).toBe(6) // + the FINAL source-watermark read (activitySourceRefs)
     for (let at = explorerService.indexOf('FROM price_data.account_activity_v3\n'); at > -1;
       at = explorerService.indexOf('FROM price_data.account_activity_v3\n', at + 1)) {
       if (at > helperStart && at < helperEnd) continue
@@ -128,21 +128,22 @@ describe('the account activity index has exactly one table behind it', () => {
   it('leaves no reader on the retired table', () => {
     expect(explorerService.match(bare)).toBeNull()
     expect(affinityService.match(bare)).toBeNull()
-    // And the readers that moved are all still there: six in the explorer service
+    // And the readers that moved are all still there: five in the explorer service
     // (the helper's merged and per-account arms, the vote-count prefilter, the
-    // events total, the leaderboard's reference pool, and the OTC maker's own
-    // reserve rows) and two in the affinity service (direct transfers, CEX
-    // interactions). The tenth is the account activity watermark, which reads
-    // only max(block_height) for the account — it is what keeps an idle
-    // account's page from rebuilding every few seconds.
-    // 9: the account watermark reads its max block from account_activity_bounds,
-    // the max-state twin, rather than aggregating the v3 prefix. 10: the
+    // events total and the leaderboard's reference pool — an OTC maker's orders are
+    // found from every placement's reservers in raw_events, otcOrderReservers) and
+    // two in the affinity service (direct transfers, CEX interactions). The eighth
+    // is the account activity watermark, which reads only max(block_height) for the
+    // account — it is what keeps an idle account's page from rebuilding every few
+    // seconds.
+    // 8: the account watermark reads its max block from account_activity_bounds,
+    // the max-state twin, rather than aggregating the v3 prefix. 9: the
     // leaderboard's per-tag reference sums (activityLeaderboardTagRefs), the bound
-    // an uncounted tag row is held to. 11: the activity totals' source watermark
+    // an uncounted tag row is held to. 10: the activity totals' source watermark
     // (activitySourceRefs: rows at or below a count's head, so backward ingestion
-    // re-queues the entity). 12: the events total's one-account FINAL count. 13: the
+    // re-queues the entity). 11: the events total's one-account FINAL count. 12: the
     // value events' closes, narrowed to the price ids of the assets the account holds.
-    expect(occurrences(explorerService, 'price_data.account_activity_v3')).toBe(13)
+    expect(occurrences(explorerService, 'price_data.account_activity_v3')).toBe(12)
     expect(occurrences(affinityService, 'price_data.account_activity_v3')).toBe(2)
   })
 
@@ -164,7 +165,7 @@ describe('the account activity index has exactly one table behind it', () => {
   // collapsed by the callers' own GROUP BY / groupBitmap instead.
   it('keeps every repointed read off FINAL', () => {
     const reads = explorerService.split('FROM price_data.account_activity_v3\n').slice(1)
-    expect(reads).toHaveLength(7)
+    expect(reads).toHaveLength(6)
     for (const read of reads) expect(read.slice(0, 400)).not.toContain('FINAL')
     // The source watermark's FINAL read names its table through ACTIVITY_SOURCE_TABLES;
     // the one literal FINAL read is the events total's one-account count.

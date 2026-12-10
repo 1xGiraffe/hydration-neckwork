@@ -18989,8 +18989,8 @@ export async function getOtcPlacedLegsByOrderId(orderIds: Array<string | number>
   if (!list) return out
   // The reserve side is read from raw_events bounded to the placing BLOCKS —
   // that table is ordered by block height, so this is a primary-key read of a
-  // handful of blocks. (The account-scoped direction below inverts it onto
-  // account_activity_v3 instead, for the same reason in reverse.)
+  // handful of blocks. (The account-scoped direction below, otcOrderReservers,
+  // reads every placement's reservers the same way.)
   const res = await client.query({
     query: `WITH placed AS (
               SELECT toUInt32(JSONExtractUInt(args_json,'orderId')) AS order_id, block_height, event_index,
@@ -19043,38 +19043,87 @@ export async function getOtcPlacedLegsByOrderId(orderIds: Array<string | number>
 }
 
 // The orders an account MAKES, found from the account's own side of the same
-// reserve. account_activity_v3 is ordered by account, so this is an
-// account-first read: the maker's reserve rows come back by primary key and the
-// tiny OTC model is matched against them, rather than scanning every placement
-// on chain to ask who owns it.
+// reserve: every order whose Placed event follows, in its block, a reserve of its
+// assetOut for exactly its amountOut by one of the accounts.
 //
 // This is what puts a fill on the maker's feed at all. A fill names only the
 // taker, and its settlement legs are suppressed as plumbing on BOTH sides
 // (otcSettlementExtrinsics), so without this the maker's page showed nothing
 // whatsoever for an order of theirs being filled.
-async function otcOrderIdsForAccounts(accounts: string[]): Promise<number[]> {
-  const list = sqlAccountList(accounts)
-  if (list === "''") return []
-  // The reserve read is bounded to the blocks that hold a placement: `event_name`
-  // is not in account_activity_v3's key, so without it the read walked the whole
-  // account prefix (60 MiB on a busy account per page, 8k pages a day); the
-  // placement block set is a few thousand heights, and (account, block_height)
-  // IS the key.
-  const res = await client.query({
-    query: `SELECT DISTINCT toUInt32(JSONExtractUInt(p.args_json,'orderId')) AS order_id
-            FROM ${otcActivityTable('p')}
-            INNER JOIN (
-              SELECT block_height, event_index, asset_id, amount
-              FROM price_data.account_activity_v3
-              WHERE account IN (${list}) AND event_name IN (${OTC_RESERVE_EVENTS_SQL})
-                AND block_height IN (SELECT block_height FROM ${otcActivityTable()} WHERE event_name = 'OTC.Placed')
-            ) AS r ON r.block_height = p.block_height
-            WHERE p.event_name = 'OTC.Placed' AND r.event_index < p.event_index
-              AND r.asset_id = toUInt32(JSONExtractInt(p.args_json,'assetOut'))
-              AND toString(r.amount) = JSONExtractString(p.args_json,'amountOut')`,
-    format: 'JSONEachRow',
+//
+// The reserving accounts of every placement are read once per head for all callers
+// (otcOrderReservers) rather than per account set: an account or tag feed is rebuilt
+// at every head its scope moves, each build asked the same question of the whole
+// placement set, and the answer for a placed order never changes.
+export async function otcOrderIdsForAccounts(accounts: string[]): Promise<number[]> {
+  const wanted = new Set(accounts.filter(a => ACCOUNT_RE.test(a)))
+  if (!wanted.size) return []
+  const out: number[] = []
+  for (const [orderId, reservers] of await otcOrderReservers()) {
+    if (reservers.some(a => wanted.has(a))) out.push(orderId)
+  }
+  return out
+}
+
+// Per order id, the accounts whose reserve of the order's assetOut for exactly its
+// amountOut precedes its Placed event in the same block (the maker rule of
+// getOtcPlacedLegsByOrderId, keeping EVERY such account rather than the last). An
+// order's reservers are fixed once its block is final, so an order placed at least
+// OTC_PLACED_FINALITY_MARGIN_BLOCKS under the head is remembered once it resolved;
+// only newer or unresolved placements are read again, by primary key on the placing
+// blocks.
+const otcOrderReserversMemo = new Map<number, string[]>()
+async function otcOrderReservers(): Promise<Map<number, string[]>> {
+  const head = await indexedRawHead()
+  return cached(`explorer:otc-order-reservers:h${head}`, LIVE_CACHE_MS, async () => {
+    const res = await client.query({
+      query: `SELECT DISTINCT toUInt32(JSONExtractUInt(args_json,'orderId')) AS order_id, block_height
+              FROM ${otcActivityTable()} WHERE event_name = 'OTC.Placed'`,
+      format: 'JSONEachRow',
+    })
+    const placed = (await res.json<{ order_id: number | string; block_height: number | string }>()).map(r => ({ id: Number(r.order_id), block: Number(r.block_height) }))
+    const out = new Map<number, string[]>()
+    const misses: number[] = []
+    for (const p of placed) {
+      const hit = otcOrderReserversMemo.get(p.id)
+      if (hit) out.set(p.id, hit)
+      else if (!out.has(p.id)) { out.set(p.id, []); misses.push(p.id) }
+    }
+    const list = sqlUIntList(misses)
+    if (list) {
+      const missRes = await client.query({
+        query: `WITH placed AS (
+                  SELECT toUInt32(JSONExtractUInt(args_json,'orderId')) AS order_id, block_height, event_index,
+                         toUInt32(JSONExtractInt(args_json,'assetOut')) AS asset_out,
+                         JSONExtractString(args_json,'amountOut') AS amount_out
+                  FROM ${otcActivityTable()}
+                  WHERE event_name = 'OTC.Placed' AND toUInt32(JSONExtractUInt(args_json,'orderId')) IN (${list})
+                )
+                SELECT p.order_id AS order_id, groupUniqArray(r.who) AS reservers
+                FROM placed AS p
+                INNER JOIN (
+                  SELECT block_height, event_index, ${OTC_RESERVE_ASSET_SQL} AS asset_id,
+                         JSONExtractString(args_json,'who') AS who, JSONExtractString(args_json,'amount') AS amount
+                  FROM price_data.raw_events
+                  WHERE event_name IN (${OTC_RESERVE_EVENTS_SQL}) AND block_height IN (SELECT block_height FROM placed)
+                ) AS r
+                  ON r.block_height = p.block_height
+                WHERE r.event_index < p.event_index AND r.asset_id = p.asset_out AND r.amount = p.amount_out
+                GROUP BY p.order_id`,
+        format: 'JSONEachRow',
+      })
+      const floor = head - OTC_PLACED_FINALITY_MARGIN_BLOCKS
+      const placedAt = new Map(placed.map(p => [p.id, p.block]))
+      for (const r of await missRes.json<{ order_id: number | string; reservers: string[] }>()) {
+        const id = Number(r.order_id)
+        // The account feeds match an account id exactly as stored, a lowercase 32-byte key.
+        const reservers = r.reservers.filter(a => ACCOUNT_RE.test(a)).sort()
+        out.set(id, reservers)
+        if (reservers.length && (placedAt.get(id) ?? Infinity) <= floor) otcOrderReserversMemo.set(id, reservers)
+      }
+    }
+    return out
   })
-  return (await res.json<{ order_id: number }>()).map(r => r.order_id)
 }
 
 // Per-event → ActivityRow construction shared by every OTC surface (main feed,
@@ -19222,13 +19271,18 @@ async function getRecentOtc(limit: number, from?: string, to?: string, offset = 
       // governance or by a multisig was signed by nobody or by a member. It is
       // an id list rather than a join because the account's order set is small
       // and already in hand.
+      //
+      // The signer arm is read only in the blocks that hold an OTC event under the
+      // page's bound — the only pairs it can match — by raw_extrinsics' primary key,
+      // rather than over every extrinsic the accounts ever signed.
       const makerRef = makerOrderIds.length ? ` OR toUInt32(JSONExtractUInt(e.args_json,'orderId')) IN (${sqlUIntList(makerOrderIds)})` : ''
       const accountRefs = accountSet
         ? `AND ((e.block_height, e.event_index) IN (
               ${accountActivityRefsQuery(accounts!, `event_name IN (${names})`, bound, pageLimit, pageOffset)}
             ) OR (e.block_height, e.extrinsic_index) IN (
               SELECT block_height, extrinsic_index FROM price_data.raw_extrinsics
-              WHERE signer IN (${sqlAccountList(accounts!)}) OR effective_signer IN (${sqlAccountList(accounts!)})
+              WHERE block_height IN (SELECT block_height FROM price_data.otc_activity WHERE ${bound})
+                AND (signer IN (${sqlAccountList(accounts!)}) OR effective_signer IN (${sqlAccountList(accounts!)}))
             )${makerRef})`
         : ''
       const res = await client.query({
