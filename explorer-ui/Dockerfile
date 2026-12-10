@@ -33,18 +33,20 @@ ENV VITE_PREIS_URL=$VITE_PREIS_URL
 ARG VITE_EVM_RPC_URL
 ENV VITE_EVM_RPC_URL=$VITE_EVM_RPC_URL
 RUN npm run build
-# A gzip copy of every text asset at the highest level, beside the original, for
-# nginx's gzip_static (nginx.conf): served as is, never compressed per request.
-# Node's own zlib, so the build needs no compressor package. A copy no smaller
-# than the original is not kept.
-RUN node -e "const fs=require('fs'),z=require('zlib'),p=require('path');const d='dist/assets';let n=0;for(const f of fs.readdirSync(d)){if(!/\\.(js|css|svg|json)$/.test(f))continue;const b=fs.readFileSync(p.join(d,f));if(b.length<1024)continue;const g=z.gzipSync(b,{level:9});if(g.length<b.length){fs.writeFileSync(p.join(d,f+'.gz'),g);n++}}console.log('precompressed',n,'assets')"
+# A gzip (level 9) and a brotli (quality 11) copy of every text asset beside the
+# original, served as is by nginx.conf's /assets/ location (gzip_static and its
+# brotli redirect), never compressed per request (ops/precompress-assets.mjs).
+COPY --from=ops precompress-assets.mjs /ops/
+RUN node /ops/precompress-assets.mjs dist/assets
 # Carry forward the files of the builds the previous image retired in the last two
-# weeks, after this build's own files (and their gzip copies) are final, with the
-# build manifests kept outside the web root.
+# weeks, after this build's own files (and their compressed copies) are final, with
+# the build manifests kept outside the web root. A carried file brings its copies
+# along; one from a build older than a copy gets it written here.
 COPY --from=previous /usr/share/nginx/ /prev/
 RUN id=$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' dist/index.html | head -1 | sed -E 's#^/assets/index-(.*)\.js$#\1#') \
  && test -n "$id" \
  && node scripts/retain-assets.mjs /prev/html/assets /prev/asset-builds dist/assets /app/asset-builds "$id" \
+ && node /ops/precompress-assets.mjs dist/assets \
  && rm -rf /prev
 # Bundle identity for the SEO page handshake (seo_page.conf, api/src/routes/seo.ts):
 # the hash of the entry chunk this image's index.html loads, as an nginx variable.
