@@ -1547,10 +1547,32 @@ tr:hover .icon-stack > *:nth-child(n+4), .icon-stack:hover > *:nth-child(n+4) { 
 .ext-link:hover { color: var(--text-high); }
 
 
-/* start page (search only) — centered */
-.hero-search.start { border-bottom: 0; padding: 14vh 0 0; margin-bottom: 0; min-height: 70vh; }
+/* start page: the search, then the head, the lists and the hubs below it */
+.hero-search.start { border-bottom: 0; padding: 9vh 0 0; margin-bottom: 40px; }
 .hero-search.start h1 { font-size: 68px; }
-@media (max-width: 720px) { .hero-search.start h1 { font-size: 42px; } }
+@media (max-width: 720px) { .hero-search.start h1 { font-size: 42px; } .hero-search.start { padding-top: 5vh; margin-bottom: 28px; } }
+.home-cards { margin-top: 0; }
+.home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+@media (max-width: 860px) { .home-grid { grid-template-columns: minmax(0, 1fr); } }
+.home-panel { min-width: 0; }
+.home-panel .panel-head h2.t { font-size: 17px; }
+.home-list { list-style: none; padding: 0; }
+.home-list > li { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 10px 18px; border-bottom: 1px solid var(--separator); min-width: 0; }
+.home-list > li:last-child { border-bottom: 0; }
+.home-list > li.home-stack { flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; }
+.home-asset { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; }
+.home-asset-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.home-strong { color: var(--text-high); font-weight: 600; }
+.home-figure { flex: 0 0 auto; min-width: 72px; text-align: right; font-size: 13px; }
+.home-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; color: var(--text-high); }
+.home-title:hover, .home-asset:hover .home-strong { color: var(--accent-text); }
+.home-meta { font-size: 12px; color: var(--text-low); }
+.home-empty { padding: 18px; font-size: 13px; color: var(--text-medium); }
+.home-hubs { list-style: none; padding: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+.home-hubs a { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; font-size: 14px; transition: background 130ms; }
+.home-hubs a .muted { font-size: 12px; }
+.home-hubs a:hover { background: var(--panel-hover); }
+.home-hubs a:hover .home-strong { color: var(--accent-text); }
 
 /* Native <select> popups follow the control's color-scheme, which `all: unset`
    resets — restore the active theme's scheme and give options explicit surface

@@ -111,10 +111,12 @@ export function useNeedsVote(accounts: string[]) {
 // (api/src/routes/pageReads.ts, pinned by tests/page-reads.test.ts).
 export const DISCUSSIONS_PAGE = 20
 
-export function useDiscussions(opts: { sort: DiscussionSort; kind?: ListedPostKind }) {
+export function useDiscussions(opts: { sort: DiscussionSort; kind?: ListedPostKind; enabled?: boolean }) {
+  const { enabled = true, ...query } = opts
   return useInfiniteQuery({
-    queryKey: ['forum-discussions', opts.kind ?? 'discussion', opts.sort],
-    queryFn: ({ signal, pageParam }) => govApi.discussions({ ...opts, cursor: pageParam, limit: DISCUSSIONS_PAGE }, signal),
+    queryKey: ['forum-discussions', query.kind ?? 'discussion', query.sort],
+    queryFn: ({ signal, pageParam }) => govApi.discussions({ ...query, cursor: pageParam, limit: DISCUSSIONS_PAGE }, signal),
+    enabled,
     initialPageParam: null as string | null,
     getNextPageParam: last => last.nextCursor,
     staleTime: 30_000,

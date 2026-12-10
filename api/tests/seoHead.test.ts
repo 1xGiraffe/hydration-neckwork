@@ -644,7 +644,9 @@ describe('a page head preloads what its first render needs', () => {
     }
     // Pages without icons make no third-party connection, nor does a page that is
     // not found (renderPage preloads nothing for it).
-    for (const path of ['/', '/blocks', '/extrinsics', '/events', '/governance', '/discussions', '/discussions/s160', '/referendum/opengov/450',
+    // The start page draws its top assets' icons below the search.
+    expect(preconnects('/'), '/').toEqual([`<link rel="preconnect" href="${ICON_ORIGIN}" data-route />`])
+    for (const path of ['/blocks', '/extrinsics', '/events', '/governance', '/discussions', '/discussions/s160', '/referendum/opengov/450',
       '/account/0x1234', '/tags', '/security', '/mcp', '/nope', '/tx/0xabc']) {
       expect(preconnects(path), path).toEqual([])
     }

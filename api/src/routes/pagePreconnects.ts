@@ -29,13 +29,13 @@ const BOTH: readonly IconMode[] = ['img', 'cors']
 
 /**
  * Per explorer page file (routePages.ts routePage), how its first view requests
- * icons. Every page whose code can draw one is here, except the account page and
- * the dashboard, measured on cold loads to request none on their first view (the
- * overview tab; the search's results); the block, extrinsic and event lists and the
- * governance pages cannot draw one.
+ * icons. Every page whose code can draw one is here, except the account page,
+ * measured on cold loads to request none on its first view (the overview tab); the
+ * block, extrinsic and event lists and the governance pages cannot draw one. The
+ * start page draws the top assets' icons below its search.
  */
 export const ICON_PAGES: Record<string, readonly IconMode[]> = {
-  Activity: IMG, ActivityDetail: IMG, TradeDetail: IMG, DcaSchedule: IMG, DcaExecution: IMG,
+  Dashboard: IMG, Activity: IMG, ActivityDetail: IMG, TradeDetail: IMG, DcaSchedule: IMG, DcaExecution: IMG,
   BlockDetail: IMG, ExtrinsicDetail: IMG, Accounts: IMG, Contracts: IMG, TagDetail: IMG,
   Assets: IMG, AssetDetail: IMG, XcDestination: IMG, Hdx: IMG, Juicer: IMG, Bil: IMG, Bonds: IMG,
   Volume: IMG, Oracles: IMG, OracleFeed: IMG, Intent: IMG, Security: IMG,
