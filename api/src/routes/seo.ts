@@ -644,6 +644,10 @@ export function pageMeta(path: string): PageMeta {
           ? `${name} on Hydration (${shown}) — balances, liquidity, lending, trading volume and history, and governance votes.`
           : `Hydration account ${shown} — balances, liquidity, lending, trading volume and history, and governance votes.`,
       facts: [...(name ? [['Name', name] as [string, string]] : []), ...forms],
+      // One account answers at every one of those strings, so each URL names the
+      // one form the app canonicalises to and the sitemap lists: the H160 of an EVM
+      // account, else the Polkadot SS58.
+      canonicalPath: `/account/${shown}`,
       crumbs: [CRUMB_HOME, ['Accounts', '/accounts']],
     }
   }
@@ -773,6 +777,8 @@ export function pageMeta(path: string): PageMeta {
       const verdict = status ? `${status.charAt(0).toUpperCase()}${status.slice(1)}. ` : ''
       return {
         title: referendumTitle(a, index, title),
+        // `/referendum/opengov/0433` is the same referendum as `/…/433`.
+        ...(b !== String(index) ? { canonicalPath: `/referendum/${a}/${index}` } : {}),
         description: named
           ? clamp(excerpt ? `${named} — ${verdict}${excerpt}` : `${named} — ${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`)
           : clamp(`${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`),
@@ -800,7 +806,7 @@ export function pageMeta(path: string): PageMeta {
       return { title: `${pair} · EMA oracle`, description: `The ${pair} EMA oracle pair on Hydration (source ${ema[1]}) — its Short and Day averages, its updates and what reads it.`, facts: [['Source', ema[1]], ['Pair', pair]], crumbs: oracleCrumbs }
     }
     if (EVM_RE.test(id.toLowerCase())) {
-      return { title: `Oracle ${id.slice(0, 6)}…${id.slice(-4)}`, description: `Hydration oracle feed ${id.toLowerCase()} — its value over time, updates, cadence and the markets and pools that read it.`, facts: [['Contract', id.toLowerCase()]], crumbs: oracleCrumbs }
+      return { ...(id !== id.toLowerCase() ? { canonicalPath: `/oracle/${id.toLowerCase()}` } : {}), title: `Oracle ${id.slice(0, 6)}…${id.slice(-4)}`, description: `Hydration oracle feed ${id.toLowerCase()} — its value over time, updates, cadence and the markets and pools that read it.`, facts: [['Contract', id.toLowerCase()]], crumbs: oracleCrumbs }
     }
     return missing(oracleCrumbs)
   }
@@ -810,7 +816,7 @@ export function pageMeta(path: string): PageMeta {
     // A concentrated-liquidity pool is addressed by its contract address, which
     // the registry has no entry for; it gets the generic pool copy.
     if (EVM_RE.test(a.toLowerCase())) {
-      return { title: 'Pool', description: 'A Hydration concentrated-liquidity pool — its reserves, volume, fees and providers.', crumbs: poolCrumbs }
+      return { ...(a !== a.toLowerCase() ? { canonicalPath: `/pool/${a.toLowerCase()}` } : {}), title: 'Pool', description: 'A Hydration concentrated-liquidity pool — its reserves, volume, fees and providers.', crumbs: poolCrumbs }
     }
     // A stableswap pool or an XYK pair is addressed by its share token's id, and
     // the page titles itself by that token's display symbol (GDOT for pool 690).

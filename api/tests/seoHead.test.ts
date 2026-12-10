@@ -340,6 +340,23 @@ describe('every form of an address is stated, not just the one the page shows', 
     expect(meta.description).toContain(POLKADOT)
   })
 
+  it('points every form of the address at the one canonical URL the sitemap lists', () => {
+    const hydration = (pageMeta(`/account/${POLKADOT}`).facts ?? []).find(([label]) => label === 'Hydration (SS58)')?.[1]
+    expect(hydration).toBeTruthy()
+    for (const form of [POLKADOT, ACCOUNT_ID, hydration!]) {
+      const meta = pageMeta(`/account/${form}`)
+      expect(meta.canonicalPath, form).toBe(`/account/${POLKADOT}`)
+      expect(renderHead(meta, `/account/${form}`)).toContain(`<link rel="canonical" href="${HOST}/account/${POLKADOT}" />`)
+    }
+  })
+
+  it('canonicalises the other entities that answer at more than one spelling', () => {
+    expect(pageMeta('/referendum/opengov/0433').canonicalPath).toBe('/referendum/opengov/433')
+    expect(pageMeta('/referendum/opengov/433').canonicalPath).toBeUndefined()
+    expect(pageMeta('/pool/0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD').canonicalPath).toBe('/pool/0xabcdefabcdefabcdefabcdefabcdefabcdefabcd')
+    expect(pageMeta('/oracle/0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD').canonicalPath).toBe('/oracle/0xabcdefabcdefabcdefabcdefabcdefabcdefabcd')
+  })
+
   it('lists the other encodings as facts', () => {
     const labels = (pageMeta(`/account/${POLKADOT}`).facts ?? []).map(([label]) => label)
     expect(labels).toContain('Polkadot (SS58)')
