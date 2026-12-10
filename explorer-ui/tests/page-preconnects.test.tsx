@@ -39,7 +39,7 @@ describe('the icon preconnect', () => {
 
   it('names only page files the explorer has', () => {
     for (const page of Object.keys(ICON_PAGES)) expect(existsSync(new URL(`../src/pages/${page}.tsx`, import.meta.url)), page).toBe(true)
-    expect(iconPreconnectLinks('Blocks')).toEqual([])
+    expect(iconPreconnectLinks('Dashboard')).toEqual([])
     expect(iconPreconnectLinks(null)).toEqual([])
   })
 })

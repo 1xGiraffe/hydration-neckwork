@@ -22,6 +22,7 @@ import { SECURITY_SECTIONS } from '../src/router'
 
 const FIRST_VIEW_WITHOUT_ICONS: Record<string, string> = {
   Account: 'the overview draws none; the holdings treemap\'s focused detail and the other tabs do',
+  Dashboard: 'only the hero search\'s results draw them, once someone types',
 }
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url))

@@ -576,9 +576,8 @@ export function useTagVotesByReferendum(tagId: string | null, offset = 0, enable
 }
 // The full asset directory is 74 kB (19 kB brotli), 57% of it sparklines. Only the
 // Assets page renders those, and it wants them fresh.
-export function useAssets(enabled = true) {
-  const ri = useInterval(SLOW_POLL_MS)
-  return useQuery({ queryKey: ['assets'], queryFn: ({ signal }) => api.assets(signal), enabled, refetchInterval: enabled ? ri : false, staleTime: 30_000 })
+export function useAssets() {
+  return useQuery({ queryKey: ['assets'], queryFn: ({ signal }) => api.assets(signal), refetchInterval: useInterval(SLOW_POLL_MS), staleTime: 30_000 })
 }
 // What an activity token filter needs: ids, symbols and names, in the directory's own
 // order. Own cache key, because the projected rows carry no prices or sparklines and
