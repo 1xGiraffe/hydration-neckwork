@@ -2,9 +2,7 @@
 # files: it only proxies and caches `api-public`.
 # Base images are pinned by version AND digest (AGENTS.md, Dependencies and supply chain):
 # a floating tag pulls whatever was pushed last on every rebuild. Bump both deliberately.
-# 1.31.10 (2026-11-23) taken inside the 14-day release cooldown by an explicit decision on
-# 2026-11-24: it carries the November security releases (1.31.9 "nginx2root" and follow-ups).
-FROM nginx:1.31.10-alpine@sha256:aceb952b920393b7d0bc7b978927fc283370bea89fb082c6fef0ce18c60f96a9
+FROM nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 

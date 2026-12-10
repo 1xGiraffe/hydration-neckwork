@@ -6,7 +6,7 @@
 # The default is the bare nginx base below — it holds no assets, so a fresh clone
 # retains nothing and builds as before; a deployment names its own live image in
 # its untracked compose override (build.args, e.g. hydration-neckwork-explorer-ui:latest).
-ARG PREVIOUS_ASSETS_FROM=nginx:1.31.10-alpine@sha256:aceb952b920393b7d0bc7b978927fc283370bea89fb082c6fef0ce18c60f96a9
+ARG PREVIOUS_ASSETS_FROM=nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 FROM ${PREVIOUS_ASSETS_FROM} AS previous
 
 FROM node:26.13.1-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS build
@@ -62,9 +62,7 @@ RUN id=$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' dist/index.html | head -1 |
 RUN node -e "const fs=require('fs'),c=require('crypto');const h=fs.readFileSync('dist/index.html','utf8');const tags=[...h.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script>/g)];const inline=tags.filter(t=>!/\\bsrc=/.test(t[1]));if(inline.length!==1||inline[0][1].trim()!==''){console.error('expected exactly one bare inline <script> in dist/index.html, found',inline.length);process.exit(1)}fs.writeFileSync('/app/csp_script_hash',\"'sha256-\"+c.createHash('sha256').update(inline[0][2],'utf8').digest('base64')+\"'\")" \
  && cat /app/csp_script_hash
 
-# 1.31.10 (2026-11-23) taken inside the 14-day release cooldown by an explicit decision on
-# 2026-11-24: it carries the November security releases (1.31.9 "nginx2root" and follow-ups).
-FROM nginx:1.31.10-alpine@sha256:aceb952b920393b7d0bc7b978927fc283370bea89fb082c6fef0ce18c60f96a9
+FROM nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY --from=build /app/asset-builds /usr/share/nginx/asset-builds
