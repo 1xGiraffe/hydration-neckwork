@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ClickHouseClient } from '../src/db/client.ts'
 import {
-  DATA_UPGRADES, DATA_UPGRADE_CHUNK_BLOCKS, applyDataUpgrades, applySchema, dataUpgradeChunks, dataUpgradeState,
-  declaredObjects, mergeRanges, selectSchemaFiles, splitSqlStatements, swapView,
+  DATA_UPGRADES, DATA_UPGRADE_CHECKS_TABLE, DATA_UPGRADE_CHUNK_BLOCKS, RAW_CHANGE_MARGIN_SECONDS, RAW_ROW_KEY, applyDataUpgrades, applySchema,
+  dataUpgradeChunks, dataUpgradeFingerprint, dataUpgradeState, declaredObjects, mergeRanges, selectSchemaFiles, splitSqlStatements, swapView,
+  tableChunksSql,
 } from '../src/db/schemaBootstrap.ts'
 
 const dir = new URL('../../clickhouse/schema/', import.meta.url)
@@ -154,6 +155,216 @@ describe('data upgrade coverage', () => {
       const afterPrewhere = q.slice(q.indexOf('PREWHERE')).split(/\)\s*WHERE/)[0]
       expect(afterPrewhere, q).not.toMatch(/\bWHERE\b/)
     }
+  })
+})
+
+// A server modelling what the verification memo reads: raw rows of the first upgrade's
+// predicate in numbered PARTS (an insert, an ATTACH and a mutation each take the next
+// number, a merge keeps the largest it combined; every write stamps the clock), the
+// upgraded table's keys, the memo table, system.parts and mergeTreeIndex.
+function fakeMemoDb(rawBlocks: number[]) {
+  const u = DATA_UPGRADES[0]
+  let number = 0
+  const db = {
+    clock: 1_000_000,
+    parts: [] as Array<{ name: string; blocks: number[]; v: number; t: number }>,
+    table: new Set<number>(),
+    memo: [] as Array<Record<string, unknown>>,
+    antiJoins: [] as number[],
+    memoReadFails: false,
+  }
+  const addPart = (blocks: number[], t = db.clock) => { const v = ++number; db.parts.push({ name: `p_${v}`, blocks, v, t }) }
+  for (const b of rawBlocks) addPart([b], db.clock - 10 * 24 * 3600)
+  const raw = () => db.parts.flatMap(p => p.blocks)
+  const inRange = (b: number, lo: unknown, hi: unknown) => b >= Number(lo) && b < Number(hi)
+  const rows = (r: unknown[]) => ({ json: async () => r })
+  const client = {
+    async query({ query, query_params: p = {} }: { query: string; query_params?: Record<string, unknown> }) {
+      if (/SELECT max\(block_height\) AS v FROM price_data\.raw_events/.test(query)) return rows([{ v: Math.max(...raw()) }])
+      if (query.includes('toUnixTimestamp(now())')) return rows([{ v: db.clock }])
+      if (query.includes(DATA_UPGRADE_CHECKS_TABLE)) {
+        if (db.memoReadFails) throw new Error('UNKNOWN_TABLE')
+        const latest = new Map<string, Record<string, unknown>>()
+        for (const r of db.memo) {
+          const k = `${r.upgrade_fp}|${r.chunk_from}|${r.chunk_to}`
+          if (!latest.has(k) || Number(latest.get(k)!.verified_at) <= Number(r.verified_at)) latest.set(k, r)
+        }
+        return rows([...latest.values()].filter(r => (p.fps as string[]).includes(String(r.upgrade_fp)))
+          .map(r => ({ upgrade_fp: r.upgrade_fp, chunk_from: r.chunk_from, chunk_to: r.chunk_to, n: String(r.table_keys), x: String(r.table_xor), t: r.verified_at, mark: r.raw_mark })))
+      }
+      if (query.includes('FROM system.parts') && query.includes('GROUP BY table')) return rows((p.sources as string[]).map(table => ({ table, mark: number })))
+      if (query.includes('FROM system.parts')) {
+        expect(p.source).toBe(u.source)
+        return rows(db.parts.filter(x => x.t >= Number(p.since) || x.v > Number(p.mark)).map(x => ({ name: x.name, t: x.t, v: x.v })))
+      }
+      if (query.includes('mergeTreeIndex')) {
+        return rows(db.parts.filter(x => (p.names as string[]).includes(x.name)).map(x => ({ part_name: x.name, lo: Math.min(...x.blocks), hi: Math.max(...x.blocks) })))
+      }
+      if (query.includes('groupBitXor(h)')) {
+        expect(query).toContain(u.table)
+        const byChunk = new Map<number, { n: number; x: bigint }>()
+        for (const b of db.table) {
+          if (b < Number(p.first) || b > Number(p.head)) continue
+          const c = Math.floor((b - Number(p.first)) / Number(p.size))
+          const e = byChunk.get(c) ?? { n: 0, x: 0n }
+          byChunk.set(c, { n: e.n + 1, x: e.x ^ BigInt(b) * 2654435761n })
+        }
+        return rows([...byChunk].map(([chunk, e]) => ({ chunk, n: String(e.n), x: String(e.x) })))
+      }
+      const mine = query.includes(u.where)
+      if (/NOT IN/.test(query)) {
+        if (mine) db.antiJoins.push(Number(p.lo))
+        return rows([{ v: mine ? raw().filter(b => inRange(b, p.lo, p.hi) && !db.table.has(b)).length : 0 }])
+      }
+      if (/min\(block_height\)/.test(query)) { const m = mine ? raw().filter(b => inRange(b, p.lo, p.hi)) : []; return rows([{ v: m.length ? Math.min(...m) : null }]) }
+      throw new Error('unexpected query ' + query)
+    },
+    async command({ query, query_params: p = {} }: { query: string; query_params?: Record<string, unknown> }) {
+      expect(query).toContain(`INSERT INTO ${u.table}`)
+      for (const b of raw()) if (inRange(b, p.lo, p.hi)) db.table.add(b)
+      return {}
+    },
+    async insert({ table, values }: { table: string; values: Array<Record<string, unknown>> }) {
+      expect(table).toBe(DATA_UPGRADE_CHECKS_TABLE)
+      db.memo.push(...values)
+      return {}
+    },
+  }
+  return {
+    client: client as unknown as ClickHouseClient,
+    db,
+    /** A raw insert that reached the source only (no view): a new numbered part. */
+    rawInsert: (b: number) => addPart([b]),
+    /** An old part attached back: a new number, its files' old modification time. */
+    attach: (b: number) => addPart([b], db.clock - 30 * 24 * 3600),
+    /** A mutation rewriting the part holding block b (no number of its own here: only the write time moves). */
+    rewrite: (b: number) => { const x = db.parts.find(q => q.blocks.includes(b))!; x.t = db.clock },
+    /** A merge of every part: the largest number, rows unchanged. */
+    mergeAll: (t: number) => { db.parts = [{ name: `m_${number}`, blocks: raw(), v: number, t }] },
+  }
+}
+
+describe('data upgrade verification memo', () => {
+  const C = DATA_UPGRADE_CHUNK_BLOCKS
+  const first = DATA_UPGRADES[0].fromBlock + 10
+  const raw = [first, first + 5, first + C + 1, first + C + 7, first + 2 * C + 3, first + 3 * C + 2]
+  const day = 24 * 3600
+  const checked = async (client: ClickHouseClient, record = true) => (await dataUpgradeState(client, { record }))[0]
+  const complete = () => { const f = fakeMemoDb(raw); for (const b of raw) f.db.table.add(b); return f }
+
+  it('records what it verified and then skips only the chunks whose raw and table stand still', async () => {
+    const f = complete()
+    expect(await applyDataUpgrades(f.client)).toBe(0)
+    expect(f.db.antiJoins.length).toBe(4)
+    expect(f.db.memo.map(r => r.chunk_from)).toEqual([first, first + C, first + 2 * C, first + 3 * C])
+    f.db.clock += day; f.db.antiJoins = []
+    const state = await checked(f.client)
+    expect(state).toMatchObject({ incomplete: [], checked: 0, skipped: 4 })
+    expect(f.db.antiJoins).toEqual([])
+  })
+
+  it('re-checks and finds a key the table lost after it was recorded', async () => {
+    const f = complete()
+    await applyDataUpgrades(f.client)
+    f.db.clock += day; f.db.antiJoins = []
+    f.db.table.delete(first + C + 7)
+    const state = await checked(f.client)
+    expect(state.incomplete).toEqual([{ from: first + C, to: first + 2 * C }])
+    expect(f.db.antiJoins).toEqual([first + C])
+  })
+
+  it('finds the loss even when the table also gained a key in the same chunk', async () => {
+    const f = complete()
+    await applyDataUpgrades(f.client)
+    f.db.clock += day
+    f.db.table.delete(first + C + 7)
+    f.db.table.add(first + C + 9) // e.g. a catch-up's row: the key count is unchanged
+    expect((await checked(f.client)).incomplete).toEqual([{ from: first + C, to: first + 2 * C }])
+  })
+
+  it('finds raw rows that reached the source but not the view, in an old chunk', async () => {
+    const f = complete()
+    await applyDataUpgrades(f.client)
+    f.db.clock += day
+    f.rawInsert(first + 8)
+    expect((await checked(f.client)).incomplete).toEqual([{ from: first, to: first + C }])
+  })
+
+  it('finds an attached part whose files carry an old modification time', async () => {
+    const f = complete()
+    await applyDataUpgrades(f.client)
+    f.db.clock += day
+    f.attach(first + 2 * C + 50)
+    expect((await checked(f.client)).incomplete).toEqual([{ from: first + 2 * C, to: first + 3 * C }])
+  })
+
+  it('re-checks a chunk whose raw part was rewritten after its check, or just before it', async () => {
+    const f = complete()
+    await applyDataUpgrades(f.client)
+    f.db.clock += day; f.db.antiJoins = []
+    f.rewrite(first + C + 1)
+    expect((await checked(f.client)).skipped).toBe(3)
+    expect(f.db.antiJoins).toEqual([first + C])
+    // A part written inside the margin before the recorded start also re-checks it.
+    const g = complete()
+    g.rewrite(first + 2 * C + 3)
+    g.db.clock += RAW_CHANGE_MARGIN_SECONDS - 60
+    await applyDataUpgrades(g.client)
+    g.db.clock += day; g.db.antiJoins = []
+    g.db.parts.find(x => x.blocks.includes(first + 2 * C + 3))!.t = g.db.clock - day - RAW_CHANGE_MARGIN_SECONDS + 120
+    await checked(g.client)
+    expect(g.db.antiJoins).toEqual([first + 2 * C])
+  })
+
+  it('lets a merge of unchanged rows through only outside the margin', async () => {
+    const f = complete()
+    await applyDataUpgrades(f.client)
+    f.mergeAll(f.db.clock - 2 * RAW_CHANGE_MARGIN_SECONDS)
+    f.db.clock += day
+    expect((await checked(f.client)).skipped).toBe(4)
+  })
+
+  it('records nothing on a read-only validation, and checks every chunk without a readable memo', async () => {
+    const f = complete()
+    await checked(f.client, false)
+    expect(f.db.memo).toEqual([])
+    await applyDataUpgrades(f.client)
+    f.db.memoReadFails = true; f.db.antiJoins = []
+    expect((await checked(f.client)).checked).toBe(4)
+    expect(f.db.antiJoins.length).toBe(4)
+  })
+
+  it('never records an incomplete chunk', async () => {
+    const f = fakeMemoDb(raw)
+    for (const b of raw) if (b !== first + 2 * C + 3) f.db.table.add(b)
+    expect((await checked(f.client)).incomplete).toEqual([{ from: first + 2 * C, to: first + 3 * C }])
+    expect(f.db.memo.map(r => r.chunk_from)).not.toContain(first + 2 * C)
+  })
+
+  it('keys a memo on everything a verdict depends on', () => {
+    const u = DATA_UPGRADES[1]
+    expect(dataUpgradeFingerprint({ ...u })).toBe(dataUpgradeFingerprint(u))
+    expect(dataUpgradeFingerprint({ ...u, where: `${u.where} AND 1` })).not.toBe(dataUpgradeFingerprint(u))
+    expect(dataUpgradeFingerprint({ ...u, select: `${u.select}, 1` })).not.toBe(dataUpgradeFingerprint(u))
+    expect(dataUpgradeFingerprint({ ...u, table: 'price_data.other' })).not.toBe(dataUpgradeFingerprint(u))
+  })
+
+  // The fingerprint must cover exactly the region the anti-join reads: every key that
+  // states no tableChunks of its own bounds its table side to the chunk's blocks.
+  it('fingerprints the region each anti-join reads', () => {
+    for (const u of DATA_UPGRADES) {
+      const key = u.key ?? RAW_ROW_KEY
+      if (key.tableChunks == null) {
+        expect(key.tableWhere, u.table).toBe(RAW_ROW_KEY.tableWhere)
+        expect(tableChunksSql(u)).toContain(`cityHash64(${key.columns})`)
+      } else {
+        expect(key.tableChunks).toContain(`cityHash64(${key.columns.split(',').map(c => `t.${c.trim()}`).join(', ')})`)
+      }
+    }
+  })
+
+  it('is declared in the schema files', () => {
+    expect(declaredObjects(statements)).toContain(DATA_UPGRADE_CHECKS_TABLE)
   })
 })
 

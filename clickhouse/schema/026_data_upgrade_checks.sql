@@ -1,0 +1,11 @@
+-- The DATA_UPGRADES coverage check's verification memo (api/src/db/schemaBootstrap.ts,
+-- DATA_UPGRADE_CHECKS_TABLE): per data upgrade (`upgrade_fp`, a hash of its definition)
+-- and 100k-block chunk, the server time its check began (`verified_at`), the source's
+-- newest part number at that time (`raw_mark`) and the fingerprint of the table's keys
+-- in the chunk (`table_keys`, `table_xor`) when the chunk was found complete. A later
+-- deploy skips a chunk's anti-join only while that fingerprint is unchanged and no raw
+-- part holding one of its blocks is numbered past `raw_mark` or was written since
+-- `verified_at`; everything else is checked against raw. Written only by the bootstrap
+-- and read by nothing else — no read path depends on it, and an empty table costs one
+-- full check. Rows age out after 90 days (each deploy re-records the chunks it verified).
+CREATE TABLE IF NOT EXISTS price_data.data_upgrade_checks (`upgrade_fp` String, `chunk_from` UInt32, `chunk_to` UInt32, `table_keys` UInt64, `table_xor` UInt64, `raw_mark` UInt64, `verified_at` DateTime) ENGINE = ReplacingMergeTree(verified_at) ORDER BY (upgrade_fp, chunk_from, chunk_to) TTL verified_at + toIntervalDay(90);

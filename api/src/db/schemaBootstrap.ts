@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createDefaultDatabaseClickHouseClient, type ClickHouseClient } from './client.ts'
 import { ACCOUNT_ACTIVITY_MV, catchUpAccountActivityWindow } from './accountActivityCatchUp.ts'
@@ -256,12 +256,13 @@ export function createStatementFor(statements: readonly string[], name: string):
  *     LATER chunk failed complete, because chunks insert oldest-first;
  *   - idempotent: only incomplete chunks are replayed, and the table's
  *     ReplacingMergeTree key makes a replayed chunk harmless; a re-run (every
- *     deploy) costs one bounded anti-join per chunk;
+ *     deploy) costs one bounded anti-join per chunk whose raw or table side moved
+ *     since its recorded check (DATA_UPGRADE_CHECKS_TABLE);
  *   - bounded (AGENTS.md, Schema and derivations): raw_events and raw_evm_logs are
  *     ordered by (block_height, event_index), so each chunk is ONE PREWHERE on a
  *     100k-block range AND the MV's own predicate (never an explicit PREWHERE paired
  *     with a separate WHERE: on CH 26.3 that form silently returns a fraction of the
- *     rows), at max_threads 4 and a 3 GB memory cap; a chunk costs a few milliseconds.
+ *     rows), at max_threads 4 and a 3 GB memory cap.
  *
  *   gigahdx_reward_records — GigaHdxRewards.UserRewardRecorded, the per-voter GIGAHDX
  *   reward records (016_user_revenue.sql). `fromBlock` sits below the pallet's first
@@ -299,7 +300,20 @@ export function createStatementFor(statements: readonly string[], name: string):
  * the table side of a chunk's anti-join ({lo:UInt32}/{hi:UInt32} are the chunk's
  * blocks). Default: the raw row's own (block_height, event_index).
  */
-export interface DataUpgradeKey { raw: string; columns: string; tableWhere: string }
+export interface DataUpgradeKey {
+  raw: string
+  columns: string
+  tableWhere: string
+  /**
+   * The table's keys per chunk, for the verification memo's fingerprint: a SELECT
+   * yielding `chunk` (the chunk's index, intDiv(block − {first}, {size})) and `h`
+   * (cityHash64 of the key columns) for every key in the region `tableWhere` bounds
+   * that chunk's anti-join to, over {first:UInt32}..{head:UInt32}. Omitted: the
+   * block-range tableWhere, keyed on the table's own block_height (a test pins every
+   * key that omits it to that tableWhere).
+   */
+  tableChunks?: string
+}
 export const RAW_ROW_KEY: DataUpgradeKey = {
   raw: 'block_height, event_index',
   columns: 'block_height, event_index',
@@ -495,6 +509,17 @@ export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
       columns: 'account_id, interval_start',
       tableWhere: `interval_start >= (SELECT toStartOfHour(min(block_timestamp)) FROM price_data.raw_balance_observations WHERE block_height >= {lo:UInt32} AND block_height < {hi:UInt32})
          AND interval_start <= (SELECT max(block_timestamp) FROM price_data.raw_balance_observations WHERE block_height >= {lo:UInt32} AND block_height < {hi:UInt32})`,
+      // The same bounds for every chunk at once: each chunk's hours, from the start of
+      // its first observation's hour through its last observation, joined on the hour.
+      tableChunks: `SELECT b.chunk AS chunk, cityHash64(t.account_id, t.interval_start) AS h
+         FROM price_data.hdx_balance_hours AS t
+         INNER JOIN (
+           SELECT chunk, arrayJoin(arrayMap(i -> lo + toIntervalHour(i), range(toUInt32(intDiv(toUInt32(hi) - toUInt32(lo), 3600) + 1)))) AS hour
+           FROM (
+             SELECT intDiv(block_height - {first:UInt32}, {size:UInt32}) AS chunk, toStartOfHour(min(block_timestamp)) AS lo, max(block_timestamp) AS hi
+             FROM price_data.raw_balance_observations WHERE block_height >= {first:UInt32} AND block_height <= {head:UInt32} GROUP BY chunk
+           )
+         ) AS b ON t.interval_start = b.hour`,
     },
     where: "raw_balance_observations.asset_id = '0' AND raw_balance_observations.account_id != '' AND raw_balance_observations.source_kind != 'snapshot_bootstrap' AND isNotNull(toUInt256OrNull(raw_balance_observations.total))",
     fromBlock: 0,
@@ -571,6 +596,159 @@ async function rawFirstRecord(client: ClickHouseClient, u: DataUpgrade, head: nu
   return null
 }
 
+/**
+ * The verification memo (DATA_UPGRADE_CHECKS_TABLE, 026_data_upgrade_checks.sql). The
+ * coverage check is exact but reads raw's predicate columns over the whole chain — a few
+ * thousand anti-joins, ~190 CPU-s and ~290 GiB per deploy — while nearly every chunk is
+ * the same as at the previous deploy. A chunk found complete is recorded with the
+ * server time its check began and the fingerprint (count and XOR of cityHash64 over
+ * the DISTINCT keys) of the table's keys in the region its anti-join reads, and a later
+ * check skips the anti-join ONLY while both sides provably stand still:
+ *   - the table: its keys in that region fingerprint the same now, so no key was lost
+ *     (a DELETE, a TRUNCATE, a dropped and recreated table, a lost partition) — and any
+ *     key it gained re-checks the chunk too;
+ *   - raw: no active part of the source holding a block in the chunk carries data
+ *     newer than the recorded check — neither a part numbered past the source's
+ *     newest insert/mutation number at the check (`raw_mark`: max of max_block_number
+ *     and data_version over its active parts; an insert, an ATTACH and a mutation each
+ *     take a new number, which a merge carries along), nor one written or rewritten
+ *     since the recorded time less RAW_CHANGE_MARGIN_SECONDS (a mutation queued before
+ *     the check that rewrites a part after it). Block ranges come from the primary
+ *     index (mergeTreeIndex). Raw rows that reached the source without reaching the
+ *     view (a view missing or being swapped, an insert begun before the view existed,
+ *     an attached partition, an UPDATE that makes a row match) arrive in such a part.
+ * Anything else — no memo, a changed definition (`dataUpgradeFingerprint`), moved chunk
+ * boundaries, the head chunk, a failed memo read — runs the anti-join, so a lost or
+ * empty memo costs one full check and never a pass. The memo is never a completion
+ * marker: nothing reads it but this check, and it only lets a check skip work whose
+ * answer cannot have changed.
+ */
+export const DATA_UPGRADE_CHECKS_TABLE = 'price_data.data_upgrade_checks'
+/** Raw parts modified within this long BEFORE a chunk's recorded check also re-check it (a part's write can straddle the check's start). */
+export const RAW_CHANGE_MARGIN_SECONDS = 3600
+
+/** A stable id of everything a chunk's verdict depends on but its blocks: a changed entry re-checks every chunk. */
+export function dataUpgradeFingerprint(u: DataUpgrade): string {
+  const key = u.key ?? RAW_ROW_KEY
+  return createHash('sha256').update(JSON.stringify([u.table, u.source, key.raw, key.columns, key.tableWhere, key.tableChunks ?? '', u.where, u.mvWhere ?? '', u.select])).digest('hex').slice(0, 32)
+}
+
+/** The table side's keys per chunk index: SELECT chunk, h (see DataUpgradeKey.tableChunks). */
+export function tableChunksSql(u: DataUpgrade): string {
+  const key = u.key ?? RAW_ROW_KEY
+  return key.tableChunks ?? `SELECT intDiv(block_height - {first:UInt32}, {size:UInt32}) AS chunk, cityHash64(${key.columns}) AS h
+     FROM ${u.table} WHERE block_height >= {first:UInt32} AND block_height <= {head:UInt32}`
+}
+
+interface ChunkFingerprint { n: string; x: string }
+interface ChunkMemo extends ChunkFingerprint { t: number; mark: number }
+interface RawPartChange { lo: number; hi: number; t: number; v: number }
+const chunkId = (c: { from: number; to: number }): string => `${c.from}-${c.to}`
+
+/** The server clock (epoch s), or null when unreadable (nothing is then skipped or recorded). */
+async function serverEpoch(client: ClickHouseClient): Promise<number | null> {
+  try {
+    return await scalar(client, 'SELECT toUnixTimestamp(now()) AS v')
+  } catch (error) {
+    console.warn(`[schema-bootstrap] server clock unreadable, checking every chunk: ${(error as Error).message}`)
+    return null
+  }
+}
+
+/** Every recorded chunk per upgrade fingerprint; a failed read is no memo (every chunk is then checked). */
+async function readChunkMemos(client: ClickHouseClient, fps: string[]): Promise<Map<string, Map<string, ChunkMemo>>> {
+  const out = new Map<string, Map<string, ChunkMemo>>()
+  try {
+    const res = await client.query({
+      query: `SELECT upgrade_fp, chunk_from, chunk_to, toString(table_keys) AS n, toString(table_xor) AS x, toUnixTimestamp(verified_at) AS t, raw_mark AS mark
+              FROM ${DATA_UPGRADE_CHECKS_TABLE} FINAL WHERE upgrade_fp IN {fps:Array(String)}`,
+      query_params: { fps }, format: 'JSONEachRow', clickhouse_settings: DATA_UPGRADE_SETTINGS,
+    })
+    for (const r of await res.json<{ upgrade_fp: string; chunk_from: number | string; chunk_to: number | string; n: string; x: string; t: number | string; mark: number | string }>()) {
+      const m = out.get(r.upgrade_fp) ?? out.set(r.upgrade_fp, new Map()).get(r.upgrade_fp)!
+      m.set(chunkId({ from: Number(r.chunk_from), to: Number(r.chunk_to) }), { n: String(r.n), x: String(r.x), t: Number(r.t), mark: Number(r.mark) })
+    }
+  } catch (error) {
+    console.warn(`[schema-bootstrap] data upgrade memo unreadable, checking every chunk: ${(error as Error).message}`)
+    out.clear()
+  }
+  return out
+}
+
+/** The table's key fingerprint per chunk index (absent = no key), or null when unreadable (no chunk is then skipped or recorded). */
+async function tableChunkFingerprints(client: ClickHouseClient, u: DataUpgrade, first: number, head: number): Promise<Map<number, ChunkFingerprint> | null> {
+  try {
+    const res = await client.query({
+      query: `SELECT chunk, toString(count()) AS n, toString(groupBitXor(h)) AS x FROM (SELECT DISTINCT chunk, h FROM (${tableChunksSql(u)})) GROUP BY chunk`,
+      query_params: { first, head, size: DATA_UPGRADE_CHUNK_BLOCKS }, format: 'JSONEachRow', clickhouse_settings: DATA_UPGRADE_SETTINGS,
+    })
+    return new Map((await res.json<{ chunk: number | string; n: string; x: string }>()).map(r => [Number(r.chunk), { n: String(r.n), x: String(r.x) }]))
+  } catch (error) {
+    console.warn(`[schema-bootstrap] ${u.table}: key fingerprint unreadable, checking every chunk: ${(error as Error).message}`)
+    return null
+  }
+}
+
+const PART_MARK_SQL = 'greatest(max_block_number, data_version)'
+
+/** Each raw source's newest insert/mutation number over its active parts; null when unreadable (nothing is then skipped or recorded). */
+async function rawMarks(client: ClickHouseClient): Promise<Map<string, number> | null> {
+  try {
+    const res = await client.query({
+      query: `SELECT table, max(${PART_MARK_SQL}) AS mark FROM system.parts
+              WHERE database = 'price_data' AND table IN {sources:Array(String)} AND active GROUP BY table`,
+      query_params: { sources: [...new Set(DATA_UPGRADES.map(u => u.source))] }, format: 'JSONEachRow', clickhouse_settings: DATA_UPGRADE_SETTINGS,
+    })
+    return new Map((await res.json<{ table: string; mark: number | string }>()).map(r => [r.table, Number(r.mark)]))
+  } catch (error) {
+    console.warn(`[schema-bootstrap] raw part numbers unreadable, checking every chunk: ${(error as Error).message}`)
+    return null
+  }
+}
+
+/** Block ranges of the source's active parts numbered past `mark` or modified at or after `since` (epoch s), or null when unreadable (no chunk is then skipped). */
+async function rawPartChanges(client: ClickHouseClient, source: DataUpgrade['source'], since: number, mark: number): Promise<RawPartChange[] | null> {
+  try {
+    const parts = await (await client.query({
+      query: `SELECT name, toUnixTimestamp(modification_time) AS t, ${PART_MARK_SQL} AS v FROM system.parts
+              WHERE database = 'price_data' AND table = {source:String} AND active
+                AND (modification_time >= toDateTime({since:UInt32}) OR ${PART_MARK_SQL} > {mark:UInt64})`,
+      query_params: { source, since, mark }, format: 'JSONEachRow', clickhouse_settings: DATA_UPGRADE_SETTINGS,
+    })).json<{ name: string; t: number | string; v: number | string }>()
+    if (!parts.length) return []
+    const ranges = new Map((await (await client.query({
+      query: `SELECT part_name, min(block_height) AS lo, max(block_height) AS hi FROM mergeTreeIndex('price_data', '${source}')
+              WHERE part_name IN {names:Array(String)} GROUP BY part_name`,
+      query_params: { names: parts.map(p => p.name) }, format: 'JSONEachRow', clickhouse_settings: DATA_UPGRADE_SETTINGS,
+    })).json<{ part_name: string; lo: number | string; hi: number | string }>()).map(r => [r.part_name, { lo: Number(r.lo), hi: Number(r.hi) }]))
+    // A part merged away between the two reads has no range left to read: it may hold any block.
+    return parts.map(p => ({ ...(ranges.get(p.name) ?? { lo: 0, hi: Number.MAX_SAFE_INTEGER }), t: Number(p.t), v: Number(p.v) }))
+  } catch (error) {
+    console.warn(`[schema-bootstrap] ${source}: part changes unreadable, checking every chunk: ${(error as Error).message}`)
+    return null
+  }
+}
+
+/** Whether a recorded chunk may skip its anti-join: the table's keys fingerprint the same and no raw part in it changed since its check. */
+export function chunkStillVerified(chunk: { from: number; to: number }, memo: ChunkMemo | undefined, now: ChunkFingerprint | undefined, changes: readonly RawPartChange[] | null): boolean {
+  if (!memo || !changes) return false
+  const fp = now ?? { n: '0', x: '0' }
+  if (fp.n !== memo.n || fp.x !== memo.x) return false
+  return !changes.some(p => (p.v > memo.mark || p.t >= memo.t - RAW_CHANGE_MARGIN_SECONDS) && p.lo < chunk.to && p.hi >= chunk.from)
+}
+
+async function recordChunkMemos(client: ClickHouseClient, table: string, fp: string, rows: Array<{ chunk: { from: number; to: number }; now: ChunkFingerprint }>, verifiedAt: number, rawMark: number): Promise<void> {
+  try {
+    await client.insert({
+      table: DATA_UPGRADE_CHECKS_TABLE,
+      values: rows.map(({ chunk, now }) => ({ upgrade_fp: fp, chunk_from: chunk.from, chunk_to: chunk.to, table_keys: now.n, table_xor: now.x, raw_mark: rawMark, verified_at: verifiedAt })),
+      format: 'JSONEachRow',
+    })
+  } catch (error) {
+    console.warn(`[schema-bootstrap] ${table}: data upgrade memo not recorded (the next check reads every chunk): ${(error as Error).message}`)
+  }
+}
+
 /** How many of raw's event keys in [from, to) the table lacks (0 = the chunk is complete). */
 async function chunkMissingKeys(client: ClickHouseClient, u: DataUpgrade, from: number, to: number): Promise<number> {
   const key = u.key ?? RAW_ROW_KEY
@@ -584,16 +762,59 @@ async function chunkMissingKeys(client: ClickHouseClient, u: DataUpgrade, from: 
     { lo: from, hi: to })) ?? 0
 }
 
-/** Each data upgrade's incomplete chunks (empty `incomplete` = complete) and `missing`, the same merged into ranges. */
-export async function dataUpgradeState(client: ClickHouseClient): Promise<Array<{ table: string; incomplete: Array<{ from: number; to: number }>; missing: Array<{ from: number; to: number }> }>> {
+export interface DataUpgradeCheckOptions {
+  /** Record the chunks found complete in the memo (the `--apply` run; `--validate` alone writes nothing). */
+  record?: boolean
+}
+
+/**
+ * Each data upgrade's incomplete chunks (empty `incomplete` = complete) and `missing`, the
+ * same merged into ranges; `checked`/`skipped` count the chunks that ran their anti-join
+ * and those the memo let stand (see DATA_UPGRADE_CHECKS_TABLE).
+ */
+export async function dataUpgradeState(client: ClickHouseClient, options: DataUpgradeCheckOptions = {}): Promise<Array<{ table: string; incomplete: Array<{ from: number; to: number }>; missing: Array<{ from: number; to: number }>; checked: number; skipped: number }>> {
   const head = (await scalar(client, 'SELECT max(block_height) AS v FROM price_data.raw_events')) ?? 0
-  const out: Array<{ table: string; incomplete: Array<{ from: number; to: number }>; missing: Array<{ from: number; to: number }> }> = []
-  for (const u of DATA_UPGRADES) {
-    const incomplete: Array<{ from: number; to: number }> = []
-    for (const chunk of dataUpgradeChunks(await rawFirstRecord(client, u, head), head)) {
-      if (await chunkMissingKeys(client, u, chunk.from, chunk.to) > 0) incomplete.push(chunk)
+  // Taken before anything is read: a raw part written after it, or during the reads
+  // below, is newer than the recorded time and re-checks its chunks next time.
+  const startedAt = await serverEpoch(client)
+  const marks = startedAt == null ? null : await rawMarks(client)
+  const fps = DATA_UPGRADES.map(dataUpgradeFingerprint)
+  const memos = await readChunkMemos(client, [...new Set(fps)])
+  const changesBySource = new Map<DataUpgrade['source'], RawPartChange[] | null>()
+  const out: Array<{ table: string; incomplete: Array<{ from: number; to: number }>; missing: Array<{ from: number; to: number }>; checked: number; skipped: number }> = []
+  for (const [i, u] of DATA_UPGRADES.entries()) {
+    const chunks = dataUpgradeChunks(await rawFirstRecord(client, u, head), head)
+    const mine = memos.get(fps[i])
+    // The fingerprint is read BEFORE the anti-joins: a key lost after it differs next time,
+    // a key lost before an anti-join fails that chunk now.
+    const rawMark = marks?.get(u.source)
+    const fingerprints = rawMark == null ? null : chunks.length ? await tableChunkFingerprints(client, u, chunks[0].from, head) : new Map<number, ChunkFingerprint>()
+    let changes: RawPartChange[] | null = null
+    if (mine?.size && fingerprints) {
+      if (!changesBySource.has(u.source)) {
+        let oldest = Infinity
+        let lowestMark = Infinity
+        for (const [fp, m] of memos) {
+          if (!DATA_UPGRADES.some((d, j) => fps[j] === fp && d.source === u.source)) continue
+          for (const memo of m.values()) { oldest = Math.min(oldest, memo.t); lowestMark = Math.min(lowestMark, memo.mark) }
+        }
+        changesBySource.set(u.source, await rawPartChanges(client, u.source, Math.max(0, oldest - RAW_CHANGE_MARGIN_SECONDS), lowestMark))
+      }
+      changes = changesBySource.get(u.source) ?? null
     }
-    out.push({ table: u.table, incomplete, missing: mergeRanges(incomplete) })
+    const incomplete: Array<{ from: number; to: number }> = []
+    const verified: Array<{ chunk: { from: number; to: number }; now: ChunkFingerprint }> = []
+    let skipped = 0
+    for (const [index, chunk] of chunks.entries()) {
+      const now = fingerprints?.get(index) ?? { n: '0', x: '0' }
+      if (fingerprints && chunkStillVerified(chunk, mine?.get(chunkId(chunk)), now, changes)) {
+        skipped++
+        verified.push({ chunk, now })
+      } else if (await chunkMissingKeys(client, u, chunk.from, chunk.to) > 0) incomplete.push(chunk)
+      else if (fingerprints) verified.push({ chunk, now })
+    }
+    if (options.record && verified.length && rawMark != null && startedAt != null) await recordChunkMemos(client, u.table, fps[i], verified, startedAt, rawMark)
+    out.push({ table: u.table, incomplete, missing: mergeRanges(incomplete), checked: chunks.length - skipped, skipped })
   }
   return out
 }
@@ -603,7 +824,10 @@ export async function applyDataUpgrades(client: ClickHouseClient): Promise<numbe
   let statements = 0
   // dataUpgradeState answers in DATA_UPGRADES order, one entry each: a table two views
   // feed (juicer_logs) has an entry per view, each replayed by its own predicate.
-  for (const [i, { table, incomplete, missing }] of (await dataUpgradeState(client)).entries()) {
+  const state = await dataUpgradeState(client, { record: true })
+  const checked = state.reduce((n, s) => n + s.checked, 0)
+  console.log(`[schema-bootstrap] data upgrades: ${checked} chunk(s) checked against raw, ${state.reduce((n, s) => n + s.skipped, 0)} unchanged since their recorded check`)
+  for (const [i, { table, incomplete, missing }] of state.entries()) {
     if (!incomplete.length) continue
     const u = DATA_UPGRADES[i]
     console.log(`[schema-bootstrap] backfilling ${table} from raw: ${incomplete.length} incomplete chunk(s), blocks ${missing.map(r => `${r.from}..${r.to - 1}`).join(', ')}`)
@@ -1017,7 +1241,7 @@ export function columnProblems(declared: ReadonlyMap<string, ReadonlyMap<string,
  * (system.columns — a missed ADD COLUMN fails here), every MV_UPGRADES view carries its
  * marker, and no data upgrade has a missing range. Returns the problems (empty = valid).
  */
-export async function validateSchema(client: ClickHouseClient, schemaDir = DEFAULT_SCHEMA_DIRECTORY): Promise<string[]> {
+export async function validateSchema(client: ClickHouseClient, schemaDir = DEFAULT_SCHEMA_DIRECTORY, options: DataUpgradeCheckOptions = {}): Promise<string[]> {
   const statements: string[] = []
   for (const fileName of selectSchemaFiles(await readdir(schemaDir))) {
     statements.push(...splitSqlStatements(await readFile(join(schemaDir, fileName), 'utf8')))
@@ -1040,7 +1264,7 @@ export async function validateSchema(client: ClickHouseClient, schemaDir = DEFAU
   }
   problems.push(...columnProblems(columns, liveColumns))
   for (const name of mvUpgradePlan(live)) problems.push(`stale definition (MV_UPGRADES marker absent): ${name}`)
-  for (const { table, missing } of await dataUpgradeState(client)) {
+  for (const { table, missing } of await dataUpgradeState(client, options)) {
     if (missing.length) problems.push(`data upgrade incomplete: ${table} lacks raw rows in blocks ${missing.map(r => `${r.from}..${r.to - 1}`).join(', ')}`)
   }
   return problems
@@ -1120,7 +1344,8 @@ async function main(): Promise<void> {
       })
       console.log(`[schema-bootstrap] applied ${result.files.length} file(s), ${result.statements} statement(s)`)
     }
-    const problems = await validateSchema(client, resolveSchemaDirArg())
+    // After an apply the validation may record what it verified; `--validate` alone writes nothing.
+    const problems = await validateSchema(client, resolveSchemaDirArg(), { record: process.argv.includes('--apply') })
     for (const p of problems) console.error(`[schema-bootstrap] INVALID ${p}`)
     if (problems.length) throw new Error(`${problems.length} schema problem(s)`)
     console.log('[schema-bootstrap] valid: every declared object exists, MV upgrades current, data upgrades complete')
