@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { createBackgroundLane, deferRowFill } from '../src/services/explorerService.ts'
+import { withLogComment } from '../src/db/client.ts'
+import { createLimiter, inQueryLane, registerRouteLogComment } from '../src/db/admission.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 
@@ -34,6 +36,20 @@ describe('a saturated directory fill lane', () => {
     gates.shift()!()          // 'b' finishes
     await new Promise(r => setTimeout(r, 0))
     expect(settled).toBe(true)
+  })
+
+  // A fill belongs to no request: it is named by the lane's tag in the query log, never
+  // by the route of the request whose offer pumped it, and takes no request slot.
+  it('runs each fill as background work named by the lane', async () => {
+    const lane = createBackgroundLane(2, 4, 'accounts:row-fill')
+    const seen: Array<string | undefined> = []
+    const fill = async () => { seen.push((withLogComment({ query: 'SELECT 1', clickhouse_settings: {} }).clickhouse_settings as { log_comment?: string }).log_comment) }
+    const hooks: Array<(req: unknown, reply: unknown, done: () => void) => void> = []
+    registerRouteLogComment({ addHook: (_: string, h: (req: unknown, reply: unknown, done: () => void) => void) => { hooks.push(h) } } as never, 'api')
+    await new Promise<void>(resolve => hooks[0]({ method: 'GET', routeOptions: { url: '/explorer/accounts' } }, {}, () => {
+      void inQueryLane(createLimiter(1, 1_000, 1), () => lane.offer('a', fill)!.then(resolve))
+    }))
+    expect(seen).toEqual(['accounts:row-fill'])
   })
 
   it('resolves drained() at once when nothing is queued', async () => {

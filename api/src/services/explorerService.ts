@@ -1,7 +1,7 @@
 import { textFold } from './forumView.ts'
 import { wormholeAssetBridge, wormholeRemoteToken, type WormholeAssetBridge, type WormholeRemoteToken } from './wormholeRemoteTokens.ts'
 import { NEAR_WORMHOLE_CHAIN_ID, nearAccountUrl, nearArrivalOrigin, nearRecipientFromRefund, nearSendDestination, type FarAccount } from './nearBridge.ts'
-import type { ClickHouseClient } from '../db/client.ts'
+import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { chunkByParamBytes, inChunkedSql, mapParamChunks } from '../db/queryParams.ts'
 import { rayMul, settledAmount } from './aaveMath.ts'
 import { onBehalfActorsFor } from './onBehalfActors.ts'
@@ -16,7 +16,7 @@ import { OMNI_FIXED, omnipoolRemoveLiquidity, xykReserveAssets, xykShareLegs, ty
 import { currentLmRewardGenerationSql, lmCountedClaimable, lmCountedRewardRowsSql, loadLmRewards, type LmRewardRow } from './lmRewardSnapshot.ts'
 import { headSingleFlight } from './headSingleFlight.ts'
 import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheFreshUntil, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
-import { createLimiter, inQueryLane } from '../db/admission.ts'
+import { asBackground, createLimiter, inQueryLane } from '../db/admission.ts'
 import { noteActivityWindowRead } from './activityWindowWarmup.ts'
 import { allocateFundingPools } from './dcaFunding.ts'
 import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } from './dcaRetirement.ts'
@@ -35302,7 +35302,8 @@ async function exactRowTopAssets(
 // Background fills for directory rows a cold page build found uncached (their
 // full-portfolio sparkline, their exact top holdings): two at a time, each key
 // once, a bounded queue. The page that asked is rebuilt once its fills settle.
-const directoryRowFills = createBackgroundLane(2, 400)
+// Their reads are named `accounts:row-fill` in the query log.
+const directoryRowFills = createBackgroundLane(2, 400, 'accounts:row-fill')
 
 // Queues one deferred fill for a cold page build. A fill the lane REFUSES (its
 // queue is full) is tracked as a wait for the queue to drain rather than dropped:
@@ -35315,7 +35316,11 @@ export function deferRowFill(lane: BackgroundLane, deferred: Promise<void>[], ke
 }
 
 export type BackgroundLane = ReturnType<typeof createBackgroundLane>
-export function createBackgroundLane(concurrency: number, queueMax: number) {
+// A fill runs as background work (asBackground): it belongs to no request, so it takes
+// none of the request slots of whichever request's offer or fill happened to pump it,
+// and its reads are named by the lane's own `tag` rather than by that request's route.
+export function createBackgroundLane(concurrency: number, queueMax: number, tag?: string) {
+  const run = (fn: () => Promise<unknown>): Promise<unknown> => asBackground(() => (tag ? withQueryLogComment(tag, fn) : fn()))
   const inflight = new Map<string, Promise<void>>()
   const queue: (() => void)[] = []
   const drainWaiters: (() => void)[] = []
@@ -35335,7 +35340,7 @@ export function createBackgroundLane(concurrency: number, queueMax: number) {
       if (queue.length >= queueMax) return null
       const done = new Promise<void>(resolve => {
         queue.push(() => {
-          fn().catch(error => console.warn('[accounts] background row fill failed:', error instanceof Error ? error.message : error))
+          run(fn).catch(error => console.warn('[accounts] background row fill failed:', error instanceof Error ? error.message : error))
             .finally(() => { running--; inflight.delete(key); resolve(); pump() })
         })
       })
