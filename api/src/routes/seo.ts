@@ -15,6 +15,10 @@ import { forumGeneration, forumPost, forumReady } from '../services/forumStore.t
 import { listDiscussions } from '../services/forumRead.ts'
 import { getReferenda } from '../services/governanceService.ts'
 import { pendingBestHeight } from '../services/pendingHeadService.ts'
+import { peekHdxDashboard } from '../services/hdxService.ts'
+import { peekPoolsIndex, type PoolListEntry } from '../services/poolService.ts'
+import { peekCached } from '../services/cache.ts'
+import { v3PoolName, type V3Registry } from '../services/uniswapV3Service.ts'
 import { PAGE_TITLES, SITE_NAME, accountTitle, assetTitle, documentTitle, holdersTitle, poolTitle, postTitle, referendumTitle, securityTitle, xcDestinationTitle } from './pageTitles.ts'
 
 // The explorer is a client-rendered SPA: nginx answers every page URL with one
@@ -323,6 +327,8 @@ function forumPageMeta(postId: string, fallbackTitle: string, about: string, cru
 // is built synchronously from memory. Until the first copy lands a card simply
 // carries no status.
 let referendumStatuses: Map<string, string> | null = null
+// Each OpenGov referendum's track, copied out of the same directory read.
+let referendumTracks: Map<string, string> = new Map()
 let referendumStatusesAt = 0
 const REFERENDUM_STATUS_MS = 60_000
 
@@ -331,6 +337,7 @@ export function refreshReferendumStatuses(now = Date.now()): void {
   referendumStatusesAt = now
   getReferenda(Number.MAX_SAFE_INTEGER, 0).then(rows => {
     referendumStatuses = new Map(rows.map(r => [`${r.pallet}:${r.index}`, r.status]))
+    referendumTracks = new Map(rows.flatMap(r => (r.track ? [[`${r.pallet}:${r.index}`, r.track.name.replace(/_/g, ' ')] as [string, string]] : [])))
   }).catch(err => { console.error('[seo] referendum status snapshot failed:', err) })
 }
 
@@ -382,6 +389,32 @@ function usd(n: number): string {
   return `$${Math.round(n)}`
 }
 
+// A price as the page's PriceUsd states it: no decimals from $1,000, one in the
+// hundreds, two from $1, four below (three significant digits once that rounds to 0).
+function priceUsd(n: number): string {
+  const a = Math.abs(n)
+  if (a >= 999.5) return `$${Math.round(n).toLocaleString('en-US')}`
+  if (a >= 100) return `$${parseFloat(n.toFixed(1))}`
+  if (a >= 1) return `$${n.toFixed(2)}`
+  if (a >= 0.0001) return `$${n.toFixed(4)}`
+  return `$${parseFloat(n.toPrecision(3))}`
+}
+
+// The current figures a page's own reads already computed, looked up in the caches
+// those reads filled (peek only: a head never builds one). Absent: no figure.
+const assetRowsById = new WeakMap<readonly unknown[], Map<number, NonNullable<ReturnType<typeof peekAssetsDirectory>>[number]>>()
+function assetFigures(id: number) {
+  const rows = peekAssetsDirectory()
+  if (!rows) return null
+  let byId = assetRowsById.get(rows)
+  if (!byId) { byId = new Map(rows.filter(r => !r.xcDestination).map(r => [r.assetId, r])); assetRowsById.set(rows, byId) }
+  return byId.get(id) ?? null
+}
+
+function poolEntry(match: (e: PoolListEntry) => boolean): PoolListEntry | null {
+  return peekPoolsIndex()?.pools.find(match) ?? null
+}
+
 function volumeMeta(): PageMeta {
   const hub = HUBS['/volume']
   const s = volumeSnapshot
@@ -398,6 +431,26 @@ function volumeMeta(): PageMeta {
       ...(s.topPools.length ? [['Top pools · 7D', ranked(s.topPools)] as [string, string]] : []),
       ...(s.topAssets.length ? [['Top assets · 7D', ranked(s.topAssets)] as [string, string]] : []),
       ...(s.asOf ? [['Through', `${s.asOf.slice(0, 13).replace('T', ' ')}:00 UTC`] as [string, string]] : []),
+    ],
+    crumbs: [CRUMB_HOME],
+  }
+}
+
+// /hdx's headline figures, from the dashboard the warm-up keeps built (peek only).
+function hdxMeta(): PageMeta {
+  const hub = HUBS['/hdx']
+  const d = peekHdxDashboard()
+  if (!d) return { ...hub, crumbs: [CRUMB_HOME] }
+  const hdx = (n: number) => `${usd(n).slice(1)} HDX`
+  const staked = d.locks.types.find(t => t.key === 'staking')?.totalHdx ?? null
+  return {
+    title: hub.title,
+    description: clamp(`HDX, Hydration's native token: ${d.price != null ? `${priceUsd(d.price)}, ` : ''}${hdx(d.supply.totalHdx)} in existence across ${num(d.supply.holders)} holders${staked ? `, ${hdx(staked)} staked` : ''} — supply, staking, treasury buybacks and the Omnipool position.`),
+    facts: [
+      ...(d.price != null ? [['Price', priceUsd(d.price)] as [string, string]] : []),
+      ['Supply', hdx(d.supply.totalHdx)],
+      ['Holders', num(d.supply.holders)],
+      ...(staked ? [['Staked', hdx(staked)] as [string, string]] : []),
     ],
     crumbs: [CRUMB_HOME],
   }
@@ -556,6 +609,7 @@ const heightOf = (id: string): number | null => (/^\d{1,15}-\d{1,6}$/.test(id) ?
 export function pageMeta(path: string): PageMeta {
   const clean = path.length > 1 ? path.replace(/\/+$/, '') : path
   if (clean === '/volume') return volumeMeta()
+  if (clean === '/hdx') return hdxMeta()
   const session = SESSION_PAGES[clean]
   if (session) return { ...session, sessionOnly: true, crumbs: [CRUMB_HOME] }
   const hub = HUBS[clean]
@@ -685,15 +739,23 @@ export function pageMeta(path: string): PageMeta {
     {
       const asset = displayDescriptor(id)
       const holders = head === 'holders'
+      const f = assetFigures(id)
+      const figures: [string, string][] = f ? [
+        ...(f.price != null ? [['Price', priceUsd(f.price)] as [string, string]] : []),
+        ...(f.amountUsd != null ? [['Value held on Hydration', usd(f.amountUsd)] as [string, string]] : []),
+        ...(f.holderCount != null ? [['Holders', num(f.holderCount)] as [string, string]] : []),
+      ] : []
+      const figureText = figures.length ? ` — ${figures.map(([k, v]) => k === 'Price' ? v : k === 'Holders' ? `${v} holders` : `${v} held`).join(', ')}` : ''
       return {
         ...(holders ? { canonicalPath: `/asset/${id}` } : {}),
+        heading: asset.name && asset.name !== asset.symbol ? `${asset.symbol} — ${asset.name}` : asset.symbol,
         // `name` is null for a registry entry that carries only a symbol.
-        facts: [['Symbol', asset.symbol], ...(asset.name ? [['Name', asset.name] as [string, string]] : []), ['Asset ID', String(id)]] as [string, string][],
+        facts: [['Symbol', asset.symbol], ...(asset.name ? [['Name', asset.name] as [string, string]] : []), ['Asset ID', String(id)], ...figures] as [string, string][],
         // Without a name the symbol stands alone, never next to the word "null".
         title: holders ? holdersTitle(asset.symbol) : assetTitle(asset.symbol, asset.name),
         description: holders
           ? `Who holds ${asset.symbol}${asset.name ? ` (${asset.name})` : ''} on Hydration, largest first.`
-          : `${asset.name ? `${asset.name} (${asset.symbol})` : asset.symbol} on Hydration — price, volume, liquidity, holders, pools and recent trades.`,
+          : clamp(`${asset.name && asset.name !== asset.symbol ? `${asset.name} (${asset.symbol})` : asset.symbol} on Hydration${figureText}: price, volume, liquidity, holders, pools and recent trades.`),
         crumbs: [CRUMB_HOME, ['Assets', '/assets']],
       }
     }
@@ -782,7 +844,13 @@ export function pageMeta(path: string): PageMeta {
         description: named
           ? clamp(excerpt ? `${named} — ${verdict}${excerpt}` : `${named} — ${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`)
           : clamp(`${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`),
-        ...(status ? { facts: [['Referendum', `${label} #${index}`], ['Status', status]] as [string, string][] } : {}),
+        heading: named ?? `${label} referendum #${index}`,
+        ...(status ? {
+          facts: [
+            ['Referendum', `${label} #${index}`], ['Status', status],
+            ...(referendumTracks.has(`${a}:${index}`) ? [['Track', referendumTracks.get(`${a}:${index}`)!] as [string, string]] : []),
+          ] as [string, string][],
+        } : {}),
         ...(shown?.bodyText ? { bodyText: shown.bodyText } : {}),
         crumbs: [CRUMB_HOME, ['Governance', '/governance']],
       }
@@ -816,7 +884,21 @@ export function pageMeta(path: string): PageMeta {
     // A concentrated-liquidity pool is addressed by its contract address, which
     // the registry has no entry for; it gets the generic pool copy.
     if (EVM_RE.test(a.toLowerCase())) {
-      return { ...(a !== a.toLowerCase() ? { canonicalPath: `/pool/${a.toLowerCase()}` } : {}), title: 'Pool', description: 'A Hydration concentrated-liquidity pool — its reserves, volume, fees and providers.', crumbs: poolCrumbs }
+      const address = a.toLowerCase()
+      // Named from the pool index, else the v3 registry, as either cache holds it.
+      const entry = poolEntry(e => e.address === address)
+      const registered = peekCached<V3Registry>('uniswap-v3:registry')?.pools.get(address)
+      const name = entry?.name ?? (registered ? v3PoolName(registered) : null)
+      const canonical = a !== address ? { canonicalPath: `/pool/${address}` } : {}
+      if (!name) return { ...canonical, title: 'Pool', description: 'A Hydration concentrated-liquidity pool — its reserves, volume, fees and providers.', crumbs: poolCrumbs }
+      return {
+        ...canonical,
+        title: poolTitle(name),
+        heading: `${name} pool`,
+        description: clamp(`${name}, a concentrated-liquidity (Uniswap v3) pool on Hydration${entry?.tvlUsd != null ? ` holding ${usd(entry.tvlUsd)}` : ''} — its price range, liquidity, volume, fees and positions.`),
+        facts: [['Pool', name], ['Contract', address], ...(entry?.tvlUsd != null ? [['TVL', usd(entry.tvlUsd)] as [string, string]] : [])],
+        crumbs: poolCrumbs,
+      }
     }
     // A stableswap pool or an XYK pair is addressed by its share token's id, and
     // the page titles itself by that token's display symbol (GDOT for pool 690).
@@ -828,13 +910,18 @@ export function pageMeta(path: string): PageMeta {
       return allExplorerAssets().length > 0 ? missing(poolCrumbs) : unknownYet(poolCrumbs)
     }
     const share = displayDescriptor(id)
+    // The pool's own name as its page states it (an XYK pair's two symbols), from
+    // the pool index when a reader has had it built, else its share token's symbol.
+    const entry = poolEntry(e => e.poolId === id && (e.kind === 'stableswap' || e.kind === 'xyk'))
+    const poolName = entry?.name ?? share.symbol
     // The on-chain name stays beside the product face (GDOT and 2-Pool-GDOT).
-    const named = share.name && share.name !== share.symbol ? `${share.symbol} (${share.name})` : share.symbol
-    const kind = isStableswapShareToken(id) ? 'a stableswap pool' : 'a liquidity pool'
+    const named = share.name && share.name !== poolName ? `${poolName} (${share.name})` : poolName
+    const kind = entry?.kind === 'xyk' ? 'an XYK pool' : isStableswapShareToken(id) ? 'a stableswap pool' : 'a liquidity pool'
     return {
-      title: poolTitle(share.symbol),
-      description: `${named}, ${kind} on Hydration — its reserves, volume, fees and the liquidity providers behind them.`,
-      facts: [['Pool', share.symbol], ...(share.name ? [['Name', share.name] as [string, string]] : []), ['Share token ID', String(id)]],
+      title: poolTitle(poolName),
+      heading: `${poolName} pool`,
+      description: clamp(`${named}, ${kind} on Hydration${entry?.tvlUsd != null ? ` holding ${usd(entry.tvlUsd)}` : ''} — its reserves, volume, fees and the liquidity providers behind them.`),
+      facts: [['Pool', poolName], ...(share.name ? [['Name', share.name] as [string, string]] : []), ['Share token ID', String(id)], ...(entry?.tvlUsd != null ? [['TVL', usd(entry.tvlUsd)] as [string, string]] : [])],
       crumbs: poolCrumbs,
     }
   }

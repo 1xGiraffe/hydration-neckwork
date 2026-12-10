@@ -336,7 +336,7 @@ describe('every form of an address is stated, not just the one the page shows', 
     // client sets the same string on hydration, so the two never disagree. What
     // a search engine matches on is the URL, the description and the body.
     const meta = pageMeta(`/account/${POLKADOT}`)
-    expect(meta.title).toBe('14gxC4…1ebc')
+    expect(meta.title).toBe('Hydration account 14gxC4…1ebc')
     expect(meta.description).toContain(POLKADOT)
   })
 
@@ -380,7 +380,7 @@ describe('every form of an address is stated, not just the one the page shows', 
     expect(root).not.toBeNull()
     expect(root![1]).toContain(ACCOUNT_ID)
     expect(root![1]).toContain(POLKADOT)
-    expect(root![1]).toContain('<h1 class="page-title">14gxC4…1ebc</h1>')
+    expect(root![1]).toContain('<h1 class="page-title">Hydration account 14gxC4…1ebc</h1>')
   })
 
   it('escapes a fact, which can carry a user-written name', () => {
@@ -461,6 +461,16 @@ describe('the server-rendered body', () => {
   })
 })
 
+describe('titles for what people search', () => {
+  it('names a referendum, an asset and HDX the way a search for them reads', () => {
+    setReferendumStatusesForTest(null)
+    expect(pageMeta('/referendum/opengov/433').title).toMatch(/^Hydration referendum #433/)
+    expect(renderHead(pageMeta('/hdx'), '/hdx')).toContain('<title>HDX price, supply and staking · Hydration Explorer</title>')
+    // A title that already names Hydration carries no second "Hydration" suffix.
+    expect(renderHead(pageMeta('/referendum/democracy/12'), '/referendum/democracy/12')).toContain('<title>Hydration Democracy referendum #12</title>')
+  })
+})
+
 describe('asset head without a registry name', () => {
   // aPRIME (1043) carries a symbol and no name; its page title read "aPRIME — null".
   beforeEach(async () => {
@@ -471,8 +481,9 @@ describe('asset head without a registry name', () => {
 
   it('lets the symbol stand alone instead of printing null', () => {
     const meta = pageMeta('/asset/77777')
-    expect(meta.title).toBe('XYZ')
-    expect(meta.description).toMatch(/^XYZ on Hydration — /)
+    expect(meta.title).toBe('XYZ price, liquidity and holders on Hydration')
+    expect(meta.heading).toBe('XYZ')
+    expect(meta.description).toMatch(/^XYZ on Hydration: /)
     expect(pageMeta('/holders/77777').description).toBe('Who holds XYZ on Hydration, largest first.')
   })
 })

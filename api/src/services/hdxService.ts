@@ -10,7 +10,7 @@ import { BOND_TERMS } from './explorerAssets.ts'
 import { currentBondSnapshot } from './bondState.ts'
 import { decodeCompact } from './proxyMultisigService.ts'
 import { collectLockBreakdownRows, gigaUnbondingBlocks, persistLockSnapshot, unvestedByAccountRaw, type LockRow, type VestingScheduleRaw } from './lockBreakdownService.ts'
-import { cacheRefresh, cachedSwr } from './cache.ts'
+import { cacheRefresh, cachedSwr, peekCached } from './cache.ts'
 import type { WarmedDashboard } from './dashboardWarmup.ts'
 import { NOMINAL_RELAY_BLOCK_MS, paraBlockMs } from './blockTime.ts'
 import { allTags, economicModuleAccounts } from './tagService.ts'
@@ -795,6 +795,11 @@ export async function getHdxDashboard(): Promise<HdxDashboard> {
   // SWR: an expired entry serves instantly and revalidates in the background — a
   // request never blocks on the recompute.
   return cachedSwr(HDX_DASHBOARD_KEY, HDX_DASHBOARD_FRESH_MS, HDX_DASHBOARD_STALE_MS, buildHdxDashboard, hdxDashboardGeneration())
+}
+
+/** The dashboard as the cache holds it now (fresh or stale), without building it. */
+export function peekHdxDashboard(): HdxDashboard | undefined {
+  return peekCached<HdxDashboard>(HDX_DASHBOARD_KEY)
 }
 
 /** Rebuild the dashboard now and install it (the warm-up, the history's landing). */

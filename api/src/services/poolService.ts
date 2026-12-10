@@ -1,6 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { DAILY_GRAIN, keySeconds, type HistoryGrain } from './historyGrain.ts'
-import { cachedSwr } from './cache.ts'
+import { cachedSwr, peekCached } from './cache.ts'
 import {
   accountRef, ensurePrices, hasExplorerClient, initExplorerService,
   omnipoolRemoveLiquidity, reconstructAllOmnipoolPositions, resolveDisplayAccountId, v3Registry, windowedHistoryTtlMs,
@@ -874,6 +874,11 @@ export interface PoolListResponse {
   /** What the total leaves out as pool liquidity another listed pool holds (the legs marked `nested`). */
   nestedTvlUsd: number | null
   pools: PoolListEntry[]
+}
+
+/** The pool index as the cache holds it now, without building it (null before any reader asked). */
+export function peekPoolsIndex(): PoolListResponse | null {
+  return peekCached<PoolListResponse>('explorer:pools:index') ?? null
 }
 
 export async function getPoolsIndex(): Promise<PoolListResponse> {

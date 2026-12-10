@@ -11,9 +11,14 @@
 
 export const SITE_NAME = 'Hydration Explorer'
 
-/** The document title: the page's title with the site name after it, once. */
+/**
+ * The document title: the page's title with the site name after it — unless the
+ * title already names Hydration ("… on Hydration", "Hydration referendum #433: …"),
+ * where the suffix would only repeat it and push the words a result shows past
+ * the cut.
+ */
 export function documentTitle(title: string): string {
-  return title.startsWith(SITE_NAME) ? title : `${title} · ${SITE_NAME}`
+  return /\bHydration\b/.test(title) ? title : `${title} · ${SITE_NAME}`
 }
 
 /** Collapses to one line and cuts at a word, so a title never ends mid-word. */
@@ -42,8 +47,8 @@ export const PAGE_TITLES: Readonly<Record<string, string>> = {
   '/lists': 'Lists',
   '/omnipool': 'Omnipool',
   '/liquidity': 'Liquidity',
-  '/hdx': 'HDX',
-  '/hollar': 'HOLLAR',
+  '/hdx': 'HDX price, supply and staking',
+  '/hollar': 'HOLLAR stablecoin: supply, peg and collateral',
   '/juicer': 'Juicer',
   '/bil': 'Brazilian Invoice Loans',
   '/intents': 'Intents',
@@ -69,12 +74,16 @@ export function shortAddress(address: string): string {
 /** An account: its best-known name, if it has one, before its short address. */
 export function accountTitle(name: string | null | undefined, address: string): string {
   const short = shortAddress(address)
-  return name ? `${name} · ${short}` : short
+  return name ? `${name} · ${short}` : `Hydration account ${short}`
 }
 
-/** A registry asset. `name` is null for an entry that carries only a symbol. */
+/**
+ * A registry asset, in the words its searchers use. `name` is null for an entry
+ * that carries only a symbol, and a name that only repeats the symbol is left out.
+ */
 export function assetTitle(symbol: string, name: string | null | undefined): string {
-  return name ? `${symbol} — ${name}` : symbol
+  const named = name && name !== symbol ? `${symbol} (${name})` : symbol
+  return `${named} price, liquidity and holders on Hydration`
 }
 
 export function holdersTitle(symbol: string): string {
@@ -86,9 +95,9 @@ export function xcDestinationTitle(symbol: string): string {
   return `${symbol} · cross-chain`
 }
 
-/** A pool, by the name its page states (a share token's symbol, or a v3 pool's pair and fee). */
+/** A pool, by the name its page states (a stableswap share's symbol, an XYK pair, a v3 pool's pair and fee). */
 export function poolTitle(name: string): string {
-  return `${name} pool`
+  return `${name} pool on Hydration`
 }
 
 /** A /security section, or the overview. */
@@ -110,9 +119,9 @@ export function isPlaceholderReferendumTitle(title: string | null | undefined): 
 
 /** A referendum, named by its description's title where it has a real one. */
 export function referendumTitle(pallet: 'opengov' | 'democracy', index: number, title: string | null | undefined): string {
-  const label = pallet === 'opengov' ? 'OpenGov' : 'Democracy'
+  const label = pallet === 'opengov' ? 'Hydration referendum' : 'Hydration Democracy referendum'
   const named = title && !isPlaceholderReferendumTitle(title) ? title.trim() : null
-  return named ? `${named} · ${label} #${index}` : `${label} referendum #${index}`
+  return named ? `${label} #${index}: ${named}` : `${label} #${index}`
 }
 
 /** A forum post (a discussion, or an archive record's description). */
