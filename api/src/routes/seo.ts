@@ -11,7 +11,7 @@ import { getTag as getSystemTag, allTags } from '../services/tagService.ts'
 import { publicTagById, publicListSummary } from '../services/userListService.ts'
 import { referendumTitleFor, isGenericReferendumTitle, highestReferendumIndex } from '../services/referendumTitleService.ts'
 import { getPlatformVolume } from '../services/volumeHistory.ts'
-import { forumGeneration, forumPost, forumReady } from '../services/forumStore.ts'
+import { forumGeneration, forumPost, forumReady, forumThreadCounts, type ForumPostMeta } from '../services/forumStore.ts'
 import { listDiscussions } from '../services/forumRead.ts'
 import { getReferenda } from '../services/governanceService.ts'
 import { pendingBestHeight } from '../services/pendingHeadService.ts'
@@ -19,7 +19,7 @@ import { peekHdxDashboard } from '../services/hdxService.ts'
 import { peekPoolsIndex, type PoolListEntry } from '../services/poolService.ts'
 import { peekCached } from '../services/cache.ts'
 import { v3PoolName, type V3Registry } from '../services/uniswapV3Service.ts'
-import { PAGE_TITLES, SITE_NAME, accountTitle, assetTitle, documentTitle, holdersTitle, poolTitle, postTitle, referendumTitle, securityTitle, xcDestinationTitle } from './pageTitles.ts'
+import { PAGE_TITLES, SITE_NAME, accountTitle, shortAddress, assetTitle, documentTitle, holdersTitle, poolTitle, postTitle, referendumTitle, securityTitle, xcDestinationTitle } from './pageTitles.ts'
 
 // The explorer is a client-rendered SPA: nginx answers every page URL with one
 // static index.html, and the real title only appears once React has run. That is
@@ -247,6 +247,10 @@ export interface PageMeta {
   // A forum post's page is an article: its card carries og:type article and the
   // dates (ISO 8601) a reader's unfurler shows beside the title. Absent: a website.
   article?: { publishedTime: string; modifiedTime: string | null }
+  // The page's own schema.org entity, as JSON-LD beside the breadcrumb: a
+  // discussion is a DiscussionForumPosting, a referendum an Article. Plain data,
+  // JSON-escaped where it is written.
+  entity?: Record<string, unknown>
   // A session-only surface that IS reachable logged out — the notification
   // centre and the API-token page, which a crawler only ever sees as the
   // logged-out teaser. Kept out of the index with a robots meta tag rather than
@@ -304,7 +308,37 @@ const SESSION_PAGES: Record<string, { title: string; description: string }> = {
 const CRUMB_GOVERNANCE: [string, string] = ['Governance', '/governance']
 
 /** A forum post's page head from the in-memory store: its title and excerpt, never a hidden item's text. */
-function forumPageMeta(postId: string, fallbackTitle: string, about: string, crumbs: [string, string][]): PageMeta {
+// The author of a forum post as schema.org names a person: the account's best-known
+// name (else its short address) and its page, or an imported author's legacy name.
+function postAuthor(post: ForumPostMeta): Record<string, unknown> | null {
+  if (post.authorAccountId) {
+    const ref = accountRef(resolveDisplayAccountId(post.authorAccountId))
+    const name = ref.profile?.name || ref.identity?.display || shortAddress(ref.address)
+    return { '@type': 'Person', name, url: `${PUBLIC_URL}/account/${ref.address}` }
+  }
+  return post.authorLegacyName ? { '@type': 'Person', name: post.authorLegacyName } : null
+}
+
+const iso = (ms: number | null | undefined): string | undefined => (ms ? new Date(ms).toISOString() : undefined)
+
+// Kept to what the page itself states: Google reads a DiscussionForumPosting's
+// author, date and text, and counts its comments.
+function postingEntity(post: ForumPostMeta, path: string, headline: string): Record<string, unknown> {
+  const author = postAuthor(post)
+  const comments = forumThreadCounts(post.postId)?.comments ?? 0
+  return {
+    '@type': 'DiscussionForumPosting',
+    headline,
+    url: `${PUBLIC_URL}${path}`,
+    ...(author ? { author } : {}),
+    ...(iso(post.createdAt) ? { datePublished: iso(post.createdAt) } : {}),
+    ...(iso(post.editedAt) ? { dateModified: iso(post.editedAt) } : {}),
+    text: post.excerpt.trim() || headline,
+    interactionStatistic: { '@type': 'InteractionCounter', interactionType: 'https://schema.org/CommentAction', userInteractionCount: comments },
+  }
+}
+
+function forumPageMeta(postId: string, fallbackTitle: string, about: string, crumbs: [string, string][], posting = false): PageMeta {
   if (!forumReady()) return unknownYet(crumbs)
   const post = forumPost(postId)
   if (!post) return missing(crumbs)
@@ -317,6 +351,7 @@ function forumPageMeta(postId: string, fallbackTitle: string, about: string, cru
     description: clamp(post.excerpt.trim() ? `${title} — ${post.excerpt}` : `${title} — ${about}`),
     crumbs,
     ...(post.createdAt ? { article: { publishedTime: new Date(post.createdAt).toISOString(), modifiedTime: post.editedAt ? new Date(post.editedAt).toISOString() : null } } : {}),
+    ...(posting ? { entity: postingEntity(post, `/discussions/${postId}`, postTitle(post.title, fallbackTitle)) } : {}),
   }
 }
 
@@ -804,7 +839,7 @@ export function pageMeta(path: string): PageMeta {
   if (head === 'discussions' && a && parts.length === 2) {
     const crumbs: [string, string][] = [CRUMB_HOME, CRUMB_GOVERNANCE, ['Discussions', '/discussions']]
     if (!/^[A-Za-z0-9]{1,40}$/.test(a)) return missing(crumbs)
-    return forumPageMeta(a, 'Discussion', 'a Hydration governance discussion and its comments.', crumbs)
+    return forumPageMeta(a, 'Discussion', 'a Hydration governance discussion and its comments.', crumbs, true)
   }
 
   if (head === 'governance' && a) {
@@ -845,6 +880,16 @@ export function pageMeta(path: string): PageMeta {
           ? clamp(excerpt ? `${named} — ${verdict}${excerpt}` : `${named} — ${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`)
           : clamp(`${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`),
         heading: named ?? `${label} referendum #${index}`,
+        entity: {
+          '@type': 'Article',
+          headline: referendumTitle(a, index, title),
+          url: `${PUBLIC_URL}/referendum/${a}/${index}`,
+          image: `${PUBLIC_URL}/og-image.png`,
+          ...(shown && postAuthor(shown) ? { author: postAuthor(shown) } : {}),
+          ...(iso(shown?.createdAt) ? { datePublished: iso(shown?.createdAt) } : {}),
+          ...(iso(shown?.editedAt) ? { dateModified: iso(shown?.editedAt) } : {}),
+          ...(excerpt ? { description: clamp(excerpt) } : {}),
+        },
         ...(status ? {
           facts: [
             ['Referendum', `${label} #${index}`], ['Status', status],
@@ -995,6 +1040,7 @@ export function renderHead(meta: PageMeta, path: string): string {
   ]
   const breadcrumb = breadcrumbJsonLd(meta, path)
   if (breadcrumb) lines.push(breadcrumb)
+  if (meta.entity && !meta.notFound) lines.push(jsonLd({ '@context': 'https://schema.org', ...meta.entity }))
   // The only two site-level entities Google still does anything with: WebSite
   // decides the site NAME shown under a result, Organization feeds the knowledge
   // panel and logo. Home page only — on an inner page they would be a claim
@@ -1009,12 +1055,16 @@ export function renderHead(meta: PageMeta, path: string): string {
 // HTML-escaped, plus `<` so a name containing "</script" cannot close it.
 function breadcrumbJsonLd(meta: PageMeta, path: string): string | null {
   if (!meta.crumbs?.length) return null
-  const items = [...meta.crumbs.map(([name, to]) => ({ name, url: `${PUBLIC_URL}${to}` })), { name: meta.title, url: `${PUBLIC_URL}${path}` }]
+  const items = [...meta.crumbs.map(([name, to]) => ({ name, url: `${PUBLIC_URL}${to}` })), { name: meta.title, url: `${PUBLIC_URL}${meta.canonicalPath ?? path}` }]
   const data = {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',
     itemListElement: items.map((item, i) => ({ '@type': 'ListItem', position: i + 1, name: item.name, item: item.url })),
   }
+  return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`
+}
+
+function jsonLd(data: unknown): string {
   return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`
 }
 

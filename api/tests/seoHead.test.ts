@@ -555,6 +555,25 @@ describe('governance forum pages', () => {
     }
   })
 
+  it('describes a discussion as a DiscussionForumPosting and a referendum as an Article, escaped', () => {
+    setForumSnapshotForTest({
+      posts: new Map([
+        ['s8', meta({ postId: 's8', title: 'Fees </script><b>', excerpt: 'Lower them', authorLegacyName: 'alice', createdAt: Date.parse('2026-03-01T10:00:00Z') })],
+        ['opengov:433', meta({ postId: 'opengov:433', kind: 'opengov', title: 'Convert WBTC', excerpt: 'Swap it', createdAt: Date.parse('2026-03-02T10:00:00Z') })],
+      ]),
+    })
+    const ld = (head: string) => [...head.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(m => JSON.parse(m[1]))
+    const discussionHead = renderHead(pageMeta('/discussions/s8'), '/discussions/s8')
+    expect(discussionHead).not.toContain('</script><b>')
+    const posting = ld(discussionHead).find(d => d['@type'] === 'DiscussionForumPosting')
+    expect(posting).toMatchObject({ '@context': 'https://schema.org', headline: 'Fees </script><b>', author: { '@type': 'Person', name: 'alice' }, datePublished: '2026-03-01T10:00:00.000Z', text: 'Lower them' })
+    expect(posting.interactionStatistic.userInteractionCount).toBe(0)
+    const article = ld(renderHead(pageMeta('/referendum/opengov/433'), '/referendum/opengov/433')).find(d => d['@type'] === 'Article')
+    expect(article).toMatchObject({ headline: 'Hydration referendum #433: Convert WBTC', datePublished: '2026-03-02T10:00:00.000Z', description: 'Swap it' })
+    // A missing page claims no entity.
+    expect(renderHead(pageMeta('/discussions/s999'), '/discussions/s999')).not.toContain('DiscussionForumPosting')
+  })
+
   it('says nothing it cannot know before the forum store has loaded', () => {
     setForumSnapshotForTest(null)
     expect(pageMeta('/discussions/s5').notFound).toBeUndefined()

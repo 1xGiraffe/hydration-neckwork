@@ -249,8 +249,18 @@ export function parseHeadEvent(data: string, prev: HeadFrame): HeadFrame | null 
   } catch { return null }
 }
 
+// A crawler renders a page once and leaves: an endless head stream would hold a
+// connection (and a stream slot, 8 per client address) for the length of its
+// render budget to push blocks nobody reads. Its feeds poll instead, as they do
+// whenever the stream is down.
+const CRAWLER_UA_RE = /(?:bot|crawler|spider|slurp)\b|facebookexternalhit|google-inspectiontool|googleother/i
+export function isCrawlerAgent(ua: string): boolean {
+  return CRAWLER_UA_RE.test(ua)
+}
+
 function connectHead(): void {
   if (source || headListeners.size === 0 || typeof EventSource === 'undefined') return
+  if (typeof navigator !== 'undefined' && isCrawlerAgent(navigator.userAgent ?? '')) return
   source = new EventSource('/api/explorer/live')
   openHeadTagGate()
   source.addEventListener('open', () => setStreamHealthy(true))
