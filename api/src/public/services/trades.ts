@@ -297,27 +297,110 @@ async function globalRows(
     // One count per filter, shared by every page of it: the predicate spans the
     // whole table, so it is the one read worth holding longer than the page cache.
     cached(`pub:trades-count:global:${[...assets].sort().join(',')}`, 30_000, async () => {
-      // A whole-table scan per distinct asset set: at most two run at once, so a
-      // stream of fresh sets queues here instead of taking the process's sockets.
+      // At most two counts run at once, so a stream of fresh asset sets queues here
+      // instead of taking the process's sockets.
       const release = await countLimiter.acquire()
       try {
-        const res = await client.query({
-          // uniqExact over the replacement key, not count(): a replayed row must not
-          // inflate the total the pager sizes itself on.
-          query: `-- pub:trades:global-count
-              SELECT toString(uniqExact(bitOr(bitShiftLeft(toUInt64(block_height), 32), toUInt64(event_index)))) AS total
-              FROM ${source}
-              WHERE ${GLOBAL_NET_ROWS_SQL}${sourceAssetFilter}`,
-          query_params: params,
-          format: 'JSONEachRow',
-        })
-        return Number((await res.json<{ total: string }>())[0]?.total ?? 0)
+        return await globalCount(client, source, sourceAssetFilter, params)
       } finally {
         release()
       }
     }),
   ])
   return { rows, totalCount }
+}
+
+/**
+ * The global total, exact, summed per partition. Both sources are partitioned by
+ * the month of `block_timestamp`, a function of the block, so an event key lives in
+ * exactly one partition and the per-partition uniqExact counts add up to the
+ * whole-table uniqExact. A partition's count is held while its data provably stands
+ * still: the set of its active part names (an insert, a merge, an ATTACH and a
+ * mutation each change it) and the content of the one other input the predicate
+ * reads, the legacy DCA blocks (`dcaBlocksFingerprint`). Both are read BEFORE any
+ * count, so a change landing during a count re-counts that partition next time.
+ * Only the partitions that moved are re-counted — on a quiet history, the current
+ * month — instead of the whole table on every expiry.
+ */
+const PARTITION_COUNT_FILTERS = 64
+const partitionCounts = new Map<string, Map<string, { sig: string; count: number }>>()
+
+export async function globalCount(
+  client: ClickHouseClient,
+  source: string,
+  sourceAssetFilter: string,
+  params: Record<string, unknown>,
+): Promise<number> {
+  const table = source.replace(/^price_data\./, '')
+  let sigs: Map<string, string>
+  try {
+    const [partsRes, dca] = await Promise.all([
+      client.query({
+        query: `-- pub:trades:global-count-parts
+            SELECT partition_id AS p, arrayStringConcat(arraySort(groupArray(name)), ',') AS names
+            FROM system.parts WHERE database = 'price_data' AND table = {table:String} AND active
+            GROUP BY partition_id`,
+        query_params: { table },
+        format: 'JSONEachRow',
+      }).then(r => r.json<{ p: string; names: string }>()),
+      dcaBlocksFingerprint(client),
+    ])
+    sigs = new Map(partsRes.map(r => [String(r.p), `${dca}|${r.names}`]))
+  } catch {
+    return wholeTableCount(client, source, sourceAssetFilter, params)
+  }
+  const key = `${source}${sourceAssetFilter}:${JSON.stringify(params.assets ?? [])}`
+  const memo = partitionCounts.get(key) ?? new Map<string, { sig: string; count: number }>()
+  partitionCounts.delete(key)
+  partitionCounts.set(key, memo)
+  while (partitionCounts.size > PARTITION_COUNT_FILTERS) partitionCounts.delete(partitionCounts.keys().next().value!)
+  for (const p of [...memo.keys()]) if (!sigs.has(p)) memo.delete(p)
+  const stale = [...sigs].filter(([p, sig]) => memo.get(p)?.sig !== sig).map(([p]) => p)
+  if (stale.length) {
+    const res = await client.query({
+      // uniqExact over the replacement key, not count(): a replayed row must not
+      // inflate the total the pager sizes itself on.
+      query: `-- pub:trades:global-count
+          SELECT _partition_id AS p, toString(uniqExact(bitOr(bitShiftLeft(toUInt64(block_height), 32), toUInt64(event_index)))) AS n
+          FROM ${source}
+          WHERE _partition_id IN {partitions:Array(String)} AND ${GLOBAL_NET_ROWS_SQL}${sourceAssetFilter}
+          GROUP BY p`,
+      query_params: { ...params, partitions: stale },
+      format: 'JSONEachRow',
+    })
+    const counted = new Map((await res.json<{ p: string; n: string }>()).map(r => [String(r.p), Number(r.n)]))
+    for (const p of stale) memo.set(p, { sig: sigs.get(p)!, count: counted.get(p) ?? 0 })
+  }
+  let total = 0
+  for (const p of sigs.keys()) total += memo.get(p)!.count
+  return total
+}
+
+/** The legacy DCA blocks the net-row rule reads (GLOBAL_NET_ROWS_SQL's subquery), as a content fingerprint. */
+async function dcaBlocksFingerprint(client: ClickHouseClient): Promise<string> {
+  const res = await client.query({
+    query: `-- pub:trades:global-count-dca
+        SELECT toString(count()) AS n, toString(groupBitXor(cityHash64(block_height))) AS x
+        FROM (SELECT DISTINCT block_height FROM price_data.dca_events
+              WHERE event_name = 'DCA.TradeExecuted' AND block_height < {renameBlock:UInt32})`,
+    query_params: { renameBlock: ROUTER_NET_RENAME_BLOCK },
+    format: 'JSONEachRow',
+  })
+  const r = (await res.json<{ n: string; x: string }>())[0]
+  return `${r?.n ?? 0}:${r?.x ?? 0}`
+}
+
+/** The same total in one whole-table read, when the part list cannot be read. */
+async function wholeTableCount(client: ClickHouseClient, source: string, sourceAssetFilter: string, params: Record<string, unknown>): Promise<number> {
+  const res = await client.query({
+    query: `-- pub:trades:global-count
+        SELECT toString(uniqExact(bitOr(bitShiftLeft(toUInt64(block_height), 32), toUInt64(event_index)))) AS total
+        FROM ${source}
+        WHERE ${GLOBAL_NET_ROWS_SQL}${sourceAssetFilter}`,
+    query_params: params,
+    format: 'JSONEachRow',
+  })
+  return Number((await res.json<{ total: string }>())[0]?.total ?? 0)
 }
 
 async function accountRows(

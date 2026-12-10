@@ -76,6 +76,8 @@ function fakeClient(overrides: { global?: Row[]; account?: Row[]; aliases?: Row[
         if (query.includes('uniqExact')) {
           // The count is over the replacement key, so duplicates never inflate it.
           const keys = new Set(matching.map(row => `${row.block_height}:${row.event_index}`))
+          // The global count is summed per partition (one here, see the parts list).
+          if (query.includes('_partition_id')) return queryResult([{ p: '202606', n: String(keys.size) }])
           return queryResult([{ total: String(keys.size) }])
         }
         // The global feed reads a bounded window and cuts the page itself (after
@@ -85,6 +87,9 @@ function fakeClient(overrides: { global?: Row[]; account?: Row[]; aliases?: Row[
         const limit = Number(params.limit ?? 20)
         return queryResult(matching.slice(offset, offset + limit))
       }
+      // One partition whose part names follow the rows it holds, as a real part list does.
+      if (query.includes('FROM system.parts')) return queryResult([{ p: '202606', names: `p_${JSON.stringify(overrides.global ?? GLOBAL_ROWS).length}` }])
+      if (query.includes('-- pub:trades:global-count-dca')) return queryResult([{ n: '0', x: '0' }])
       // Checked before swap_activity: the account model's name contains it.
       if (query.includes('FROM price_data.account_swap_activity')) {
         return page(overrides.account ?? ACCOUNT_ROWS)
