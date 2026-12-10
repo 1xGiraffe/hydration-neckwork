@@ -18,6 +18,7 @@ import { H2O_ASSET_ID, PRICE_ALIAS_ID, allExplorerAssets, priceAssetId } from '.
 import { JUICER_CUSTODY_CONTRACTS } from './juicer.ts'
 import { BIL_CUSTODY_CONTRACTS } from './bil.ts'
 import { BONDS_POT_ACCOUNT } from './bonds.ts'
+import { oracleFillIds, oracleFillReserves, oracleFillRowsSql } from './oracleFill.ts'
 
 /**
  * The Omnipool's own pallet account, `modl` + `omnipool` — the fee recipient that
@@ -209,15 +210,18 @@ export function priceIsFresh(priceSec: number, atSec: number): boolean {
 }
 
 /**
- * The candle reach of the AGGREGATE models — the USD volume, pair-volume, revenue and
- * yield folds and the windows read beside them (pricedCteSql over ANCHORED_PRICE_WINDOW
- * and its twins, the user-revenue fold's carry). Their window, not each leg, is what
- * this bounds, and their published buckets were folded under it; no fingerprint
- * carries it, so moving it would re-value no stored bucket and leave each table mixed.
- * It stays at its value until those folds are re-valued under PRICE_LOOKBACK_DAYS as
- * a whole.
+ * THE staleness rule in SQL, over a row ASOF-joined to a closes relation under `alias`
+ * (columns `price_time`, `close`): the close it matched when that close became known
+ * at most PRICE_LOOKBACK_DAYS before the start of the row's hour (`tsExpr`), else 0 —
+ * "no close", exactly what an unmatched ASOF LEFT JOIN already yields, so every
+ * consumer's unpriced branch (`close > 0`) takes it. Judged from the row's HOUR, the
+ * grain priceIsFresh and the explorer's close cache use, so a SQL value and a
+ * TypeScript one never disagree at the bound. Every read of a matched close goes
+ * through this: the match alone has no age limit.
  */
-export const AGGREGATE_PRICE_LOOKBACK_DAYS = 30
+export function freshCloseSql(alias: string, tsExpr: string): string {
+  return `if(${alias}.price_time >= toStartOfHour(${tsExpr}) - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY, ${alias}.close, toDecimal128(0, 12))`
+}
 
 // USD is carried as an integer count of 1e-12 USD — the exact scale of the
 // Decimal(38,12) columns the queries return, so every sum and comparison below
@@ -377,8 +381,15 @@ function priceIdUniverse(): string {
  * belongs here too.
  */
 export function valuationRegistryFingerprintSql(assetExpr: string): string {
-  return `cityHash64(${assetExpr}, ${amountUnitSql(assetExpr)}, ${priceAliasSql(assetExpr)},
+  // The oracle fill's membership (oracleFill.ts) is a valuation input too: an asset
+  // entering or leaving it re-values exactly the buckets holding it. XOR-ed in only for
+  // a member, so every other asset's fingerprint is exactly what it was without it.
+  const fill = oracleFillIds()
+  const base = `cityHash64(${assetExpr}, ${amountUnitSql(assetExpr)}, ${priceAliasSql(assetExpr)},
            has([${priceIdUniverse()}], ${priceAliasSql(assetExpr)}))`
+  return fill.length
+    ? `bitXor(${base}, if(has([${fill.join(',')}], ${priceAliasSql(assetExpr)}), cityHash64('oracle-fill', ${priceAliasSql(assetExpr)}), toUInt64(0)))`
+    : base
 }
 
 /**
@@ -391,22 +402,31 @@ export function valuationRegistryFingerprintSql(assetExpr: string): string {
 export const ANCHORED_LEG_WINDOW = `block_timestamp > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR
       AND block_timestamp <= {anchor:DateTime}`
 
-/** The candle window that covers ANCHORED_LEG_WINDOW plus the aggregate models' lookback. */
-export const ANCHORED_PRICE_WINDOW = `interval_start > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR - INTERVAL ${AGGREGATE_PRICE_LOOKBACK_DAYS} DAY
+/** The candle window that covers ANCHORED_LEG_WINDOW plus the staleness bound before its first hour. */
+export const ANCHORED_PRICE_WINDOW = `interval_start > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY - INTERVAL 2 HOUR
         AND interval_start <= {anchor:DateTime}`
 
 /**
  * The closed 1h closes available inside the window, keyed by the hour they became
  * usable (`interval_start + 1 HOUR`), so an ASOF join on `price_time <=
- * block_timestamp` picks the newest price that already existed at the fill.
+ * block_timestamp` picks the newest price that already existed at the fill — and,
+ * where no venue prices a primary-market reserve, the market's oracle (oracleFill.ts),
+ * keyed by the moment each change was observed. Read the matched close through
+ * freshCloseSql: the match alone has no age limit.
  */
 export function priceSourceSql(windowPredicate: string = ANCHORED_PRICE_WINDOW): string {
+  const fill = oracleFillReserves()
   return `(
       SELECT asset_id, interval_start + INTERVAL 1 HOUR AS price_time, argMaxMerge(close_state) AS close
       FROM price_data.ohlc_1h
       WHERE asset_id IN (${priceIdUniverse()})
         AND ${windowPredicate}
-      GROUP BY asset_id, interval_start
+      GROUP BY asset_id, interval_start${fill.length ? `
+      UNION ALL
+      SELECT asset_id, t AS price_time, close
+      FROM (SELECT asset_id, t, close, toStartOfHour(t) AS interval_start FROM ${oracleFillRowsSql(fill)})
+      WHERE asset_id IN (${priceIdUniverse()})
+        AND ${windowPredicate}` : ''}
     )`
 }
 
@@ -439,7 +459,7 @@ export function legsCteSql(venuePredicate: string, timePredicate: string = ANCHO
 
 /**
  * A leg's event-time USD value: `amount × close ÷ 10^decimals`, at the 1e-12
- * scale, with 0 standing in for an asset that had no closed candle.
+ * scale, with 0 standing in for an asset that had no fresh close (freshCloseSql).
  *
  * The plain decimal OPERATORS, not `multiplyDecimal`/`divideDecimal`. The two
  * forms are the same integer arithmetic — `Decimal256(0) * Decimal256(12)` is a
@@ -461,7 +481,7 @@ export function pricedCteSql(extraColumns: string[] = [], priceSource: string = 
   return `priced AS (
     SELECT ${extra}l.block_height AS block_height, l.event_index AS event_index, l.leg_kind AS leg_kind,
            l.asset_id AS asset_id,
-           toDecimal256(l.amount, 0) * toDecimal256(p.close, 12) / ${amountUnitSql('l.asset_id')} AS usd
+           toDecimal256(l.amount, 0) * toDecimal256(${freshCloseSql('p', 'l.block_time')}, 12) / ${amountUnitSql('l.asset_id')} AS usd
     FROM legs l
     ASOF LEFT JOIN ${priceSource} p
       ON p.asset_id = ${priceAliasSql('l.asset_id')} AND p.price_time <= l.block_time

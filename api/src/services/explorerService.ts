@@ -65,7 +65,7 @@ import { currentMmOraclePrices, withMmOraclePrices } from './mmOraclePrices.ts'
 import { deriveFeePayment, hasSubstrateFee, type FeePaymentEvent } from './extrinsicFeePayment.ts'
 import { XCM_BARRIER_EVENTS, XCM_IN_DEPOSIT_EVENTS, XCM_IN_WALK_EVENTS, XCM_WALK_CROSSABLE_EVENTS } from './xcmWalkEvents.ts'
 import { trappedArrivals, trappedArrivalsKnown, type TrappedArrival } from './xcmTrappedArrivals.ts'
-import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, priceIsFresh, currencyReserveResidual, custodyAccountSql, erc20WalletPotSql, formatUnits, isCurrencyReserveAccount, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
+import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, freshCloseSql, priceIsFresh, currencyReserveResidual, custodyAccountSql, erc20WalletPotSql, formatUnits, isCurrencyReserveAccount, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
 import { bridgeLabel, xcmJourneySourcesFor, xcmJourneysByOriginTx, type XcmJourneySource } from './xcmJourneyService.ts'
 import { queryLockBreakdowns, type AssetLockBreakdown, type BalanceLockComponent, type BalanceLockTranche, type BalanceUnlockSlice } from './lockBreakdownService.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
@@ -1614,19 +1614,9 @@ function historicalClosesRelationSql(options: { priceIds?: string; narrowTo?: st
            ) GROUP BY asset_id${fill(`${boundary} - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY`)})`
 }
 
-/**
- * THE staleness rule (valuation.ts PRICE_LOOKBACK_DAYS) over a row joined to the
- * closes relation under `alias`: the close it matched when that close became known at
- * most PRICE_LOOKBACK_DAYS before the start of the row's hour, else 0 — "no close",
- * exactly what an unmatched ASOF LEFT JOIN already yields, so every consumer's
- * unpriced branch (`close > 0`) takes it. Judged from the row's HOUR, the grain the
- * TypeScript valuation (historicalCloses) caches closes at, so a SQL USD floor and
- * the value the row then shows can never disagree at the bound. Every read of a
- * matched close goes through this: the match alone has no age limit.
- */
-export function freshCloseSql(alias: string, tsExpr: string): string {
-  return `if(${alias}.price_time >= toStartOfHour(${tsExpr}) - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY, ${alias}.close, toDecimal128(0, 12))`
-}
+// THE staleness rule's SQL twin lives with the rule (valuation.ts freshCloseSql); re-exported
+// for the surfaces and tests that reach it through this module.
+export { freshCloseSql }
 
 // The lower bound a dated (or block-floored) window puts on its rows' timestamps,
 // as a SQL DateTime, for historicalClosesRelationSql's `since`.

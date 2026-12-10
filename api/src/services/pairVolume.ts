@@ -2,7 +2,7 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
 import { priceAssetId } from './explorerAssets.ts'
 import { nettedTradeSidesSql, routedNettedCteSql } from './poolVolumes.ts'
-import { AGGREGATE_PRICE_LOOKBACK_DAYS, amountUnitSql, priceAliasSql, priceSourceSql, scaledDecimal, scaledUsd } from './valuation.ts'
+import { PRICE_LOOKBACK_DAYS, amountUnitSql, priceAliasSql, priceSourceSql, scaledDecimal, scaledUsd } from './valuation.ts'
 import { hourFingerprintSql, hourLegsPredicate, type FoldHour } from './volumeHourly.ts'
 
 // PAIR VOLUME — the dollar value of the trades between two assets, per 5-minute
@@ -213,7 +213,7 @@ SELECT asset_lo, asset_hi, toUnixTimestamp(interval_start) AS t, toString(volume
 FROM (
 ${pairVolumeRowsSql(
   `block_timestamp >= toDateTime({from:UInt32}) AND block_timestamp <= toDateTime({to:UInt32})`,
-  priceSourceSql(`interval_start > toDateTime({from:UInt32}) - INTERVAL ${AGGREGATE_PRICE_LOOKBACK_DAYS} DAY AND interval_start <= toDateTime({to:UInt32})`),
+  priceSourceSql(`interval_start > toDateTime({from:UInt32}) - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY - INTERVAL 2 HOUR AND interval_start <= toDateTime({to:UInt32})`),
 )}
 )`,
       query_params: { from, to: head.time },

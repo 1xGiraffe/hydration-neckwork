@@ -44,7 +44,8 @@ import {
   type HolderSets,
 } from './userRevenueStreams.ts'
 import { formatUsd1e12, parseUsd1e12, splitProRata, usd1e12 } from './userRevenueMath.ts'
-import { AGGREGATE_PRICE_LOOKBACK_DAYS } from './valuation.ts'
+import { PRICE_LOOKBACK_SEC } from './valuation.ts'
+import { candleClosesSql, loadOracleFillIds } from './oracleFill.ts'
 
 /** Every query of the fold runs under these caps (the bounded catch-up lane). */
 export const USER_REVENUE_QUERY_SETTINGS = { max_threads: 4, max_memory_usage: '6000000000' } as const
@@ -170,8 +171,8 @@ export function hourIndexOfBlock(w: FoldWindow, block: number): number {
 
 // ── prices ─────────────────────────────────────────────────────────────────────
 
-/** How far back a missing candle is carried: the aggregate models' reach (valuation.ts AGGREGATE_PRICE_LOOKBACK_DAYS), which this fold's published months were valued under. */
-export const PRICE_CARRY_SECONDS = AGGREGATE_PRICE_LOOKBACK_DAYS * DAY
+/** How far back a missing candle is carried: the house staleness rule (valuation.ts PRICE_LOOKBACK_DAYS). */
+export const PRICE_CARRY_SECONDS = PRICE_LOOKBACK_SEC
 
 /**
  * Closed 1h candles per price asset over the window (and the carry before it).
@@ -214,11 +215,13 @@ export class HourPricer {
     if (!ids.length) return
     const from = this.w.fromHour - HOUR - PRICE_CARRY_SECONDS
     const to = this.w.fromHour + this.w.hours * HOUR
+    // The venue's candles and, where no venue prices a primary-market reserve, the
+    // market's oracle (oracleFill.ts), as every historical valuation reads them.
+    await loadOracleFillIds(client)
     const got = await rows<{ a: string; t: string; c: string }>(client, `
-      SELECT asset_id AS a, toUnixTimestamp(interval_start) AS t, toString(argMaxMerge(close_state)) AS c
-      FROM price_data.ohlc_1h
-      WHERE asset_id IN {ids:Array(UInt32)} AND interval_start >= {from:DateTime} AND interval_start < {to:DateTime}
-      GROUP BY a, t ORDER BY a, t`, { ids, from: chTimestamp(from), to: chTimestamp(to) }, 'ur:prices')
+      SELECT asset_id AS a, toUnixTimestamp(interval_start) AS t, toString(close) AS c
+      FROM ${candleClosesSql('1h', '{ids:Array(UInt32)}', '{from:DateTime}', '{to:DateTime} - INTERVAL 1 SECOND')}
+      ORDER BY a, t`, { ids, from: chTimestamp(from), to: chTimestamp(to) }, 'ur:prices')
     for (const id of ids) this.series.set(id, { t: [], c: [] })
     for (const r of got) {
       const s = this.series.get(Number(r.a))!

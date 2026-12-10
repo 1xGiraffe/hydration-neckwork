@@ -15,6 +15,7 @@
 // poll interval.
 
 import { createLongOpClickHouseClient, type ClickHouseClient } from '../db/client.ts'
+import { loadOracleFillIds } from '../services/oracleFill.ts'
 import { loadExplorerAssets } from '../services/explorerAssets.ts'
 // xcm_arrivals stores the output of the activity feed's own inbound-XCM walk rather
 // than restating it, so this process runs that service's code and has to give it the
@@ -154,6 +155,10 @@ export async function runCycle({ jobs, loadAssets, makeClient }: RunCycleDeps): 
     let assetsOk = true
     try {
       await loadAssets(client)
+      // The historical oracle fill's reserve set (oracleFill.ts) is a valuation input
+      // of every valued fold and part of its registry fingerprint; it is read after the
+      // registry it filters on.
+      await loadOracleFillIds(client)
     } catch (err) {
       assetsOk = false
       console.error('[derivations] asset registry refresh failed', err)

@@ -60,7 +60,7 @@ import {
 import { loadProtocolHolders } from './userRevenueFold.ts'
 import { loadStableswapPools } from './userRevenueLp.ts'
 import type { HolderSets } from './userRevenueStreams.ts'
-import { DECIMAL_STRINGS, OMNIPOOL_ACCOUNT, scaledUsd } from './valuation.ts'
+import { DECIMAL_STRINGS, OMNIPOOL_ACCOUNT, freshCloseSql, scaledUsd } from './valuation.ts'
 
 let client: ClickHouseClient
 
@@ -224,8 +224,8 @@ WITH pot_inflows AS (
 )
 SELECT pot${bucketExpr ? `, toUnixTimestamp(${bucketExpr}) AS t` : ''},
        toString(sum(r.amount)) AS amount,
-       toString(sum(if(p.close > 0,
-         r.amount * toDecimal256(p.close, 12) / toDecimal256(${10n ** 12n}, 0),
+       toString(sum(if(${freshCloseSql('p', 'r.hour_start')} > 0,
+         r.amount * toDecimal256(${freshCloseSql('p', 'r.hour_start')}, 12) / toDecimal256(${10n ** 12n}, 0),
          toDecimal256(0, 12)))) AS usd
 FROM pot_inflows r
 ASOF LEFT JOIN (

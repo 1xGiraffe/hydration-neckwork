@@ -254,7 +254,7 @@ describe('volume SQL invariants', () => {
       // per-leg hash) and measured at 48.7 → 6.1 CPU-seconds for the 30-day
       // netted total. The published numbers depend on that equality, so if this
       // ever has to go back, re-prove it the same way.
-      expect(sql).toContain('toDecimal256(l.amount, 0) * toDecimal256(p.close, 12) /')
+      expect(sql).toContain('toDecimal256(l.amount, 0) * toDecimal256(if(p.price_time >= toStartOfHour(l.block_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12)), 12) /')
       expect(sql).not.toContain('divideDecimal(multiplyDecimal(toDecimal256(l.amount, 0)')
     }
   })
@@ -274,9 +274,9 @@ describe('volume SQL invariants', () => {
     // through three more sources. account_trade_volume (4.70 → 2.65 CPU-s) and
     // revenue_events (8.59 → 5.70) both PERSIST what this computes.
     expect(buildStableswapYieldSql())
-      .toContain('toDecimal256(s.reserve_raw, 0) * toDecimal256(p.close, 12) /')
+      .toContain('toDecimal256(s.reserve_raw, 0) * toDecimal256(if(p.price_time >= toStartOfHour(s.sample_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12)), 12) /')
     expect(accountTradeVolumeInsertSql('202601', [{ bucket: '81816', fingerprint: '0' }], 'price_data.account_trade_volume_staging', { computedAt: '2026-01-01 00:00:00' }))
-      .toContain(') * toDecimal256(p.close, 12) / toDecimal256(')
+      .toContain(') * toDecimal256(if(p.price_time >= toStartOfHour(n.block_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12)), 12) / toDecimal256(')
     for (const stream of REVENUE_STREAMS) {
       if (stream === 'hollar_borrow') continue
       const sql = buildRevenueEventRowsSql(stream)
@@ -284,7 +284,7 @@ describe('volume SQL invariants', () => {
       // hsm_revenue nets two priced legs instead of valuing one, so it is the one
       // stream that does not end in the shared valued tail.
       if (stream !== 'hsm_revenue') {
-        expect(sql).toContain('toDecimal256(r.amount, 0) * toDecimal256(p.close, 12) /')
+        expect(sql).toContain('toDecimal256(r.amount, 0) * toDecimal256(if(p.price_time >= toStartOfHour(r.block_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12)), 12) /')
       }
     }
 
@@ -319,7 +319,7 @@ describe('volume SQL invariants', () => {
 
     // Staker pot inflows, 3.70 → 2.76 CPU-s.
     const revenueService = await read('services/revenueService.ts')
-    expect(revenueService).toContain('r.amount * toDecimal256(p.close, 12) / toDecimal256(')
+    expect(revenueService).toContain("r.amount * toDecimal256(${freshCloseSql('p', 'r.hour_start')}, 12) / toDecimal256(")
     expect(revenueService).not.toContain('divideDecimal(')
 
     // HOLLAR's stable-share fold, 20.7 → 8.0 CPU-s, both divisions widened first.
@@ -340,7 +340,7 @@ describe('volume SQL invariants', () => {
     const revenueStreams = await read('services/revenueStreams.ts')
     expect(revenueStreams.match(/divideDecimal\(/g)).toHaveLength(1)
     expect(revenueStreams.match(/multiplyDecimal\(/g)).toHaveLength(1)
-    expect(revenueStreams).toContain('toDecimal256(r.amount, 0) * toDecimal256(p.close, 12) /')
+    expect(revenueStreams).toContain("toDecimal256(r.amount, 0) * toDecimal256(${freshCloseSql('p', 'r.block_time')}, 12) /")
   })
 
   it('carries the day and the fee split only for the surface that publishes them', async () => {

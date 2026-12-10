@@ -1,6 +1,7 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { cachedSwr } from './cache.ts'
 import { iso } from './isoTimestamp.ts'
+import { freshCloseSql } from './valuation.ts'
 import { PERC_DECIMALS, omnipoolFarmAprByAsset, renderPerc, scaled } from './farmApr.ts'
 import {
   ANCHORED_LEG_WINDOW, DECIMAL_STRINGS, OMNIPOOL_ACCOUNT, WINDOW_DAYS, WINDOW_HOURS, amountUnitSql,
@@ -300,8 +301,8 @@ samples AS (
 ),
 sample_legs AS (
   SELECT s.pool_id AS pool_id, s.block_height AS block_height,
-         toDecimal256(s.reserve_raw, 0) * toDecimal256(p.close, 12) / ${amountUnitSql('s.leg_asset')} AS leg_usd,
-         p.close AS close
+         toDecimal256(s.reserve_raw, 0) * toDecimal256(${freshCloseSql('p', 's.sample_time')}, 12) / ${amountUnitSql('s.leg_asset')} AS leg_usd,
+         ${freshCloseSql('p', 's.sample_time')} AS close
   FROM (
     SELECT pool_id, block_height, sample_time,
            tupleElement(leg, 1) AS leg_asset, tupleElement(leg, 2) AS reserve_raw

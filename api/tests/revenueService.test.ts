@@ -839,7 +839,9 @@ describe('user river SQL', () => {
     const { userFlowTailSql } = await import('../src/services/userRevenueLive.ts')
     const sql = userFlowTailSql()
     expect(sql).toMatch(/AS pf\s+ON pf\.asset_id = transform\(toUInt32\(.*\), \[34\], \[20\], toUInt32\(4294967295\)\)/)
-    expect(sql).toContain('if(pf.close > 0 AND (p.close <= 0 OR pf.price_time > p.price_time), pf.close, p.close) AS px')
+    // Each close is read through the staleness rule (valuation.ts freshCloseSql).
+    const pf = 'if(pf.price_time >= toStartOfHour(r.block_time) - INTERVAL 7 DAY, pf.close, toDecimal128(0, 12))', p = 'if(p.price_time >= toStartOfHour(r.block_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12))'
+    expect(sql).toContain(`if(${pf} > 0 AND (${p} <= 0 OR pf.price_time > p.price_time), ${pf}, ${p}) AS px`)
   })
 
   it('streams legacy staking at its mean, never from the staking pot\'s inflows', async () => {

@@ -4,10 +4,10 @@ import type { FoldWindow, Ledger } from '../src/services/userRevenueFold.ts'
 import { CHECKPOINT_POT, computeUserRevenueWindow, redemptionEscrowCustody, type AnchorIn } from '../src/services/userRevenueWindow.ts'
 import {
   ESCROW_CHECKPOINT_MARK, REDEMPTION_ESCROWS, REDEMPTION_ESCROW_REMAINDER_VIA, RedemptionEscrowBook, escrowCheckpointPot, escrowEventsFromLogs,
-  pegBucketFingerprints, type EscrowEvent,
+  pegBucketFingerprints, ruleEraHash, type EscrowEvent,
 } from '../src/services/userRevenueTokens.ts'
 import { pegSegmentHash, type PegSegment } from '../src/services/userRevenueMath.ts'
-import { ethMappedAccount } from '../src/services/userRevenueStreams.ts'
+import { USER_REVENUE_RULE_ERAS, ethMappedAccount } from '../src/services/userRevenueStreams.ts'
 
 const UBIL = REDEMPTION_ESCROWS[0]
 const T = UBIL.topics
@@ -111,8 +111,10 @@ describe('redemption escrow: the token rule version joins only its own segments\
     expect(pegSegmentHash(550, seg, 1)).not.toBe(pegSegmentHash(550, seg))
     expect(pegSegmentHash(550, seg, 0)).toBe(pegSegmentHash(550, seg))
     const [ubil, prime] = [pegBucketFingerprints(new Map([[550, [seg]]]), [[H0, H0 + 3600]]), pegBucketFingerprints(new Map([[43, [seg]]]), [[H0, H0 + 3600]])]
-    expect(ubil[0]).toBe(pegSegmentHash(550, seg, 1))
-    expect(prime[0]).toBe(pegSegmentHash(43, seg))
+    // Every bucket since the price-staleness era carries its identity too (USER_REVENUE_RULE_ERAS).
+    const era = ruleEraHash(USER_REVENUE_RULE_ERAS.find(e => e.id === 'price-staleness')!)
+    expect(ubil[0]).toBe(pegSegmentHash(550, seg, 1) ^ era)
+    expect(prime[0]).toBe(pegSegmentHash(43, seg) ^ era)
   })
 })
 

@@ -6,7 +6,7 @@ import {
 } from '../src/services/userRevenueJuicer.ts'
 import type { FoldWindow, Ledger } from '../src/services/userRevenueFold.ts'
 import { USER_REVENUE_RULE_ERAS, ethMappedAccount, holderClassOf } from '../src/services/userRevenueStreams.ts'
-import { pegBucketFingerprints } from '../src/services/userRevenueTokens.ts'
+import { pegBucketFingerprints, ruleEraHash } from '../src/services/userRevenueTokens.ts'
 
 const VAULT = JUICER_VAULTS[0]
 const word = (v: bigint | number) => BigInt(v).toString(16).padStart(64, '0')
@@ -118,7 +118,8 @@ describe('the Juicer rule era', () => {
     const across = [era.fromTs - 600, era.fromTs + 3000] as const
     const after = [era.fromTs + 86_400, era.fromTs + 90_000] as const
     const [b, x, a] = pegBucketFingerprints(new Map(), [before, across, after])
-    expect(b).toBe(0n)
+    // Before the Juicer era only the earlier price-staleness era's identity is carried.
+    expect(b).toBe(ruleEraHash(USER_REVENUE_RULE_ERAS.find(e => e.id === 'price-staleness')!))
     expect(x).not.toBe(0n)
     expect(a).toBe(x)
   })

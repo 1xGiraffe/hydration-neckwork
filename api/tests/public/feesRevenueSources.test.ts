@@ -59,8 +59,8 @@ describe('hsm revenue is arbitrage profit plus buyback fees', () => {
     // fill whose close is missing, or whose computed profit is negative, is
     // dropped rather than guessed.
     expect(sql).toContain('IN (1002, 1003)')
-    expect(sql).toContain('if(peg, toDecimal256(1, 12), toDecimal256(p.close, 12))')
-    expect(sql).toContain('peg OR p.close > 0')
+    expect(sql).toContain('if(peg, toDecimal256(1, 12), toDecimal256(if(p.price_time >= toStartOfHour(f.block_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12)), 12))')
+    expect(sql).toContain('peg OR if(p.price_time >= toStartOfHour(f.block_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12)) > 0')
     expect(sql).toContain('usd > 0')
   })
 

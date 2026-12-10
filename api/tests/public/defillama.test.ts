@@ -256,7 +256,7 @@ describe('daily SQL invariants', () => {
     expect(sql).toContain('ASOF LEFT JOIN')
     // The candle window covers the range plus the staleness lookback, so a leg at
     // the very start of the range still finds the price that preceded it.
-    expect(sql).toContain("interval_start > toDateTime({from:String}, 'UTC') - INTERVAL 30 DAY")
+    expect(sql).toContain("interval_start > toDateTime({from:String}, 'UTC') - INTERVAL 7 DAY - INTERVAL 2 HOUR")
   })
 
   it('counts a trade once, at the larger of its two boundary sides', async () => {

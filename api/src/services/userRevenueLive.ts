@@ -47,7 +47,7 @@
 // read from remove events rather than fee legs) — they reach the books in the
 // hourly fold, not the river.
 
-import { OMNIPOOL_ACCOUNT, amountUnitSql, priceAliasSql, priceSourceSql, scaledUsd } from './valuation.ts'
+import { OMNIPOOL_ACCOUNT, amountUnitSql, freshCloseSql, priceAliasSql, priceSourceSql, scaledUsd } from './valuation.ts'
 import {
   V3_FEE_PROTOCOL_CTE,
   V3_FEE_PROTOCOL_SIDES_SQL,
@@ -303,7 +303,7 @@ SELECT r.stream AS stream, r.pot AS pot, r.block_height AS block_height, toStrin
        r.event_index AS event_index, r.leg_index AS leg_index, r.earner AS earner, r.row_asset AS asset_id,
        -- The fold's price rule (userRevenueFold.ts HourPricer.closeAt): an asset with a fill series
        -- (PRICE_SERIES_FILL, ETH ← WETH) takes the newer of its own close and the fill's.
-       if(pf.close > 0 AND (p.close <= 0 OR pf.price_time > p.price_time), pf.close, p.close) AS px,
+       if(${freshCloseSql('pf', 'r.block_time')} > 0 AND (${freshCloseSql('p', 'r.block_time')} <= 0 OR pf.price_time > p.price_time), ${freshCloseSql('pf', 'r.block_time')}, ${freshCloseSql('p', 'r.block_time')}) AS px,
        if(px > 0,
           toDecimal256(r.units, 0) * toDecimal256(px, 12) / ${amountUnitSql('r.row_asset')},
           toDecimal256(0, 12)) AS amount_usd

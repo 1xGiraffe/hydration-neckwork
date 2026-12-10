@@ -12,6 +12,7 @@
 
 import { allExplorerAssets, PRICE_ALIAS_ID, priceAssetId } from './explorerAssets.ts'
 import { ICE_POT_ACCOUNT, V3_POOLS_CTE, V3_TOKEN_ASSETS_CTE, v3TokenAssetSql } from './revenueStreams.ts'
+import { freshCloseSql, priceSourceSql } from './valuation.ts'
 
 // First block emitting Broadcast.Swapped (the unified swap-event era). At/above
 // this height a swap's hops are Broadcast.Swapped* events (grouped by their
@@ -61,11 +62,6 @@ function priceAliasSql(expr: string): string {
   return `transform(toUInt32(${expr}), [${from.join(',')}], [${to.join(',')}], toUInt32(${expr}))`
 }
 
-function priceIdUniverse(): string {
-  const ids = new Set<number>()
-  for (const a of allExplorerAssets()) { ids.add(a.assetId); ids.add(priceAssetId(a.assetId)) }
-  return [...ids].join(',') || '0'
-}
 
 // ── Buckets ──
 // A bucket is ACCOUNT_TRADE_VOLUME_BUCKET_BLOCKS consecutive blocks,
@@ -164,13 +160,13 @@ export function accountTradeVolumeSourceAssetsSql(): string {
 // same Decimal(76,12) type, and the published volume_usd/net_in_usd/net_out_usd
 // folds came out bit-identical.
 
-// The ASOF right side is the whole ohlc_1h feed for every priced asset. A candle
-// matches only where `price_time <= block_time`, so every candle whose hour closes
-// after the buckets' last trade is dead weight and can be cut. There is no safe
-// lower bound: an asset with no candle inside the buckets is valued at the last
-// candle before it, however far back that lies. `maxBlockTime` is the buckets' own
-// newest source block timestamp, carried by the bucket watermarks; omitting it
-// values against the whole feed.
+// The ASOF right side is the whole ohlc_1h feed for every priced asset (and the
+// oracle fill, valuation.ts priceSourceSql). A candle matches only where
+// `price_time <= block_time`, so every candle whose hour closes after the buckets'
+// last trade is dead weight and can be cut. The match is judged by the staleness
+// rule (freshCloseSql): a leg whose newest close is older than PRICE_LOOKBACK_DAYS
+// is unpriced. `maxBlockTime` is the buckets' own newest source block timestamp,
+// carried by the bucket watermarks; omitting it values against the whole feed.
 function priceWindowSql(maxBlockTime: string | undefined): string {
   if (maxBlockTime == null) return ''
   if (!DATETIME_RE.test(maxBlockTime)) {
@@ -519,12 +515,9 @@ net AS (
 ),
 valued AS (
   SELECT n.account AS account, n.block_height AS block_height, n.trade_key AS trade_key, n.all_aave AS all_aave,
-         n.net_amt * ${normFactorSql('n.asset_id', md)} * toDecimal256(p.close, 12) / toDecimal256('${usdDivisor}', 0) AS net_usd
+         n.net_amt * ${normFactorSql('n.asset_id', md)} * toDecimal256(${freshCloseSql('p', 'n.block_time')}, 12) / toDecimal256('${usdDivisor}', 0) AS net_usd
   FROM net n
-  ASOF LEFT JOIN (
-    SELECT asset_id, interval_start + INTERVAL 1 HOUR AS price_time, argMaxMerge(close_state) AS close
-    FROM price_data.ohlc_1h WHERE asset_id IN (${priceIdUniverse()})${priceWindowSql(opts.maxBlockTime)} GROUP BY asset_id, interval_start
-  ) p ON p.asset_id = ${priceAliasSql('n.asset_id')} AND p.price_time <= n.block_time
+  ASOF LEFT JOIN ${priceSourceSql(`1${priceWindowSql(opts.maxBlockTime)}`)} p ON p.asset_id = ${priceAliasSql('n.asset_id')} AND p.price_time <= n.block_time
 )
 SELECT account, block_height, trade_key,
        toDecimal128(greatest(sum(greatest(net_usd, toDecimal256(0, 12))), sum(greatest(-net_usd, toDecimal256(0, 12)))), 12) AS volume_usd,

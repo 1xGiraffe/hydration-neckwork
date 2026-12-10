@@ -77,17 +77,16 @@ describe('the SQL twin', () => {
     expect(alts.predicateSql).toContain(freshCloseSql('i', 'block_timestamp'))
   })
 
-  // Every read of a close matched out of the closes relation goes through the rule;
-  // the only bare reads left are the rule itself and the intent-window subset, which
-  // materialises matched closes (with their price_time) for a relation whose every
-  // consumer applies the rule.
+  // Every read of a close matched out of the closes relation goes through the rule
+  // (valuation.ts freshCloseSql); the only bare read left is the intent-window subset,
+  // which materialises matched closes (with their price_time) for a relation whose
+  // every consumer applies the rule.
   it('leaves no bare read of a matched close in the explorer', () => {
     const source = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
     const bare = source.split('\n').flatMap((line, i) =>
       /\b(?:p|value_price|liq_price|out_price)\.close\b|\$\{alias\}\.close|\$\{leg\.alias\}\.close/.test(line) ? [`${i + 1}: ${line.trim()}`] : [])
-    expect(bare).toHaveLength(2)
-    expect(bare[0]).toContain('${alias}.close, toDecimal128(0, 12))')
-    expect(bare[1]).toContain('toString(p.close) AS close')
+    expect(bare).toHaveLength(1)
+    expect(bare[0]).toContain('toString(p.close) AS close')
   })
 })
 

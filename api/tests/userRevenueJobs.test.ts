@@ -69,7 +69,7 @@ describe('user revenue staleness', () => {
     expect(sql).toContain('price_data.revenue_hour_watermarks')
     expect(sql).toContain('price_data.pool_swap_hour_watermarks')
     // A price row re-marks its hour and every hour its candle can be carried to (30 days), only when ingested after `since`.
-    expect(sql).toContain('SELECT arrayJoin(arrayMap(i -> hour + toIntervalHour(i), range(0, 720 + 2))) AS hour, max(price_ingest) AS own')
+    expect(sql).toContain('SELECT arrayJoin(arrayMap(i -> hour + toIntervalHour(i), range(0, 168 + 2))) AS hour, max(price_ingest) AS own')
     expect(sql).toContain('FROM price_data.pair_route_hour_watermarks WHERE price_ingest > {since:DateTime} GROUP BY hour')
     // A 600-block bucket is a cumulative mark at its EARLIEST hour (a bucket spanning an hour boundary keeps both).
     expect(sql).toContain('SELECT intDiv(block_height, 600) AS bucket, toStartOfHour(min(block_timestamp)) AS hour')

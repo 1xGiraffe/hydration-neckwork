@@ -41,8 +41,10 @@ import { chTimestamp } from './clickhouseTime.ts'
 // asset fee — from the module that owns the Omnipool's own math.
 import { HUB_ASSET_ID } from './lpMath.ts'
 import {
-  AGGREGATE_PRICE_LOOKBACK_DAYS,
   DECIMAL_STRINGS,
+  PRICE_LOOKBACK_DAYS,
+  freshCloseSql,
+  priceIsFresh,
   OMNIPOOL_ACCOUNT,
   amountUnitSql,
   priceAliasSql,
@@ -364,8 +366,8 @@ function valuedTailSql(stream: EventfulRevenueStream): string {
        toUInt32(r.asset_id) AS asset_id,
        toString(r.amount) AS amount,
        ${internalPayerFlagSql('r.account')} AS internal_payer,
-       if(p.close > 0,
-          toDecimal256(r.amount, 0) * toDecimal256(p.close, 12) / ${amountUnitSql('r.asset_id')},
+       if(${freshCloseSql('p', 'r.block_time')} > 0,
+          toDecimal256(r.amount, 0) * toDecimal256(${freshCloseSql('p', 'r.block_time')}, 12) / ${amountUnitSql('r.asset_id')},
           toDecimal256(0, 12)) AS amount_usd
 FROM rows r
 ASOF LEFT JOIN ${priceSourceSql()} p
@@ -658,12 +660,12 @@ valued AS (
          -- and throw away every cent. Only the collateral leg below has a scale-12
          -- dividend and can drop the adaptive-scale call.
          divideDecimal(toDecimal256(f.hollar_amount, 0), toDecimal256('${HOLLAR_UNIT_RAW}', 0), 12) AS hollar_usd,
-         toDecimal256(f.collateral_amount, 0) * if(peg, toDecimal256(1, 12), toDecimal256(p.close, 12))
+         toDecimal256(f.collateral_amount, 0) * if(peg, toDecimal256(1, 12), toDecimal256(${freshCloseSql('p', 'f.block_time')}, 12))
            / ${amountUnitSql('f.collateral_asset')} AS collateral_usd
   FROM fills f
   ASOF LEFT JOIN ${priceSourceSql()} p
     ON p.asset_id = ${priceAliasSql('f.collateral_asset')} AND p.price_time <= f.block_time
-  WHERE peg OR p.close > 0
+  WHERE peg OR ${freshCloseSql('p', 'f.block_time')} > 0
 ),
 priced AS (
   SELECT block_height, event_index, block_time,
@@ -1583,7 +1585,7 @@ function hollarPriceSql(): string {
 SELECT toString(interval_start + INTERVAL 1 HOUR) AS bucket, toString(argMaxMerge(close_state)) AS close
 FROM price_data.ohlc_1h
 WHERE asset_id = ${HOLLAR_ASSET_ID}
-  AND interval_start > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR - INTERVAL ${AGGREGATE_PRICE_LOOKBACK_DAYS} DAY
+  AND interval_start > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY - INTERVAL 2 HOUR
   AND interval_start <= {anchor:DateTime}
 GROUP BY interval_start
 ORDER BY interval_start`
@@ -1706,13 +1708,15 @@ WHERE vdebt != '' AND lower(asset_address) = {reserve:String}`,
   const sortedPrices = [...prices].sort(([a], [b]) => a - b)
   let priceIndex = 0
   let lastPrice = 0n
+  let lastPriceAt = 0
   for (let t = first; t <= endSeconds; t += HOUR) {
     while (priceIndex < sortedPrices.length && sortedPrices[priceIndex][0] <= t) {
       const p = sortedPrices[priceIndex][1]
-      if (p > 0n) lastPrice = p
+      if (p > 0n) { lastPrice = p; lastPriceAt = sortedPrices[priceIndex][0] }
       priceIndex += 1
     }
-    priceAtHour.set(t, lastPrice)
+    // The staleness rule: a close older than PRICE_LOOKBACK_DAYS prices no hour.
+    priceAtHour.set(t, lastPrice > 0n && priceIsFresh(lastPriceAt, t) ? lastPrice : 0n)
   }
 
   const HOLLAR_UNIT = 10n ** 18n

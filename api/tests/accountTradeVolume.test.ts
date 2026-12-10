@@ -44,7 +44,8 @@ describe('accountTradeVolumeInsertSql', () => {
     // proved bit-identical over 2.77 M netted legs including 1.10 M negative ones.
     const sql = sqlFor('202601')
     expect(sql).toContain('n.net_amt * toDecimal256(transform(')
-    expect(sql).toContain(') * toDecimal256(p.close, 12) / toDecimal256(')
+    // The match is read through the staleness rule (valuation.ts freshCloseSql).
+    expect(sql).toContain(') * toDecimal256(if(p.price_time >= toStartOfHour(n.block_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12)), 12) / toDecimal256(')
     expect(sql).not.toContain('divideDecimal(')
     expect(sql).not.toContain('multiplyDecimal(')
     expect(sql).not.toContain('toFloat64(')

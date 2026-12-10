@@ -44,9 +44,15 @@ export const USER_REVENUE_RULE_VERSION = 5
  *  - 'juicer': the Juicer strategy's custody pass-through (userRevenueJuicer.ts) and the
  *    HOLLAR borrow discount its vaults and loop are charged at (hollarDiscount.ts); from
  *    the contracts' deployment (block 16,630,305, 2026-11-05 01:35:24 UTC).
+ *  - 'price-staleness': the price carry (userRevenueFold.ts PRICE_CARRY_SECONDS, the house
+ *    staleness rule, valuation.ts PRICE_LOOKBACK_DAYS) and the primary market's oracle
+ *    fill (oracleFill.ts); from the first moment a carry longer than the bound could have
+ *    priced a cell (the first price series to stop for longer than it, on 2023-12-15,
+ *    plus the bound: 2023-12-22 00:00 UTC).
  */
 export const USER_REVENUE_RULE_ERAS: ReadonlyArray<{ id: string; fromTs: number; version: number }> = [
   { id: 'juicer', fromTs: 1_793_842_524, version: 1 },
+  { id: 'price-staleness', fromTs: 1_703_203_200, version: 1 },
 ]
 
 export type UserRevenueSign = 'earned' | 'paid' | 'both'
