@@ -25554,8 +25554,11 @@ const ASSET_PAGE_FULL_MS = 600_000
 // A step wider than this reads like a cold build anyway; it builds whole.
 const ASSET_PAGE_MAX_STEP_BLOCKS = 600
 // The recent windows (in blocks under the head) a whole build tries first, narrowest
-// first; see recentWindowFirst.
-export const ASSET_PAGE_RECENT_WINDOWS = [4_000, 32_000] as const
+// first, each eight times the last; see recentWindowFirst. The wide ones serve the thin
+// feeds (a rarely traded asset, a pool share whose transfers are mostly internal): a
+// read above a block skips every month partition before its day, so even the widest
+// costs a fraction of a whole build.
+export const ASSET_PAGE_RECENT_WINDOWS = [4_000, 32_000, 256_000, 2_048_000] as const
 const HELD_ASSET_PAGES = 64
 const heldAssetPages = new Map<string, HeldAssetPage>()
 const heldAssetPageFlights = new Map<string, Promise<ActivityRow[]>>()
@@ -25654,14 +25657,59 @@ async function recentWindowFirst(head: number, want: number, build: (above?: Ass
   return build()
 }
 
+// A pool's recent activity, newest first: the swaps executed in it merged with its share
+// token's feed (liquidity added and removed, trades of the share), cut to `limit`. When
+// the swaps alone fill the page, no share row older than the page's oldest swap block B
+// can make the cut — `limit` swaps outrank it — so the share feed is read only at or
+// above B (a read above a block holds every row of every source in its range, or
+// throws), instead of building the share's whole page: a pool share's own feed is
+// thin, and its newest `limit` rows can lie years back. The rows are the same.
+export async function getPoolActivity(poolId: number, members: number[], kind: string, limit: number): Promise<ActivityRow[]> {
+  const swaps = await getPoolSwaps(poolId, members, kind, limit)
+  const floor = poolShareFloor(swaps, limit)
+  const share = (floor == null ? null : await poolShareActivityFrom(poolId, limit, floor))
+    ?? await getAssetActivity(poolId, 'all', limit)
+  // One ordering for both halves: newest block first, later event first.
+  return [...swaps, ...share]
+    .sort((a, b) => b.blockHeight - a.blockHeight || (b.eventIndex ?? -1) - (a.eventIndex ?? -1))
+    .slice(0, limit)
+}
+
+// The lowest block a share row can hold and still make a pool page of `limit` rows: the
+// page's oldest swap block once the swaps fill the page (a share row in that block can
+// still outrank a swap by its event index), else none — the share feed then counts whole.
+export function poolShareFloor(swaps: ReadonlyArray<{ blockHeight: number }>, limit: number): number | null {
+  return swaps.length >= limit && limit > 0 ? Math.min(...swaps.map(r => r.blockHeight)) : null
+}
+
+// The share token's feed in blocks at or above `fromBlock`, at most its newest `limit`,
+// enriched as the asset page enriches it; null when a source cannot show the whole range
+// (the caller then builds the share's page whole).
+async function poolShareActivityFrom(poolId: number, limit: number, fromBlock: number): Promise<ActivityRow[] | null> {
+  const block = fromBlock - 1
+  if (block <= 0) return null
+  const head = await indexedRawHead()
+  return cached(`explorer:pool-share-from:${poolId}:${limit}:${block}:h${head}`, LIVE_CACHE_MS, async () => {
+    const day = await blockDay(block)
+    if (!day) return null
+    try {
+      const rows = await assetActivityRows(poolId, 'all', limit, undefined, {}, undefined, undefined, { block, day })
+      return withBondSaleTrades(await enrichAssetActivityPage(rows.slice(0, limit)))
+    } catch (error) {
+      if (error instanceof AssetPageAboveSaturated) return null
+      throw error
+    }
+  })
+}
+
 // The next recent window to read for `want` rows after `tried` came up short (null
-// when none is worth reading): the narrowest wider window that the rate of the
-// shorter one says could hold `want` rows. A window with no rows at all says the feed
-// is too thin for any of them.
+// when none is worth reading): the narrowest wider window that could hold `want` rows
+// at twice the shorter one's rate — a thin feed's rows come in bursts, so its rate over
+// a short window is a rough guide. A window with no rows at all bounds the rate below
+// one row per its span.
 export function nextRecentWindow(want: number, tried: { span: number; rows: number } | null): number | null {
   if (!tried) return ASSET_PAGE_RECENT_WINDOWS[0]
-  if (tried.rows <= 0) return null
-  const need = tried.span * want / tried.rows
+  const need = tried.span * want / Math.max(tried.rows, 1) / 2
   return ASSET_PAGE_RECENT_WINDOWS.find(span => span > tried.span && span >= need) ?? null
 }
 

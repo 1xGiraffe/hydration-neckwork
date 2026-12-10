@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { ASSET_PAGE_RECENT_WINDOWS, assetPageAboveSql, assetPageHoldable, eventValueAlternativesFilterSql, nextRecentWindow, sealedPartitionsBelow } from '../src/services/explorerService.ts'
+import { ASSET_PAGE_RECENT_WINDOWS, assetPageAboveSql, assetPageHoldable, eventValueAlternativesFilterSql, nextRecentWindow, poolShareFloor, sealedPartitionsBelow } from '../src/services/explorerService.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 const evaluator = readFileSync(new URL('../src/notifications/evaluator.ts', import.meta.url), 'utf8')
@@ -140,22 +140,33 @@ describe('asset feed recent window first', () => {
     expect(nextRecentWindow(40, null)).toBe(ASSET_PAGE_RECENT_WINDOWS[0])
   })
 
-  it('widens to the narrowest window the shorter one’s rate says can hold the page', () => {
-    const [first, second] = ASSET_PAGE_RECENT_WINDOWS
+  it('widens to the narrowest window that holds the page at twice the shorter one’s rate', () => {
+    const [first, second, third, fourth] = ASSET_PAGE_RECENT_WINDOWS
+    // Each window is eight times the last.
+    expect([second / first, third / second, fourth / third]).toEqual([8, 8, 8])
     // 30 rows in the first window: 40 need a third more of it, so the next window.
     expect(nextRecentWindow(40, { span: first, rows: 30 })).toBe(second)
-    // Five rows: 40 need eight first windows, which the second is.
-    expect(nextRecentWindow(40, { span: first, rows: 5 })).toBe(second)
+    // Two rows: 40 need twenty first windows, ten at twice the rate — the third.
+    expect(nextRecentWindow(40, { span: first, rows: 2 })).toBe(third)
     // A later page needs proportionally more.
     expect(nextRecentWindow(120, { span: first, rows: 15 })).toBe(second)
+    expect(nextRecentWindow(120, { span: first, rows: 3 })).toBe(third)
+    // A few rows in the third window: a thin feed's burst can still fill the widest.
+    expect(nextRecentWindow(40, { span: third, rows: 3 })).toBe(fourth)
+  })
+
+  it('reads a window with no rows as less than one row per its span', () => {
+    const [first, , third, fourth] = ASSET_PAGE_RECENT_WINDOWS
+    // 40 rows need at least 40 first windows, 20 at twice the rate: the third holds that.
+    expect(nextRecentWindow(40, { span: first, rows: 0 })).toBe(third)
+    expect(nextRecentWindow(40, { span: third, rows: 0 })).toBeNull()
+    expect(nextRecentWindow(40, { span: fourth, rows: 39 })).toBeNull()
   })
 
   it('builds whole once no window could hold the page', () => {
-    const [first, second] = ASSET_PAGE_RECENT_WINDOWS
-    expect(nextRecentWindow(40, { span: first, rows: 0 })).toBeNull()
-    expect(nextRecentWindow(40, { span: first, rows: 4 })).toBeNull()
-    expect(nextRecentWindow(120, { span: first, rows: 14 })).toBeNull()
-    expect(nextRecentWindow(40, { span: second, rows: 39 })).toBeNull()
+    const [, , third, fourth] = ASSET_PAGE_RECENT_WINDOWS
+    expect(nextRecentWindow(40, { span: third, rows: 2 })).toBeNull()
+    expect(nextRecentWindow(120, { span: fourth, rows: 100 })).toBeNull()
   })
 
   it('returns a window only when it holds the page, else reads whole', () => {
@@ -165,6 +176,24 @@ describe('asset feed recent window first', () => {
     // A saturated source stops the widening; the whole build answers.
     expect(first).toContain('if (!(error instanceof AssetPageAboveSaturated)) throw error')
     expect(first.trimEnd().endsWith('return build()')).toBe(true)
+  })
+
+  // A pool page merges its swaps with its share token's feed: once the swaps fill the
+  // page, a share row older than the oldest swap's block cannot make the cut.
+  it('reads a pool page\'s share feed only from its oldest swap block once the swaps fill it', () => {
+    const swaps = [{ blockHeight: 100 }, { blockHeight: 90 }, { blockHeight: 95 }]
+    expect(poolShareFloor(swaps, 3)).toBe(90)
+    expect(poolShareFloor(swaps, 2)).toBe(90)
+    expect(poolShareFloor(swaps, 4)).toBeNull()
+    expect(poolShareFloor([], 0)).toBeNull()
+    const pool = body(explorerService, 'export async function getPoolActivity(')
+    expect(pool).toContain('const floor = poolShareFloor(swaps, limit)')
+    expect(pool).toContain("?? await getAssetActivity(poolId, 'all', limit)")
+    const from = body(explorerService, 'async function poolShareActivityFrom(')
+    // At or above the floor: the read is strictly above the block before it.
+    expect(from).toContain('const block = fromBlock - 1')
+    expect(from).toContain("assetActivityRows(poolId, 'all', limit, undefined, {}, undefined, undefined, { block, day })")
+    expect(from).toContain('if (error instanceof AssetPageAboveSaturated) return null')
   })
 
   it('serves the first page, later pages and undated filtered pages, never a dated window', () => {

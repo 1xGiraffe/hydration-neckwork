@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { getAssetLiquidity, getOmnipoolAssetLps, getOmnipoolDetail, getOmnipoolSnapshots, getPoolDetail, getPoolLps, getPoolSnapshots, getPoolsIndex, getUniswapV3PoolDetail, getUniswapV3PoolHistory, getUniswapV3PoolLiquidity, getUniswapV3PoolLps } from '../services/poolService.ts'
-import { getAssetActivity, getPoolSwaps, getV3PoolActivity } from '../services/explorerService.ts'
+import { getPoolActivity, getV3PoolActivity } from '../services/explorerService.ts'
 import { DAILY_GRAIN, grainForWindow } from '../services/historyGrain.ts'
 import { DEFAULT_SNAPSHOT_POINTS, MAX_SNAPSHOT_POINTS, SNAPSHOT_RESOLUTIONS, snapshotRequestProblem } from '../services/poolSnapshots.ts'
 import { parseOmnipoolAssetParam } from '../services/omnipoolSnapshots.ts'
@@ -157,15 +157,7 @@ export async function poolsRoutes(fastify: FastifyInstance) {
     const limit = Math.min(100, Math.max(1, Number((req.query as { limit?: string }).limit ?? 25) || 25))
     const detail = await getPoolDetail(poolId.data)
     if (!detail) return reply.status(404).send({ error: 'Pool not found' })
-    const members = detail.assets.map(a => a.asset.assetId)
-    const [swaps, shareActivity] = await Promise.all([
-      getPoolSwaps(poolId.data, members, detail.kind, limit),
-      getAssetActivity(poolId.data, 'all', limit),
-    ])
-    // One ordering for both halves: newest block first, later event first.
-    return [...swaps, ...shareActivity]
-      .sort((a, b) => b.blockHeight - a.blockHeight || (b.eventIndex ?? -1) - (a.eventIndex ?? -1))
-      .slice(0, limit)
+    return getPoolActivity(poolId.data, detail.assets.map(a => a.asset.assetId), detail.kind, limit)
   })
 
   fastify.get('/explorer/asset/:assetId/liquidity', async (req, reply) => {
