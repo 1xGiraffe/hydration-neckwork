@@ -59,6 +59,7 @@ Hydration Neckwork indexes Hydration into ClickHouse and serves the Explorer and
 - Validate a new model against raw before relying on it: rebuild it on a scratch database and compare stable identities, boundary blocks/timestamps, and counts or integer sums, plus several real responses. A matching total row count alone is insufficient.
 - For custody, receipt-token, wrapper, and folded-asset views, write and verify an integer conservation equation before routing traffic: direct holdings plus custody must equal displayed beneficial claims plus any explicitly unattributed custody remainder. Replace attributed custody—never add it—and never hide a holder-anchor gap by proportionally scaling known owners.
 - Match price compaction to semantics. Historical flows use the latest price known at the event, and bucketed histories use only candles fully closed by the bucket boundary—never a future or current price. Current holdings use current prices.
+- ONE staleness rule (`PRICE_LOOKBACK_DAYS` / `priceIsFresh` in `api/src/services/valuation.ts`, 7 days, counted from the start of the valued moment's hour; `freshCloseSql` is its SQL twin over a row ASOF-joined to the closes): a price values an amount only when it became known no more than the bound before the moment valued — the event, the bucket's end, now. Past it the asset is unpriced there: null, never 0 and never its last known price. It is the explorer's current-price rule, so "unpriced now" and "unpriced at T" agree; aliases, bonds and shares are judged on the series they alias to. A sum over legs with an unpriced leg is null, a USD floor never passes an unpriced row. The aggregate folds (USD volume, pair volume, revenue, yield, user revenue) and the windows read beside them keep their window-relative `AGGREGATE_PRICE_LOOKBACK_DAYS` (30) until they are re-valued as a whole: no fingerprint carries the bound, so moving it alone would leave each table mixed.
 - `ohlc_1h_day_closes` (023) holds each asset's newest hourly candle per UTC day (its hour and its close), written by a view chained off `ohlc_1h`, so it states exactly what ohlc_1h holds, repair rebuilds included; a dated window's newest close older than the window is read from it (`historicalClosesRelationSql`), not searched for across every monthly part of ohlc_1h. A view never sees a DELETE, so every path that deletes candles clears and re-derives the days it touched (`src/ohlc/repair.ts`); an upgraded database took a one-time fill from ohlc_1h by the view's own SELECT.
 - Do not gain speed by limiting before exact filters, valuation, classification, or de-duplication. If sources are fetched independently, each source needs a proven saturation/cutoff rule; otherwise rare matches and older pages can disappear.
 - Design pagination and caching together. Candidate caches may reuse an exact source prefix, but pages must remain deterministic over the full filtered ordering. Verify at least consecutive pages and a cold later page for the expected row count, stable identities, no overlap, and no gaps at the boundaries.
@@ -263,7 +264,7 @@ API it is a **versioned frozen contract**; concept: the Data API concept doc (no
   `services/lpHistory.ts`: per bucket, the legs redeeming each position the account
   economically held at the bucket END would return, at the pool state sampled at or before
   that end (the 600-block state-history grid — up to 600 blocks old, never later), valued at
-  the candle fully CLOSED by the end (≤30 days carry), integer USD rendered once. Never
+  the candle fully CLOSED by the end (≤7 days carry, the staleness rule), integer USD rendered once. Never
   back-filled from a later price and never zero for a missing one: an unpriced leg nulls its
   position, which leaves the bucket total and is counted in `unpriced`. So the last point is
   NOT the current value (`/liquidity/positions`: per-block snapshot, current prices). Bucket
@@ -312,7 +313,7 @@ API it is a **versioned frozen contract**; concept: the Data API concept doc (no
 - CURRENT pool state is the newest `raw_block_snapshots` row (`data/services/poolSnapshot.ts`,
   one point read per block, exact at the head); the 600-block state-history tables serve
   history only. Current prices are `asset_price_latest` (009); historical flows are priced
-  through `data/services/eventTimePrices.ts` (closed hourly candle ≤30 days before the row).
+  through `data/services/eventTimePrices.ts` (closed hourly candle ≤7 days before the row's hour, the staleness rule).
 - Auth/limits invariants (`data/services/auth.ts`): tokens are `hdd_` + 64 hex, stored
   as sha256 in `user_api_tokens`, resolved per request through a 30 s positive / 10 s
   negative in-process cache — no boot-time load, so mint/revoke on the explorer takes

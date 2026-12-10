@@ -54,11 +54,11 @@ describe('bucketPricerFrom — closed candles only', () => {
     expect(pricer.close(5, 1)).toBe(2n * USD)
   })
 
-  it('carries a close forward at most 30 days', () => {
+  it('carries a close forward at most the staleness bound (7 days)', () => {
     const at = t0 + D
-    const pricer = bucketPricerFrom(closes([[at - 30 * D, 7n * USD]]), bk)
-    expect(pricer.close(5, 0)).toBe(7n * USD) // exactly 30 days stale: still in
-    expect(pricer.close(5, 1)).toBeNull() // 31 days: out
+    const pricer = bucketPricerFrom(closes([[at - 7 * D, 7n * USD]]), bk)
+    expect(pricer.close(5, 0)).toBe(7n * USD) // exactly 7 days stale: still in
+    expect(pricer.close(5, 1)).toBeNull() // 8 days: out, never the last close
   })
 
   it('treats a non-positive close as no price', () => {
@@ -79,13 +79,13 @@ describe('bucketPricerFrom — closed candles only', () => {
 describe('bucketClosePrices — grain and bounds', () => {
   const bk = makeBucketing({ hours: [], heights: [], builtAt: 0 }, 1000 * D, 1003 * D, 0, undefined, undefined, { stepSec: D, heightAt: () => 1 })
 
-  it('reads ohlc_1d for the daily grain and ohlc_1h for the hourly one, bounded to the grid plus 30 days', async () => {
+  it('reads ohlc_1d for the daily grain and ohlc_1h for the hourly one, bounded to the grid plus the staleness bound', async () => {
     for (const [grain, table, candle] of [['1d', 'ohlc_1d', D], ['1h', 'ohlc_1h', H]] as const) {
       const client = fakeClient(q => (q.includes('-- lp:bucket-closes') ? [{ asset_id: 5, closed_at: 1001 * D, px: '1.5' }] : undefined))
       const pricer = await bucketClosePrices(client as never, [5], bk, grain)
       const q = client.seen[0]
       expect(q.query).toContain(`price_data.${table}`)
-      expect(q.params.minT).toBe(1001 * D - 30 * D - candle)
+      expect(q.params.minT).toBe(1001 * D - 7 * D - candle)
       expect(q.params.maxT).toBe(1003 * D - candle)
       expect(pricer.close(5, 0)).toBe(1_500_000_000_000n)
     }

@@ -65,7 +65,7 @@ import { currentMmOraclePrices, withMmOraclePrices } from './mmOraclePrices.ts'
 import { deriveFeePayment, hasSubstrateFee, type FeePaymentEvent } from './extrinsicFeePayment.ts'
 import { XCM_BARRIER_EVENTS, XCM_IN_DEPOSIT_EVENTS, XCM_IN_WALK_EVENTS, XCM_WALK_CROSSABLE_EVENTS } from './xcmWalkEvents.ts'
 import { trappedArrivals, trappedArrivalsKnown, type TrappedArrival } from './xcmTrappedArrivals.ts'
-import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, currencyReserveResidual, custodyAccountSql, erc20WalletPotSql, formatUnits, isCurrencyReserveAccount, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
+import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, priceIsFresh, currencyReserveResidual, custodyAccountSql, erc20WalletPotSql, formatUnits, isCurrencyReserveAccount, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
 import { bridgeLabel, xcmJourneySourcesFor, xcmJourneysByOriginTx, type XcmJourneySource } from './xcmJourneyService.ts'
 import { queryLockBreakdowns, type AssetLockBreakdown, type BalanceLockComponent, type BalanceLockTranche, type BalanceUnlockSlice } from './lockBreakdownService.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
@@ -1579,18 +1579,21 @@ function historicalClosesRelationSql(options: { priceIds?: string; narrowTo?: st
   if (!options.since) return `(${select} WHERE ${assets} GROUP BY asset_id, interval_start)`
   // A caller whose rows all lie at or after `since` needs only the closes from the
   // hour before it on, plus each asset's newest close older than that — the one an
-  // ASOF match of an early row in a quiet asset still lands on (the match has no
-  // staleness bound, so that close must stay reachable). The rest of the hourly
-  // history can never be matched, and folding it was the whole cost.
+  // ASOF match of an early row in a quiet asset still lands on. The match is judged
+  // by the staleness rule (freshCloseSql), so that close can only ever value a row
+  // when it is at most PRICE_LOOKBACK_DAYS older than the row's hour: the search for
+  // it reaches back that far and no further. The rest of the hourly history can
+  // never be matched, and folding it was the whole cost.
   //
   // That newest older close is the boundary day's own newest hour before the
-  // boundary, else the newest hour of the asset's newest earlier day — which
-  // ohlc_1h_day_closes holds per day (its hour and close, the merge of that hour's
-  // states), so it is one read of that small table instead of a search through every
-  // monthly part of ohlc_1h. Hours are distinct per asset, so argMax by hour is the
-  // newest hour's close exactly.
+  // boundary, else the newest hour of the asset's newest earlier day within the
+  // bound — which ohlc_1h_day_closes holds per day (its hour and close, the merge of
+  // that hour's states), so it is one read of a few rows of that small table instead
+  // of a search through every monthly part of ohlc_1h. Hours are distinct per asset,
+  // so argMax by hour is the newest hour's close exactly.
   const boundary = `toStartOfHour(${options.since}) - INTERVAL 1 HOUR`
   const boundaryDay = `toStartOfDay(${boundary})`
+  const oldestUsableDay = `toStartOfDay(${boundary} - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY)`
   const joinKey = options.joinKey ? ', toUInt8(1) AS asof_join_key' : ''
   return `(${select} WHERE ${assets} AND interval_start >= ${boundary} GROUP BY asset_id, interval_start
            UNION ALL
@@ -1599,8 +1602,22 @@ function historicalClosesRelationSql(options: { priceIds?: string; narrowTo?: st
              WHERE ${assets} AND interval_start >= ${boundaryDay} AND interval_start < ${boundary} GROUP BY asset_id, interval_start
              UNION ALL
              SELECT asset_id, max(last_hour) AS hour, argMaxMerge(close_state) AS hour_close FROM price_data.ohlc_1h_day_closes
-             WHERE ${assets} AND day < ${boundaryDay} GROUP BY asset_id, day
+             WHERE ${assets} AND day < ${boundaryDay} AND day >= ${oldestUsableDay} GROUP BY asset_id, day
            ) GROUP BY asset_id)`
+}
+
+/**
+ * THE staleness rule (valuation.ts PRICE_LOOKBACK_DAYS) over a row joined to the
+ * closes relation under `alias`: the close it matched when that close became known at
+ * most PRICE_LOOKBACK_DAYS before the start of the row's hour, else 0 — "no close",
+ * exactly what an unmatched ASOF LEFT JOIN already yields, so every consumer's
+ * unpriced branch (`close > 0`) takes it. Judged from the row's HOUR, the grain the
+ * TypeScript valuation (historicalCloses) caches closes at, so a SQL USD floor and
+ * the value the row then shows can never disagree at the bound. Every read of a
+ * matched close goes through this: the match alone has no age limit.
+ */
+export function freshCloseSql(alias: string, tsExpr: string): string {
+  return `if(${alias}.price_time >= toStartOfHour(${tsExpr}) - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY, ${alias}.close, toDecimal128(0, 12))`
 }
 
 // The lower bound a dated (or block-floored) window puts on its rows' timestamps,
@@ -1643,7 +1660,7 @@ export function eventValueFilterSql(
   const { thresholds, denominator } = historicalValueThresholds(filters.min)
   return {
     joinSql: historicalCloseJoinSql(assetExpr, timestampExpr, alias, options.since, options.narrowTo),
-    predicateSql: `AND ${exactHistoricalValuePredicateSql(assetExpr, rawAmountExpr, bondCloseSql(assetExpr, timestampExpr, `${alias}.close`), thresholds, denominator, options)}`,
+    predicateSql: `AND ${exactHistoricalValuePredicateSql(assetExpr, rawAmountExpr, bondCloseSql(assetExpr, timestampExpr, freshCloseSql(alias, timestampExpr)), thresholds, denominator, options)}`,
   }
 }
 
@@ -1692,7 +1709,7 @@ export function eventValueAlternativesFilterSql(
   if (filters?.min == null || filters.unit === 'token' || !legs.length) return { joinSql: '', predicateSql: '' }
   const { thresholds, denominator } = historicalValueThresholds(filters.min)
   const branches = legs.flatMap(leg => {
-    const close = bondCloseSql(leg.assetExpr, timestampExpr, `${leg.alias}.close`)
+    const close = bondCloseSql(leg.assetExpr, timestampExpr, freshCloseSql(leg.alias, timestampExpr))
     const options = { amountIsUInt256: leg.amountIsUInt256, hasAmountExpr: leg.hasAmountExpr }
     return [
       historicalLegPricedSql(leg.assetExpr, leg.rawAmountExpr, close, thresholds, options),
@@ -1981,7 +1998,7 @@ async function loadPriceBase(): Promise<PriceBase | null> {
   // per refresh, not per asset.
   const [dayStart, weekStart, cut72] = await Promise.all([
     cutoffHeightForWindow(24, head),
-    cutoffHeightForWindow(168, head),
+    cutoffHeightForWindow(PRICE_LOOKBACK_DAYS * 24, head),
     cutoffHeightForWindow(72, head),
   ])
   // The fallback "price then" window is a block SPAN relative to each asset's
@@ -2011,11 +2028,13 @@ async function loadPriceBase(): Promise<PriceBase | null> {
   for (const r of await res.json<{ asset_id: number; latest_block: number; price_raw: string; price_then_raw: string }>()) keep(r)
   // Some low-activity assets (e.g. PEN) have a valid recent price history, but
   // their latest tick can sit outside the narrow live-price window above. Fill
-  // only missing registry assets from a bounded 7d window, computing the change
-  // against roughly 24h before that asset's own latest tick.
+  // only missing registry assets from a window of the staleness bound
+  // (PRICE_LOOKBACK_DAYS, the one rule every historical valuation applies too, so an
+  // asset unpriced now is unpriced at any moment its newest close is as old), computing
+  // the change against roughly 24h before that asset's own latest tick.
   const missing = allExplorerAssets().map(a => a.assetId).filter(id => !entries.has(id))
   if (missing.length) {
-    // Both scan legs are bounded by (asset_id IN …, block_height > head − 7d),
+    // Both scan legs are bounded by (asset_id IN …, block_height > head − the bound),
     // allowing the (asset_id, block_height) primary key to prune the scan.
     const fbRes = await client.query({
       query: `
@@ -2276,9 +2295,10 @@ function priceTransformArrays(prices: Map<number, PriceInfo>): { idsSql: string;
 // path differs for a share: currentPriceAssetId stops at it, and it is priced at
 // its redeemable value, lpMath.stableswapSharePrices.) A share a named wrapper IS
 // reads the wrapper's series, which is where the price writer publishes it (the
-// share/wrapper rule); every other share reads its own NAV series. The ASOF match
-// below has no lower bound, so a share whose series stopped (its legs lost their
-// prices) is matched to that last close.
+// share/wrapper rule); every other share reads its own NAV series. The staleness
+// rule (freshCloseSql) judges the alias's close, so an aToken, a duplicate, a bond or
+// a share whose series stopped (its legs lost their prices) is unpriced once that
+// last close is older than PRICE_LOOKBACK_DAYS, exactly as the series' own asset is.
 export function historicalPriceAssetId(assetId: number): number {
   return priceAssetId(assetId)
 }
@@ -2335,7 +2355,7 @@ export function historicalVolumeSql(legsCte: string, outName: string): string {
   // (every money-market liquidation call ever indexed): 0 mismatches, identical
   // sums, identical per-row hash, same Decimal(76,0)/Decimal(76,12) types.
   const normalizedAmount = `(toDecimal256(l.amount, 0) * ${rawAmountNormalizationSql('l.asset_id', maxDecimals)})`
-  const exactValue = `(${normalizedAmount} * toDecimal256(p.close, 12))`
+  const exactValue = `(${normalizedAmount} * toDecimal256(${freshCloseSql('p', 'l.block_time')}, 12))`
   return `
             ${outName} AS (
               SELECT l.account_id AS account_id,
@@ -2405,14 +2425,19 @@ async function historicalCloses(pairs: { assetId: number; ts: string }[]): Promi
   const closeChunks = await mapChunksConcurrently(values, 2_000, CHUNK_QUERY_CONCURRENCY, async batch => {
     const priceIds = [...new Set(batch.map(p => p.priceId))]
     const tuples = batch.map(p => `(${p.priceId},'${p.ts}')`).join(',')
+    // The batch's oldest hour bounds the closes it can use: none older than
+    // PRICE_LOOKBACK_DAYS before it can value a row (freshCloseSql), so the relation
+    // reads from there on rather than every asset's whole history.
+    const hours = batch.map(p => p.ts).filter(ts => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(ts)).sort()
+    const since = hours.length === batch.length ? `toDateTime('${hours[0]}')` : undefined
     const res = await client.query({
       query: `
-        SELECT ev.asset_id AS asset_id, ev.ts AS ts, toString(p.close) AS close
+        SELECT ev.asset_id AS asset_id, ev.ts AS ts, toString(${freshCloseSql('p', 'toDateTime(ev.ts)')}) AS close
         FROM (
           SELECT toUInt32(tupleElement(pr, 1)) AS asset_id, tupleElement(pr, 2) AS ts
           FROM (SELECT arrayJoin([${tuples}]) AS pr)
         ) ev
-        ASOF LEFT JOIN ${historicalClosesRelationSql({ priceIds: priceIds.join(',') })} p
+        ASOF LEFT JOIN ${historicalClosesRelationSql({ priceIds: priceIds.join(','), since })} p
           ON p.asset_id = ev.asset_id AND p.price_time <= toDateTime(ev.ts)`,
       format: 'JSONEachRow',
     })
@@ -2693,12 +2718,11 @@ export interface EventTimeSwapPick { block: number; legs: EventTimeSwapLeg[] }
 export interface PreTradeSpot { priceRaw: string; hops: number; block: number }
 
 const SPOT_NEAR_WINDOW_BLOCKS = 2_000
-// More than 30 days of blocks at the fastest block time the chain has run (2 s), so
-// the time bound, not the window, decides staleness.
-const SPOT_FAR_WINDOW_BLOCKS = 1_500_000
+// The staleness bound's span of blocks at the fastest block time the chain has run
+// (2 s), plus a day, so the time bound, not the window, decides staleness.
+const SPOT_FAR_WINDOW_BLOCKS = Math.ceil((PRICE_LOOKBACK_SEC + 86_400) / 2)
 // Legs read together must share a right side of (chunk span + window) blocks per asset.
 const SPOT_CHUNK_SPAN_BLOCKS = 20_000
-const SPOT_STALENESS_SEC = PRICE_LOOKBACK_DAYS * 86_400
 const PINNED_USD_TOLERANCE_ATOMS = HISTORICAL_PRICE_SCALE / 100n
 
 export function isPinnedToUsd(priceRaw: string): boolean {
@@ -2811,7 +2835,7 @@ export async function applyEventTimeUsd<T extends object>(rows: T[], pick: (r: T
     for (const [key, spot] of far) {
       const eventTime = times.get(wanted.get(key)!.block)
       const priceTime = times.get(spot.block)
-      if (eventTime == null || priceTime == null || eventTime - priceTime > SPOT_STALENESS_SEC) continue
+      if (eventTime == null || priceTime == null || !priceIsFresh(priceTime, eventTime)) continue
       spots.set(key, spot)
     }
   }
@@ -14960,10 +14984,11 @@ async function applyXcmFeeUsd(rows: readonly ActivityRow[]): Promise<void> {
   if (!picks.length) return
   const closes = await historicalCloses(picks.map(p => ({ assetId: p.leg.asset.assetId, ts: p.ts })))
   for (const { leg, ts } of picks) {
+    // No usable close at the event is unpriced, never the current price the leg was
+    // built with.
     const close = closes.get(historicalPriceKey(leg.asset.assetId, ts))
-    if (!close) continue
     const amt = Number(leg.amount) / 10 ** leg.asset.decimals
-    leg.valueUsd = Number.isFinite(amt) ? amt * Number(close) : leg.valueUsd
+    leg.valueUsd = close && Number.isFinite(amt) ? amt * Number(close) : null
   }
 }
 
@@ -26452,47 +26477,22 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
     if (!dailyByPriceId.has(r.asset_id)) dailyByPriceId.set(r.asset_id, [])
     dailyByPriceId.get(r.asset_id)!.push({ closedAt: utcMillis(r.ts) + 86_400_000, px: Number(r.px) })
   }
-  for (const id of priceIds) {
-    const candles = dailyByPriceId.get(id) ?? []
-    const byBucket = new Map<number, number>()
-    let cursor = 0
-    let lastPrice: number | undefined
-    for (let b = 0; b <= N; b++) {
-      const bucketEnd = utcMillis(tsAt(b))
-      while (cursor < candles.length && candles[cursor].closedAt <= bucketEnd) {
-        lastPrice = candles[cursor].px
-        cursor++
-      }
-      if (lastPrice != null && lastPrice > 0) byBucket.set(b, lastPrice)
-    }
-    pxByPriceId.set(id, byBucket)
-  }
+  for (const id of priceIds) pxByPriceId.set(id, dailyClosesByBucket(dailyByPriceId.get(id) ?? [], N, b => utcMillis(tsAt(b))))
   // Key the per-bucket price series back by the original (possibly aToken) id.
   const pxByAsset = new Map<string, Map<number, number>>()
   for (const id of assetIds) pxByAsset.set(id, pxByPriceId.get(priceIdFor.get(id)!) ?? new Map())
   // The prices table doesn't reach as far back as the balance range (the feed
   // started after the account's first observation), so leading buckets have no
-  // historical price. Back-fill from the earliest known historical price, then
-  // carry it forward across interior gaps. Assets with no historical price stay
+  // historical price. Back-fill those from the earliest known historical price.
+  // Every later bucket is the bucket's own (dailyClosesByBucket: carried forward at
+  // most PRICE_LOOKBACK_DAYS), so a bucket after a feed stopped is unpriced rather
+  // than valued at the feed's last close. Assets with no historical price stay
   // unvalued instead of borrowing a current price.
-  // Memoised per map: the LP valuations below ask for the same series once per
-  // bucket, and a fresh scan each time is quadratic over a ~180-bucket window.
-  const earliestBucketPriceCache = new Map<Map<number, number>, number>()
-  const earliestBucketPrice = (m: Map<number, number> | undefined): number => {
-    if (!m) return 0
-    const hit = earliestBucketPriceCache.get(m)
-    if (hit !== undefined) return hit
-    let earliest = 0
-    for (let b = 0; b <= N; b++) if (m.has(b)) { earliest = m.get(b)!; break }
-    earliestBucketPriceCache.set(m, earliest)
-    return earliest
-  }
-  // The LP valuations' price at bucket b: the bucket's close, else the earliest
-  // close in range (the chart's leading back-fill).
-  const chartPrice: ChartPriceAt = (priceId, b) => { const px = pxByPriceId.get(priceId); return px?.get(b) ?? earliestBucketPrice(px) }
+  // The LP valuations' price at bucket b: the bucket's close, else — before the
+  // series' first priced bucket only — the earliest close in range (the chart's
+  // leading back-fill). A stale bucket after it is 0, unpriced.
+  const chartPrice: ChartPriceAt = (priceId, b) => bucketPriceWithLeadingFill(pxByPriceId.get(priceId), b, earliestBucketPrice)
   const decimalsOf = (id: number) => asset(id).decimals
-  const earliestPxByAsset = new Map<string, number>()
-  for (const id of assetIds) earliestPxByAsset.set(id, earliestBucketPrice(pxByAsset.get(id)!))
   // Per (asset, account) bucketed balances — forward-filled per account, summed
   // across accounts per bucket (see balRes comment).
   const balByAcctAsset = new Map<string, Map<string, Map<number, string>>>()
@@ -26522,7 +26522,6 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
     const a = asset(id)
     const byAcct = balByAcctAsset.get(id) ?? new Map<string, Map<number, string>>()
     const pxMap = pxByAsset.get(id) ?? new Map<number, number>()
-    const earliestPx = earliestPxByAsset.get(id) ?? 0
     // XYK LP token: its balance is decomposed to underlying NAV below, so it must not also
     // contribute a token price to portfolio value (no double count). Still charted for display.
     const suppressPortfolioValue = xykHist?.lpAssetIds.has(Number(id)) ?? false
@@ -26545,14 +26544,13 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
         if (valued) portfolioCombined[b] += lastBal
       }
     }
-    let lastPx = earliestPx
     const points: AssetBalancePoint[] = []
     const exHdx = Number(id) !== HDX_ASSET_ID
     // A bond is its underlying's close × the bond rule's factor at the bucket's end
     // (bondAdjustedClose's rule), so the chart meets the live point without a step.
     const bondTerms = BOND_TERMS.get(Number(id))
     for (let b = 0; b <= N; b++) {
-      if (pxMap.has(b)) lastPx = pxMap.get(b)!
+      const lastPx = bucketPriceWithLeadingFill(pxMap, b, earliestBucketPrice)
       const factor = bondTerms ? bondValueFactorWad(bondTerms, bk.endSec(b) * 1000) : BOND_WAD
       const px = factor == null ? 0 : (lastPx || 0) * wadNumber(factor)
       if (!suppressPortfolioValue) {
@@ -31233,7 +31231,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
             SELECT a.block_height AS block_height, a.event_index AS event_index, a.extrinsic_index AS extrinsic_index,
                    a.event_name AS event_name, toString(a.block_timestamp) AS ts,
                    a.asset_id AS asset_id, toString(a.amount) AS amount,
-                   toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * value_price.close AS value_usd
+                   toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * ${freshCloseSql('value_price', 'a.block_timestamp')} AS value_usd
             FROM price_data.account_activity_v3 AS a FINAL
             ASOF LEFT JOIN ${activityCloses} value_price
               ON value_price.asof_join_key = toUInt8(isNotNull(a.block_timestamp))
@@ -31262,7 +31260,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
           FROM (
             SELECT m.block_height AS block_height, m.event_index AS event_index, toString(m.block_timestamp) AS ts,
                    ${mmAssetExpr} AS asset_id,
-                   toFloat64OrZero(m.liquidated_collateral_amount) / ${assetDecimalsPowSql(mmAssetExpr)} * liq_price.close AS value_usd
+                   toFloat64OrZero(m.liquidated_collateral_amount) / ${assetDecimalsPowSql(mmAssetExpr)} * ${freshCloseSql('liq_price', 'm.block_timestamp')} AS value_usd
             FROM price_data.account_money_market_activity AS m FINAL
             ASOF LEFT JOIN ${liquidationCloses} liq_price
               ON liq_price.asof_join_key = toUInt8(isNotNull(m.block_timestamp))
@@ -31303,7 +31301,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
               SELECT toUInt32(d0.id) AS schedule_id, d0.block_height AS block_height, d0.event_index AS event_index,
                      toString(d0.block_timestamp) AS ts, d0.who AS who, sched.asset_out AS sched_asset_out,
                      if(sched.direction != '',
-                        toFloat64OrZero(d0.amount_out) / ${assetDecimalsPowSql('sched.asset_out')} * out_price.close, 0) AS event_value
+                        toFloat64OrZero(d0.amount_out) / ${assetDecimalsPowSql('sched.asset_out')} * ${freshCloseSql('out_price', 'd0.block_timestamp')}, 0) AS event_value
               FROM (${dcaExecsSql}) AS d0
               LEFT JOIN (SELECT id, asset_out, direction FROM price_data.dca_schedules FINAL WHERE who IN (${list})) AS sched
                 ON sched.id = d0.id
@@ -31315,7 +31313,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
             LEFT JOIN (
               SELECT a.block_height AS block_height, a.account AS account, a.event_index AS event_index,
                      a.asset_id AS asset_id,
-                     toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * value_price.close AS value_usd
+                     toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * ${freshCloseSql('value_price', 'a.block_timestamp')} AS value_usd
               FROM price_data.account_activity_v3 AS a FINAL
               ASOF LEFT JOIN ${activityCloses} value_price
                 ON value_price.asof_join_key = toUInt8(isNotNull(a.block_timestamp))
@@ -31349,7 +31347,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
                    a.block_height AS block_height, a.event_index AS event_index, a.extrinsic_index AS extrinsic_index,
                    a.event_name AS event_name, toString(a.block_timestamp) AS ts,
                    a.asset_id AS asset_id, toString(a.amount) AS amount,
-                   toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * value_price.close AS value_usd
+                   toFloat64(a.amount) / ${assetDecimalsPowSql('a.asset_id')} * ${freshCloseSql('value_price', 'a.block_timestamp')} AS value_usd
             FROM price_data.account_activity_v3 AS a FINAL
             ASOF LEFT JOIN ${activityCloses} value_price
               ON value_price.asof_join_key = toUInt8(isNotNull(a.block_timestamp))
@@ -32498,7 +32496,7 @@ async function assetLiquidationDays(scope: MmReserveScope): Promise<AssetLiquida
       SELECT toString(l.day) AS day,
              toString(sum(l.amount)) AS amount,
              toUInt32(count()) AS legs,
-             toFloat64(sum(l.amount * toDecimal256(p.close, 12))) / 1e${scope.decimals} AS value_usd
+             toFloat64(sum(l.amount * toDecimal256(${freshCloseSql('p', 'l.block_time')}, 12))) / 1e${scope.decimals} AS value_usd
       FROM legs l
       ASOF LEFT JOIN ${historicalClosesRelationSql({ priceIds: '{priceId:UInt32}' })} p
         ON p.asset_id = l.price_asset_id AND p.price_time <= l.block_time
@@ -32696,13 +32694,78 @@ export function sparklineCalendarWindowStart(now: Date = new Date()): Date {
   const daysSinceMonday = (now.getUTCDay() + 6) % 7
   return new Date(midnightUtc - daysSinceMonday * DAY_MS - (SPARK_WEEKS - 1) * WEEK_MS)
 }
+/**
+ * A bucketed history's price per bucket out of DAILY closes (`closedAt`: the candle's
+ * end, ms; sorted): the newest close fully closed by the bucket's end, while it is at
+ * most PRICE_LOOKBACK_DAYS older than that end — the staleness rule every valuation
+ * applies. A bucket with no such close has no entry: unpriced, never the feed's last
+ * close carried on after it stopped.
+ */
+export function dailyClosesByBucket(
+  candles: readonly { closedAt: number; px: number }[], lastBucket: number, bucketEndMs: (b: number) => number,
+): Map<number, number> {
+  const byBucket = new Map<number, number>()
+  let cursor = 0
+  let last: { closedAt: number; px: number } | undefined
+  for (let b = 0; b <= lastBucket; b++) {
+    const end = bucketEndMs(b)
+    while (cursor < candles.length && candles[cursor].closedAt <= end) last = candles[cursor++]
+    if (last && last.px > 0 && end - last.closedAt <= PRICE_LOOKBACK_SEC * 1000) byBucket.set(b, last.px)
+  }
+  return byBucket
+}
+
+// The first priced bucket of a per-bucket series, memoised per series (a chart asks
+// once per bucket and asset, and a scan each time is quadratic in the buckets).
+const firstPricedBucketCache = new WeakMap<ReadonlyMap<number, number>, number>()
+function firstPricedBucket(series: ReadonlyMap<number, number>): number {
+  let first = firstPricedBucketCache.get(series)
+  if (first == null) {
+    first = Infinity
+    for (const b of series.keys()) if (b < first) first = b
+    firstPricedBucketCache.set(series, first)
+  }
+  return first
+}
+
+/**
+ * A bucket's price out of a per-bucket series: the bucket's own entry; before the
+ * series' first priced bucket, the chart's leading back-fill (`leading`, the earliest
+ * close in range); after it, 0 — a bucket the staleness rule left unpriced is never
+ * valued at an earlier close.
+ */
+export function bucketPriceWithLeadingFill(
+  series: ReadonlyMap<number, number> | undefined, b: number, leading: (series: ReadonlyMap<number, number>) => number,
+): number {
+  if (!series) return 0
+  const own = series.get(b)
+  if (own != null) return own
+  return b < firstPricedBucket(series) ? leading(series) : 0
+}
+
+/**
+ * The account directory sparkline's price for week `b` out of its weekly closes: the
+ * week's own close, or before the first priced week the earliest one (the leading
+ * back-fill). A week with no close of its own is unpriced: the feed stopped at the
+ * latest when the previous week ended, so its last close is at least a week — the
+ * staleness bound — older than this week's end.
+ */
+export function weeklyBucketPrice(series: ReadonlyMap<number, number>, b: number): number {
+  return bucketPriceWithLeadingFill(series, b, earliestBucketPrice)
+}
+/** The price of a per-bucket series' first priced bucket (its leading back-fill), 0 when it has none. */
+export function earliestBucketPrice(series: ReadonlyMap<number, number>): number {
+  return series.get(firstPricedBucket(series)) ?? 0
+}
+
 // Assemble one group's weekly value series from raw parts, all pre-bucketed to
 // SPARK_WEEKS trailing weeks: in-window balance observations (forward-filled per
 // account+asset — summing across accounts per bucket would sawtooth, see
 // getAccountHistory), an exact pre-window baseline per account+asset (dormant
 // holdings show their real flat value rather than 0; accounts born inside the
-// window keep leading zeros), and weekly close prices per asset (forward-filled,
-// with the earliest indexed close covering the leading buckets).
+// window keep leading zeros), and weekly close prices per asset (each week at its
+// own close, weeklyBucketPrice, with the earliest indexed close covering the leading
+// buckets).
 export function buildValueSparkline(
   obs: { account_id: string; asset_id: string; b: number; bal: string }[],
   baseline: Map<string, string>,                       // `${account}|${asset}` → raw balance at window start
@@ -32722,14 +32785,10 @@ export function buildValueSparkline(
     const dec = decimals.get(assetId) ?? 12
     const pxMap = pricesByAsset[assetId] ?? new Map<number, number>()
     if (pxMap.size === 0 && [...balMap.values()].some(value => BigInt(value) !== 0n)) return null
-    let earliest = 0
-    for (let b = 0; b < SPARK_WEEKS; b++) { const p = pxMap.get(b); if (p != null) { earliest = p; break } }
     let bal: string | null = balMap.get(-1) ?? null
-    let px = earliest
     for (let b = 0; b < SPARK_WEEKS; b++) {
       if (balMap.has(b)) bal = balMap.get(b)!
-      const p = pxMap.get(b)
-      if (p != null) px = p
+      const px = weeklyBucketPrice(pxMap, b)
       if (bal != null && px > 0) series[b] += (Number(bal) / 10 ** dec) * px
     }
   }
@@ -35587,8 +35646,6 @@ async function enrichAccountRows(
     for (const [assetIndex, ea] of (h160s.length ? erc20WalletAssets : []).entries()) {
       const dec = asset(ea.assetId).decimals
       const pxMap = pricesByAsset[String(ea.assetId)] ?? new Map<number, number>()
-      let earliest = 0
-      for (let b = 0; b < SPARK_WEEKS; b++) { const p = pxMap.get(b); if (p != null) { earliest = p; break } }
       const deltas = deltasByAsset[assetIndex]
       if (!deltas) continue
       const netByH160 = new Map<string, Map<number, bigint>>()
@@ -35600,11 +35657,10 @@ async function enrichAccountRows(
       for (const [h, byB] of netByH160) {
         // Cumulate across buckets (bucket -1 = all pre-window transfers = baseline).
         let cum = byB.get(-1) ?? 0n
-        let px = earliest
         const series = new Array(SPARK_WEEKS).fill(0)
         for (let b = 0; b < SPARK_WEEKS; b++) {
           cum += byB.get(b) ?? 0n
-          const p = pxMap.get(b); if (p != null) px = p
+          const px = weeklyBucketPrice(pxMap, b)
           if (px > 0 && cum > 0n) series[b] = (Number(cum) / 10 ** dec) * px
         }
         for (const acc of accountsByH160.get(h) ?? []) {

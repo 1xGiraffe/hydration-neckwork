@@ -41,6 +41,7 @@ import { chTimestamp } from './clickhouseTime.ts'
 // asset fee — from the module that owns the Omnipool's own math.
 import { HUB_ASSET_ID } from './lpMath.ts'
 import {
+  AGGREGATE_PRICE_LOOKBACK_DAYS,
   DECIMAL_STRINGS,
   OMNIPOOL_ACCOUNT,
   amountUnitSql,
@@ -1582,7 +1583,7 @@ function hollarPriceSql(): string {
 SELECT toString(interval_start + INTERVAL 1 HOUR) AS bucket, toString(argMaxMerge(close_state)) AS close
 FROM price_data.ohlc_1h
 WHERE asset_id = ${HOLLAR_ASSET_ID}
-  AND interval_start > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR - INTERVAL 30 DAY
+  AND interval_start > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR - INTERVAL ${AGGREGATE_PRICE_LOOKBACK_DAYS} DAY
   AND interval_start <= {anchor:DateTime}
 GROUP BY interval_start
 ORDER BY interval_start`

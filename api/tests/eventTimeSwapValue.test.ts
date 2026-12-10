@@ -146,11 +146,12 @@ describe('applyEventTimeUsd', () => {
         // Only HDX ticks in the near window; INTR's feed died at block 9,120,270.
         return [{ asset_id: 0, event_block: event, price_block: event - 1, price_raw: '0.008', hops: 0 }]
       }
-      expect(lo).toBe(event - 1_500_000)
+      // The far window spans the staleness bound (7 days) plus a day at 2 s blocks.
+      expect(lo).toBe(event - 345_600)
       expect(hi).toBe(event)
       expect(ids).toEqual([17])
       return [{ asset_id: 17, event_block: event, price_block: 12_600_000, price_raw: '0.0017', hops: 1 }]
-    }, { [event]: 1_756_242_246, [12_600_000]: 1_756_242_246 - 31 * 86_400 })
+    }, { [event]: 1_756_242_246, [12_600_000]: 1_756_242_246 - 8 * 86_400 })
     initExplorerService(client)
     const row = {
       valueUsd: null as number | null, block: event,
@@ -160,7 +161,7 @@ describe('applyEventTimeUsd', () => {
       ],
     }
     await applyEventTimeUsd([row], r => ({ block: r.block, legs: r.legs }))
-    // INTR's 31-day-old row is rejected, so the trade values from the HDX leg.
+    // INTR's 8-day-old row is past the 7-day bound and rejected, so the trade values from the HDX leg.
     expect(row.valueUsd).toBeCloseTo(5000 * 0.008, 9)
     expect(queries.map(q => q.query.includes('price_data.blocks'))).toEqual([false, false, true])
   })
@@ -170,7 +171,7 @@ describe('applyEventTimeUsd', () => {
     const { client } = fakeClient((lo) => lo === event - 2_000
       ? []
       : [{ asset_id: 17, event_block: event, price_block: 13_000_000, price_raw: '0.0017', hops: 1 }],
-    { [event]: 1_756_242_246, [13_000_000]: 1_756_242_246 - 29 * 86_400 })
+    { [event]: 1_756_242_246, [13_000_000]: 1_756_242_246 - 6 * 86_400 })
     initExplorerService(client)
     const row = { valueUsd: null as number | null, block: event, legs: [{ assetId: 17, decimals: 10, raw: '5127237053930' }] }
     await applyEventTimeUsd([row], r => ({ block: r.block, legs: r.legs }))

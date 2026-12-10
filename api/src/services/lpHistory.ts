@@ -9,7 +9,7 @@ import {
   type DecodedPosition, type HistoricalOwnedPosition, type OmnipoolAssetState, type OmnipoolBucketLeg,
 } from './lpMath.ts'
 import { loadV3AccountHistory, v3AccountPositions, v3AccountPositionsRawAt, type V3AccountHistoryRaw } from './uniswapV3Positions.ts'
-import { PRICE_LOOKBACK_DAYS, scaledUsd } from './valuation.ts'
+import { PRICE_LOOKBACK_SEC, priceIsFresh, scaledUsd } from './valuation.ts'
 
 // Per-account liquidity-position history on a wall-clock bucket grid: for every
 // position the accounts economically held at a bucket's END, the legs redeeming it
@@ -599,7 +599,6 @@ export async function loadV3PrincipalHistory(client: ClickHouseClient, h160s: st
 
 export type PriceGrain = '1h' | '1d'
 const GRAIN_SEC: Record<PriceGrain, number> = { '1h': 3_600, '1d': 86_400 }
-const PRICE_LOOKBACK_SEC = PRICE_LOOKBACK_DAYS * 86_400
 
 export interface BucketPricer {
   /** The close (1e-12 USD per whole unit) of `assetId`'s price feed valid at bucket `b`'s end, or null. */
@@ -631,7 +630,7 @@ export function bucketPricerFrom(closes: Map<number, CandleClose[]>, bk: Pick<Bu
         const mid = (lo + hi) >> 1
         if (list[mid].closedAt <= end) { best = mid; lo = mid + 1 } else hi = mid - 1
       }
-      if (best >= 0 && end - list[best].closedAt <= PRICE_LOOKBACK_SEC && list[best].close > 0n) result = list[best].close
+      if (best >= 0 && priceIsFresh(list[best].closedAt, end) && list[best].close > 0n) result = list[best].close
     }
     memo.set(key, result)
     return result

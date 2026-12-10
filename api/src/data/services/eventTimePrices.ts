@@ -1,6 +1,6 @@
 import type { ClickHouseClient } from '../../db/client.ts'
 import { assetDescriptor, bondFactorWadAt, priceAssetId } from '../../services/explorerAssets.ts'
-import { PRICE_LOOKBACK_DAYS, scaledUsd } from '../../services/valuation.ts'
+import { PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, priceIsFresh, scaledUsd } from '../../services/valuation.ts'
 
 // Event-time USD for a PAGE of historical flows (trades, transfers): the newest
 // CLOSED hourly candle at or before each row's time, at most PRICE_LOOKBACK_DAYS
@@ -8,7 +8,7 @@ import { PRICE_LOOKBACK_DAYS, scaledUsd } from '../../services/valuation.ts'
 // page covers every asset and the page's whole time span; a later price change
 // never rewrites a historical value (the valuation rule for flows).
 
-export const PRICE_LOOKBACK_SEC = PRICE_LOOKBACK_DAYS * 86_400
+export { PRICE_LOOKBACK_SEC }
 
 export interface EventTimePricer {
   // USD (the valuation module's scaled integer) of `amount` raw units of
@@ -26,7 +26,7 @@ export async function eventTimePricer(client: ClickHouseClient, assetIds: Iterab
           SELECT asset_id, toUnixTimestamp(interval_start) + 3600 AS price_time, toString(argMaxMerge(close_state)) AS close
           FROM price_data.ohlc_1h
           WHERE asset_id IN {ids:Array(UInt32)}
-            AND interval_start >= toDateTime({minT:UInt32}) - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY
+            AND interval_start >= toDateTime({minT:UInt32}) - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY - INTERVAL 2 HOUR
             AND interval_start < toDateTime({maxT:UInt32})
           GROUP BY asset_id, interval_start
           ORDER BY asset_id, price_time`,
@@ -54,7 +54,7 @@ export async function eventTimePricer(client: ClickHouseClient, assetIds: Iterab
     }
     if (best < 0) return null
     const hit = list[best]
-    return t - hit.t <= PRICE_LOOKBACK_SEC && hit.close > 0n ? hit.close : null
+    return priceIsFresh(hit.t, t) && hit.close > 0n ? hit.close : null
   }
 
   return {

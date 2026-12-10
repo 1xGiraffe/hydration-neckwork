@@ -181,12 +181,43 @@ export function uncountedHoldingSql(accountExpr: string, assetExpr: string): str
 }
 
 /**
- * How far before the window an asset's last candle may sit and still price its
- * legs. Past this the asset is treated as unpriced (contributing 0) rather than
- * valued at an arbitrarily old close — the same staleness bound the account
- * valuation applies, and the reason the price join stays a bounded read.
+ * THE price staleness rule, one bound for every surface that values an amount at a
+ * price — an event at its hourly close or pre-trade tick, a bucket of a history at its
+ * candle, a balance at the current price. A price may value an amount only when it
+ * became known no more than PRICE_LOOKBACK_DAYS before the moment valued (the event,
+ * the bucket's end, now). Past that the asset is UNPRICED there: its value is null —
+ * never 0 standing in for one, and never the last known price carried on.
+ *
+ * It is the explorer's current-price rule (a feed with no tick in the last
+ * PRICE_LOOKBACK_DAYS has no current price), so "unpriced now" and "unpriced at T"
+ * mean the same thing. The price writer publishes every priced asset every hour — the
+ * longest gap a live feed has had is 8 hours — so the bound only ever reaches a feed
+ * that stopped: an asset whose liquidity the writer no longer prices.
  */
-export const PRICE_LOOKBACK_DAYS = 30
+export const PRICE_LOOKBACK_DAYS = 7
+export const PRICE_LOOKBACK_SEC = PRICE_LOOKBACK_DAYS * 86_400
+
+/**
+ * The staleness rule as a test: whether a price that became known at `priceSec` (a
+ * candle's close time, a tick's block time; unix seconds) may value the moment `atSec`.
+ * The age is counted from the start of `atSec`'s hour — the grain every valuation
+ * caches its closes at — so the TypeScript valuers and the SQL twin
+ * (explorerService freshCloseSql) agree on every row, the bound included.
+ */
+export function priceIsFresh(priceSec: number, atSec: number): boolean {
+  return priceSec <= atSec && priceSec >= atSec - (((atSec % 3_600) + 3_600) % 3_600) - PRICE_LOOKBACK_SEC
+}
+
+/**
+ * The candle reach of the AGGREGATE models — the USD volume, pair-volume, revenue and
+ * yield folds and the windows read beside them (pricedCteSql over ANCHORED_PRICE_WINDOW
+ * and its twins, the user-revenue fold's carry). Their window, not each leg, is what
+ * this bounds, and their published buckets were folded under it; no fingerprint
+ * carries it, so moving it would re-value no stored bucket and leave each table mixed.
+ * It stays at its value until those folds are re-valued under PRICE_LOOKBACK_DAYS as
+ * a whole.
+ */
+export const AGGREGATE_PRICE_LOOKBACK_DAYS = 30
 
 // USD is carried as an integer count of 1e-12 USD — the exact scale of the
 // Decimal(38,12) columns the queries return, so every sum and comparison below
@@ -360,8 +391,8 @@ export function valuationRegistryFingerprintSql(assetExpr: string): string {
 export const ANCHORED_LEG_WINDOW = `block_timestamp > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR
       AND block_timestamp <= {anchor:DateTime}`
 
-/** The candle window that covers ANCHORED_LEG_WINDOW plus its staleness lookback. */
-export const ANCHORED_PRICE_WINDOW = `interval_start > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY
+/** The candle window that covers ANCHORED_LEG_WINDOW plus the aggregate models' lookback. */
+export const ANCHORED_PRICE_WINDOW = `interval_start > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR - INTERVAL ${AGGREGATE_PRICE_LOOKBACK_DAYS} DAY
         AND interval_start <= {anchor:DateTime}`
 
 /**

@@ -1,11 +1,11 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { assetDescriptor, priceAssetId } from './explorerAssets.ts'
 import { tagged } from './queryTag.ts'
-import { PRICE_LOOKBACK_DAYS, scaledUsd } from './valuation.ts'
+import { PRICE_LOOKBACK_SEC, priceIsFresh, scaledUsd } from './valuation.ts'
 
 // Event-time USD for a set of historical flows grouped by the hour they happened in.
 // A flow at time t is worth the newest hourly candle fully CLOSED by t, carried at
-// most PRICE_LOOKBACK_DAYS — the rule lpHistory's bucketPricerFrom states for bucket
+// most PRICE_LOOKBACK_DAYS (valuation.ts priceIsFresh) — the rule lpHistory's bucketPricerFrom states for bucket
 // ends. Every flow inside [H, H+1h) sees the same candle, the one closing at H, so
 // callers sum their raw amounts per (asset, hour) in SQL and value each hour once:
 // exact, because Σ raw_i × close = (Σ raw_i) × close.
@@ -14,7 +14,6 @@ import { PRICE_LOOKBACK_DAYS, scaledUsd } from './valuation.ts'
 // hours' span plus the lookback), so the response is one close per requested
 // (feed, hour) however long the span is; integer 1e-12 USD throughout.
 
-const PRICE_LOOKBACK_SEC = PRICE_LOOKBACK_DAYS * 86_400
 // (feed, hour) pairs per ASOF read: keeps the literal well under max_query_size and
 // the answer under the client's result-row cap.
 const FLOW_CHUNK = 20_000
@@ -47,7 +46,7 @@ export function hourlyFlowPricerFrom(closes: ReadonlyMap<string, MatchedClose>):
   return {
     usd(assetId, amount, hourSec) {
       const hit = closes.get(flowCloseKey(priceAssetId(assetId), hourSec))
-      if (!hit || hit.closedAt <= 0 || hit.closedAt > hourSec || hourSec - hit.closedAt > PRICE_LOOKBACK_SEC || hit.close <= 0n) return null
+      if (!hit || hit.closedAt <= 0 || !priceIsFresh(hit.closedAt, hourSec) || hit.close <= 0n) return null
       return (amount * hit.close) / 10n ** BigInt(assetDescriptor(assetId).decimals)
     },
   }

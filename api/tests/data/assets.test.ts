@@ -64,6 +64,23 @@ describe('GET /v1/assets', () => {
     expect(res.headers['cache-control']).toBe('private, max-age=300')
   })
 
+  // The current price follows the house staleness rule (valuation.ts
+  // PRICE_LOOKBACK_DAYS, the explorer's current-price rule): a feed whose newest tick
+  // is older than seven days is unpriced, a quieter one inside it keeps its price.
+  it('nulls a price older than the staleness bound and keeps one inside it', async () => {
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19).replace('T', ' ')
+    app = await freshDataApp(marketsClient([
+      query => (query.includes('-- data:assets:current-prices')
+        ? [{ asset_id: 0, price: '0.0073', block: 13931580, ts: ago(6) }, { asset_id: 5, price: '3.51', block: 13931580, ts: ago(8) }]
+        : undefined),
+    ]))
+    const items = (await app.inject({ url: '/v1/assets', headers: AUTH })).json().items
+    expect(items.find((item: { assetId: string }) => item.assetId === '0').priceUsd).toBe('0.0073')
+    const dot = items.find((item: { assetId: string }) => item.assetId === '5')
+    expect(dot.priceUsd).toBeNull()
+    expect(dot.priceUpdatedAt).not.toBeNull()
+  })
+
   it('serves one asset and 404s an unknown id with the enumeration hint', async () => {
     app = await freshDataApp(marketsClient())
     const hit = await app.inject({ url: '/v1/assets/5', headers: AUTH })

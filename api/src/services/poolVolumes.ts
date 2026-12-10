@@ -5,6 +5,7 @@ import {
   ANCHORED_LEG_WINDOW,
   ANCHORED_PRICE_WINDOW,
   DECIMAL_STRINGS,
+  AGGREGATE_PRICE_LOOKBACK_DAYS,
   OMNIPOOL_ACCOUNT,
   PRICE_LOOKBACK_DAYS,
   amountUnitSql,
@@ -509,7 +510,7 @@ export interface RoutedNettedOptions {
 const ROUTED_BUCKET_LEG_WINDOW = `block_timestamp >= toDateTime({from:String}, 'UTC')
       AND block_timestamp < toDateTime({to:String}, 'UTC')`
 
-const ROUTED_BUCKET_PRICE_WINDOW = `interval_start > toDateTime({from:String}, 'UTC') - INTERVAL ${PRICE_LOOKBACK_DAYS} DAY
+const ROUTED_BUCKET_PRICE_WINDOW = `interval_start > toDateTime({from:String}, 'UTC') - INTERVAL ${AGGREGATE_PRICE_LOOKBACK_DAYS} DAY
         AND interval_start <= toDateTime({to:String}, 'UTC')`
 
 /**

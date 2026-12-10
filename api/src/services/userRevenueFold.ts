@@ -44,6 +44,7 @@ import {
   type HolderSets,
 } from './userRevenueStreams.ts'
 import { formatUsd1e12, parseUsd1e12, splitProRata, usd1e12 } from './userRevenueMath.ts'
+import { AGGREGATE_PRICE_LOOKBACK_DAYS } from './valuation.ts'
 
 /** Every query of the fold runs under these caps (the bounded catch-up lane). */
 export const USER_REVENUE_QUERY_SETTINGS = { max_threads: 4, max_memory_usage: '6000000000' } as const
@@ -169,8 +170,8 @@ export function hourIndexOfBlock(w: FoldWindow, block: number): number {
 
 // ── prices ─────────────────────────────────────────────────────────────────────
 
-/** How far back a missing candle is carried (AGENTS: historical flows carry ≤ 30 days). */
-export const PRICE_CARRY_SECONDS = 30 * DAY
+/** How far back a missing candle is carried: the aggregate models' reach (valuation.ts AGGREGATE_PRICE_LOOKBACK_DAYS), which this fold's published months were valued under. */
+export const PRICE_CARRY_SECONDS = AGGREGATE_PRICE_LOOKBACK_DAYS * DAY
 
 /**
  * Closed 1h candles per price asset over the window (and the carry before it).

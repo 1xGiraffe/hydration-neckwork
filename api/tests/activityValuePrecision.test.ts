@@ -118,7 +118,8 @@ describe('value-aware account activity precision', () => {
   it('aggregates historical volume in integer atoms before presentation', () => {
     const sql = historicalVolumeSql('legs', 'valued')
     expect(sql).toContain('sum(((toDecimal256(l.amount, 0) * toDecimal256(transform(')
-    expect(sql).toContain('toDecimal256(p.close, 12)')
+    // The matched close values a leg only within the staleness bound (freshCloseSql).
+    expect(sql).toContain('toDecimal256(if(p.price_time >= toStartOfHour(l.block_time) - INTERVAL 7 DAY, p.close, toDecimal128(0, 12)), 12)')
     expect(sql).not.toContain('toDecimal256OrZero(l.amount')
     expect(sql).toContain('interval_start + INTERVAL 1 HOUR AS price_time')
     expect(sql).not.toContain('sum(toFloat64OrZero(l.amount)')

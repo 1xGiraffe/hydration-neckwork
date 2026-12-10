@@ -4,7 +4,7 @@ import { allExplorerAssets, assetDecimalsOrNull, isStableswapShareToken, type Ex
 import { SHARE_POOL_MAX_AGE_SECONDS } from '../../services/lpMath.ts'
 import { STRATEGY_SHARE_ASSET_IDS, loadStrategyShareRates, withDerivedSharePrices } from '../../services/strategySharePrice.ts'
 import { queryOHLCV, type OHLCVInterval } from '../../services/ohlcvService.ts'
-import { erc20WalletPotSql, formatUnits, scaledUsd } from '../../services/valuation.ts'
+import { PRICE_LOOKBACK_SEC, erc20WalletPotSql, formatUnits, scaledUsd } from '../../services/valuation.ts'
 import { iso } from '../schemas/common.ts'
 import { dataStatus } from './head.ts'
 import { poolSnapshot, type PoolSnapshot } from './poolSnapshot.ts'
@@ -30,13 +30,13 @@ export interface AssetItem {
 
 interface PriceEntry { price: string; block: number; time: string | null }
 
-// The staleness rule for a CURRENT price, matching the house valuation bound
-// (PRICE_LOOKBACK_DAYS in services/valuation.ts): a feed whose last close is
-// older than 30 days is unpriced, not priced at an arbitrarily old value.
-// Rows from before the prices table carried timestamps report epoch 0; those
-// fall back to a block-distance bound sized so no live asset can trip it.
-const PRICE_STALE_SECONDS = 30 * 86_400
-const PRICE_STALE_BLOCKS = 450_000
+// The staleness rule for a CURRENT price is the house rule (PRICE_LOOKBACK_DAYS in
+// services/valuation.ts, the explorer's current-price rule too): a feed whose last
+// tick is older than the bound is unpriced, not priced at an arbitrarily old value.
+// Rows from before the prices table carried timestamps report epoch 0; those fall
+// back to the bound's span of blocks at the slowest block time the chain has run
+// (6 s), so such a row is never accepted older than the bound.
+const PRICE_STALE_BLOCKS = Math.floor(PRICE_LOOKBACK_SEC / 6)
 
 const EPOCH = '1970-01-01 00:00:00'
 
@@ -120,7 +120,7 @@ function sharePrice(assetId: number, state: CurrentPriceState): { priceUsd: stri
 function freshPrice(entry: PriceEntry | undefined, head: number): { priceUsd: string | null; priceUpdatedAt: string | null } {
   if (!entry) return { priceUsd: null, priceUpdatedAt: null }
   const fresh = entry.time != null
-    ? Date.parse(iso(entry.time)) >= Date.now() - PRICE_STALE_SECONDS * 1000
+    ? Date.parse(iso(entry.time)) >= Date.now() - PRICE_LOOKBACK_SEC * 1000
     : entry.block >= head - PRICE_STALE_BLOCKS
   return {
     priceUsd: fresh ? entry.price : null,

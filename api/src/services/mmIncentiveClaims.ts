@@ -5,7 +5,7 @@ import { loadMmIncentiveProgrammeRows } from './mmIncentiveHistory.ts'
 import { mmPrimaryMarket, type MmIncentiveSource } from './mmIncentiveSnapshot.ts'
 import { REWARDS_PROGRAM_MARKET } from './mmRewardsProgram.ts'
 import { tagged } from './queryTag.ts'
-import { PRICE_LOOKBACK_DAYS, scaledUsd } from './valuation.ts'
+import { PRICE_LOOKBACK_SEC, scaledUsd } from './valuation.ts'
 
 // Claimed money-market (lending) incentives: every RewardsClaimed of the holders over
 // all indexed history (price_data.mm_incentive_claims, user-first), totalled per market
@@ -71,7 +71,6 @@ export function aggregateMmIncentiveClaims(
   return [...out.values()].sort((a, b) => (a.marketKey < b.marketKey ? -1 : a.marketKey > b.marketKey ? 1 : a.rewardAssetId - b.rewardAssetId))
 }
 
-const PRICE_LOOKBACK_SEC = PRICE_LOOKBACK_DAYS * 86_400
 
 /**
  * The holders' claimed incentives (see the header). Two reads: the claims, key-prefixed

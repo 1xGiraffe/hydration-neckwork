@@ -61,11 +61,25 @@ describe('buildValueSparkline', () => {
       { account_id: '0xa', asset_id: '5', b: 0, bal: '10000000000' },  // 1 DOT from week 0
       { account_id: '0xb', asset_id: '5', b: 26, bal: '10000000000' }, // +1 DOT from week 26
     ]
-    const prices = { '5': new Map([[0, 4], [26, 8]]) }  // price forward-fills 4 → 8
+    const prices = { '5': new Map(Array.from({ length: SPARK_WEEKS }, (_, b) => [b, b < 26 ? 4 : 8] as [number, number])) }
     const s = buildValueSparkline(obs, new Map(), prices, new Map([['5', 10]]))!
     expect(s[0]).toBeCloseTo(4)    // 1 DOT × $4
-    expect(s[25]).toBeCloseTo(4)   // price forward-filled
+    expect(s[25]).toBeCloseTo(4)
     expect(s[26]).toBeCloseTo(16)  // 2 DOT × $8
+  })
+
+  // The staleness rule: a week whose feed had no close is unpriced, never valued at the
+  // last close (the feed stopped at least a week before that week ended). Weeks before
+  // the first close keep the leading back-fill.
+  it('values a week with no close of its own at nothing, never the last close', () => {
+    const base = new Map([['0xa|5', '10000000000']])                 // 1 DOT throughout
+    const prices = { '5': new Map([[3, 4], [4, 5], [5, 6]]) }          // the feed ran weeks 3..5 only
+    const s = buildValueSparkline([], base, prices, new Map([['5', 10]]))!
+    expect(s[0]).toBeCloseTo(4)    // before the first close: the leading back-fill
+    expect(s[4]).toBeCloseTo(5)
+    expect(s[5]).toBeCloseTo(6)
+    expect(s[6]).toBe(0)           // the feed stopped: unpriced, not $6
+    expect(s[SPARK_WEEKS - 1]).toBe(0)
   })
 
   it('returns explicit incompleteness when an asset has no weekly closes', () => {

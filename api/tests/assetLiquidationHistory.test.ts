@@ -79,7 +79,7 @@ describe('asset liquidation history buckets on the candles own day boundary', ()
     // token total is an exact integer sum and the value never leaves fixed point
     // until the single float conversion that emits USD.
     expect(body).toContain('toString(sum(l.amount)) AS amount')
-    expect(body).toContain('sum(l.amount * toDecimal256(p.close, 12))')
+    expect(body).toContain("sum(l.amount * toDecimal256(${freshCloseSql('p', 'l.block_time')}, 12))")
     expect(body).toContain(`\${mmAmountInScopeSql(scope, 'liquidated_collateral_amount')} AS amount`)
     expect(occurrences(body, 'toFloat64')).toBe(1)
   })

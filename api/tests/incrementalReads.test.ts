@@ -54,10 +54,11 @@ describe('sealed months of the source watermark', () => {
 })
 
 // A day-bounded value read keeps the closes it can match: every close from the hour
-// before its first day, and each asset's newest close older than that. That older
-// close is the boundary day's newest hour before the boundary, else the newest hour
-// of the asset's newest earlier day from ohlc_1h_day_closes — never a search through
-// every monthly part of ohlc_1h.
+// before its first day, and each asset's newest close older than that, within the
+// staleness bound. That older close is the boundary day's newest hour before the
+// boundary, else the newest hour of the asset's newest earlier day within the bound
+// from ohlc_1h_day_closes — never a search through every monthly part of ohlc_1h,
+// and never a day the staleness rule could not let value a row.
 describe('closes relation with a lower bound', () => {
   const legs = [{ assetExpr: 'asset_out', rawAmountExpr: 'amount_out', alias: 'out_price' }]
 
@@ -68,7 +69,7 @@ describe('closes relation with a lower bound', () => {
     const { joinSql } = eventValueAlternativesFilterSql(legs, 'block_timestamp', { min: 10, unit: 'usd' }, { since })
     expect(joinSql).toContain(`WHERE asset_id IN (0) AND interval_start >= ${boundary} GROUP BY asset_id, interval_start`)
     expect(joinSql).toContain(`WHERE asset_id IN (0) AND interval_start >= ${day} AND interval_start < ${boundary} GROUP BY asset_id, interval_start`)
-    expect(joinSql).toContain(`FROM price_data.ohlc_1h_day_closes\n             WHERE asset_id IN (0) AND day < ${day} GROUP BY asset_id, day`)
+    expect(joinSql).toContain(`FROM price_data.ohlc_1h_day_closes\n             WHERE asset_id IN (0) AND day < ${day} AND day >= toStartOfDay(${boundary} - INTERVAL 7 DAY) GROUP BY asset_id, day`)
     expect(joinSql).not.toContain('max(interval_start)')
     // One row per asset — its newest hour, labelled like every close (by its end), and
     // that hour's close — beside the window's own closes.

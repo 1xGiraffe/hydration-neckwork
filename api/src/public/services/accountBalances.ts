@@ -8,7 +8,7 @@ import { loadStrategyShareRates, withDerivedSharePrices } from '../../services/s
 import { loadMmIncentives } from '../../services/mmIncentiveSnapshot.ts'
 import { currentStableswapSharePools } from '../../services/stableswapSharePools.ts'
 import { loadV3AccountHistory, v3AccountPositions, v3AccountPositionsRawAt } from '../../services/uniswapV3Positions.ts'
-import { isCustodyAccount, isPoolOwnHubHolding, scaledDecimal } from '../../services/valuation.ts'
+import { PRICE_LOOKBACK_SEC, isCustodyAccount, isPoolOwnHubHolding, priceIsFresh, scaledDecimal } from '../../services/valuation.ts'
 import { iso } from '../schemas/common.ts'
 
 // Account valuation for GET /v1/accounts/balances and
@@ -41,10 +41,10 @@ const USD_UNIT = 10n ** BigInt(USD_DECIMALS)
 // `prices`' primary key.
 const CURRENT_PRICE_WINDOW_HOURS = 12
 
-// How far back a bucketed history looks for the candle that prices a bucket. Past
-// this, the asset is treated as unpriced for that bucket (contributing 0) instead
-// of inheriting an arbitrarily old close.
-const PRICE_LOOKBACK_SECONDS = 30 * 24 * 3600
+// How far back a bucketed history looks for the candle that prices a bucket is the
+// house staleness rule (valuation.ts PRICE_LOOKBACK_DAYS / priceIsFresh). Past it,
+// the asset is unpriced for that bucket (contributing nothing) instead of
+// inheriting an arbitrarily old close.
 
 // getUserAccountData totals are indexed in the market's base currency, which is
 // USD with 8 decimals for every configured Hydration market.
@@ -1388,7 +1388,7 @@ export async function queryBalanceHistory(
           `,
         query_params: {
           assets: priceAssets,
-          lookback: Math.max(0, grid.fromSeconds - PRICE_LOOKBACK_SECONDS),
+          lookback: Math.max(0, grid.fromSeconds - PRICE_LOOKBACK_SEC - 3_600),
           from: grid.fromSeconds,
         },
         format: 'JSONEachRow',
@@ -1572,7 +1572,8 @@ export async function queryBalanceHistory(
       const closeTs = lastCloseTs.get(priceId)
       // Past the lookback the feed is stale, so the asset is unpriced for this
       // bucket and contributes nothing — never valued at an arbitrarily old close.
-      if (closeTs == null || closeTs + PRICE_LOOKBACK_SECONDS < bucketEnd) continue
+      // `closeTs` is the candle's start; its close became known an hour later.
+      if (closeTs == null || !priceIsFresh(closeTs + 3_600, bucketEnd)) continue
       valued += usdScaled(balance, lastClose.get(priceId) ?? 0n, assetDescriptor(assetId).decimals)
     }
     // Summed over every (storage form, pool) series: an account's obligations are one
