@@ -461,7 +461,7 @@ function hdxMeta(): PageMeta {
 // copy is (/volume shipped that way); api/tests/seoHead.test.ts pins the two.
 export const FIXED_PAGE_PATHS = [...Object.keys(HUBS), ...Object.keys(SESSION_PAGES)]
 
-const SECURITY_SECTIONS: Record<string, string> = {
+export const SECURITY_SECTIONS: Record<string, string> = {
   'cross-chain': 'Cross-chain', wormhole: 'Wormhole', omnipool: 'Omnipool',
   'money-market': 'Money market', freezes: 'Freezes', ledger: 'Ledger', guardians: 'Guardians',
 }

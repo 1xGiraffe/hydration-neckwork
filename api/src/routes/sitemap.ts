@@ -6,8 +6,13 @@ import { publicLists, publicListTags } from '../services/userListService.ts'
 import { referendumTitles } from '../services/referendumTitleService.ts'
 import { forumReady } from '../services/forumStore.ts'
 import { listDiscussions } from '../services/forumRead.ts'
-import { getAccounts } from '../services/explorerService.ts'
-import { PUBLIC_URL, UNBOUNDED_PREFIXES } from './seo.ts'
+import { getAccounts, getAssets, XC_DESTINATIONS } from '../services/explorerService.ts'
+import { getReferenda } from '../services/governanceService.ts'
+import { getPoolsIndex } from '../services/poolService.ts'
+import { getOraclesOverview } from '../services/oracleService.ts'
+import { LISTED_POST_KINDS } from '../services/forumRead.ts'
+import { SUBJECT_ROUTES } from './routePages.ts'
+import { PUBLIC_URL, SECURITY_SECTIONS, UNBOUNDED_PREFIXES } from './seo.ts'
 
 // What the explorer offers a search engine, as a sitemap index plus one file per
 // kind of thing. A sitemap is a discovery hint, not an inventory: the chain has
@@ -21,7 +26,7 @@ import { PUBLIC_URL, UNBOUNDED_PREFIXES } from './seo.ts'
 // loads at boot, the referendum titles from their own refreshed map, and the
 // ranked account slice from the accounts directory.
 
-const CHILD_SECTIONS = ['core', 'assets', 'tags', 'governance', 'accounts'] as const
+const CHILD_SECTIONS = ['core', 'assets', 'pools', 'tags', 'governance', 'accounts'] as const
 type Section = typeof CHILD_SECTIONS[number]
 
 // The protocol's own ceilings, per file. A section that would exceed either is
@@ -37,7 +42,10 @@ const DOCUMENT_OVERHEAD = 1024
 
 // The accounts directory holds ~116,000 accounts and most of them have never
 // held anything: a page per empty account is thin content that invites a crawler
-// to conclude the site is mostly filler. Only the ranked head is advertised.
+// to conclude the site is mostly filler. Only the ranked head is advertised, and
+// of it only the accounts that are someone — a name (identity, profile, contract)
+// or a tag. An anonymous wallet's page is the most expensive page to render and
+// the one nobody searches for by name.
 //
 // Kept small for a second reason: the directory page this reads is the whole
 // bounded ranking plus a per-row sparkline and top-holding enrichment, so its
@@ -75,8 +83,19 @@ function renderUrlSet(urls: SitemapUrl[]): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`
 }
 
-function renderIndex(files: string[]): string {
-  const body = files.map(f => `  <sitemap>\n    <loc>${xml(`${PUBLIC_URL}/${f}`)}</loc>\n  </sitemap>`).join('\n')
+// The newest <lastmod> a file states — the index's own lastmod for it, so a crawler
+// re-reads only the files whose entries moved. ISO 8601 UTC strings order as text.
+function newestLastmod(body: string): string | undefined {
+  let newest: string | undefined
+  for (const m of body.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)) if (!newest || m[1] > newest) newest = m[1]
+  return newest
+}
+
+function renderIndex(files: string[], bodies?: ReadonlyMap<string, string>): string {
+  const body = files.map(f => {
+    const lastmod = bodies?.get(f) != null ? newestLastmod(bodies.get(f)!) : undefined
+    return `  <sitemap>\n    <loc>${xml(`${PUBLIC_URL}/${f}`)}</loc>${lastmod ? `\n    <lastmod>${xml(lastmod)}</lastmod>` : ''}\n  </sitemap>`
+  }).join('\n')
   return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</sitemapindex>\n`
 }
 
@@ -116,7 +135,13 @@ const CORE_PATHS = [
   '/', '/activity', '/blocks', '/extrinsics', '/events', '/accounts', '/contracts', '/assets',
   '/governance', '/discussions', '/tags', '/tags/hydration', '/lists', '/omnipool', '/liquidity',
   '/hdx', '/hollar', '/intents', '/juicer', '/bil', ...BOND_FAMILIES.map(f => bondFamilyPath(f.key)), '/revenue', '/revenue/users', '/revenue/protocol', '/volume', '/oracles', '/security', '/mcp',
+  // Each /security section is a page of its own (the router's SECURITY_SECTIONS).
+  ...Object.keys(SECURITY_SECTIONS).map(s => `/security/${s}`),
 ]
+
+// A pool worth a search result holds something: most of the chain's pools are
+// unpriced dust, a page about nothing.
+const SITEMAP_POOL_MIN_TVL_USD = 1_000
 
 async function buildSections(): Promise<Map<string, string>> {
   const files = new Map<string, string>()
@@ -128,12 +153,30 @@ async function buildSections(): Promise<Map<string, string>> {
 
 async function collect(): Promise<Record<Section, SitemapUrl[]>> {
   const at = (path: string, lastmod?: string): SitemapUrl => ({ loc: `${PUBLIC_URL}${path}`, lastmod })
+  const builtAt = new Date().toISOString()
 
   const core = CORE_PATHS.map(p => at(p))
 
   // Every asset the registry knows, including the ones with no price — the page
-  // documents the asset either way.
-  const assets = allExplorerAssets().map(a => at(`/asset/${a.assetId}`))
+  // documents the asset either way. A priced asset's page states a price that
+  // moves with every block, so it is dated by this build (the directory's prices
+  // are at most minutes old); an unpriced one claims no date. The cross-chain
+  // destinations are pages of their own (/asset/xc/<slug>).
+  const priced = new Set((await getAssets().catch(() => [])).filter(a => a.price != null && !a.xcDestination).map(a => a.assetId))
+  const assets = [
+    ...allExplorerAssets().map(a => at(`/asset/${a.assetId}`, priced.has(a.assetId) ? builtAt : undefined)),
+    ...XC_DESTINATIONS.map(d => at(`/asset/xc/${d.platform}`)),
+  ]
+
+  // Every pool holding at least SITEMAP_POOL_MIN_TVL_USD (stableswap and XYK by
+  // their share token, concentrated-liquidity pools by contract), and every oracle
+  // feed still in use.
+  const index = await getPoolsIndex().catch(() => null)
+  const pools = (index?.pools ?? [])
+    .filter(p => p.tvlUsd != null && p.tvlUsd >= SITEMAP_POOL_MIN_TVL_USD)
+    .flatMap(p => p.kind === 'uniswapv3' && p.address ? [at(`/pool/${p.address}`)] : (p.kind === 'stableswap' || p.kind === 'xyk') && p.poolId != null ? [at(`/pool/${p.poolId}`)] : [])
+  const oracles = await getOraclesOverview().catch(() => null)
+  pools.push(...(oracles?.feeds ?? []).filter(f => f.status !== 'retired').map(f => at(`/oracle/${f.feedId.split(':').map(encodeURIComponent).join(':')}`)))
 
   // System tags are code-defined; a public list's tags come from the list model
   // and are in the sitemap at the repo owner's explicit decision. A tag with no
@@ -145,25 +188,43 @@ async function collect(): Promise<Record<Section, SitemapUrl[]>> {
   ]
 
   // Only referenda that actually have a titled record; the key is `pallet:index`.
+  // Dated by their newest lifecycle event (the directory's own timestamp).
   const titles = await referendumTitles().catch(() => new Map<string, string>())
+  const lastEvent = new Map((await getReferenda(Number.MAX_SAFE_INTEGER, 0).catch(() => [])).map(r => [`${r.pallet}:${r.index}`, w3c(r.timestamp)]))
   const governance = [...titles.keys()].flatMap(key => {
     const [pallet, index] = key.split(':')
     return (pallet === 'opengov' || pallet === 'democracy') && /^\d+$/.test(index ?? '')
-      ? [at(`/referendum/${pallet}/${index}`)]
+      ? [at(`/referendum/${pallet}/${index}`, lastEvent.get(key))]
       : []
   })
   // Every visible discussion (a hidden one renders as a stub and is no page to
-  // list), dated by its last activity.
+  // list), dated by its last activity — and every visible record of the
+  // pre-OpenGov archive (a council motion, a tip, a treasury proposal…), each a
+  // page under /governance/<route>/<id>.
   if (forumReady()) {
     governance.push(...listDiscussions({ sort: 'new', offset: 0, limit: Number.MAX_SAFE_INTEGER }).rows.map(r => at(`/discussions/${r.postId}`, r.lastActivityAt)))
+    const routeOfKind = new Map(Object.entries(SUBJECT_ROUTES).map(([route, s]) => [s.kind, { route, ...s }]))
+    for (const kind of LISTED_POST_KINDS) {
+      const subject = routeOfKind.get(kind)
+      if (!subject) continue
+      for (const r of listDiscussions({ sort: 'new', kind, offset: 0, limit: Number.MAX_SAFE_INTEGER }).rows) {
+        const id = r.postId.slice(subject.prefix.length + 1)
+        if (r.postId.startsWith(`${subject.prefix}:`) && subject.idRe.test(id)) governance.push(at(`/governance/${subject.route}/${id}`, r.lastActivityAt))
+      }
+    }
   }
 
-  // The ranked head of the directory (see SITEMAP_ACCOUNT_LIMIT). `lastBlock` is
-  // a block height, not a time, so no lastmod is claimed for these.
+  // The named or tagged accounts of the ranked head (see SITEMAP_ACCOUNT_LIMIT).
+  // `lastBlock` is a block height, not a time, so no lastmod is claimed for these.
   const directory = await getAccounts(0, SITEMAP_ACCOUNT_LIMIT, 'value').catch(() => ({ rows: [] }))
-  const accounts = directory.rows.flatMap(row => row.account ? [at(`/account/${row.account.address}`)] : [])
+  const accounts = directory.rows.flatMap(row => row.account && isSomeone(row.account) ? [at(`/account/${row.account.address}`)] : [])
 
-  return { core, assets, tags, governance, accounts }
+  return { core, assets, pools, tags, governance, accounts }
+}
+
+/** An account that is someone: it carries a name (identity, profile, contract, system name) or a tag. */
+export function isSomeone(a: { tag?: unknown; identity?: { display?: string | null } | null; profile?: { name?: string } | null; contractName?: string; displayName?: string }): boolean {
+  return !!(a.tag || a.identity?.display || a.profile?.name || a.contractName || a.displayName)
 }
 
 let cache: Map<string, string> | null = null
@@ -260,7 +321,7 @@ export async function sitemapRoutes(fastify: FastifyInstance): Promise<void> {
 
   fastify.get('/sitemap.xml', async (_req, reply) => {
     if (!cache) { void rebuild(); return reply.status(503).send({ error: 'Sitemap not built yet' }) }
-    return send(reply, renderIndex([...cache.keys()]))
+    return send(reply, renderIndex([...cache.keys()], cache))
   })
 
   fastify.get('/sitemap-:name.xml', async (req, reply) => {
@@ -272,4 +333,4 @@ export async function sitemapRoutes(fastify: FastifyInstance): Promise<void> {
   })
 }
 
-export const __testing = { collect, paginate, renderUrlSet, renderIndex, w3c, rebuild, reset: () => { cache = null }, UNBOUNDED_PREFIXES }
+export const __testing = { collect, paginate, renderUrlSet, renderIndex, w3c, rebuild, CORE_PATHS, reset: () => { cache = null }, UNBOUNDED_PREFIXES }

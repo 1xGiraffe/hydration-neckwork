@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
-import { __testing, SITEMAP_ACCOUNT_LIMIT, robotsTxt } from '../src/routes/sitemap.ts'
+import { __testing, SITEMAP_ACCOUNT_LIMIT, isSomeone, robotsTxt } from '../src/routes/sitemap.ts'
 import { UNBOUNDED_PREFIXES, pageMeta, renderHead, PUBLIC_URL } from '../src/routes/seo.ts'
 
 const { paginate, renderUrlSet, renderIndex, w3c } = __testing
@@ -162,3 +162,29 @@ describe('the account slice is a ranked head, not the directory', () => {
 })
 
 const MAX_SECTION_URLS = 50_000
+
+describe('what the sitemap advertises', () => {
+  it('dates each child file in the index by the newest entry it holds', () => {
+    const bodies = new Map([
+      ['sitemap-governance.xml', renderUrlSet([{ loc: 'https://x/a', lastmod: '2026-11-01T00:00:00.000Z' }, { loc: 'https://x/b', lastmod: '2026-12-01T00:00:00.000Z' }])],
+      ['sitemap-core.xml', renderUrlSet([{ loc: 'https://x/c' }])],
+    ])
+    const xml = renderIndex([...bodies.keys()], bodies)
+    expect(xml).toContain('sitemap-governance.xml</loc>\n    <lastmod>2026-12-01T00:00:00.000Z</lastmod>')
+    expect(xml.match(/<lastmod>/g)).toHaveLength(1)
+  })
+
+  it('lists every /security section, each a real page with its own head', () => {
+    const sections = __testing.CORE_PATHS.filter(p => p.startsWith('/security/'))
+    expect(sections.length).toBeGreaterThanOrEqual(7)
+    for (const p of sections) expect(pageMeta(p).notFound, p).toBeUndefined()
+  })
+
+  it('keeps only the accounts that are someone', () => {
+    expect(isSomeone({ tag: { id: 'omnipool' } })).toBe(true)
+    expect(isSomeone({ identity: { display: 'Alice' } })).toBe(true)
+    expect(isSomeone({ profile: { name: 'bob' } })).toBe(true)
+    expect(isSomeone({ contractName: 'Vault' })).toBe(true)
+    expect(isSomeone({ tag: null, identity: null, profile: null })).toBe(false)
+  })
+})
