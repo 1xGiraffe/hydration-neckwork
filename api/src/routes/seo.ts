@@ -932,9 +932,13 @@ export function pageMeta(path: string): PageMeta {
       const address = a.toLowerCase()
       // Named from the pool index, else the v3 registry, as either cache holds it.
       const entry = poolEntry(e => e.address === address)
-      const registered = peekCached<V3Registry>('uniswap-v3:registry')?.pools.get(address)
+      const registry = peekCached<V3Registry>('uniswap-v3:registry')
+      const registered = registry?.pools.get(address)
       const name = entry?.name ?? (registered ? v3PoolName(registered) : null)
       const canonical = a !== address ? { canonicalPath: `/pool/${address}` } : {}
+      // A loaded registry names every pool any factory announced: an address it
+      // lacks is no pool. Without one, nothing is claimed.
+      if (!name && registry && registry.pools.size > 0) return missing(poolCrumbs)
       if (!name) return { ...canonical, title: 'Pool', description: 'A Hydration concentrated-liquidity pool — its reserves, volume, fees and providers.', crumbs: poolCrumbs }
       return {
         ...canonical,

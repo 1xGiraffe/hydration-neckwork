@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { cacheInstall, resetCacheForTests } from '../src/services/cache.ts'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../src/services/explorerAssets.ts'
 import { setForumSnapshotForTest, type ForumPostMeta } from '../src/services/forumStore.ts'
@@ -743,6 +744,17 @@ describe('a page head preloads what its first render needs', () => {
     expect(twice.match(/data-route/g)?.length).toBe(once.match(/data-route/g)?.length)
     const own = shell.match(/rel="modulepreload"/g)?.length ?? 0
     expect(twice.match(/rel="modulepreload"[^>]*data-route/g)?.length ?? 0).toBe(twice.match(/rel="modulepreload"/g)!.length - own)
+  })
+})
+
+describe('a concentrated-liquidity pool', () => {
+  afterEach(() => resetCacheForTests())
+  it('is missing only once the v3 registry is loaded and lacks it', async () => {
+    const address = `0x${'cd'.repeat(20)}`
+    expect(pageMeta(`/pool/${address}`).notFound).toBeUndefined()
+    cacheInstall('uniswap-v3:registry', { pools: new Map([[`0x${'ab'.repeat(20)}`, { address: `0x${'ab'.repeat(20)}`, asset0: null, asset1: null, token0: `0x${'11'.repeat(20)}`, token1: `0x${'22'.repeat(20)}`, fee: 3000 }]]) }, 60_000)
+    expect(pageMeta(`/pool/${address}`).notFound).toBe(true)
+    expect(pageMeta(`/pool/0x${'ab'.repeat(20)}`).title).toMatch(/0\.3% pool on Hydration$/)
   })
 })
 
