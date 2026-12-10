@@ -107,7 +107,8 @@ describe('nginx routes every page the app builds', () => {
 describe('the API is never indexed on its own', () => {
   it('marks every /api/ response noindex, in the locations that drop the server headers too', () => {
     const code = conf.replace(/#[^\n]*/g, '')
-    expect(code).toMatch(/map \$uri \$api_robots_tag \{\s*"~\^\/api\/" "noindex";\s*default "";\s*\}/)
+    // $request_uri, not $uri: every /api/ location rewrites $uri before headers are added.
+    expect(code).toMatch(/map \$request_uri \$api_robots_tag \{\s*"~\^\/api\/" "noindex";\s*default "";\s*\}/)
     expect(code).toMatch(/\n {4}add_header X-Robots-Tag \$api_robots_tag always;/)
     // A location with an add_header of its own inherits none from the server block.
     for (const loc of locations(conf).filter(l => l.pattern.startsWith('/api/') || l.pattern === '@api_rate_limited')) {
