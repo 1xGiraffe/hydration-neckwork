@@ -1,5 +1,14 @@
 # Base images are pinned by version AND digest (AGENTS.md, Dependencies and supply chain):
 # a floating tag pulls whatever was pushed last on every rebuild. Bump both deliberately.
+
+# The image this build replaces, whose recent builds' /assets/ files it keeps
+# (scripts/retain-assets.mjs): a page fetched before a deploy still names its chunks.
+# The default is the bare nginx base below — it holds no assets, so a fresh clone
+# retains nothing and builds as before; a deployment names its own live image in
+# its untracked compose override (build.args, e.g. hydration-neckwork-explorer-ui:latest).
+ARG PREVIOUS_ASSETS_FROM=nginx:1.31.10-alpine@sha256:aceb952b920393b7d0bc7b978927fc283370bea89fb082c6fef0ce18c60f96a9
+FROM ${PREVIOUS_ASSETS_FROM} AS previous
+
 FROM node:26.13.1-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS build
 
 WORKDIR /app
@@ -29,6 +38,14 @@ RUN npm run build
 # Node's own zlib, so the build needs no compressor package. A copy no smaller
 # than the original is not kept.
 RUN node -e "const fs=require('fs'),z=require('zlib'),p=require('path');const d='dist/assets';let n=0;for(const f of fs.readdirSync(d)){if(!/\\.(js|css|svg|json)$/.test(f))continue;const b=fs.readFileSync(p.join(d,f));if(b.length<1024)continue;const g=z.gzipSync(b,{level:9});if(g.length<b.length){fs.writeFileSync(p.join(d,f+'.gz'),g);n++}}console.log('precompressed',n,'assets')"
+# Carry forward the files of the builds the previous image retired in the last two
+# weeks, after this build's own files (and their gzip copies) are final, with the
+# build manifests kept outside the web root.
+COPY --from=previous /usr/share/nginx/ /prev/
+RUN id=$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' dist/index.html | head -1 | sed -E 's#^/assets/index-(.*)\.js$#\1#') \
+ && test -n "$id" \
+ && node scripts/retain-assets.mjs /prev/html/assets /prev/asset-builds dist/assets /app/asset-builds "$id" \
+ && rm -rf /prev
 # Bundle identity for the SEO page handshake (seo_page.conf, api/src/routes/seo.ts):
 # the hash of the entry chunk this image's index.html loads, as an nginx variable.
 # The build fails rather than ship an image whose renderer cannot be checked.
@@ -48,6 +65,7 @@ RUN node -e "const fs=require('fs'),c=require('crypto');const h=fs.readFileSync(
 FROM nginx:1.31.10-alpine@sha256:aceb952b920393b7d0bc7b978927fc283370bea89fb082c6fef0ce18c60f96a9
 
 COPY --from=build /app/dist /usr/share/nginx/html
+COPY --from=build /app/asset-builds /usr/share/nginx/asset-builds
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/csp_script_hash /tmp/csp_script_hash
 RUN sed -i "s|__CSP_SCRIPT_HASH__|$(cat /tmp/csp_script_hash)|" /etc/nginx/conf.d/default.conf \
