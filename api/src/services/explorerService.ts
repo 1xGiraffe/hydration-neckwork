@@ -24873,6 +24873,17 @@ async function assetActivityPage(assetId: number, type = 'all', limit = 40, offs
   })
 }
 
+// A read above a block, stated as the block and the day it was produced in. No row above
+// the block is older than that day, and the day is what lets a source partitioned by
+// month (transfer_activity, asset_swap_activity, xcm_event_activity…) skip every month
+// before it: by block alone each part still reads the granule its key range starts in,
+// ~0.6M rows of transfer_activity for a window holding a few dozen.
+export function assetPageAboveSql(above: { block: number; day: string }, alias?: string): string {
+  const a = alias ? `${alias}.` : ''
+  const block = `${a}block_height > ${Math.trunc(above.block)}`
+  return DATE_RE.test(above.day) ? `${block} AND ${a}block_timestamp >= '${above.day} 00:00:00'` : block
+}
+
 // The asset feed's classified, filtered rows, newest first — at least the newest
 // `want` of them when the feed holds that many. With `above`, only the rows in blocks
 // above `above.block` (heldAssetFirstPage's incremental read): every source is read
@@ -24881,7 +24892,7 @@ async function assetActivityPage(assetId: number, type = 'all', limit = 40, offs
 async function assetActivityRows(assetId: number, type: string, want: number, action: string | undefined, filters: ValueListFilters, from?: string, to?: string, above?: AssetPageAbove): Promise<ActivityRow[]> {
   const tw = timeWindow(from, to)
   const prices = await ensurePrices()
-  const aboveBound = above ? `block_height > ${above.block}` : null
+  const aboveBound = above ? assetPageAboveSql(above) : null
   const bound = aboveBound ?? tw ?? '1'
   // The sources that take a day window rather than a block bound read from the day
   // `above.block` falls in, and keep only its rows above that block (aboveRows).
@@ -24904,7 +24915,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   // must hold all of the range's rows: one that fills `fetchN` may have been cut.
   const newestCandidates = <T>(run: (bound: (alias?: string) => string, limit: number) => Promise<T[]>): Promise<T[]> =>
     above
-      ? run(alias => `${alias ? `${alias}.` : ''}block_height > ${above.block}`, fetchN).then(rows => {
+      ? run(alias => assetPageAboveSql(above, alias), fetchN).then(rows => {
         if (rows.length >= fetchN) throw new AssetPageAboveSaturated()
         return rows
       })

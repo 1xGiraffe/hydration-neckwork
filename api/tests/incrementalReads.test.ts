@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { ASSET_PAGE_RECENT_WINDOWS, assetPageHoldable, eventValueAlternativesFilterSql, nextRecentWindow, sealedPartitionsBelow } from '../src/services/explorerService.ts'
+import { ASSET_PAGE_RECENT_WINDOWS, assetPageAboveSql, assetPageHoldable, eventValueAlternativesFilterSql, nextRecentWindow, sealedPartitionsBelow } from '../src/services/explorerService.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 const evaluator = readFileSync(new URL('../src/notifications/evaluator.ts', import.meta.url), 'utf8')
@@ -110,6 +110,26 @@ describe('held asset first page', () => {
     expect(rows).toContain('if (!(error instanceof AssetPageAboveSaturated)) throw error')
     // Rebuilt whole on a timer, so a row landing later than the margin is bounded.
     expect(rows).toContain('now - held.fullAt < ASSET_PAGE_FULL_MS')
+  })
+})
+
+// A read above a block also names the day the block fell in, so the month-partitioned
+// asset-first sources prune every month before it instead of reading a granule per part.
+describe('asset feed read above a block', () => {
+  it('states the block and the day, on the source’s own alias', () => {
+    expect(assetPageAboveSql({ block: 17961180, day: '2026-12-09' })).toBe("block_height > 17961180 AND block_timestamp >= '2026-12-09 00:00:00'")
+    expect(assetPageAboveSql({ block: 17961180, day: '2026-12-09' }, 'w')).toBe("w.block_height > 17961180 AND w.block_timestamp >= '2026-12-09 00:00:00'")
+  })
+
+  it('falls back to the block alone for a day it cannot read', () => {
+    expect(assetPageAboveSql({ block: 5, day: "2026-12-09' OR 1" })).toBe('block_height > 5')
+  })
+
+  it('bounds every above read through it', () => {
+    const rows = body(explorerService, 'async function assetActivityRows(')
+    expect(rows).toContain('const aboveBound = above ? assetPageAboveSql(above) : null')
+    expect(rows).toContain('run(alias => assetPageAboveSql(above, alias), fetchN)')
+    expect(rows).not.toContain('block_height > ${above.block}`')
   })
 })
 
