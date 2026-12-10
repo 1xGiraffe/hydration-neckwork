@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react'
 import { useAccountActivity, useActivity, useActivityCount, useBilDashboard } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useNow } from '../hooks/useNow'
 import { Link, paths, setQuery, useQueryValue, usePageParam } from '../router'
@@ -584,7 +585,7 @@ export function Bil() {
   const { data, isError, refetch } = useBilDashboard()
   const narrow = useMediaQuery(NARROW)
   const now = useNow()
-  useDocumentTitle('Brazilian Invoice Loans')
+  useDocumentTitle(PAGE_TITLES['/bil'])
   // A request linked from its activity page or a Strategies card (#bil-request-N) is
   // scrolled to once its row exists — the queue opens on that request's page.
   useEffect(() => {

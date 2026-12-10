@@ -7,6 +7,7 @@ import { useNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
 import { canonicalNamedByDetail, provenCanonicalAddress } from '../canonicalAccount'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { accountTitle } from '../pageTitles'
 import { Link, paths, redirect, useQueryValue, setQuery } from '../router'
 import { Crumbs, F, Copy, ShortAddr, ProfilePageSkeleton, DetailTabs, moduleName, emojiName, TagIcon, AccountEmoji, UserTagPill, rowNav, EmptyRow } from '../components/ui'
 import { PortfolioChart, VolumeSection, ProfileStats, moneyMarketDebtUsd, profileTabs, resolveProfileView, ProxyMultisigSection, ContractSection } from '../components/AccountSections'
@@ -119,14 +120,11 @@ export function Account({ address }: { address: string }) {
   // position tabs show for a holder with nothing open now.
   const presence = usePositionsPresence({ kind: 'account', address: canonicalAddress ?? address }, !!canonicalAddress)
 
-  // Document title mirrors the header's display-name logic: best-known name
-  // (module > profile name > identity > emoji name) plus the
-  // short canonical address.
-  const shortAddr = data ? F.shortAddr(data.evmAddress ?? data.ss58Polkadot) : null
-  // The document title names the ACCOUNT itself (module → profile → identity →
-  // emoji name) — its tag memberships are chips on the page, not its name.
-  const acctName = data ? (moduleName(data.accountId) ?? data.profile?.name ?? data.identity?.display ?? data.emojiName ?? emojiName(data.emoji)) : null
-  useDocumentTitle(data ? (acctName ? `${acctName} · ${shortAddr}` : shortAddr) : undefined)
+  // The document title is the head renderer's (pageTitles.ts): the account's best-known
+  // name — a contract's verified name, the profile name, the identity, the system tag —
+  // before its short canonical address.
+  const titleName = data ? (data.contract?.verified?.name ?? data.profile?.name ?? data.identity?.display ?? data.tag?.name ?? null) : null
+  useDocumentTitle(data ? accountTitle(titleName, data.evmAddress ?? data.ss58Polkadot) : null)
 
   // Canonicalize the URL: always show the Polkadot SS58 (substrate) or EVM H160
   // address, never the raw AccountId32 / Hydration SS58. Replace (not push) so the

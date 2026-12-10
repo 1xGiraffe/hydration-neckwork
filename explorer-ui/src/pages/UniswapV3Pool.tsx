@@ -3,6 +3,7 @@ import { useNow } from '../hooks/useNow'
 import { useV3PoolVolume } from '../api/volume'
 import { asOfLabel, fmtVolumeTvl } from '../utils/volume'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { poolTitle } from '../pageTitles'
 import { useV3Pool, useV3PoolActivity, useV3PoolHistory, useV3PoolLiquidity, useV3PoolLps } from '../hooks/useExplorerData'
 import { api } from '../api/explorer'
 import { windowRefine } from '../utils/chartRefine'
@@ -423,7 +424,7 @@ function V3LpsSection({ d }: { d: UniswapV3PoolDetail }) {
 
 export function UniswapV3Pool({ address }: { address: string }) {
   const { data, isLoading, isError } = useV3Pool(address)
-  useDocumentTitle(data ? `${data.name} pool` : undefined)
+  useDocumentTitle(data ? poolTitle(data.name) : null)
   const short = `${address.slice(0, 8)}…${address.slice(-4)}`
   return (
     <div className="wrap">

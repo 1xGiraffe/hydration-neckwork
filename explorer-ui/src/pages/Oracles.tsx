@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useNow } from '../hooks/useNow'
 import { Link, paths, setQuery, useQueryValue } from '../router'
 import { AddrPill, ChartSkeleton, Crumbs, EmptyRow, F, LoadError, Pager, rowNav, TableSkeleton } from '../components/ui'
@@ -269,7 +270,7 @@ function ChangesSection({ d, now }: { d: OraclesOverview; now: number }) {
 }
 
 export function Oracles() {
-  useDocumentTitle('Oracles')
+  useDocumentTitle(PAGE_TITLES['/oracles'])
   const { data: d, isError, refetch } = useOraclesOverview()
   const now = useNow(15_000)
   const k = d?.kpis

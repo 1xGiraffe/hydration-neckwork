@@ -4,6 +4,7 @@ import { useActivityCount, useAsset, useAssetActivity, useAssetDcas, useAssetLim
 import { useNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { assetTitle, holdersTitle } from '../pageTitles'
 import { Link, paths, navigate, useQuery, useQueryValue, setQuery } from '../router'
 import { Crumbs, Usd, Amt, PriceUsd, F, AssetChip, AssetIcon, AssetAmount, AddrPill, AssetDetailSkeleton, TableSkeleton, EmptyRow, rowNav, accountHref, TagGroupPill, ActivityChips, Pager, normalizeActivityType, normalizeActivityAction, Dash, LoadError, pendingRows } from '../components/ui'
 import { ActiveDcaTable } from '../components/AccountSections'
@@ -53,7 +54,8 @@ const STRATEGY_OF_ASSET: Record<number, { label: string; to: string; note: strin
 
 export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: number; initialTab?: 'holders' | 'activity' }) {
   const { data, isLoading, isError } = useAsset(assetId)
-  useDocumentTitle(data ? (data.asset.price != null ? `${data.asset.symbol} ${F.priceUsd(data.asset.price)}` : data.asset.symbol) : undefined)
+  // The head's own title (no live price: a crawler indexes what the app leaves).
+  useDocumentTitle(data ? (initialTab === 'holders' ? holdersTitle(data.asset.symbol) : assetTitle(data.asset.symbol, data.asset.name)) : null)
   const now = useNow()
   const q = useQuery()
   const rawTab = q.get('tab')

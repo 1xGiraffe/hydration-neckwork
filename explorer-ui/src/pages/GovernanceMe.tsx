@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { useDocumentTitle, useNoindex } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useNow } from '../hooks/useNow'
 import { Link, paths, setQuery, useQueryValue } from '../router'
 import { Amt, Crumbs, F } from '../components/ui'
@@ -51,7 +52,7 @@ function ManageAccounts({ signedIn }: { signedIn: string | null }) {
 }
 
 export function GovernanceMe() {
-  useDocumentTitle('My governance')
+  useDocumentTitle(PAGE_TITLES['/governance/me'])
   useNoindex(true)
   const now = useNow(30_000)
   const mine = useMyGovernanceAccounts()

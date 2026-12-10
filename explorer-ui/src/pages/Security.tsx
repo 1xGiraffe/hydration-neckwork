@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { useSecurityDashboard, useStats } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { securityTitle } from '../pageTitles'
 import { useNow } from '../hooks/useNow'
 import { Link, paths, SECURITY_SECTIONS } from '../router'
 import type { SecuritySection } from '../router'
@@ -1055,9 +1056,7 @@ export function Security({ section }: { section: SecuritySection | null }) {
   const { data: stats } = useStats()
   const blockSec = blockSeconds(stats?.avgBlockSec)
   const nominalSec = blockSeconds(stats?.nominalBlockSec)
-  useDocumentTitle(data
-    ? `Security${section ? ` · ${SECTION_LABELS[section]}` : ` · ${data.fuses.lockedCount ? `${data.fuses.lockedCount} locked` : 'nothing tripped'}`}`
-    : 'Security')
+  useDocumentTitle(securityTitle(section ? SECTION_LABELS[section] : null))
   const headBlock = data?.chainBlock ?? data?.head.blockHeight ?? 0
 
   const body = (d: SecurityDashboard) => {

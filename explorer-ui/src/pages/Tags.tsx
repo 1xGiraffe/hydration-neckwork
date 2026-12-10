@@ -3,6 +3,7 @@ import { useTags } from '../hooks/useExplorerData'
 import { useSession } from '../session'
 import { useMe, useLists, useUserMutation } from '../hooks/useUser'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { Link, paths } from '../router'
 import { Crumbs, AddrPill, EmptyRow, TableSkeleton, TagIcon, rowNav } from '../components/ui'
 import { PublicListsPanel } from '../components/PublicListsPanel'
@@ -72,7 +73,7 @@ function Invites({ invites, invitedSubscriptions }: { invites: ListSummaryRef[];
 // Tags are what a viewer clicks and shares; lists are provenance, which is
 // why this page browses tags-by-list rather than editing lists.
 export function Tags() {
-  useDocumentTitle('Tags')
+  useDocumentTitle(PAGE_TITLES['/tags'])
   const session = useSession()
   const me = useMe()
   const libs = useLists()
@@ -106,7 +107,7 @@ export function Tags() {
 // (now the discovery hub above) to its own route so a direct link to "the
 // tag table" still works.
 export function TagsHydration() {
-  useDocumentTitle('Hydration tags')
+  useDocumentTitle(PAGE_TITLES['/tags/hydration'])
   const { data, isLoading } = useTags()
   const tags = data ?? []
 

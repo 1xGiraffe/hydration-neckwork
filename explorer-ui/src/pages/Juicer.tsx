@@ -1,6 +1,7 @@
 import { Fragment, useEffect, type ReactNode } from 'react'
 import { useActivity, useActivityCount, useJuicerDashboard } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useNow } from '../hooks/useNow'
 import { Link, paths, setQuery, useQueryValue, usePageParam } from '../router'
@@ -407,7 +408,7 @@ export function Juicer() {
   const { data, isError, refetch } = useJuicerDashboard()
   const narrow = useMediaQuery(NARROW)
   const now = useNow()
-  useDocumentTitle('Juicer')
+  useDocumentTitle(PAGE_TITLES['/juicer'])
   // A request linked from its activity page (#juicer-request-N) is scrolled to once the table exists.
   useEffect(() => {
     const id = window.location.hash.slice(1)

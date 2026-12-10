@@ -1,6 +1,7 @@
 import { Fragment, useRef, type ReactNode } from 'react'
 import { useForumPost, useForumThread, waitingForSnapshot } from '../hooks/useGovernance'
 import { useDocumentTitle, useNoindex } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES, postTitle } from '../pageTitles'
 import { Link, navigate, paths } from '../router'
 import { Crumbs, F, SkeletonRows } from '../components/ui'
 import { CommentThread } from '../components/gov/CommentThread'
@@ -21,7 +22,7 @@ import '../styles/post-thread.css'
 
 /** /discussions/new — the editor for a new discussion. */
 export function NewDiscussion() {
-  useDocumentTitle('Start a discussion')
+  useDocumentTitle(PAGE_TITLES['/discussions/new'])
   return (
     <div className="wrap gov-forum gov-new-disc">
       <div className="page-head">
@@ -49,7 +50,7 @@ function PostPage({ postId, crumbs, kindLabel, showKind }: { postId: string; cru
   // after it renders; a post whose thread lives on a linked item stops asking.
   useForumThread(postId, 'old', null, !post || ('threadKey' in post && post.threadKey === postId))
   const visible: ForumPostDetail | null = post && post.hidden === false ? post : null
-  useDocumentTitle(visible ? visible.title || kindLabel : kindLabel)
+  useDocumentTitle(visible ? postTitle(visible.title, kindLabel) : post ? kindLabel : null)
   useNoindex(!!post?.hidden || (q.error instanceof ApiError && q.error.status === 404))
   return (
     <div className="wrap gov-forum gov-post-page">

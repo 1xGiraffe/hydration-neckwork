@@ -4,6 +4,7 @@ import { windowRefine } from '../utils/chartRefine'
 import { usePoolActivity, usePoolDetail, usePoolLps } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { poolTitle } from '../pageTitles'
 import { Link, paths } from '../router'
 import { accountHref, Usd, Amt, AddrPill, Ago, AreaChart, AssetAmount, AssetChip, AssetIcon, ChartSkeleton, compactAmount, Crumbs, Dash, EmptyRow, F, Pager, pendingRows, PoolBadge, rowNav, TableSkeleton } from '../components/ui'
 import { ChartLegend, MultiLineChart, ShareBar, StackedAreaChart, type ShareSegment } from '../components/HdxCharts'
@@ -293,7 +294,7 @@ function PoolLpsSection({ d }: { d: PoolDetailData }) {
 
 export function PoolDetail({ poolId }: { poolId: number }) {
   const { data, isLoading, isError } = usePoolDetail(poolId)
-  useDocumentTitle(data ? `${data.name} pool` : undefined)
+  useDocumentTitle(data ? poolTitle(data.name) : null)
   return (
     <div className="wrap">
       <div className="page-head">

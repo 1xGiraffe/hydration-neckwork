@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { earnedColumns } from '../components/userRevenueColumns'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useRevenueHollarColor } from '../hooks/useRevenueHollarColor'
 import { useUserRevenueDashboard } from '../hooks/useExplorerData'
 import { AddrPill, ChartSkeleton, Crumbs, F, Usd } from '../components/ui'
@@ -38,7 +39,7 @@ function StreamCell({ b }: { b: UserRevenueStreamSummary }) {
 }
 
 export function RevenueUsers() {
-  useDocumentTitle('User Revenue')
+  useDocumentTitle(PAGE_TITLES['/revenue/users'])
   // HOLLAR interest's dot, series and legend swatch wear HOLLAR's resolved colour.
   useRevenueHollarColor()
   const range = rangeOfParam(useQueryValue('range', '30d'))

@@ -99,7 +99,7 @@ export function TradeDetailPage({ id, slug = 'swap' }: { id: string; slug?: 'swa
   const bondPage = bondSale?.family ? `${paths.bonds(bondSale.family)}${bondSale.round != null ? `#round-${bondSale.round}` : ''}` : null
   // Until the trade is known the title stays as the page arrived (the server names a
   // bond purchase as one), rather than guessing "Swap".
-  useDocumentTitle(data ? `${label} ${id}` : null, { keepWhileLoading: true })
+  useDocumentTitle(data ? `${label} ${id}` : null)
   // Canonicalize /swap ↔ /dca once the data says which it is.
   useEffect(() => {
     if (!data) return

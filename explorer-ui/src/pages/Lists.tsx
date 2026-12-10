@@ -5,6 +5,7 @@ import { useSession } from '../session'
 import { useLists, useMe, useUserMutation } from '../hooks/useUser'
 import { useTags } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { Link, navigate, paths } from '../router'
 import { Crumbs } from '../components/ui'
 import { PublicListsPanel } from '../components/PublicListsPanel'
@@ -210,7 +211,7 @@ function YourLists({ me }: { me: MeResponse }) {
 }
 
 export function Lists() {
-  useDocumentTitle('Lists')
+  useDocumentTitle(PAGE_TITLES['/lists'])
   const session = useSession()
   const me = useMe()
   const libs = useLists()

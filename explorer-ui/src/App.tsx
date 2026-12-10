@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- routeElement is exported for the prefetch test */
 import { Suspense, useEffect, type ReactElement } from 'react'
 import { isChunkLoadError, lazyView } from './lazyWithReload'
-import { useNoindex } from './hooks/useDocumentTitle'
+import { useDocumentTitle, useNoindex } from './hooks/useDocumentTitle'
 import { useRoute, Link, paths, parseRoute, redirect, setRoutePrefetcher, type Route } from './router'
 import { Topbar } from './components/Topbar'
 import { HoverCards } from './components/HoverCard'
@@ -90,6 +90,7 @@ function LegacyRedirect({ to }: { to: string }) {
 // another soft 404 counted against the site.
 function NotFound({ path }: { path: string }) {
   useNoindex(true)
+  useDocumentTitle('Page not found')
   return (
     <div className="wrap"><div className="page-head"><h1 className="page-title">Page not found</h1></div>
       <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>

@@ -5,6 +5,7 @@ import { ApiError, userApi } from '../api/explorer'
 import { useSession } from '../session'
 import { requestConnect } from '../connectDialog'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useNow } from '../hooks/useNow'
 import { paths } from '../router'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -110,7 +111,7 @@ function ApiTokensTeaser() {
 }
 
 export function ApiTokens() {
-  useDocumentTitle('API tokens')
+  useDocumentTitle(PAGE_TITLES['/api-tokens'])
   const session = useSession()
   const qc = useQueryClient()
   const now = useNow()

@@ -2,6 +2,7 @@ import { Fragment, type ReactNode } from 'react'
 import { api } from '../api/explorer'
 import { useHdxDashboard } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { Link, paths } from '../router'
 import { Crumbs, Usd, Num, F, AddrPill, AssetIcon, ChartSkeleton, EmptyRow, LoadError, compactAmount } from '../components/ui'
 import {
@@ -759,7 +760,7 @@ function HdxSkeleton() {
 
 export function Hdx() {
   const { data, isError, refetch } = useHdxDashboard()
-  useDocumentTitle(data && data.price != null ? `HDX ${F.priceUsd(data.price)}` : 'HDX')
+  useDocumentTitle(PAGE_TITLES['/hdx'])
   return (
     <div className="wrap">
       <div className="page-head">

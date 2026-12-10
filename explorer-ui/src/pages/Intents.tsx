@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useActivity, useActivityCount, useIceDashboard, useOpenIntents, useStats } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useNow } from '../hooks/useNow'
 import { Link, paths, redirect, navigate, setQuery, useQueryValue, usePageParam } from '../router'
@@ -591,7 +592,7 @@ export function Intents() {
   const open = useOpenIntents()
   const narrow = useMediaQuery(NARROW)
   const now = useNow()
-  useDocumentTitle('Intents')
+  useDocumentTitle(PAGE_TITLES['/intents'])
   // The open book is live; until it answers, the dashboard's own (≤ 5 min old)
   // reserve fold stands in, so the strip never waits on the second request.
   const summary = open.data?.summary ?? data?.openOrders

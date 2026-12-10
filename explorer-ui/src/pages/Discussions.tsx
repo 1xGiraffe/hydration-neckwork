@@ -1,6 +1,7 @@
 import { useDiscussions, waitingForSnapshot } from '../hooks/useGovernance'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { Link, paths } from '../router'
 import { Crumbs, SkeletonRows } from '../components/ui'
 import { useActionGate } from '../forumSession'
@@ -18,7 +19,7 @@ import '../styles/gov-lists.css'
 export const DISCUSSIONS_SORT = 'active' as const
 
 export function Discussions() {
-  useDocumentTitle('Discussions')
+  useDocumentTitle(PAGE_TITLES['/discussions'])
   const now = useNow(60_000)
   const list = useDiscussions({ sort: DISCUSSIONS_SORT })
   const startGate = useActionGate('post')

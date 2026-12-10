@@ -4,6 +4,7 @@ import { useGovernanceMotions, useGovernanceOverview, useGovernanceReferenda, us
 import { snapshotRetry, useDiscussions, useGovCalendar, useGovClock, waitingForSnapshot } from '../hooks/useGovernance'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { Link, paths, setQuery, useQuery, useQueryValue } from '../router'
 import { AddrPill, Amt, ChartSkeleton, Crumbs, Dash, DetailTabs, EmptyRow, F, MomentLink, Pager, pendingRows, rowNav, TableSkeleton } from '../components/ui'
 import { NotifyButton } from '../components/NotifyButton'
@@ -419,7 +420,7 @@ function Overview() {
 const TABS = ['overview', 'referenda', 'committee', 'archive', 'stats'] as const
 
 export function Governance() {
-  useDocumentTitle('Governance')
+  useDocumentTitle(PAGE_TITLES['/governance'])
   const overview = useGovernanceOverview()
   const query = useQuery()
   const requestedTab = query.get('tab') ?? query.get('view') ?? 'overview'

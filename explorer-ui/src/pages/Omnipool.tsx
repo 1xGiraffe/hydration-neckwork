@@ -3,6 +3,7 @@ import { api } from '../api/explorer'
 import { windowRefine } from '../utils/chartRefine'
 import { useOmnipool } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { paths } from '../router'
 import { AddrPill, Usd, AssetAmount, AssetChip, ChartSkeleton, Crumbs, Dash, F, LoadError, rowNav } from '../components/ui'
 import { ChartLegend, ShareBar, StackedAreaChart, type ShareSegment } from '../components/HdxCharts'
@@ -45,7 +46,7 @@ function WeightCapBar({ weightPct, capPct }: { weightPct: number | null; capPct:
 export function Omnipool() {
   const { data, isLoading, isError, refetch } = useOmnipool()
   const volume = useOmnipoolVolume()
-  useDocumentTitle('Omnipool')
+  useDocumentTitle(PAGE_TITLES['/omnipool'])
   // The pool's mix rotated completely while its TVL swung an order of
   // magnitude, so the share view is the readable default — the TVL chart below
   // carries the absolute scale; USD stays one click away.

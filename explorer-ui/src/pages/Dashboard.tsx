@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { SearchBar } from '../components/SearchBar'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useAssets, useGovernanceReferenda, useStats } from '../hooks/useExplorerData'
 import { useDiscussions } from '../hooks/useGovernance'
 import { useNow } from '../hooks/useNow'
@@ -153,7 +154,7 @@ function LatestDiscussions({ now }: { now: number }) {
 }
 
 export function Dashboard() {
-  useDocumentTitle()
+  useDocumentTitle(PAGE_TITLES['/'])
   const now = useNow(30_000)
   return (
     <>

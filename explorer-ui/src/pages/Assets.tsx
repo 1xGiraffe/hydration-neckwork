@@ -1,5 +1,6 @@
 import { useAssets } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { paths, setQuery, useQueryValue } from '../router'
 import { Crumbs, Usd, F, AssetIcon, Sparkline, EmptyRow, TableSkeleton, rowNav, Dash } from '../components/ui'
 import { PREIS_URL } from '../surfaces'
@@ -18,7 +19,7 @@ function sortValue(a: AssetListItem, sort: AssetSort): number | null | undefined
 }
 
 export function Assets() {
-  useDocumentTitle('Assets')
+  useDocumentTitle(PAGE_TITLES['/assets'])
   const { data, isLoading } = useAssets()
   const sortParam = useQueryValue('sort', 'tvl') as AssetSort
   const dirParam = useQueryValue('dir', 'desc') as SortDir

@@ -2,6 +2,7 @@
 import { useActivity, useActivityCount, useDaily, useAssetFilterOptions, useMmMarkets } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { paths, usePageParam, setPage, useQueryValue, setQuery } from '../router'
 import { Crumbs, F, DayBarChart, Pager, ActivityChips, normalizeActivityType, normalizeActivityAction } from '../components/ui'
 import { ActivityTable } from '../components/ActivityTable'
@@ -89,7 +90,7 @@ export function notifiableFilters(type: string, token: string | undefined, min: 
 }
 
 export function Activity() {
-  useDocumentTitle('Activity')
+  useDocumentTitle(PAGE_TITLES['/activity'])
   const page = usePageParam()
   const type = normalizeActivityType(useQueryValue('tab', 'all'))   // deep-linked active tab
   const action = normalizeActivityAction(type, useQueryValue('action', ''))   // per-type action filter

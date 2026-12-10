@@ -1,6 +1,7 @@
 import { useXcDestination } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { xcDestinationTitle } from '../pageTitles'
 import { paths } from '../router'
 import { Crumbs, Usd, Amt, F, AssetIcon, AssetDetailSkeleton, Dash, rowNav, EmptyRow } from '../components/ui'
 import { ActivityTable } from '../components/ActivityTable'
@@ -17,7 +18,7 @@ import { ActivityTable } from '../components/ActivityTable'
 export function XcDestination({ slug }: { slug: string }) {
   const { data, isLoading, isError } = useXcDestination(slug)
   const now = useNow()
-  useDocumentTitle(data ? `${data.destination.symbol} · cross-chain` : undefined)
+  useDocumentTitle(data ? xcDestinationTitle(data.destination.symbol) : null)
 
   return (
     <div className="wrap">

@@ -1,4 +1,5 @@
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useRevenueDashboard, useUserRevenueSummary } from '../hooks/useExplorerData'
 import { Usd } from '../components/ui'
 import { DashboardSectionTitle as SecTitle } from '../components/DashboardPrimitives'
@@ -135,7 +136,7 @@ function FreshnessNote({ user, protocol }: { user: UserRevenueSummary | undefine
 }
 
 export function Revenue() {
-  useDocumentTitle('Revenue')
+  useDocumentTitle(PAGE_TITLES['/revenue'])
   const { data: user } = useUserRevenueSummary()
   const { data: protocol } = useRevenueDashboard('30d')
   const viewRef = useRef<HTMLDivElement>(null)

@@ -2,6 +2,7 @@ import { useBlocks, useStats, useCounts } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useNewRows } from '../hooks/useNewRows'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { Link, paths, usePageParam, setPage } from '../router'
 import { Crumbs, F, FinalizedBadge, AddrPill, AreaChart, ChartCardSkeleton, TableSkeleton, EmptyRow, Pager, rowNav, Ago, Dash, pendingRows, LiveAnchor } from '../components/ui'
 import { UNFILTERED_COLOR } from '../components/activityColors'
@@ -21,7 +22,7 @@ const MAX_GAP_SECONDS = 600
 const CLAMP_FACTOR = 3
 
 export function Blocks() {
-  useDocumentTitle('Blocks')
+  useDocumentTitle(PAGE_TITLES['/blocks'])
   const page = usePageParam()
   // Page one is a slice of the same recent-block query that feeds the chart:
   // reusing it keeps this to one live query per poll rather than two.

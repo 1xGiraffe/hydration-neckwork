@@ -6,6 +6,7 @@ import { userApi } from '../api/explorer'
 import { useSession } from '../session'
 import { requestConnect } from '../connectDialog'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useNow } from '../hooks/useNow'
 import { useAssetFilterOptions } from '../hooks/useExplorerData'
 import { refreshNotifications, useNotificationInbox, useNotificationMutation, useNotificationsOverview } from '../hooks/useNotifications'
@@ -61,7 +62,7 @@ export function notificationTabs({ unread, ruleCount, channelCount }: { unread: 
 }
 
 export function Notifications() {
-  useDocumentTitle('Notifications')
+  useDocumentTitle(PAGE_TITLES['/notifications'])
   const session = useSession()
   const overview = useNotificationsOverview()
   const tab = notificationTab(useQueryValue('tab'))

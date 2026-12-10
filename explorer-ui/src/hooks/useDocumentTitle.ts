@@ -1,19 +1,17 @@
 import { useEffect } from 'react'
+import { documentTitle } from '../pageTitles'
 
-const DEFAULT_TITLE = 'Hydration Explorer'
-
-// Entity-first document title, no product suffix ("Block #9,700,000", "DOT $3.42",
-// "Treasury · 13UV…FsTB"). Pass nothing (or null) while data is loading to keep
-// the default until the entity is known.
-export function useDocumentTitle(title?: string | null, opts: { keepWhileLoading?: boolean } = {}) {
-  const keep = opts.keepWhileLoading === true
+// The document title, in the head renderer's own words (pageTitles.ts, shared with
+// api/src/routes/seo.ts): the page's title with the site name after it. A search
+// engine indexes the title the app leaves, so it must be the one the server sent.
+//
+// Pass nothing (or null) while the page's data is loading: the title stays what it
+// was — the server's, on a first load — until the data names the page. It is never
+// reset to a bare default, on loading or on leaving: the next page sets its own.
+export function useDocumentTitle(title?: string | null) {
   useEffect(() => {
-    // keepWhileLoading: a page whose name depends on its data leaves the title it
-    // arrived with (the server's, on a first load) until the data names it.
-    if (!title && keep) return
-    document.title = title || DEFAULT_TITLE
-    return () => { document.title = DEFAULT_TITLE }
-  }, [title, keep])
+    if (title) document.title = documentTitle(title)
+  }, [title])
 }
 
 // Keeps a page that turned out to name nothing out of the search index.

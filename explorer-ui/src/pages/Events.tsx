@@ -6,13 +6,14 @@ import { UNFILTERED_COLOR } from '../components/activityColors'
 import { EvRow } from '../components/ActivityRows'
 import { useNewRows } from '../hooks/useNewRows'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { FilterZone, useFilters } from '../components/Filters'
 import { eventFilterFields } from '../components/activityFilters'
 import { offeredPages } from '../utils/activityPaging'
 
 const PAGE = 25
 export function Events() {
-  useDocumentTitle('Events')
+  useDocumentTitle(PAGE_TITLES['/events'])
   const page = usePageParam()
   const { values: f, onChange, onClear, setDay } = useFilters()
   // isPlaceholderData: rows answering the previous filter/page, held while the new

@@ -6,6 +6,7 @@ import { ApiError } from '../api/explorer'
 import { clockAsStats, clockEta, projectBlock, type GovClock } from '../governanceClock'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { referendumTitle } from '../pageTitles'
 import { Link, paths } from '../router'
 import { lazyView } from '../lazyWithReload'
 import { AddrPill, Amt, ChartSkeleton, Crumbs, F, Pager, SkeletonRows, MomentLink } from '../components/ui'
@@ -460,7 +461,7 @@ export function Referendum({ pallet, index }: { pallet: 'opengov' | 'democracy';
   const summary = useMemo(() => summarizeProposal(data?.proposalCall ?? null), [data?.proposalCall])
 
   const label = `${PALLET_LABEL[pallet] ?? pallet} #${index}`
-  useDocumentTitle(data?.title ? `${data.title} · ${label}` : label)
+  useDocumentTitle(data ? referendumTitle(pallet, index, data.title) : null)
   const verdict = data ? referendumVerdict({
     status: data.status, progress: data.progress, enactment: data.enactment, concludedAt: data.concludedAt,
     decisionDeposit: data.trackInfo?.decisionDeposit, decimals: data.asset.decimals, timeline: data.timeline, final,

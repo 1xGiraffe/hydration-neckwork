@@ -1,4 +1,5 @@
 import { forumGeneration, forumPosts, forumReady } from './forumStore.ts'
+import { isPlaceholderReferendumTitle } from '../routes/pageTitles.ts'
 
 // Referendum titles, kept in memory.
 //
@@ -81,10 +82,6 @@ export function referendumTitleFor(pallet: string, index: number | string | null
 // Deliberately narrow: only the bare template counts as generic. A title that
 // merely CONTAINS the index ("Referendum #123 — raise the HDX fee") says
 // something, and treating it as absent would hold a perfectly good alert forever.
-const GENERIC_TITLE_RE = /^(?:\[[^\]]*\]\s*)?(?:referend(?:um|a)|ref)\.?\s*#?\s*\d+\.?$/i
 export function isGenericReferendumTitle(title: string | null | undefined): boolean {
-  const t = (title ?? '').trim()
-  if (!t) return true
-  if (/^untitled$/i.test(t)) return true
-  return GENERIC_TITLE_RE.test(t)
+  return isPlaceholderReferendumTitle(title)
 }

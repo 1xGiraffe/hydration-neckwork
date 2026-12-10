@@ -1,5 +1,6 @@
 import { useAccounts, useAccountsDaily } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { paths, usePageParam, useQueryValue, setPage, setQuery } from '../router'
 import { Crumbs, F, Pager } from '../components/ui'
 import { AccountsChart } from '../components/AccountsChart'
@@ -10,7 +11,7 @@ const PAGE = 50
 const SORTS: AccountSortKey[] = ['value', 'health', 'identity', 'supplied', 'borrowed', 'activity', 'volume', 'liquidation', 'revenue', 'user-revenue']
 
 export function Accounts() {
-  useDocumentTitle('Accounts')
+  useDocumentTitle(PAGE_TITLES['/accounts'])
   const page = usePageParam()
   const sortParam = useQueryValue('sort', 'value') as AccountSortKey
   const sort = SORTS.includes(sortParam) ? sortParam : 'value'

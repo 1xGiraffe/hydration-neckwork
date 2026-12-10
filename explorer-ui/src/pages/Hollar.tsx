@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { api } from '../api/explorer'
 import { useHollarDashboard } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useNow } from '../hooks/useNow'
 import { Link, paths } from '../router'
 import { AssetAmount, Num, Usd, Crumbs, F, AssetChip, Ago, ChartSkeleton, TableSkeleton, EmptyRow, LoadError, compactAmount } from '../components/ui'
@@ -535,7 +536,7 @@ function HollarSkeleton() {
 
 export function Hollar() {
   const { data, isError, refetch } = useHollarDashboard()
-  useDocumentTitle(data && data.price != null ? `HOLLAR ${F.priceUsd(data.price)}` : 'HOLLAR')
+  useDocumentTitle(PAGE_TITLES['/hollar'])
   return (
     <div className="wrap">
       <div className="page-head">

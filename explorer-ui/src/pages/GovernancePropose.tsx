@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useDocumentTitle, useNoindex } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useGovClock, useGovTracks } from '../hooks/useGovernance'
 import { govApi } from '../api/explorer'
 import { Link, paths } from '../router'
@@ -514,7 +515,7 @@ function SubmitStep({ draft, set, built, preimage, tracks, undecidingTimeout, si
 /* ---- the page ---- */
 
 export function GovernancePropose() {
-  useDocumentTitle('New proposal')
+  useDocumentTitle(PAGE_TITLES['/governance/propose'])
   useNoindex(true)
   const [draft, set, clear] = useDraft()
   const tracks = useGovTracks()

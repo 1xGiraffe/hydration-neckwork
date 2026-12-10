@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useRevenueHollarColor } from '../hooks/useRevenueHollarColor'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useRevenueDashboard, useStakerDistributions } from '../hooks/useExplorerData'
 import { AddrPill, Crumbs, Num, Usd, ChartSkeleton, F, compactAmount } from '../components/ui'
 import { ChartLegend, ShareBar, StackedColumnChart } from '../components/HdxCharts'
@@ -110,7 +111,7 @@ function stakerColumns(d: StakerDistributions, range: RevenueRange, unit: Staker
 }
 
 export function RevenueProtocol() {
-  useDocumentTitle('Protocol Revenue')
+  useDocumentTitle(PAGE_TITLES['/revenue/protocol'])
   useRevenueHollarColor()
   const range = rangeOfParam(useQueryValue('range', '30d'))
   const { data } = useRevenueDashboard(range)

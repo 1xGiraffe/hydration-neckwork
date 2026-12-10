@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { usePools } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { paths, Link, setQuery, useQuery } from '../router'
 import { AssetIcon, Usd, Crumbs, Dash, EmptyRow, F, PoolBadge, rowNav, TableSkeleton } from '../components/ui'
 import { useAssetColors } from '../utils/iconColor'
@@ -112,7 +113,7 @@ function PoolRowApr({ p }: { p: PoolListEntry }) {
 }
 
 export function Liquidity() {
-  useDocumentTitle('Liquidity')
+  useDocumentTitle(PAGE_TITLES['/liquidity'])
   const { data, isLoading } = usePools()
   const [showDust, setShowDust] = useState(false)
   const type = parsePoolType(useQuery().get('type'))

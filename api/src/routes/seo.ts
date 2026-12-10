@@ -14,6 +14,7 @@ import { getPlatformVolume } from '../services/volumeHistory.ts'
 import { forumGeneration, forumPost, forumReady } from '../services/forumStore.ts'
 import { listDiscussions } from '../services/forumRead.ts'
 import { getReferenda } from '../services/governanceService.ts'
+import { PAGE_TITLES, SITE_NAME, accountTitle, assetTitle, documentTitle, holdersTitle, poolTitle, postTitle, referendumTitle, securityTitle, xcDestinationTitle } from './pageTitles.ts'
 
 // The explorer is a client-rendered SPA: nginx answers every page URL with one
 // static index.html, and the real title only appears once React has run. That is
@@ -39,7 +40,6 @@ import { getReferenda } from '../services/governanceService.ts'
 // as an empty string when it is unset, which `??` would accept as a value, so
 // blank falls back to the default too.
 export const PUBLIC_URL = (process.env.EXPLORER_PUBLIC_URL?.trim() || 'https://hydration-explorer.neckwork.net').replace(/\/+$/, '')
-const SITE_NAME = 'Hydration Explorer'
 const DEFAULT_DESCRIPTION = 'Explore Hydration: accounts, assets, pools, governance and cross-chain activity, block by block.'
 
 // The shell is read from the UI container rather than the filesystem: the api
@@ -251,49 +251,49 @@ export interface PageMeta {
 
 // Hub pages: fixed copy, no lookup. Keyed by the exact path.
 const HUBS: Record<string, { title: string; description: string }> = {
-  '/': { title: `${SITE_NAME} — blocks, accounts, assets and governance`, description: DEFAULT_DESCRIPTION },
-  '/activity': { title: 'Activity', description: 'Every classified action on Hydration — swaps, transfers, liquidity, lending, cross-chain, governance — newest first.' },
-  '/blocks': { title: 'Blocks', description: 'Hydration blocks as they are produced, with their extrinsics, events and authoring collator.' },
-  '/extrinsics': { title: 'Extrinsics', description: 'Hydration extrinsics with their call, origin, result and fee.' },
-  '/events': { title: 'Events', description: 'Runtime events emitted on Hydration, filterable by pallet and event name.' },
-  '/accounts': { title: 'Accounts', description: 'The Hydration accounts directory, ranked by portfolio value, lending, trading volume, protocol revenue and activity.' },
-  '/contracts': { title: 'Contracts', description: 'EVM contracts deployed on Hydration, with verified sources where available.' },
-  '/assets': { title: 'Assets', description: 'Every asset in the Hydration registry — price, 24-hour volume, liquidity, holders and origin chain.' },
-  '/governance': { title: 'Governance', description: 'Hydration OpenGov and Democracy referenda, technical committee motions and treasury spending.' },
-  '/discussions': { title: 'Discussions', description: 'The Hydration governance forum: proposals in the making, community debate and the full history of Hydration’s governance discussions.' },
-  '/tags': { title: 'Tags', description: 'Named accounts and cohorts on Hydration — exchanges, protocol pots, pools and treasuries.' },
-  '/tags/hydration': { title: 'Hydration tags', description: 'The protocol\u2019s own accounts: Omnipool, treasury, staking, money market and the pallet pots behind them.' },
-  '/lists': { title: 'Lists', description: 'Public account lists curated on the Hydration Explorer.' },
-  '/omnipool': { title: 'Omnipool', description: 'Hydration Omnipool composition, asset weights, liquidity, volume and fees.' },
-  '/liquidity': { title: 'Liquidity', description: 'Liquidity across the Omnipool, stableswap and XYK pools on Hydration, with each pool\u2019s TVL and 24-hour volume.' },
-  '/hdx': { title: 'HDX', description: 'HDX price, supply, staking, treasury buybacks and Omnipool position.' },
-  '/hollar': { title: 'HOLLAR', description: 'HOLLAR supply, the stability module, collateral and peg behaviour.' },
-  '/juicer': { title: 'Juicer', description: 'Juicer, Hydration\u2019s leveraged PRIME-loop strategy: deposit an asset (GETH, tBTC), earn in it. TVL and capacity, the estimated APY, the vault\u2019s money-market position, the PRIME loop, positions, withdrawal requests and every deposit, withdrawal, harvest and rebalance.' },
-  '/bil': { title: 'Brazilian Invoice Loans', description: 'Brazilian Invoice Loans (BIL) on Hydration: HOLLAR lent to fixed-rate 60-day Decentral invoice-receivable positions at 18% APY. NAV and realized APY, TVL and capacity, the maturity ladder, the redemption queue and its wait, the BIL/HOLLAR pool\u2019s premium or discount to NAV, holders and every deposit, redemption, settlement and claim.' },
+  '/': { title: PAGE_TITLES['/'], description: DEFAULT_DESCRIPTION },
+  '/activity': { title: PAGE_TITLES['/activity'], description: 'Every classified action on Hydration — swaps, transfers, liquidity, lending, cross-chain, governance — newest first.' },
+  '/blocks': { title: PAGE_TITLES['/blocks'], description: 'Hydration blocks as they are produced, with their extrinsics, events and authoring collator.' },
+  '/extrinsics': { title: PAGE_TITLES['/extrinsics'], description: 'Hydration extrinsics with their call, origin, result and fee.' },
+  '/events': { title: PAGE_TITLES['/events'], description: 'Runtime events emitted on Hydration, filterable by pallet and event name.' },
+  '/accounts': { title: PAGE_TITLES['/accounts'], description: 'The Hydration accounts directory, ranked by portfolio value, lending, trading volume, protocol revenue and activity.' },
+  '/contracts': { title: PAGE_TITLES['/contracts'], description: 'EVM contracts deployed on Hydration, with verified sources where available.' },
+  '/assets': { title: PAGE_TITLES['/assets'], description: 'Every asset in the Hydration registry — price, 24-hour volume, liquidity, holders and origin chain.' },
+  '/governance': { title: PAGE_TITLES['/governance'], description: 'Hydration OpenGov and Democracy referenda, technical committee motions and treasury spending.' },
+  '/discussions': { title: PAGE_TITLES['/discussions'], description: 'The Hydration governance forum: proposals in the making, community debate and the full history of Hydration’s governance discussions.' },
+  '/tags': { title: PAGE_TITLES['/tags'], description: 'Named accounts and cohorts on Hydration — exchanges, protocol pots, pools and treasuries.' },
+  '/tags/hydration': { title: PAGE_TITLES['/tags/hydration'], description: 'The protocol\u2019s own accounts: Omnipool, treasury, staking, money market and the pallet pots behind them.' },
+  '/lists': { title: PAGE_TITLES['/lists'], description: 'Public account lists curated on the Hydration Explorer.' },
+  '/omnipool': { title: PAGE_TITLES['/omnipool'], description: 'Hydration Omnipool composition, asset weights, liquidity, volume and fees.' },
+  '/liquidity': { title: PAGE_TITLES['/liquidity'], description: 'Liquidity across the Omnipool, stableswap and XYK pools on Hydration, with each pool\u2019s TVL and 24-hour volume.' },
+  '/hdx': { title: PAGE_TITLES['/hdx'], description: 'HDX price, supply, staking, treasury buybacks and Omnipool position.' },
+  '/hollar': { title: PAGE_TITLES['/hollar'], description: 'HOLLAR supply, the stability module, collateral and peg behaviour.' },
+  '/juicer': { title: PAGE_TITLES['/juicer'], description: 'Juicer, Hydration\u2019s leveraged PRIME-loop strategy: deposit an asset (GETH, tBTC), earn in it. TVL and capacity, the estimated APY, the vault\u2019s money-market position, the PRIME loop, positions, withdrawal requests and every deposit, withdrawal, harvest and rebalance.' },
+  '/bil': { title: PAGE_TITLES['/bil'], description: 'Brazilian Invoice Loans (BIL) on Hydration: HOLLAR lent to fixed-rate 60-day Decentral invoice-receivable positions at 18% APY. NAV and realized APY, TVL and capacity, the maturity ladder, the redemption queue and its wait, the BIL/HOLLAR pool\u2019s premium or discount to NAV, holders and every deposit, redemption, settlement and claim.' },
   // One hub per bond family (bonds.ts BOND_FAMILIES): /hollar-bonds, …
   ...Object.fromEntries(BOND_FAMILIES.map(f => [bondFamilyPath(f.key), { title: f.title, description: f.description }])),
-  '/intents': { title: 'Intents', description: 'Limit orders and DCA intents on Hydration, settled by the ICE solver: the open book, fills matched or routed through the pools, execution quality, top traders and the matched-volume fee.' },
-  '/revenue': { title: 'Revenue', description: 'Revenue on Hydration, live: User Revenue — what users earn, net — and Protocol Revenue — what the protocol earns — over 24 hours, 7 days, 30 days and all time.' },
-  '/revenue/users': { title: 'User Revenue', description: 'What users earn on Hydration, net: LP fees, lending interest and incentives, farm rewards, token accrual and staking yield, less borrow interest and fees paid — by stream and top earners, through the last closed hour.' },
-  '/revenue/protocol': { title: 'Protocol Revenue', description: 'Protocol Revenue on Hydration by stream — trading fees, the money market, HOLLAR and liquidations — with its top payers and the staker distributions.' },
-  '/volume': { title: 'Volume', description: 'Trading volume on Hydration — every trade once, and per venue, pool and asset, with top pools, assets and traders.' },
-  '/oracles': { title: 'Oracles', description: 'The prices Hydration reads — money-market oracles, stableswap pegs, DIA and push feeds, the EMA oracle — who delivers them, how fresh they are and how far they sit from the market.' },
-  '/security': { title: 'Security', description: 'Hydration\u2019s live safety controls: circuit breakers, cross-chain limits, oracle health, freezes and guardians.' },
-  '/mcp': { title: 'MCP server', description: 'Connect an AI agent to live Hydration data over the Model Context Protocol.' },
+  '/intents': { title: PAGE_TITLES['/intents'], description: 'Limit orders and DCA intents on Hydration, settled by the ICE solver: the open book, fills matched or routed through the pools, execution quality, top traders and the matched-volume fee.' },
+  '/revenue': { title: PAGE_TITLES['/revenue'], description: 'Revenue on Hydration, live: User Revenue — what users earn, net — and Protocol Revenue — what the protocol earns — over 24 hours, 7 days, 30 days and all time.' },
+  '/revenue/users': { title: PAGE_TITLES['/revenue/users'], description: 'What users earn on Hydration, net: LP fees, lending interest and incentives, farm rewards, token accrual and staking yield, less borrow interest and fees paid — by stream and top earners, through the last closed hour.' },
+  '/revenue/protocol': { title: PAGE_TITLES['/revenue/protocol'], description: 'Protocol Revenue on Hydration by stream — trading fees, the money market, HOLLAR and liquidations — with its top payers and the staker distributions.' },
+  '/volume': { title: PAGE_TITLES['/volume'], description: 'Trading volume on Hydration — every trade once, and per venue, pool and asset, with top pools, assets and traders.' },
+  '/oracles': { title: PAGE_TITLES['/oracles'], description: 'The prices Hydration reads — money-market oracles, stableswap pegs, DIA and push feeds, the EMA oracle — who delivers them, how fresh they are and how far they sit from the market.' },
+  '/security': { title: PAGE_TITLES['/security'], description: 'Hydration\u2019s live safety controls: circuit breakers, cross-chain limits, oracle health, freezes and guardians.' },
+  '/mcp': { title: PAGE_TITLES['/mcp'], description: 'Connect an AI agent to live Hydration data over the Model Context Protocol.' },
 }
 
 // Session-only pages a logged-out reader (and so a crawler) can still open.
 // /admin/ and /link-device are closed in robots.txt instead and do not come
 // through here — one mechanism per URL.
 const SESSION_PAGES: Record<string, { title: string; description: string }> = {
-  '/notifications': { title: 'Notifications', description: 'Alerts for Hydration accounts, assets and the protocol, delivered as browser push or on Telegram.' },
-  '/api-tokens': { title: 'API tokens', description: 'Create and manage tokens for the Hydration Data API.' },
+  '/notifications': { title: PAGE_TITLES['/notifications'], description: 'Alerts for Hydration accounts, assets and the protocol, delivered as browser push or on Telegram.' },
+  '/api-tokens': { title: PAGE_TITLES['/api-tokens'], description: 'Create and manage tokens for the Hydration Data API.' },
   // Personal: the referenda the reader's own accounts have not voted on, their votes and locks.
-  '/governance/me': { title: 'My governance', description: 'What needs your vote on Hydration, your conviction votes, locks and unlock dates.' },
+  '/governance/me': { title: PAGE_TITLES['/governance/me'], description: 'What needs your vote on Hydration, your conviction votes, locks and unlock dates.' },
   // The proposal wizard (it signs with a connected wallet).
-  '/governance/propose': { title: 'New proposal', description: 'Propose a Hydration referendum: describe it, build the call, store its preimage and submit it to a track.' },
+  '/governance/propose': { title: PAGE_TITLES['/governance/propose'], description: 'Propose a Hydration referendum: describe it, build the call, store its preimage and submit it to a track.' },
   // The editor for a new forum discussion (signed in).
-  '/discussions/new': { title: 'Start a discussion', description: 'Start a discussion in the Hydration governance forum.' },
+  '/discussions/new': { title: PAGE_TITLES['/discussions/new'], description: 'Start a discussion in the Hydration governance forum.' },
 }
 
 const CRUMB_GOVERNANCE: [string, string] = ['Governance', '/governance']
@@ -307,7 +307,7 @@ function forumPageMeta(postId: string, fallbackTitle: string, about: string, cru
   if (post.hidden || post.deleted) return { title: fallbackTitle, description: `${fallbackTitle} — hidden by moderation.`, notFound: true, crumbs }
   const title = post.title.trim() || fallbackTitle
   return {
-    title: clamp(title, 90),
+    title: postTitle(post.title, fallbackTitle),
     ...(post.bodyText ? { bodyText: post.bodyText } : {}),
     description: clamp(post.excerpt.trim() ? `${title} — ${post.excerpt}` : `${title} — ${about}`),
     crumbs,
@@ -605,7 +605,6 @@ export function pageMeta(path: string): PageMeta {
     // One account answers to several strings that share no prefix — the Polkadot
     // SS58, the Hydration SS58, the 32-byte account id, and an H160 where there
     // is one — so each is stated rather than left to be derived.
-    const short = shown.length > 16 ? `${shown.slice(0, 6)}…${shown.slice(-4)}` : shown
     const forms: [string, string][] = []
     const evm = EVM_RE.test(shown) ? shown : null
     if (evm) forms.push(['EVM (H160)', evm])
@@ -618,7 +617,7 @@ export function pageMeta(path: string): PageMeta {
     // wallet's, so its copy says what it is rather than listing a wallet's tabs.
     const contract = ref.isContract === true
     return {
-      title: name ? `${name} · ${short}` : short,
+      title: accountTitle(name, shown),
       description: contract
         ? `${name ?? 'EVM contract'} on Hydration (${shown}) — a deployed contract: its verified source, calls, events, balances and history.`
         : name
@@ -641,7 +640,7 @@ export function pageMeta(path: string): PageMeta {
     // adds something the asset's name did not already say.
     const where = dest.name === dest.chainName ? '' : ` on ${dest.chainName}`
     return {
-      title: `${dest.symbol} · cross-chain`,
+      title: xcDestinationTitle(dest.symbol),
       description: `${dest.name} (${dest.symbol})${where} — a cross-chain swap destination reachable from Hydration: its reference price and the swaps that delivered it.`,
       facts: [['Symbol', dest.symbol], ['Name', dest.name], ['Chain', dest.chainName]],
       ...(b !== dest.platform ? { canonicalPath: `/asset/xc/${dest.platform}` } : {}),
@@ -667,7 +666,7 @@ export function pageMeta(path: string): PageMeta {
         // `name` is null for a registry entry that carries only a symbol.
         facts: [['Symbol', asset.symbol], ...(asset.name ? [['Name', asset.name] as [string, string]] : []), ['Asset ID', String(id)]] as [string, string][],
         // Without a name the symbol stands alone, never next to the word "null".
-        title: holders ? `${asset.symbol} holders` : asset.name ? `${asset.symbol} — ${asset.name}` : asset.symbol,
+        title: holders ? holdersTitle(asset.symbol) : assetTitle(asset.symbol, asset.name),
         description: holders
           ? `Who holds ${asset.symbol}${asset.name ? ` (${asset.name})` : ''} on Hydration, largest first.`
           : `${asset.name ? `${asset.name} (${asset.symbol})` : asset.symbol} on Hydration — price, volume, liquidity, holders, pools and recent trades.`,
@@ -753,7 +752,7 @@ export function pageMeta(path: string): PageMeta {
       const status = referendumStatuses?.get(`${a}:${index}`) ?? null
       const verdict = status ? `${status.charAt(0).toUpperCase()}${status.slice(1)}. ` : ''
       return {
-        title: named ? `${named} · ${label} #${index}` : `${label} referendum #${index}`,
+        title: referendumTitle(a, index, title),
         description: named
           ? clamp(excerpt ? `${named} — ${verdict}${excerpt}` : `${named} — ${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`)
           : clamp(`${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`),
@@ -807,7 +806,7 @@ export function pageMeta(path: string): PageMeta {
     const named = share.name && share.name !== share.symbol ? `${share.symbol} (${share.name})` : share.symbol
     const kind = isStableswapShareToken(id) ? 'a stableswap pool' : 'a liquidity pool'
     return {
-      title: `${share.symbol} pool`,
+      title: poolTitle(share.symbol),
       description: `${named}, ${kind} on Hydration — its reserves, volume, fees and the liquidity providers behind them.`,
       facts: [['Pool', share.symbol], ...(share.name ? [['Name', share.name] as [string, string]] : []), ['Share token ID', String(id)]],
       crumbs: poolCrumbs,
@@ -816,7 +815,7 @@ export function pageMeta(path: string): PageMeta {
 
   if (head === 'security' && a && Object.hasOwn(SECURITY_SECTIONS, a)) {
     return {
-      title: `${SECURITY_SECTIONS[a]} · Security`,
+      title: securityTitle(SECURITY_SECTIONS[a]),
       description: `${SECURITY_SECTIONS[a]} safety controls on Hydration: current limits, what they are measured against and when they last moved.`,
       crumbs: [CRUMB_HOME, ['Security', '/security']],
     }
@@ -850,7 +849,7 @@ export function renderHead(meta: PageMeta, path: string): string {
   const canonical = `${PUBLIC_URL}${meta.canonicalPath ?? (path === '/' ? '/' : path)}`
   // The site name is a suffix, not a repetition: a title that already opens with
   // it (the home page) must not end with it too.
-  const title = meta.title.startsWith(SITE_NAME) ? meta.title : `${meta.title} · ${SITE_NAME}`
+  const title = documentTitle(meta.title)
   const lines = [
     `<title>${esc(title)}</title>`,
     `<meta name="description" content="${esc(meta.description)}" />`,

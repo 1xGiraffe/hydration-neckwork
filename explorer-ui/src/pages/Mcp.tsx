@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { Link, navigate, paths, redirect, useQueryValue } from '../router'
 import { Copy, CopyTextButton, Crumbs, F } from '../components/ui'
 import { DATA_API_URL, PREIS_URL } from '../surfaces'
@@ -393,7 +394,7 @@ function Example({ question, call, reply, trimmed, children }: {
 /* ============ the page ============ */
 
 export function Mcp() {
-  useDocumentTitle('MCP server')
+  useDocumentTitle(PAGE_TITLES['/mcp'])
   const client = useQueryValue('client', SETUP_CLIENTS[0].id)
   const active = SETUP_CLIENTS.find(c => c.id === client) ?? SETUP_CLIENTS[0]
   const probe = useMcpProbe()

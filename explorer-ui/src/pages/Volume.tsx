@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { paths, setQuery, useQueryValue } from '../router'
 import { accountHref, AddrPill, AssetChip, AssetIcon, ChartSkeleton, Crumbs, Dash, EmptyRow, F, LoadError, PoolBadge, rowNav, TableSkeleton, Usd } from '../components/ui'
 import { ChartLegend, ShareBar, StackedBarChart, type AreaSeries, type ShareSegment } from '../components/HdxCharts'
@@ -86,7 +87,7 @@ function venueRank(v: string): number {
 }
 
 export function Volume() {
-  useDocumentTitle('Volume')
+  useDocumentTitle(PAGE_TITLES['/volume'])
   const range = rangeOfParam(useQueryValue('range', '30d'))
   const { data: d, isError, refetch } = usePlatformVolume(range)
   const bands = useMemo<AreaSeries[]>(() => (d ? venueBands(d.chart) : []), [d])

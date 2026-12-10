@@ -1,5 +1,6 @@
 import { useContracts } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { PAGE_TITLES } from '../pageTitles'
 import { useNow } from '../hooks/useNow'
 import { Crumbs, Num, Usd, F, AddrPill, Ago, Dash, EmptyRow, Sparkline, TableSkeleton, TokenIconRow, Pager, pendingRows, rowNav } from '../components/ui'
 import { paths, usePageParam, useQueryValue, setPage, setQuery } from '../router'
@@ -76,7 +77,7 @@ function ContractRow({ c, now }: { c: ContractInfo; now: number }) {
 }
 
 export function Contracts() {
-  useDocumentTitle('Contracts')
+  useDocumentTitle(PAGE_TITLES['/contracts'])
   const now = useNow()
   const page = usePageParam()
   const sortParam = useQueryValue('sort', 'created') as ContractSort
