@@ -3,15 +3,15 @@
     "package": "cross-spawn",
     "workspace": "api",
     "advisory": "GHSA-ghv9-86vm-4v8m",
-    "reason": "Windows-only (batch files); reached only through @modelcontextprotocol/sdk's stdio client, which the Linux api never loads. Fix 7.1.0 published 2026-11-28 is inside the 14-day release cooldown; update with `npm update cross-spawn --before=<14 days ago>` once it clears",
-    "expires": "2026-12-12"
+    "reason": "Windows-only (batch files); reached only through @modelcontextprotocol/sdk's stdio client, which the Linux api never loads. Fixed in 7.1.0 (2026-11-28 18:48 UTC); 7.1.1 (2026-11-28 23:09 UTC) also fixes GHSA-w3gc-668g-rf8f, so one update clears all three once 7.1.1 leaves the 14-day release cooldown; update with `npm update cross-spawn --before=<14 days ago>` once it clears",
+    "expires": "2026-12-13"
   },
   {
     "package": "cross-spawn",
     "workspace": "api",
     "advisory": "GHSA-m6qr-m48x-3xhh",
-    "reason": "Windows-only (argument injection via backslashes before a double quote); reached only through @modelcontextprotocol/sdk's stdio client, which the Linux api never loads. Fixed by the same 7.1.0 (published 2026-11-28), inside the 14-day release cooldown; update with `npm update cross-spawn --before=<14 days ago>` once it clears",
-    "expires": "2026-12-12"
+    "reason": "Windows-only (argument injection via backslashes before a double quote); reached only through @modelcontextprotocol/sdk's stdio client, which the Linux api never loads. Fixed by the same 7.1.0 (published 2026-11-28); held to the date 7.1.1 clears the 14-day release cooldown, since it also fixes GHSA-w3gc-668g-rf8f; update with `npm update cross-spawn --before=<14 days ago>` once it clears",
+    "expires": "2026-12-13"
   },
   {
     "package": "cross-spawn",
