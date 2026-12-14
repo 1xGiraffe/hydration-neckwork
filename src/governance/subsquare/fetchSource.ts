@@ -104,9 +104,20 @@ export async function fetchPollVotes(client: SubsquareClient, pollId: string, op
   return res.status === 200 ? parsePollVotes(res.body) : null
 }
 
-/** The newest discussion uid Subsquare's overview names (it lists unlisted SIMA posts the /posts list hides). */
+/**
+ * The newest discussion uid Subsquare's overview names (it lists unlisted SIMA posts the /posts list hides).
+ * Isolated: Subsquare can fail the overview alone (one post it cannot decode), and then the
+ * newest uid is unknown (null) — the probe falls back to the stored and listed uids — rather
+ * than the breaker aborting every other item's sync. An outage still opens the breaker.
+ */
 export async function newestOverviewUid(client: SubsquareClient): Promise<number | null> {
-  const res = await client.get('/overview/discussions')
+  let res
+  try {
+    res = await client.get('/overview/discussions', { isolated: true })
+  } catch (err) {
+    if (err instanceof ItemRequestError) return null
+    throw err
+  }
   const parsed = res.status === 200 ? parsePage(res.body) : null
   if (!parsed) return null
   let max: number | null = null

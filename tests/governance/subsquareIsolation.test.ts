@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CircuitOpenError, ISOLATED_FAILURES_TO_OPEN, ItemRequestError, SubsquareClient } from '../../src/governance/subsquare/client.js'
 import { Quarantine } from '../../src/governance/subsquare/quarantine.js'
+import { newestOverviewUid } from '../../src/governance/subsquare/fetchSource.js'
 
 // One item Subsquare cannot serve must not stall the import: an isolated request that
 // fails every attempt skips only that item, while a run of different failures (an
@@ -49,6 +50,23 @@ describe('isolated requests', () => {
     await expect(c.get('/posts/4', { isolated: true })).rejects.toBeInstanceOf(CircuitOpenError) // stays open for the cycle
     c.resetBreaker()
     expect(c.failuresInRow).toBe(0)
+  })
+
+  it('a failing discussions overview is an unknown newest uid, not an aborted cycle', async () => {
+    // Subsquare can fail its overview alone (one post it cannot decode); the uid probe
+    // then falls back to the stored and listed uids, and every other item still syncs.
+    const { c, calls } = client(p => p === '/overview/discussions')
+    await expect(newestOverviewUid(c)).resolves.toBeNull()
+    expect(calls.filter(p => p === '/overview/discussions')).toHaveLength(3)
+    expect(c.failuresInRow).toBe(0)
+    await expect(c.get('/gov2/referendums/478', { isolated: true })).resolves.toMatchObject({ status: 200 })
+  })
+
+  it('an outage still aborts the cycle through the overview probe', async () => {
+    const { c } = client(() => true)
+    await expect(c.get('/posts/1', { isolated: true })).rejects.toBeInstanceOf(ItemRequestError)
+    await expect(c.get('/posts/2', { isolated: true })).rejects.toBeInstanceOf(ItemRequestError)
+    await expect(newestOverviewUid(c)).rejects.toBeInstanceOf(CircuitOpenError)
   })
 
   it('a plain request keeps the five-attempt breaker', async () => {
