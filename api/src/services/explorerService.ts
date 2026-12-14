@@ -895,8 +895,7 @@ export function lbpBondFillCounts(sales: readonly BondSale[], accounts: readonly
  * the ones at or after its timestamp, give or take blocks sharing its second, which
  * the height bound excludes. In-memory window checks compare the timestamp.
  *
- * Only `from` takes a floor; `to` stays a day or nothing, so a floored read is
- * never a closed window and keeps its head-keyed cache entry.
+ * Only `from` takes a floor. `to` is a day, nothing, or a BLOCK CEILING (below).
  */
 const BLOCK_FLOOR_RE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})#(\d{1,10})$/
 export interface BlockFloor { height: number; timestamp: string }
@@ -913,20 +912,44 @@ function windowLowerTimestamp(from?: string): string | null {
   if (from && DATE_RE.test(from)) return `${from} 00:00:00`
   return parseBlockFloor(from)?.timestamp ?? null
 }
-/** timeWindow's bounds as Unix ms: [from's midnight (or a floor's block), the midnight after `to`), unbounded where absent. */
+/**
+ * A BLOCK CEILING: the upper bound a cursor reader (the public API's trade feed, walking
+ * history backwards) passes as `to` in place of a day — the same `YYYY-MM-DD HH:MM:SS#<height>`
+ * shape as a floor, a block and its own timestamp, and INCLUSIVE: the window ends with
+ * that block. Like the floor, the height prunes on the block_height-led keys and the
+ * timestamp on the month partitions; in-memory checks compare the timestamp.
+ *
+ * A ceiling is only ever accepted at or below the indexed head (the activity route
+ * checks), so the window under it can no longer gain rows and is a CLOSED window
+ * (datedWindowIsClosed) whose cache entries need no head in their key.
+ */
+export function parseBlockCeiling(to?: string): BlockFloor | null {
+  return parseBlockFloor(to)
+}
+// The `YYYY-MM-DD HH:MM:SS` a `to` bound ends BEFORE: the midnight after its day, or
+// (for a ceiling) one second past its block, which no later block shares at the
+// chain's block time.
+function windowUpperTimestampMs(to?: string): number {
+  if (to && DATE_RE.test(to)) return Date.parse(`${to}T00:00:00Z`) + 86_400_000
+  const ceiling = parseBlockCeiling(to)
+  return ceiling ? Date.parse(`${ceiling.timestamp.replace(' ', 'T')}Z`) + 1_000 : Infinity
+}
+/** timeWindow's bounds as Unix ms: [from's midnight (or a floor's block), the midnight after `to` (or past a ceiling's block)), unbounded where absent. */
 function dateWindowMs(from?: string, to?: string): { fromMs: number; toMs: number } {
   const lower = windowLowerTimestamp(from)
   return {
     fromMs: lower ? Date.parse(`${lower.replace(' ', 'T')}Z`) : -Infinity,
-    toMs: to && DATE_RE.test(to) ? Date.parse(`${to}T00:00:00Z`) + 86_400_000 : Infinity,
+    toMs: windowUpperTimestampMs(to),
   }
 }
-function timeWindow(from?: string, to?: string): string | null {
+export function timeWindow(from?: string, to?: string): string | null {
   const parts: string[] = []
   const floor = parseBlockFloor(from)
   if (floor) parts.push(`block_timestamp >= '${floor.timestamp}' AND block_height >= ${floor.height}`)
   else if (from && DATE_RE.test(from)) parts.push(`block_timestamp >= '${from} 00:00:00'`)
-  if (to && DATE_RE.test(to)) parts.push(`block_timestamp < '${to} 00:00:00' + INTERVAL 1 DAY`)
+  const ceiling = parseBlockCeiling(to)
+  if (ceiling) parts.push(`block_timestamp <= '${ceiling.timestamp}' AND block_height <= ${ceiling.height}`)
+  else if (to && DATE_RE.test(to)) parts.push(`block_timestamp < '${to} 00:00:00' + INTERVAL 1 DAY`)
   return parts.length ? parts.join(' AND ') : null
 }
 
@@ -1804,6 +1827,39 @@ let pushedRawHead = 0
 export function publishIndexedRawHead(head: number): void {
   if (head > pushedRawHead) pushedRawHead = head
 }
+// The newest block every source of the trade family has demonstrably reached: the
+// indexed head clamped to the newest block raw_events holds (raw-live's pointer can lead
+// its rows) and to the newest block raw_evm_logs holds (the concentrated-liquidity swaps'
+// source, inserted on its own), each read over the last 2,000 blocks. A stretch with no
+// EVM log holds the watermark back, which only keeps more of the head live. A block
+// ceiling is accepted only ACTIVITY_CEILING_SETTLE_BLOCKS below it (activityCeilingParam),
+// so a window cached as closed can no longer gain a row that is merely late.
+export const ACTIVITY_CEILING_SETTLE_BLOCKS = 32
+export async function activitySettledHead(): Promise<number> {
+  return cached('explorer:activity-settled-head', 1_500, async () => {
+    const head = await indexedRawHead()
+    const lo = Math.max(0, head - 2_000)
+    const res = await client.query({
+      query: `SELECT (SELECT max(block_height) FROM price_data.raw_events WHERE block_height > {lo:UInt32} AND block_height <= {hi:UInt32}) AS ev,
+                     (SELECT max(block_height) FROM price_data.raw_evm_logs WHERE block_height > {lo:UInt32} AND block_height <= {hi:UInt32}) AS evm`,
+      query_params: { lo, hi: head }, format: 'JSONEachRow',
+    })
+    const row = (await res.json<{ ev: number | string | null; evm: number | string | null }>())[0]
+    const ev = Number(row?.ev ?? 0), evm = Number(row?.evm ?? 0)
+    return Math.min(head, ev > 0 ? ev : lo, evm > 0 ? evm : lo)
+  })
+}
+
+/** A block's own timestamp (`YYYY-MM-DD HH:MM:SS`, UTC), or null when it is not indexed. Immutable, so held long. */
+export async function blockTimestampOf(height: number): Promise<string | null> {
+  return cached(`explorer:block-ts:${height}`, 3_600_000, async () => {
+    const res = await client.query({
+      query: `SELECT toString(block_timestamp) AS ts FROM price_data.blocks WHERE block_height = {h:UInt32} LIMIT 1`,
+      query_params: { h: height }, format: 'JSONEachRow',
+    })
+    return (await res.json<{ ts: string }>())[0]?.ts ?? null
+  })
+}
 export async function indexedRawHead(): Promise<number> {
   const probed = await cached('explorer:raw-head', 1_500, async () => {
     const res = await client.query({
@@ -1876,6 +1932,8 @@ export function headCacheTag(head: number | null): string {
 // strings, matching `timeWindow`'s literals and ClickHouse's own timezone.
 const utcToday = (): string => new Date().toISOString().slice(0, 10)
 export function datedWindowIsClosed(to?: string, today: string = utcToday()): boolean {
+  // A ceiling is accepted only at or below the indexed head (parseBlockCeiling).
+  if (parseBlockCeiling(to)) return true
   return !!to && DATE_RE.test(to) && to < today
 }
 export async function liveHeadTag(timeWindowed = false, closed = false): Promise<string> {
@@ -11936,9 +11994,16 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
       postUsdFilter ? { ...filters, min: undefined, unit: undefined } : filters, prices, 'trade_price')
     const notRouterHop = `AND who != '${ROUTER_PALLET_ACCT}'`
     // A read floored above the rename can hold no legacy hop, and the clause's
-    // dca_events set is ~0.6M rows built on every read whether it matches or not.
+    // dca_events set is ~0.6M rows (1.58M read) built on every read whether it matches or
+    // not. The same holds for the recent feed window (feedWindowBoundSql: the last seven
+    // days) once the head is far past the rename — two million blocks is more than seven
+    // days at any block time the chain has run or plans — so the live feed's reads skip
+    // it, while a read that can reach below the rename (a deeper or unbounded fallback)
+    // keeps it.
     const legacyHops = (parseBlockFloor(from)?.height ?? 0) >= ROUTER_NET_RENAME_BLOCK ? '' : NOT_LEGACY_DCA_HOP
-    const notDcaFeeLeg = `AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%') ${legacyHops}`
+    const feedWindowAboveRename = (await indexedRawHead()) > ROUTER_NET_RENAME_BLOCK + 2_000_000
+    const notDcaFeeLeg = (bound: string) =>
+      `AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%') ${feedWindowAboveRename && bound === feedWindowBoundSql() ? '' : legacyHops}`
     const want = offset + limit
     // Several swap events can collapse into one user trade (a batch extrinsic's
     // swaps, an old multi-hop route), so the scan over-fetches. Measured over the
@@ -11960,7 +12025,7 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
             amount_out AS amount_out
           FROM price_data.${swapTable}
           ${amountFilter.joinSql}
-          WHERE ${bound} AND event_name IN (${names}) ${notRouterHop} ${notDcaFeeLeg}
+          WHERE ${bound} AND event_name IN (${names}) ${notRouterHop} ${notDcaFeeLeg(bound)}
             ${tokenFilter}
             ${amountFilter.predicateSql}
           ORDER BY block_height DESC, event_index DESC
@@ -12066,7 +12131,12 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
       { pageState: () => pageState })
       return deep.slice(offset, offset + limit)
     }
-    const rows = await withFeedWindow(tw, scanLimit, scanLimit, bound => fetchRaw(bound, scanLimit))
+    // The recent feed window is tried first whenever the page itself is shallow: a whole-
+    // history `ORDER BY … LIMIT` sorts every swap event on the chain to keep the newest few
+    // thousand (1.58M rows, ~1.8 GiB per read, measured), where the week's window holds far
+    // more than `scanLimit` and reads its own granules only. It is exact either way:
+    // withFeedWindow falls back to the whole history when the window holds fewer rows.
+    const rows = await withFeedWindow(tw, scanLimit, want, bound => fetchRaw(bound, scanLimit))
     const out = await buildRows(rows, want)
     if (out.length < want && rows.length >= scanLimit) throw activityQueryTooBroad()
     return out.slice(offset, offset + limit)
@@ -20625,7 +20695,8 @@ export function countCollectiveVoteEvents(
 export function timeWindowMatcher(from?: string, to?: string): (ts: string) => boolean {
   const lower = windowLowerTimestamp(from)
   const upper = to && DATE_RE.test(to) ? `${nextUtcDay(to)} 00:00:00` : null
-  return ts => (lower == null || ts >= lower) && (upper == null || ts < upper)
+  const ceiling = parseBlockCeiling(to)?.timestamp ?? null
+  return ts => (lower == null || ts >= lower) && (upper == null || ts < upper) && (ceiling == null || ts <= ceiling)
 }
 
 function nextUtcDay(day: string): string {
@@ -21655,7 +21726,21 @@ function activityReadFailure(error: unknown): Error {
 // sparse page can be a minute old — invisible to a UI reader, a permanent loss to
 // this one. It puts the read on the head-keyed window instead: one build per block
 // rather than one per minute, for a page that is complete when it is read.
-export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean }
+//
+// `finalizedOnly` drops the two layers page 0 of the plain live feed otherwise leads
+// with — the pending-head rows (`finalized: false`) and the transaction-pool
+// projections (`mempool: true`) — so every row on every page is final. It is what a
+// consumer that shows settled history only (the public API's trade feed) asks for:
+// filtering those rows out after the fact would leave page 0 short by however many
+// pending rows displaced settled ones.
+export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean }
+
+// The part of a page's cache key the options decide. Every option that changes what
+// a page holds is in it: revenue enrichment, the forward-only window and the
+// finalized-only page (which carries no pending rows that the default page 0 holds).
+export function activityPageOptionsKey(opts: ActivityPageOptions): string {
+  return `${opts.revenue !== false ? 'rev' : 'norev'}${opts.forwardOnly ? ':fwd' : ''}${opts.finalizedOnly ? ':fin' : ''}`
+}
 
 async function getRecentActivityUnmarked(limit: number, from?: string, to?: string, offset = 0, type = 'all', filters: ValueListFilters = {}, action?: string, opts: ActivityPageOptions = {}): Promise<ActivityRow[]> {
   // A token that names neither a registry asset nor a cross-chain destination can
@@ -21846,12 +21931,13 @@ async function recentActivityPage(limit: number, from?: string, to?: string, off
   type = normalizeActivityTypeKey(type)
   // Page 0 of the plain live feed also leads with transaction-pool rows, merged
   // OUTSIDE the cache (see below) so a pool change costs no read.
-  const livePage0 = offset === 0 && !tw && !action
+  // A finalized-only reader takes neither layer.
+  const livePage0 = offset === 0 && !tw && !action && !opts.finalizedOnly
   // The forward-only flag is part of the key, not just of the build: the page a UI
   // reader cached for this same head was sliced from the shared stale window, and
   // serving it to the evaluator would hand back exactly the rows the flag exists to
-  // avoid.
-  const settled = await cached(`explorer:activity:${await liveFeedTag(Boolean(tw), datedWindowIsClosed(to))}:${type}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}:${action ?? ''}:${withRevenue ? 'rev' : 'norev'}${opts.forwardOnly ? ':fwd' : ''}`, tw ? 30000 : LIVE_CACHE_MS, async () => {
+  // avoid. The finalized-only flag is too: the default page 0 holds pending rows.
+  const settled = await cached(`explorer:activity:${await liveFeedTag(Boolean(tw), datedWindowIsClosed(to))}:${type}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}:${action ?? ''}:${activityPageOptionsKey(opts)}`, tw ? 30000 : LIVE_CACHE_MS, async () => {
     const { rows, locallyPaged } = await activityWindow(limit, from, to, offset, type, filters, action, opts.forwardOnly)
     // A locally paged window holds the whole filtered ordering, so this page
     // starts at `offset`; a SQL-paged read already returned the page itself.
@@ -21944,7 +22030,7 @@ async function activityWindow(
     // cross-chain tab at $10 measured ~5 CPU-s and ~2.5 GiB a build), too much to
     // repeat every few seconds on a guess that someone comes back. A window keyed on
     // one viewer's tags stays theirs to rebuild.
-    if (type === 'all' && !filters.viewerTagged) {
+    if (activityWindowWarmed(type, filters)) {
       noteActivityWindowRead(`${key}:ui`, LIVE_CACHE_MS, async () => {
         const head = await indexedRawHead()
         return inQueryLane(ACTIVITY_REBUILD_LANE, () => cacheRefresh(`${key}:ui`, LIVE_CACHE_MS, ACTIVITY_LIVE_STALE_MS, build, head))
@@ -22001,6 +22087,23 @@ const ACTIVITY_LIVE_STALE_MS = 60_000
 const ACTIVITY_REBUILD_LANE = createLimiter(2, 20_000, 200)
 
 export interface ActivityWindowPlan { key: string; depth: number; live: boolean; staleMs?: number }
+
+// Which live windows the warm-up keeps built while they are read
+// (activityWindowWarmup.ts): the merged feed's (the Activity page's landing view, any
+// floor), and the UNFILTERED trade family's — the newest page of the public API's trade
+// feed, which the Hydration UI reads on every visit. A trade build without a floor reads
+// seven of the merged feed's sources and no exact-value walk; a floored or token-filtered
+// trade window walks the exact event-time path and is left to its readers. Never a window
+// keyed on one viewer's tags. Measured with only this window warm: ~30 reads and ~0.9
+// CPU-s a build, ~3 builds a minute — ~2.7 CPU-s and ~0.5 GiB read a minute, for the ten
+// minutes after its last read (the swap source's whole-history read, ~1.8 GiB a build,
+// was most of the cost until it read the week's window first; getRecentTrades).
+export function activityWindowWarmed(type: string, filters: ValueListFilters): boolean {
+  if (filters.viewerTagged) return false
+  if (type === 'all') return true
+  return type === 'trade' && filters.token == null && filters.min == null && filters.minRevenue == null
+    && filters.identity == null && filters.market == null
+}
 
 // How long a token-filtered merge window may serve stale while it revalidates.
 // This shape's build is minutes, not seconds (see activityTokenMergeFiltered),

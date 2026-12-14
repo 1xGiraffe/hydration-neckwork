@@ -75,6 +75,7 @@ import { initContractRegistryService, loadContractRegistry, startContractRegistr
 import { initContractVerificationService, loadVerifiedContracts, startVerifiedContractsRefresh, stopVerifiedContractsRefresh } from './services/contractVerificationService.ts'
 import { initIdentityService, loadIdentities, startIdentityRefresh, stopIdentityRefresh } from './services/identityService.ts'
 import { initGovernanceService } from './services/governanceService.ts'
+import { initAccountReferendumVotes } from './services/accountReferendumVotes.ts'
 import { initProxyMultisigService } from './services/proxyMultisigService.ts'
 import { initHdxService } from './services/hdxService.ts'
 import { initRevenueService } from './services/revenueService.ts'
@@ -347,6 +348,7 @@ async function start() {
     initTagService(client)
     initIdentityService(client)
     initGovernanceService(client)
+    initAccountReferendumVotes(client)
     initGovernanceRead(client)
     initGovernanceDeposits(client)
     initGovernanceTreasury(client)

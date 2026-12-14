@@ -18,6 +18,8 @@ import { tagMembers } from '../services/explorerService.ts'
 import { getTreasury } from '../services/governanceTreasury.ts'
 import { getGovernanceStats } from '../services/governanceStats.ts'
 import { readBytesCapped } from '../services/cappedBody.ts'
+import { getReferendumStates } from '../services/referendumStates.ts'
+import { getAccountReferendumVotes } from '../services/accountReferendumVotes.ts'
 
 // Governance and forum read routes (all anonymous, under /explorer/), plus the forum
 // image route the explorer's nginx maps /ipfs/<cid> onto.
@@ -153,6 +155,20 @@ export async function governanceRoutes(fastify: FastifyInstance): Promise<void> 
     const members = tagMembers(p.data.tagId)
     if (!members) return reply.status(404).send({ error: 'Tag not found' })
     return getMembersGovernance(members, `tag:${p.data.tagId}`)
+  })
+
+  // Every OpenGov referendum's current state, with the block it entered that state
+  // (services/referendumStates.ts) — the list the public API's governance routes read.
+  fastify.get('/explorer/governance/referendum-states', async () => getReferendumStates())
+
+  // One account's OpenGov votes as they stood, one row per referendum
+  // (services/accountReferendumVotes.ts) — the public API's account votes read.
+  fastify.get('/explorer/address/:address/referendum-votes', async (req, reply) => {
+    const p = addressParam.safeParse(req.params)
+    if (!p.success) return reply.status(400).send({ error: 'Invalid address' })
+    const out = await getAccountReferendumVotes(p.data.address)
+    if (!out) return reply.status(404).send({ error: 'Address not recognized' })
+    return out
   })
 
   fastify.get('/explorer/address/:address/governance', async (req, reply) => {

@@ -27,6 +27,8 @@ import { dexscreenerRoutes } from './routes/dexscreener.ts'
 import { statsRoutes } from './routes/stats.ts'
 import { coingeckoRoutes } from './routes/coingecko.ts'
 import { defillamaRoutes } from './routes/defillama.ts'
+import { activityRoutes } from './routes/activity.ts'
+import { governanceRoutes } from './routes/governance.ts'
 import { limiterFromEnv, registerRequestAdmission, registerRouteLogComment } from '../db/admission.ts'
 
 // Every public route plugin, registered in order. A new endpoint group is added
@@ -50,6 +52,8 @@ export const PUBLIC_ROUTE_PLUGINS: Array<FastifyPluginAsync<{ client: ClickHouse
   statsRoutes,
   coingeckoRoutes,
   defillamaRoutes,
+  activityRoutes,
+  governanceRoutes,
 ]
 
 // A registered route, as reported to the optional `onRoute` observer below.
@@ -157,6 +161,20 @@ export async function buildPublicApp({ client, logger = true, onRoute }: PublicA
     if (err.code === 'API_BUSY') {
       req.log.warn({ code: err.code }, 'request refused: busy')
       return reply.code(503).send(errorEnvelope('upstream_error', 'the API is busy; retry after the Retry-After seconds'))
+    }
+    // An explorer read-model upstream failed (services/explorerUpstream.ts): 502, or 503
+    // with Retry-After when it is transient. The detail stays in the log.
+    if (err.code === 'UPSTREAM_ERROR') {
+      req.log.warn({ err }, 'explorer upstream failed')
+      const retryAfter = (err as { retryAfter?: unknown }).retryAfter
+      if (status === 503 && typeof retryAfter === 'number') reply.header('retry-after', String(retryAfter))
+      if (status === 400) {
+        const reason = (err as { publicMessage?: unknown }).publicMessage
+        return reply.code(400).send(errorEnvelope('bad_request', typeof reason === 'string' ? reason : 'a parameter was refused'))
+      }
+      return reply.code(status === 503 ? 503 : 502).send(errorEnvelope('upstream_error', status === 503
+        ? 'the data source is temporarily unavailable; retry after the Retry-After seconds'
+        : 'the data source failed to answer'))
     }
     if (status >= 500) req.log.error(err)
     const code = status >= 500 ? 'internal'

@@ -26,6 +26,11 @@ import {
   mmMarketByKey,
   normalizeAccountSort,
   type AccountSort,
+  type ActivityPageOptions,
+  blockFloorBound,
+  blockTimestampOf,
+  activitySettledHead,
+  ACTIVITY_CEILING_SETTLE_BLOCKS,
   type EventListFilters,
   type ExtrinsicListFilters,
   type ScopedListQuery,
@@ -288,6 +293,56 @@ export function unusableFilterParam(query: Record<string, unknown>): { key: stri
     if (typeof market !== 'string' || !mmMarketByKey(market) || query.type !== 'mm') return { key: 'market', expected }
   }
   return null
+}
+
+// The global feed's opt-in reader options, both off unless asked for: `finalized=1`
+// serves settled rows only (no pending-head or transaction-pool rows on page 0) and
+// `revenue=0` skips the protocol-revenue enrichment. A consumer that wants neither
+// (the public API's trade feed) asks for both; every other value leaves the default,
+// so nothing changes for an existing caller.
+export function activityPageOptionsParam(query: Record<string, unknown>): ActivityPageOptions {
+  return {
+    ...(query.finalized === '1' || query.finalized === 'true' ? { finalizedOnly: true } : {}),
+    ...(query.revenue === '0' || query.revenue === 'false' ? { revenue: false } : {}),
+  }
+}
+
+// `toBlock=<height>`: the global TRADE feed's block ceiling — the window ends with that
+// block (inclusive), so a cursor reader walks history backwards one bounded window at a
+// time instead of paging an ever deeper one. Only at or below the indexed head (the
+// window under it can then no longer gain rows, so it is cached as a closed window), only
+// for `type=trade` (the family whose sources all bound by the shared time window), and
+// in place of a `to` day, and only for the UNFILTERED family: a value, token, identity or
+// action filter sends the sources to their exact walks, which a bounded window does not
+// make cheap (a ceiling with a $50k floor measured 25.8 s). The ceiling must also sit
+// ACTIVITY_CEILING_SETTLE_BLOCKS below the settled head (activitySettledHead), so
+// the closed window it opens can no longer gain a row. `fromBlock=<height>` (with toBlock, in place of a `from` day)
+// floors the same window: the sources read newest-first by block height, and a ceiling
+// alone leaves each of them a top-N over every block below it, where a block range
+// reads that range's granules only. null = no ceiling asked for.
+export async function activityCeilingParam(query: Record<string, unknown>, type: string): Promise<{ to: string; from?: string } | { error: string } | null> {
+  if ((query.toBlock == null || query.toBlock === '') && query.fromBlock != null && query.fromBlock !== '') return { error: 'fromBlock needs toBlock' }
+  if (query.toBlock == null || query.toBlock === '') return null
+  const parsed = uint32Param.safeParse(query.toBlock)
+  if (!parsed.success) return { error: 'toBlock must be a block height' }
+  if (type !== 'trade') return { error: "toBlock pages the trade feed only (type=trade)" }
+  if (query.to != null && query.to !== '') return { error: 'toBlock replaces to; send one of them' }
+  for (const key of ['min', 'minRevenue', 'token', 'action', 'identity', 'market']) {
+    if (query[key] != null && query[key] !== '') return { error: `toBlock pages the unfiltered trade feed only (no ${key})` }
+  }
+  if (query.unit === 'token') return { error: 'toBlock pages the unfiltered trade feed only (no unit)' }
+  if (parsed.data > await activitySettledHead() - ACTIVITY_CEILING_SETTLE_BLOCKS) return { error: 'toBlock is not yet settled (too close to the indexed head)' }
+  const timestamp = await blockTimestampOf(parsed.data)
+  if (!timestamp) return { error: 'toBlock names a block that is not indexed' }
+  const to = blockFloorBound({ height: parsed.data, timestamp })
+  if (!to) return { error: 'toBlock names a block that is not indexed' }
+  if (query.fromBlock == null || query.fromBlock === '') return { to }
+  const floor = uint32Param.safeParse(query.fromBlock)
+  if (!floor.success || floor.data > parsed.data) return { error: 'fromBlock must be a block height at or below toBlock' }
+  if (query.from != null && query.from !== '') return { error: 'fromBlock replaces from; send one of them' }
+  const floorTimestamp = await blockTimestampOf(floor.data)
+  const from = floorTimestamp ? blockFloorBound({ height: floor.data, timestamp: floorTimestamp }) : null
+  return from ? { to, from } : { error: 'fromBlock names a block that is not indexed' }
 }
 
 // null = out of range for this feed. The bound depends on the category, so callers
@@ -679,9 +734,14 @@ export async function explorerRoutes(fastify: FastifyInstance) {
     if (offset == null) return reply.status(400).send({ error: `Activity offset must be between 0 and ${maxActivityOffsetFor(type)} for type '${type}'` })
     const asset = uint32Param.optional().safeParse(q.asset)
     if (asset.success && asset.data != null) {
+      if (q.toBlock != null || q.fromBlock != null) return reply.status(400).send({ error: 'toBlock/fromBlock page the unfiltered trade feed only' })
       return getAssetActivity(asset.data, type, limitParam(q, 40), offset, textParam(q, 'action', 32), valueFilters(q), dateParam(q, 'from'), dateParam(q, 'to'))
     }
-    return getRecentActivity(limitParam(q, 25), dateParam(q, 'from'), dateParam(q, 'to'), offset, type, valueFilters(q), textParam(q, 'action', 32))
+    const ceiling = await activityCeilingParam(q, type)
+    if (ceiling && 'error' in ceiling) return reply.status(400).send({ error: ceiling.error })
+    const to = ceiling?.to ?? dateParam(q, 'to')
+    const from = ceiling?.from ?? dateParam(q, 'from')
+    return getRecentActivity(limitParam(q, 25), from, to, offset, type, valueFilters(q), textParam(q, 'action', 32), activityPageOptionsParam(q))
   })
 
   // What the Activity page's pager needs to offer only real pages: how long the

@@ -60,6 +60,8 @@ const ROW_DESCRIPTION = [
   'COVERAGE: this feed is the substrate swap-event model, so a Router-routed trade through a concentrated-liquidity (Uniswap v3) pool is here like any other route, but a DIRECT EVM swap against such a pool (SwapRouter02 or any contract, no Broadcast event) is not. Those fills are served per pool by `/v1/pools/uniswapv3/volumes`, by the DexScreener `uniswapv3` pairs, and by the Data API\'s fill feeds.',
 ].join('\n\n')
 
+const DIFFERS_DESCRIPTION = 'HOW IT DIFFERS FROM /v1/activity/trades: this route lists market swaps only, pages by offset with a `totalCount`, and filters by account and asset. /v1/activity/trades lists the explorer\'s whole trade family (DCA, OTC, intents and cross-chain swaps beside the swaps), pages by cursor, links every row to its explorer page, and takes no filter.'
+
 const SCOPE_DESCRIPTION = [
   'With an address the query is scoped to the account-first model, which files a trade under the extrinsic\'s signatory (and its EVM effective signer); either half of a bound EVM identity finds the same trades. DCA executions are NOT in that model — they are the DCA path\'s rows — so a schedule owner sees them on the global feed and under /v1/dca, not here.',
   'Without an address the global feed is served. `totalCount` counts the same filter the page uses and is cached for 30 s per filter.',
@@ -78,7 +80,7 @@ export const tradesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
     schema: {
       tags: ['trades'],
       summary: 'Market swaps, newest first',
-      description: `${ROW_DESCRIPTION}\n\n${SCOPE_DESCRIPTION}`,
+      description: `${ROW_DESCRIPTION}\n\n${SCOPE_DESCRIPTION}\n\n${DIFFERS_DESCRIPTION}`,
       querystring: zTradesQuery.extend({
         swapper: zHexAddress.optional().describe('Scope to one account. Omit for the global feed.'),
       }),
@@ -97,6 +99,7 @@ export const tradesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
         'IDENTICAL to GET /v1/trades, with `participant` as the name of the account parameter. Both exist so the UI\'s two tabs map 1:1 onto the API; in this indexer they are the same query, because /v1/trades already returns the netted end-to-end view of each routed trade rather than its hops.',
         ROW_DESCRIPTION,
         SCOPE_DESCRIPTION,
+        DIFFERS_DESCRIPTION,
       ].join('\n\n'),
       querystring: zTradesQuery.extend({
         participant: zHexAddress.optional().describe('Scope to one account. Omit for the global feed.'),

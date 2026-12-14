@@ -23,7 +23,7 @@ const HDX_ASSET_ID = 0
 
 // First block that emitted ConvictionVoting.Voted. Vote CALLS predate it by ~534k
 // blocks, so referenda decided before this point are only visible through the calls.
-const CONVICTION_VOTED_FIRST_BLOCK = 7_175_436
+export const CONVICTION_VOTED_FIRST_BLOCK = 7_175_436
 
 export { convictionName, convictionTenths, decodeVoteByte, weightedVotePower } from './convictionWeight.ts'
 
@@ -394,7 +394,7 @@ export function referendumEnactmentTaskId(index: number): string {
   return u8aToHex(blake2AsU8a(u8aConcat(stringToU8a('assembly'), compactToU8a(tag.length), tag, idx), 256))
 }
 
-interface EnactmentRow {
+export interface EnactmentRow {
   event_name: string
   block_height: number
   event_index: number
@@ -417,7 +417,7 @@ export function enactmentOutcomeFrom(eventName: string, argsJson: string): Refer
 // Every referendum's enactment outcome at once, for the directory: the whole dispatch table
 // (a few hundred rows) matched against the task ids of every index up to `maxIndex`. Named
 // dispatches that are not enactments simply resolve to no index.
-async function loadEnactmentOutcomes(maxIndex: number): Promise<Map<number, { outcome: ReferendumEnactmentOutcome; row: EnactmentRow }>> {
+export async function loadEnactmentOutcomes(maxIndex: number): Promise<Map<number, { outcome: ReferendumEnactmentOutcome; row: EnactmentRow }>> {
   const res = await client.query({
     query: `SELECT task_id, event_name, block_height, event_index, extrinsic_index, toString(block_timestamp) AS ts, args_json
             FROM price_data.scheduler_named_dispatches FINAL

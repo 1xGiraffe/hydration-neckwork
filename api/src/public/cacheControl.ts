@@ -79,6 +79,13 @@ export const PUBLIC_CACHE_CONTROL: Array<[RegExp, number]> = [
   [/^\/dexscreener\/(asset|pair)$/, 60],
   [/^\/dexscreener\/events$/, 15],
   [/^\/v1\/stats\/platform$/, 60],
+  // The explorer-derived feeds (read over the internal network, services/
+  // explorerUpstream.ts). Each route sets its own max-age per request — the trade feed's
+  // newest page 3 s, a cursor page (below the head, final) an hour — and these entries
+  // are the declared floor for the same paths.
+  [/^\/v1\/activity\/trades$/, 3],
+  [/^\/v1\/governance\/referenda(\/\d+)?$/, 6],
+  [/^\/v1\/governance\/accounts\/[^/]+\/votes$/, 10],
   // The CoinGecko facade. Tickers match the incumbent feed's 10-minute Redis TTL
   // in spirit but far tighter, because the value is computed on demand here; the
   // supply figures move slowly and are polled per token.

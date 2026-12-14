@@ -122,3 +122,15 @@ export function rawAmount(value: unknown): string | null {
   return /^\d+$/.test(input) ? input : null
 }
 
+
+/**
+ * A query integer in plain decimal digits only. `z.coerce.number()` also accepts `1e1`,
+ * `0x10` and ` 5`, which are not what a caller meant to send; anything but digits is
+ * left as a string and fails the number schema, i.e. a 400.
+ */
+export function zQueryInt(min: number, max: number) {
+  return z.preprocess(
+    value => (typeof value === 'string' && /^\d{1,10}$/.test(value) ? Number(value) : value),
+    z.number().int().min(min).max(max),
+  )
+}

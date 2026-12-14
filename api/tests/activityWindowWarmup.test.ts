@@ -12,6 +12,7 @@ import {
   resetActivityWindowWarmupForTests,
   startActivityWindowWarmup,
 } from '../src/services/activityWindowWarmup.ts'
+import { activityWindowWarmed } from '../src/services/explorerService.ts'
 import { withLogComment, withQueryLogComment } from '../src/db/client.ts'
 import { asBackground, createLimiter, currentRequestLimiter, inQueryLane } from '../src/db/admission.ts'
 
@@ -190,10 +191,20 @@ describe('activityWindow registers its live UI window with the warm-up', () => {
     expect(explorerService).toMatch(/const ACTIVITY_REBUILD_LANE = createLimiter\(2, /)
   })
 
-  // One viewer's tagged accounts are part of the key; that window is theirs alone. And
-  // only the merged feed is warmed: the exact-walk tabs cost several times its build.
-  it('warms only the merged feed, never a window keyed on one viewer\'s tags', () => {
-    expect(branch).toMatch(/if \(type === 'all' && !filters\.viewerTagged\) \{\s*noteActivityWindowRead\(/)
+  // One viewer's tagged accounts are part of the key; that window is theirs alone. Only
+  // the merged feed and the UNFILTERED trade family are warmed: the exact-walk tabs
+  // cost several times a merged build.
+  it('warms only the merged feed and the unfiltered trade family, never a viewer\'s window', () => {
+    expect(branch).toMatch(/if \(activityWindowWarmed\(type, filters\)\) \{\s*noteActivityWindowRead\(/)
+    const tagged = { viewerTagged: new Set(['0xabc']) }
+    expect(activityWindowWarmed('all', {})).toBe(true)
+    expect(activityWindowWarmed('all', { min: 10, unit: 'usd' })).toBe(true)
+    expect(activityWindowWarmed('all', tagged)).toBe(false)
+    expect(activityWindowWarmed('trade', { unit: 'usd' })).toBe(true)
+    expect(activityWindowWarmed('trade', { unit: 'usd', min: 10 })).toBe(false)
+    expect(activityWindowWarmed('trade', { unit: 'usd', token: '5' })).toBe(false)
+    expect(activityWindowWarmed('trade', tagged)).toBe(false)
+    for (const type of ['transfer', 'liquidity', 'mm', 'xcm']) expect(activityWindowWarmed(type, {})).toBe(false)
   })
 })
 

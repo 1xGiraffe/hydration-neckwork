@@ -25,8 +25,9 @@ import { withQueryLogComment } from '../db/client.ts'
 // readers' single flight), outside any request scope and in the windows' own rebuild
 // lane (explorerService's ACTIVITY_REBUILD_LANE, db/admission.ts), its reads tagged
 // `activity:window-warmup` in system.query_log. At most ACTIVITY_WINDOW_WARM_MAX
-// windows, the most recently read; only the merged feed registers, and never a
-// window keyed on one viewer's tags (activityWindow).
+// windows, the most recently read; only the merged feed and the unfiltered trade
+// family register (explorerService's activityWindowWarmed), and never a window keyed
+// on one viewer's tags.
 //
 // Cost (system.query_log): a merged-feed build is ~45 reads, ~1.5-2 CPU-s and ~1 GiB
 // (mostly from the page cache); warm, it is rebuilt at most every
@@ -38,7 +39,7 @@ export const ACTIVITY_WINDOW_WARM_TICK_MS = 5_000
 export const ACTIVITY_WINDOW_WARM_AGE_MS = 15_000
 /** A window nobody read for this long is let go and ages out as before. */
 export const ACTIVITY_WINDOW_WARM_IDLE_MS = 10 * 60_000
-export const ACTIVITY_WINDOW_WARM_MAX = 4
+export const ACTIVITY_WINDOW_WARM_MAX = 5
 /** The wait before a window whose rebuild failed is tried again. */
 export const ACTIVITY_WINDOW_WARM_RETRY_MS = 60_000
 
