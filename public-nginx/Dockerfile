@@ -2,7 +2,7 @@
 # files: it only proxies and caches `api-public`.
 # Base images are pinned by version AND digest (AGENTS.md, Dependencies and supply chain):
 # a floating tag pulls whatever was pushed last on every rebuild. Bump both deliberately.
-FROM nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+FROM nginx:1.31.11-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
