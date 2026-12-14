@@ -93,6 +93,7 @@ import { initPoolService } from './services/poolService.ts'
 import { initVolumeHistory } from './services/volumeHistory.ts'
 import { initOracleService } from './services/oracleService.ts'
 import { initSecurityService } from './services/securityService.ts'
+import { initWithdrawLimitBreakdown } from './services/withdrawLimitBreakdown.ts'
 import { initErc20WalletService } from './services/erc20WalletService.ts'
 import { initMmOraclePrices } from './services/mmOraclePrices.ts'
 import { initJuicerState, refreshJuicerState } from './services/juicerState.ts'
@@ -374,6 +375,7 @@ async function start() {
     // sources and the feed ledger from ClickHouse before it reads the chain.
     initOracleService(client)
     initSecurityService(client)
+    initWithdrawLimitBreakdown(client)
     initLiveHeadService(client)
     // The pending-head follower is always-on (feeds merge its rows whether or
     // not any SSE client is connected); it degrades to finalized-only silently

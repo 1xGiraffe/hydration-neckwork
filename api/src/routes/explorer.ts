@@ -48,6 +48,7 @@ import {
 import { ORDER_HISTORY_MAX_LIMIT } from '../services/orderHistory.ts'
 import { getIceDashboard, getOpenIntents } from '../services/iceService.ts'
 import { getSecurityDashboard, getTechCommittee } from '../services/securityService.ts'
+import { getWithdrawLimitBreakdown } from '../services/withdrawLimitBreakdown.ts'
 import { getWormholeBridgeDetail } from '../services/wormholeNttService.ts'
 import { countLiquiditySources } from '../services/poolService.ts'
 import { ACCOUNT_AFFINITY_BUSY_CODE, getCloseAccounts, getCloseAccountsForTag } from '../services/accountAffinityService.ts'
@@ -1326,6 +1327,21 @@ export async function explorerRoutes(fastify: FastifyInstance) {
 
   fastify.get('/explorer/security/wormhole', async () => {
     return getWormholeBridgeDetail()
+  })
+
+  // What makes up the global withdraw limit's accumulator now: an in-memory ledger the
+  // background refresher keeps (withdrawLimitBreakdown.ts); this read only filters
+  // and pages it.
+  fastify.get('/explorer/security/withdraw-limit', async (req, reply) => {
+    const q = z.object({
+      dir: z.enum(['all', 'out', 'in']).default('all'),
+      kind: z.enum(['transfers', 'fees', 'all']).default('transfers'),
+      sort: z.enum(['remaining', 'time']).default('remaining'),
+      offset: z.coerce.number().int().min(0).max(100_000).default(0),
+      limit: z.coerce.number().int().min(1).max(100).default(25),
+    }).safeParse(req.query)
+    if (!q.success) return reply.status(400).send({ error: 'Invalid query' })
+    return getWithdrawLimitBreakdown(q.data)
   })
 
   fastify.get('/explorer/search', async (req) => {

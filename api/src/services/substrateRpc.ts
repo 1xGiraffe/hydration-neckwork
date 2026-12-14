@@ -64,6 +64,32 @@ export async function substrateStorageBatchResults(keys: string[], at?: string |
   return out
 }
 
+// As substrateStorageBatchResults, but each read names its own block: one key's
+// history over a few blocks in one round trip. Needs an archive node for blocks
+// below the pruning depth; a pruned block answers with an error, which reads as
+// undefined like any other unanswered key.
+export async function substrateStorageAtBlocks(reads: readonly { key: string; at: string }[]): Promise<(string | null | undefined)[]> {
+  const out: (string | null | undefined)[] = reads.map(() => undefined)
+  for (let start = 0; start < reads.length; start += MAX_BATCH) {
+    const chunk = reads.slice(start, start + MAX_BATCH)
+    const body = chunk.map((r, i) => ({ jsonrpc: '2.0', id: i, method: 'state_getStorage', params: [r.key, r.at] }))
+    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 6000)
+    try {
+      const res = await fetch(SUBSTRATE_RPC_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal, body: JSON.stringify(body) })
+      if (!res.ok) continue
+      const json = await res.json() as unknown
+      for (const item of Array.isArray(json) ? json : []) {
+        if (!item || typeof item !== 'object') continue
+        const { id, result, error } = item as { id?: unknown; result?: unknown; error?: unknown }
+        if (!Number.isInteger(id) || (id as number) < 0 || (id as number) >= chunk.length) continue
+        if (error !== undefined || !('result' in item)) continue
+        out[start + (id as number)] = typeof result === 'string' ? result : null
+      }
+    } catch { /* chunk stays unanswered */ } finally { clearTimeout(timer) }
+  }
+  return out
+}
+
 // One page of storage keys under `prefix` (state_getKeysPaged). null distinguishes
 // a failed read from a genuinely empty page, which the paged enumeration below needs
 // in order to tell "no more keys" from "the node stopped answering". `at` pins the

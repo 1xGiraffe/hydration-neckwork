@@ -19,6 +19,7 @@ import { loadCurrentPools, tradableFlags } from './poolService.ts'
 import { resolveModuleError } from './runtimeErrorNames.ts'
 import { getWormholeManagers, getWormholeSummary, type WormholeManagerRef, type WormholeSummary } from './wormholeNttService.ts'
 import { parseNttLimitUpdate, parseNttPauseEvent, parseNttQueuedTransfer, TOPIC } from './wormholeNtt.ts'
+import { decayedAccumulatorAt } from './withdrawLimitLedger.ts'
 
 // The Security dashboard: Hydration's circuit breakers, freezes and the origins
 // that can lift them.
@@ -170,13 +171,11 @@ export function decodeWithdrawAccumulator(hex: string): { valueRaw: bigint; last
 
 // The pallet's linear decay, replayed at `nowMs`: the accumulator drains to zero
 // over one window, and the drain is skipped entirely while a lockdown is armed
-// (`try_to_decay_withdraw_limit_accumulator`). Idempotent at a fixed `nowMs`.
+// (`try_to_decay_withdraw_limit_accumulator`). The fraction is the pallet's own
+// Perbill, rounded down twice (withdrawLimitLedger.ts), so the figure is the one
+// the chain would compute at that instant. Idempotent at a fixed `nowMs`.
 export function decayedAccumulator(valueRaw: bigint, lastUpdateMs: number, nowMs: number, windowMs: number, lockedDown: boolean): bigint {
-  if (lockedDown || windowMs <= 0) return valueRaw
-  const dt = Math.max(0, nowMs - lastUpdateMs)
-  const capped = BigInt(Math.min(dt, windowMs))
-  const decay = (valueRaw * capped) / BigInt(windowMs)
-  return valueRaw > decay ? valueRaw - decay : 0n
+  return decayedAccumulatorAt(valueRaw, lastUpdateMs, nowMs, windowMs, lockedDown)
 }
 
 export type LockdownState =
@@ -307,6 +306,8 @@ export const rationalPct = (limit: Rational): number => (limit[0] / limit[1]) * 
 
 interface ChainSnapshot {
   headBlock: number
+  /** The pinned block's hash, so a reader of this snapshot can name the same chain state. */
+  headHash: string
   nowMs: number
   // The per-asset deposit limits this snapshot was taken against, so the response
   // never re-reads them and can never pair a limit with a mismatched baseline.
@@ -322,6 +323,8 @@ interface ChainSnapshot {
   // default.
   defaults: BreakerDefaults
   egressAccounts: string[]
+  /** `GlobalAssetOverrides`, whole: the category governance set per asset. */
+  categoryOverrides: Map<number, 'local' | 'external'>
   localCategoryAssets: number[]
   externalCategoryCount: number
   paused: { pallet: string; call: string }[]
@@ -336,6 +339,25 @@ let refreshInFlight: Promise<void> | null = null
 // generation so a new snapshot supersedes the cached payload immediately while
 // the previous one keeps being served until the rebuild lands.
 let snapshotGeneration = 0
+
+/**
+ * What the withdraw-limit breakdown needs from the latest snapshot: its block, the
+ * accumulator and configuration read there, and the egress and category sets. The
+ * breakdown walks to exactly this block, so its total is the dashboard's figure.
+ */
+export interface WithdrawLimitChainState {
+  block: number
+  blockHash: string
+  nowMs: number
+  withdraw: NonNullable<ChainSnapshot['withdraw']> | null
+  egressAccounts: readonly string[]
+  categoryOverrides: ReadonlyMap<number, 'local' | 'external'>
+}
+export function withdrawLimitChainState(): WithdrawLimitChainState | null {
+  const s = snapshot
+  if (!s) return null
+  return { block: s.headBlock, blockHash: s.headHash, nowMs: s.nowMs, withdraw: s.withdraw, egressAccounts: s.egressAccounts, categoryOverrides: s.categoryOverrides }
+}
 
 // The two raw_events families this service reads WHOLE — every asset-registry
 // event that could carry a deposit-fuse limit, and every whitelist action — held
@@ -627,6 +649,7 @@ export async function refreshSecurityChainState(): Promise<void> {
 
     snapshot = {
       headBlock,
+      headHash: at,
       nowMs,
       limits,
       withdraw: config ? { ...config, accumulatorRaw: accumulator?.valueRaw ?? 0n, lastUpdateMs: accumulator?.lastUpdateMs ?? 0, lockdownUntilMs } : null,
@@ -637,6 +660,7 @@ export async function refreshSecurityChainState(): Promise<void> {
       removeLimits,
       defaults: breakerDefaults(),
       egressAccounts: egressKeys.map(k => '0x' + k.slice(-64)),
+      categoryOverrides: new Map([...categories].filter((e): e is [number, 'local' | 'external'] => e[1] != null)),
       localCategoryAssets: [...categories.entries()].filter(([, c]) => c === 'local').map(([id]) => id).sort((a, b) => a - b),
       externalCategoryCount: [...categories.values()].filter(c => c === 'external').length,
       paused,

@@ -2993,6 +2993,69 @@ export interface WormholeChainState {
   layer?: WormholeChainLayer | null
 }
 
+// What makes up the global withdraw limit's accumulator now (/explorer/security/withdraw-limit):
+// every block that changed it since it last stood at zero, each block's exact net
+// split over the transfers that caused it, carried forward through every decay step.
+export type WithdrawContributionKind = 'xcm-in' | 'xcm-out' | 'evm' | 'extrinsic' | 'hook' | 'fee' | 'unexplained'
+export type WithdrawBreakdownLink =
+  | { kind: 'activity'; slug: 'cross-chain'; id: string }
+  | { kind: 'extrinsic'; id: string }
+  | { kind: 'event'; id: string }
+  | { kind: 'block'; height: number }
+export interface WithdrawBreakdownRow {
+  blockHeight: number
+  timestamp: string
+  kind: WithdrawContributionKind
+  direction: 'out' | 'in'
+  account: AccountRef | null
+  asset: AssetRef | null
+  amount: string | null
+  operations: number
+  counterparty: string | null
+  bridge: string | null
+  call: string | null
+  extrinsicIndex: number | null
+  eventIndex: number | null
+  link: WithdrawBreakdownLink
+  valueHdx: number
+  valueUsd: number | null
+  remainingHdx: number
+  remainingUsd: number | null
+  exact: boolean
+}
+export interface WithdrawBreakdownAccount {
+  account: AccountRef
+  remainingHdx: number
+  remainingUsd: number | null
+  sharePct: number
+  contributions: number
+}
+export type WithdrawStartKind = 'zero' | 'decayed' | 'horizon' | 'genesis'
+export interface WithdrawBreakdownReady {
+  status: 'ready'
+  generation: number
+  asOfBlock: number
+  asOfTimestamp: string
+  valueHdx: number
+  valueRaw: string
+  storedHdx: number
+  lastCreditedMs: number | null
+  limitHdx: number
+  windowMs: number
+  usagePct: number | null
+  lockedDown: boolean
+  span: { fromBlock: number; fromTimestampMs: number | null; startKind: WithdrawStartKind; changes: number; openingHdx: number; openingFactorPct: number }
+  totals: { outflowHdx: number; inflowHdx: number; feesHdx: number; unexplainedHdx: number; roundingHdx: number; exactPct: number }
+  hdxUsd: number | null
+  accounts: { outflow: WithdrawBreakdownAccount[]; inflow: WithdrawBreakdownAccount[] }
+  rows: WithdrawBreakdownRow[]
+  total: number
+  offset: number
+  limit: number
+}
+export type WithdrawBreakdown = WithdrawBreakdownReady | { status: 'building' | 'unconfigured'; generation: number; error: string | null }
+export interface WithdrawBreakdownQuery { dir: 'all' | 'out' | 'in'; kind: 'transfers' | 'fees' | 'all'; sort: 'remaining' | 'time'; offset: number; limit: number }
+
 export interface WormholeBridgeDetail {
   assets: WormholeAssetRow[]
   inflight: WormholeInflightOp[]

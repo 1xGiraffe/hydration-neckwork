@@ -11,6 +11,7 @@ import { DashboardSectionTitle as SecTitle } from '../components/DashboardPrimit
 import { NotifyButton } from '../components/NotifyButton'
 import { FuseGrid, LoadMeter, YearBars } from '../components/SecurityPanels'
 import { WormholeFuseStrip, WormholeSection } from '../components/WormholeSection'
+import { WithdrawLimitBreakdown } from '../components/WithdrawLimitBreakdown'
 import {
   AUDITS, CONTROL_ORIGINS, SECURITY_LINKS, UNPAUSABLE, fmtBlocks, fmtDuration, fmtPct, loadColor,
 } from '../utils/security'
@@ -337,6 +338,7 @@ function WithdrawSection({ d, now }: { d: SecurityDashboard; now: number }) {
           </>
         )}
       </div>
+      <WithdrawLimitBreakdown now={now} />
     </>
   )
 }

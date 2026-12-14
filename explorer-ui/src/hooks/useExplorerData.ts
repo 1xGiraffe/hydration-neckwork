@@ -8,7 +8,7 @@ import { blockOf } from '../utils/activityIds'
 import { useHeldRows } from './useHeldRows'
 import { getSession } from '../session'
 import { tagMapStatus, hasUserTagMembers, useTagMapVersion } from '../userTags'
-import type { AccountSort, ContractSort, DirectoryActivityCounts, RevenueRange, VolumeScope } from '../types'
+import type { AccountSort, ContractSort, DirectoryActivityCounts, RevenueRange, VolumeScope, WithdrawBreakdownQuery } from '../types'
 
 // List/feed hooks honour the global Live toggle. When live, they poll on LIVE_MS;
 // when paused, no refetch. The API's single-flight cache keeps DB load O(1) in
@@ -673,6 +673,18 @@ export function useTechCommittee() {
 // cycle of the origin chains without ever out-running the reader.
 export function useWormholeBridge() {
   return useQuery({ queryKey: ['security-wormhole'], queryFn: ({ signal }) => api.securityWormhole(signal), refetchInterval: 60_000, staleTime: 30_000 })
+}
+// What makes up the withdraw limit's accumulator. The ledger behind it moves on the
+// API's 60s refresher, so a 60s poll keeps it within a cycle; a page change keeps the
+// previous rows on screen until the next arrive.
+export function useWithdrawBreakdown(q: WithdrawBreakdownQuery) {
+  return useQuery({
+    queryKey: ['security-withdraw-limit', q.dir, q.kind, q.sort, q.offset, q.limit],
+    queryFn: ({ signal }) => api.securityWithdrawLimit(q, signal),
+    refetchInterval: (query) => (query.state.data?.status === 'building' ? 10_000 : 60_000),
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  })
 }
 // Pool surfaces follow the dashboard shape: one query, no polling — pool
 // history advances on a ~2h grid, so 120s staleness costs nothing.

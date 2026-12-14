@@ -3,6 +3,7 @@ import { refreshProxyMultisig } from './proxyMultisigService.ts'
 import { refreshErc20Wallets } from './erc20WalletService.ts'
 import { refreshContractCode } from './contractRegistryService.ts'
 import { refreshSecurityChainState } from './securityService.ts'
+import { refreshWithdrawLimitLedger } from './withdrawLimitBreakdown.ts'
 import { refreshWormholeBacking } from './wormholeNttService.ts'
 import { refreshXcswapSettlements } from './xcswapSettlements.ts'
 import { refreshLmRewards } from './lmRewardService.ts'
@@ -147,6 +148,13 @@ const TASKS: RefreshTask[] = [
   // issuance of the ~60 rate-limited assets (~140 reads, 2 batches). The deposit
   // fuses move with every mint, so this wants the base cadence.
   { name: 'security-state', everyTicks: 1, run: refreshSecurityChainState },
+  // What makes up the global withdraw limit's accumulator (withdrawLimitBreakdown.ts),
+  // at the block security-state just read, so it breaks down the dashboard's own
+  // figure. Steady state: one batched storage read per accumulator change since the
+  // last cycle (a few a minute) plus three primary-key ClickHouse reads for their
+  // blocks. The first cycle walks the history back to the accumulator's last zero —
+  // a day or two, ~2–5k changes, ~10 s of archive reads once per process.
+  { name: 'withdraw-ledger', everyTicks: 1, run: refreshWithdrawLimitLedger },
   // Wormhole NTT backing: manager facts + per-asset issuance from node-full,
   // origin-chain custody and Wormholescan off-chain. A shortfall in the bridge's
   // backing is the one finding here that is worth minutes rather than an hour, so

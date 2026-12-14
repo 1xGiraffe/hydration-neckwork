@@ -77,7 +77,7 @@ describe('every list that holds rows has a surface that marks them', () => {
       'useContractEvents', 'useContractTransactions', 'useContracts', 'useDaily', 'useEvents',
       'useExtrinsics', 'useGovernanceMotions', 'useGovernanceReferenda', 'useGovernanceTips',
       'useHolders', 'useOmnipoolLps', 'usePoolLps', 'useTagActivity', 'useTagEvents',
-      'useTagExtrinsics', 'useTagVotes', 'useTagVotesByReferendum', 'useV3PoolLps',
+      'useTagExtrinsics', 'useTagVotes', 'useTagVotesByReferendum', 'useV3PoolLps', 'useWithdrawBreakdown',
     ])
     expect(holdingHooks.filter(h => CHART_ONLY.includes(h))).toEqual(CHART_ONLY)
   })
@@ -97,6 +97,7 @@ describe('every list that holds rows has a surface that marks them', () => {
       '../src/components/VotesTab.tsx': 1,
       '../src/components/ContractActivityTab.tsx': 2, // transactions + events sub-tabs
       '../src/pages/Governance.tsx': 3,          // referenda, motions, tips tables
+      '../src/components/WithdrawLimitBreakdown.tsx': 1, // the accumulator's contributions
     }
     for (const [path, expected] of Object.entries(surfaces)) {
       const src = read(path)

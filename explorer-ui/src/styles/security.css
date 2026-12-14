@@ -370,3 +370,22 @@
    (the cross-chain fuse table split 36/34 when measured). A block makes every
    priced cell the same two-line shape at every viewport. */
 .sec-usd { display: block; font-size: 11px; white-space: nowrap; }
+
+/* What the withdraw limit's accumulator holds (components/WithdrawLimitBreakdown.tsx). */
+.sec-wl-sum { margin-top: 12px; }
+/* Half-width panels: the base .tbl pins 760px for full-width ones. */
+.sec-wl-acc { min-width: 0; }
+.sec-wl-controls { display: flex; flex-wrap: wrap; gap: 8px 10px; margin-bottom: 10px; }
+.sec-wl-controls .seg-bar { flex: 0 1 auto; }
+.sec-wl-route { white-space: nowrap; color: var(--text-medium); }
+.sec-wl-share { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 96px; }
+.sec-wl-bar { display: block; flex: 0 0 auto; width: 56px; height: 6px; border-radius: 3px; background: var(--separator); overflow: hidden; }
+.sec-wl-bar i { display: block; height: 100%; opacity: 0.75; }
+/* A fixed-width figure, so every row's bar starts at the same x whatever its
+   percentage reads ("<0.01%", the widest, is six characters). */
+.sec-wl-pct { flex: 0 0 auto; min-width: 6ch; text-align: right; font-variant-numeric: tabular-nums; }
+.sec-wl-note { margin-top: 14px; }
+@media (max-width: 720px) {
+  .sec-wl-controls .seg-bar { flex: 1 1 100%; }
+  .sec-wl-route { white-space: normal; }
+}

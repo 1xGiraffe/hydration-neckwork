@@ -1,4 +1,4 @@
-import type { WormholeAssetRow, WormholeChangeOrigin, WormholeFuse, WormholePeerRow, WormholeStatus } from '../types'
+import type { WithdrawBreakdownRow, WormholeAssetRow, WormholeChangeOrigin, WormholeFuse, WormholePeerRow, WormholeStatus } from '../types'
 
 // Security-page pure helpers and the static reference tables the page renders
 // beside its live data. Kept out of the component module so the load scale and
@@ -218,3 +218,20 @@ export function peerFuseLeg(peer: Pick<WormholePeerRow, 'limits'>, dir: 'in' | '
 // Hydration's own legs used to be uncapped everywhere (the u64 trimmed
 // ceiling, 184,467,440,737 tokens). A leg below this is a real limit someone set.
 export const HYDRATION_UNCAPPED_TOKENS = 1e11
+
+// The withdraw limit's breakdown (components/WithdrawLimitBreakdown.tsx).
+// What moved the value, in the words of the activity feed: the bridge and the far
+// chain where the explorer's own row names them, the call otherwise.
+export function routeLabel(r: Pick<WithdrawBreakdownRow, 'kind' | 'direction' | 'counterparty' | 'bridge' | 'call'>): string {
+  const toward = r.direction === 'out' ? '→' : '←'
+  const far = r.counterparty ? ` ${toward} ${r.counterparty}` : ''
+  switch (r.kind) {
+    case 'xcm-in': return `XCM in${r.counterparty ? ` from ${r.counterparty}` : ''}`
+    case 'xcm-out': return r.bridge ? `${r.bridge}${far}` : `XCM out${r.counterparty ? ` to ${r.counterparty}` : ''}`
+    case 'evm': return r.bridge ? `${r.bridge}${far}` : 'EVM call'
+    case 'extrinsic': return r.bridge ? `${r.bridge}${far}` : r.counterparty ? `Transfer${far}` : (r.call ?? 'Extrinsic')
+    case 'hook': return 'Block hook'
+    case 'fee': return 'Fee in a non-native asset'
+    default: return 'Not explained by any operation'
+  }
+}

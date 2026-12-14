@@ -9,6 +9,7 @@ import type {
   AssetLiquidity, AssetLiquiditySource, PoolDetail, OmnipoolDetail, PoolCompositionEntry,
   HollarDashboard, HollarCollateral, HollarArbDay, HollarTradeDay, HollarPool, HollarPegPoint,
   SecurityDashboard, SecurityFuse, SecurityPerBlockRow, SecurityLiquidityMove,
+  WithdrawBreakdownReady, WithdrawBreakdownRow,
   WormholeAssetRow, WormholeBridgeDetail, WormholeFuse, WormholeInflightOp, WormholePeerRow, WormholeQueuedRelease, WormholeSummary,
   WormholeTransferRow,
   TradeDetail as TradeDetailResponse,
@@ -1386,6 +1387,57 @@ function buildHdx(): HdxDashboard {
 const HOLLAR_MOCK_ANCHOR = Date.parse('2026-07-10T00:00:00.000Z')
 // The Security page: one fuse per rate-limited asset, one Omnipool row per
 // listed asset, and a live lockdown so the grid's tripped state is exercised.
+// The withdraw limit's breakdown (/explorer/security/withdraw-limit): a few
+// contributions of every kind on both sides, one approximate and one unexplained,
+// whose remaining amounts sum to the dashboard's `used` above. Filtered and paged as
+// the API does.
+const WL_HDX_USD = 0.0047
+function wlRow(i: number, over: Partial<WithdrawBreakdownRow>): WithdrawBreakdownRow {
+  const h = TIP - 40 * (i + 1)
+  return {
+    blockHeight: h, timestamp: tsAt(h), kind: 'xcm-out', direction: 'out', account: A.fox, asset: aref(assetById.get(5)!), amount: raw(1_000, 10),
+    operations: 1, counterparty: null, bridge: null, call: null, extrinsicIndex: 2, eventIndex: 7,
+    link: { kind: 'extrinsic', id: `${h}-2` }, valueHdx: 0, valueUsd: 0, remainingHdx: 0, remainingUsd: 0, exact: true, ...over,
+  }
+}
+const WL_ROWS: WithdrawBreakdownRow[] = [
+  wlRow(0, { kind: 'xcm-out', counterparty: 'AssetHub', link: { kind: 'activity', slug: 'cross-chain', id: `${TIP - 40}-e7` }, valueHdx: 30_000_000, remainingHdx: 28_000_000 }),
+  wlRow(1, { kind: 'extrinsic', account: A.owl, bridge: 'Wormhole', counterparty: 'Ethereum', call: 'Utility.batch_all', asset: aref(assetById.get(22)!), amount: raw(90_000, 6), valueHdx: 20_000_000, remainingHdx: 16_000_000, link: { kind: 'activity', slug: 'cross-chain', id: `${TIP - 80}-e17` } }),
+  wlRow(2, { kind: 'xcm-in', direction: 'in', account: A.swan, counterparty: 'Moonbeam', extrinsicIndex: null, eventIndex: 1, valueHdx: -4_000_000, remainingHdx: -1_280_994.5, exact: false, link: { kind: 'activity', slug: 'cross-chain', id: `${TIP - 120}-e1` } }),
+  wlRow(3, { kind: 'evm', direction: 'in', account: A.owl, bridge: 'Wormhole', counterparty: 'Base', asset: aref(assetById.get(22)!), amount: raw(1_000, 6), valueHdx: -1_000_000, remainingHdx: -900_000 }),
+  wlRow(4, { kind: 'fee', direction: 'in', account: A.fox, valueHdx: -2, remainingHdx: -1.5 }),
+  wlRow(5, { kind: 'unexplained', direction: 'out', account: null, asset: null, amount: null, operations: 0, extrinsicIndex: null, eventIndex: null, exact: false, link: { kind: 'block', height: TIP - 240 }, valueHdx: 1_000, remainingHdx: 1_000 }),
+].map(r => ({ ...r, valueUsd: r.valueHdx * WL_HDX_USD, remainingUsd: r.remainingHdx * WL_HDX_USD }))
+export function buildWithdrawBreakdown(qs: URLSearchParams = new URLSearchParams()): WithdrawBreakdownReady {
+  const dir = qs.get('dir') ?? 'all', kind = qs.get('kind') ?? 'transfers', sort = qs.get('sort') ?? 'remaining'
+  const offset = Number(qs.get('offset') ?? 0), limit = Number(qs.get('limit') ?? 25)
+  let rows = WL_ROWS.filter(r => (kind === 'all' || (kind === 'fees') === (r.kind === 'fee')) && (dir === 'all' || r.direction === dir))
+  rows = sort === 'time' ? [...rows].sort((a, b) => b.blockHeight - a.blockHeight) : [...rows].sort((a, b) => Math.abs(b.remainingHdx) - Math.abs(a.remainingHdx))
+  const sum = (pick: (r: WithdrawBreakdownRow) => boolean) => WL_ROWS.filter(pick).reduce((t, r) => t + Math.abs(r.remainingHdx), 0)
+  const outflowHdx = sum(r => r.remainingHdx > 0), inflowHdx = sum(r => r.remainingHdx < 0)
+  const side = (pos: boolean) => {
+    const by = new Map<string, { account: NonNullable<WithdrawBreakdownRow['account']>; v: number; n: number }>()
+    for (const r of WL_ROWS) {
+      if (!r.account || (r.remainingHdx > 0) !== pos) continue
+      const e = by.get(r.account.accountId) ?? { account: r.account, v: 0, n: 0 }
+      e.v += Math.abs(r.remainingHdx); e.n += 1
+      by.set(r.account.accountId, e)
+    }
+    const total = pos ? outflowHdx : inflowHdx
+    return [...by.values()].sort((a, b) => b.v - a.v).map(e => ({ account: e.account, remainingHdx: e.v, remainingUsd: e.v * WL_HDX_USD, sharePct: Math.round((e.v / total) * 1e6) / 1e4, contributions: e.n }))
+  }
+  return {
+    status: 'ready', generation: 7, asOfBlock: TIP + 1, asOfTimestamp: tsAt(TIP + 1).replace(' ', 'T') + 'Z',
+    valueHdx: 41_820_004, valueRaw: '41820004000000000000', storedHdx: 41_900_000, lastCreditedMs: Date.parse(tsAt(TIP) + 'Z'),
+    limitHdx: 1_000_000_000, windowMs: 21_600_000, usagePct: 4.18, lockedDown: false,
+    span: { fromBlock: TIP - 30_000, fromTimestampMs: Date.parse(tsAt(TIP - 30_000) + 'Z'), startKind: 'zero', changes: 1_234, openingHdx: 0, openingFactorPct: 0.4 },
+    totals: { outflowHdx, inflowHdx, feesHdx: 1.5, unexplainedHdx: 1_000, roundingHdx: -6.7e-10, exactPct: 72.5 },
+    hdxUsd: WL_HDX_USD,
+    accounts: { outflow: side(true), inflow: side(false) },
+    rows: rows.slice(offset, offset + limit), total: rows.length, offset, limit,
+  }
+}
+
 function buildSecurity(): SecurityDashboard {
   const limited: [number, number][] = [[5, 5_000_000], [10, 5_000_000], [22, 5_000_000], [15, 1_500_000], [19, 0.5], [20, 17], [16, 500_000]]
   // Deliberately varied loads so the grid shows a cold, a warm, a hot and a
@@ -2359,6 +2411,7 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
   { re: /^\/explorer\/intents\/open$/, fn: () => ({ summary: { total: 0, limit: 0, dca: 0, byAsset: [] }, limitOrders: [], limitOrdersTotal: 0, dcaIntents: [], dcaIntentsTotal: 0, generatedAt: new Date(MOCK_NOW_MS).toISOString() } satisfies IceOpenIntents) },
   { re: /^\/explorer\/security$/, fn: () => buildSecurity() },
   { re: /^\/explorer\/security\/wormhole$/, fn: () => buildSecurityWormhole() },
+  { re: /^\/explorer\/security\/withdraw-limit$/, fn: (_m, qs) => buildWithdrawBreakdown(qs) },
   { re: /^\/explorer\/accounts$/, fn: (_m, qs) => buildAccounts(Number(qs.get('offset') ?? 0), Number(qs.get('limit') ?? 50), qs.get('sort') ?? 'value') },
   // On-demand activity totals for rows the swept ranking has not counted: every key
   // is answered at once with a total derived from the key, so a row keeps its number.
