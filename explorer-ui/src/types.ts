@@ -2515,6 +2515,9 @@ export interface SecurityWithdrawLimit {
   configured: boolean
   limit: number | null
   used: number | null
+  /** The limit and the used part at HDX's current USD price; null without one. */
+  limitUsd?: number | null
+  usedUsd?: number | null
   usagePct: number | null
   windowMs: number | null
   lastCreditedMs: number | null

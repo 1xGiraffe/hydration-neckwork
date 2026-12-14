@@ -146,6 +146,7 @@ function breakerDefaults(): BreakerDefaults {
 
 // Hydration's reference currency for the global withdraw limit is HDX.
 const HDX_DECIMALS = 12
+const HDX_ASSET_ID = 0
 const CIRCUIT_BREAKER_PALLET_INDEX = 65
 
 export type Rational = [number, number]
@@ -699,6 +700,10 @@ export interface WithdrawLimitView {
   configured: boolean
   limit: number | null
   used: number | null
+  // The limit and the decayed accumulator at HDX's current USD price: the budget is
+  // denominated in HDX, so its dollar size moves with HDX. Null without an HDX price.
+  limitUsd: number | null
+  usedUsd: number | null
   usagePct: number | null
   windowMs: number | null
   lastCreditedMs: number | null
@@ -1008,7 +1013,7 @@ async function buildSecurityDashboard(): Promise<SecurityDashboard> {
     head: { blockHeight: head.block_height, blockTimestamp: head.block_timestamp },
     chainAsOf: snap ? new Date(snap.takenAt).toISOString() : null,
     chainBlock: snap?.headBlock ?? null,
-    withdraw: buildWithdrawView(snap, limitEvents),
+    withdraw: buildWithdrawView(snap, limitEvents, prices),
     fuses: buildFuses(snap, registryLimits, lockdowns, releaseTotal, headBlock, prices, fusePeriod),
     perBlock: buildPerBlock(snap, pools, prices, peaks),
     trips: buildTrips(tripRows),
@@ -1667,13 +1672,13 @@ function safeJson(s: string | null | undefined): Record<string, unknown> {
   } catch { return {} }
 }
 
-function buildWithdrawView(snap: ChainSnapshot | null, limitEvents: LimitEventRow[]): WithdrawLimitView {
+function buildWithdrawView(snap: ChainSnapshot | null, limitEvents: LimitEventRow[], prices: Map<number, PriceInfo>): WithdrawLimitView {
   const armed = limitEvents.find(e => e.event_name === 'CircuitBreaker.WithdrawLimitConfigUpdated')
   const everTripped = limitEvents.some(e => e.event_name === 'CircuitBreaker.WithdrawLockdownTriggered')
   const w = snap?.withdraw
   if (!w) {
     return {
-      configured: false, limit: null, used: null, usagePct: null, windowMs: null, lastCreditedMs: null,
+      configured: false, limit: null, used: null, limitUsd: null, usedUsd: null, usagePct: null, windowMs: null, lastCreditedMs: null,
       lockdownUntilMs: null,
       armedAt: armed ? { blockHeight: armed.block_height, blockTimestamp: armed.block_timestamp } : null,
       everTripped, egressAccounts: [], localAssets: [], externalAssetCount: 0,
@@ -1685,6 +1690,8 @@ function buildWithdrawView(snap: ChainSnapshot | null, limitEvents: LimitEventRo
     configured: true,
     limit: toHuman(w.limitRaw, HDX_DECIMALS),
     used: toHuman(used, HDX_DECIMALS),
+    limitUsd: usdOfRaw(prices, HDX_ASSET_ID, w.limitRaw, HDX_DECIMALS),
+    usedUsd: usdOfRaw(prices, HDX_ASSET_ID, used, HDX_DECIMALS),
     usagePct: w.limitRaw > 0n ? Number((used * 1_000_000n) / w.limitRaw) / 10_000 : null,
     windowMs: w.windowMs,
     lastCreditedMs: w.lastUpdateMs || null,

@@ -263,16 +263,37 @@ function WithdrawMeter({ d }: { d: SecurityDashboard }) {
   const w = d.withdraw
   if (!w.configured) return null
   const lockedDown = w.lockdownUntilMs != null
+  // The budget is denominated in HDX; its dollar size (at HDX's current price) leads
+  // because that is what a withdrawal is weighed in. Without a price the HDX figures stand alone.
+  if (w.usedUsd == null || w.limitUsd == null) {
+    return (
+      <>
+        <div className="sec-meter-head">
+          <span className="mono sec-meter-value">
+            {F.int(Math.round(w.used ?? 0))} <span className="muted">/ {F.int(Math.round(w.limit ?? 0))} HDX</span>
+          </span>
+          {lockedDown && <span className="badge fail">Locked down</span>}
+        </div>
+        <LoadMeter pct={w.usagePct} label={<span className="mono">{fmtPct(w.usagePct)}</span>} height={16} />
+      </>
+    )
+  }
   return (
-    <>
-      <div className="sec-meter-head">
-        <span className="mono sec-meter-value">
-          {F.int(Math.round(w.used ?? 0))} <span className="muted">/ {F.int(Math.round(w.limit ?? 0))} HDX</span>
-        </span>
-        {lockedDown && <span className="badge fail">Locked down</span>}
+    <div className="wl-meter">
+      <div className="wl-ends">
+        <div className="wl-end">
+          <span className="wl-k">Used{lockedDown && <span className="badge fail">Locked down</span>}</span>
+          <span className="wl-usd"><Usd v={w.usedUsd} /></span>
+          <span className="wl-hdx mono">{F.int(Math.round(w.used ?? 0))} HDX</span>
+        </div>
+        <div className="wl-end wl-end-max">
+          <span className="wl-k">Limit</span>
+          <span className="wl-usd"><Usd v={w.limitUsd} /></span>
+          <span className="wl-hdx mono">{F.int(Math.round(w.limit ?? 0))} HDX</span>
+        </div>
       </div>
       <LoadMeter pct={w.usagePct} label={<span className="mono">{fmtPct(w.usagePct)}</span>} height={16} />
-    </>
+    </div>
   )
 }
 
@@ -300,8 +321,8 @@ function WithdrawSection({ d, now }: { d: SecurityDashboard; now: number }) {
         <div className="hdx-cards" style={{ marginTop: 14 }}>
           <div className="hdx-card">
             <div className="hk">Headroom</div>
-            <div className="hv">{w.limit != null && w.used != null ? F.int(Math.round(w.limit - w.used)) : '—'}</div>
-            <div className="hs">HDX before the next withdrawal is refused</div>
+            <div className="hv">{w.limitUsd != null && w.usedUsd != null ? <Usd v={Math.max(0, w.limitUsd - w.usedUsd)} /> : w.limit != null && w.used != null ? F.int(Math.round(w.limit - w.used)) : '—'}</div>
+            <div className="hs">{w.limitUsd != null && w.usedUsd != null && w.limit != null && w.used != null ? <><span className="mono">{F.int(Math.round(Math.max(0, w.limit - w.used)))}</span> HDX before the next withdrawal is refused</> : 'HDX before the next withdrawal is refused'}</div>
           </div>
           <div className="hdx-card">
             <div className="hk">Drains to zero in</div>

@@ -365,6 +365,25 @@ describe('Security page overview', () => {
     expect(html).toContain('No safety action on record')
   })
 
+  it('states the withdraw limit in dollars at both ends, with the HDX beneath', () => {
+    const data = mockData()
+    data.withdraw = { ...data.withdraw, usedUsd: 192_715.8, limitUsd: 9_399_000 }
+    const html = render(data, 'cross-chain')
+    expect(html).toContain('$193k')
+    expect(html).toContain('$9.4M')
+    expect(html).toContain('20,503,404 HDX')
+    expect(html).toContain('1,000,000,000 HDX')
+    // Headroom in dollars, its HDX beside the sentence.
+    expect(html).toContain('$9.21M')
+    expect(html).toContain('979,496,596')
+  })
+
+  it('keeps the HDX meter when HDX has no price', () => {
+    const html = render(mockData(), 'cross-chain')
+    expect(html).toContain('/ 1,000,000,000 HDX')
+    expect(html).not.toContain('wl-usd')
+  })
+
   it('badges the withdraw limit only while a lockdown is armed', () => {
     const data = mockData()
     data.withdraw = { ...data.withdraw, lockdownUntilMs: Date.parse('2026-08-11T00:00:00Z') }

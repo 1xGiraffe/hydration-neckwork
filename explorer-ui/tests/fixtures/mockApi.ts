@@ -1483,7 +1483,7 @@ function buildSecurity(): SecurityDashboard {
     chainAsOf: tsAt(TIP).replace(' ', 'T') + 'Z',
     chainBlock: TIP + 1,
     withdraw: {
-      configured: true, limit: 1_000_000_000, used: 41_820_004, usagePct: 4.18,
+      configured: true, limit: 1_000_000_000, used: 41_820_004, limitUsd: 9_399_000, usedUsd: 393_066, usagePct: 4.18,
       windowMs: 21_600_000, lastCreditedMs: Date.parse(tsAt(TIP) + 'Z'), lockdownUntilMs: null,
       armedAt: { blockHeight: TIP - 900_000, blockTimestamp: tsAt(TIP - 900_000) },
       everTripped: false,
