@@ -195,6 +195,14 @@ describe('get_forum discussions', () => {
     expect(f.calls.every(c => c.path.startsWith('/explorer/') && isAllowedUpstreamPath(c.path))).toBe(true)
   })
 
+  it('lists by latest activity, with no sort of its own', async () => {
+    const f = fake({ '/explorer/forum/discussions': { generation: 'g', total: 0, nextCursor: null, rows: [] }, '/explorer/forum/labels': { labels: [] } })
+    const out = await forum.handler({}, ctx(f))
+    expect(out.markdown).toContain('latest activity first')
+    expect(f.calls.find(c => c.path === '/explorer/forum/discussions')!.query?.sort).toBeUndefined()
+    expect((await forum.handler({ sort: 'new' }, ctx(f))).errors).toBeDefined()
+  })
+
   it('sizes the page before reading it, so the next cursor follows what was shown', async () => {
     const f = fake({ '/explorer/forum/discussions': { generation: 'g', total: 0, nextCursor: null, rows: [] }, '/explorer/forum/labels': { labels: [] } })
     await forum.handler({ limit: 50 }, ctx(f, 4_000))

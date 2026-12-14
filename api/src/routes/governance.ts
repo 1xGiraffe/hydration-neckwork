@@ -9,7 +9,7 @@ import {
 } from '../services/governanceRead.ts'
 import {
   BadCursorError, LISTED_POST_KINDS, discussionLabels, getAccountForum, getForumPost, getForumRevisions, getForumThread, getModerationLog,
-  listDiscussions, type DiscussionSort, type ListedPostKind, type ThreadFilter, type ThreadSort,
+  listDiscussions, type ListedPostKind, type ThreadFilter, type ThreadSort,
 } from '../services/forumRead.ts'
 import { forumMedia, forumReady } from '../services/forumStore.ts'
 import { mayServeMedia } from '../services/forumMedia.ts'
@@ -227,14 +227,13 @@ export async function governanceRoutes(fastify: FastifyInstance): Promise<void> 
     const q = req.query as Record<string, unknown>
     const page = pageParams(q)
     if (!page) return reply.status(400).send({ error: `cursor must be a non-negative integer and limit 1-${MAX_LIMIT}` })
-    const sort: DiscussionSort = q.sort === 'new' ? 'new' : 'active'
     const label = typeof q.label === 'string' && q.label.length <= 40 ? q.label : undefined
     const search = typeof q.q === 'string' ? q.q.slice(0, 120) : undefined
     // ?kind= lists another collection the forum holds (an archive body's imported
     // records); absent, the discussions.
     const kind = q.kind == null || q.kind === '' ? 'discussion' : (LISTED_POST_KINDS as readonly string[]).includes(String(q.kind)) ? String(q.kind) as ListedPostKind : null
     if (!kind) return reply.status(400).send({ error: `kind must be one of ${LISTED_POST_KINDS.join(', ')}` })
-    return forumReply(reply, listDiscussions({ sort, label, q: search, kind, ...page }))
+    return forumReply(reply, listDiscussions({ label, q: search, kind, ...page }))
   })
 
   fastify.get('/explorer/forum/labels', async (_req, reply) => {

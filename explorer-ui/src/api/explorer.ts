@@ -16,7 +16,7 @@ import type { MmMarketOption, JuicerDashboard, AccountJuicer, BilDashboard, Acco
   PositionScope, VolumeScope, VolumeHistory, ExplorerYields, OrderHistoryKind, OrderHistoryPage, PositionsPresence, LiquidityRewardsClaimed, LiquidityHistory, MoneyMarketHistory, MoneyMarketEarned,
 } from '../types'
 import type {
-  AccountForumPage, AccountGovernance, MembersGovernance, DiscussionSort, DiscussionsPage, ForumPost, ForumRevisions, ForumThread,
+  AccountForumPage, AccountGovernance, MembersGovernance, DiscussionsPage, ForumPost, ForumRevisions, ForumThread,
   ForumMe, ForumPermissions, ForumPostWrite, ForumCommentWrite, ModerationQueue, ModerationLogPage,
   GovernanceCalendar, GovernanceConvictionsResponse, GovernanceTracksResponse, ListedPostKind, NeedsVote, TallyHistory, ThreadFilter, ThreadSort,
 } from '../governanceTypes'
@@ -698,8 +698,8 @@ export const govApi = {
     }
     return response.json() as Promise<NeedsVote>
   },
-  discussions: (opts: { sort?: DiscussionSort; q?: string; kind?: ListedPostKind; cursor?: string | null; limit?: number }, signal?: AbortSignal) =>
-    getJson<DiscussionsPage>(withQuery('/explorer/forum/discussions', { sort: opts.sort, q: opts.q, kind: opts.kind === 'discussion' ? undefined : opts.kind, cursor: opts.cursor ?? undefined, limit: opts.limit, g: gen() }), signal),
+  discussions: (opts: { q?: string; kind?: ListedPostKind; cursor?: string | null; limit?: number }, signal?: AbortSignal) =>
+    getJson<DiscussionsPage>(withQuery('/explorer/forum/discussions', { q: opts.q, kind: opts.kind === 'discussion' ? undefined : opts.kind, cursor: opts.cursor ?? undefined, limit: opts.limit, g: gen() }), signal),
   post: (postId: string, signal?: AbortSignal) => getJson<ForumPost>(withQuery(`/explorer/forum/post/${seg(postId)}`, { g: gen() }), signal),
   thread: (threadKey: string, opts: { sort?: ThreadSort; filter?: ThreadFilter; cursor?: string | null; limit?: number }, signal?: AbortSignal) =>
     getJson<ForumThread>(withQuery(`/explorer/forum/thread/${seg(threadKey)}`, { sort: opts.sort, filter: opts.filter ?? undefined, cursor: opts.cursor ?? undefined, limit: opts.limit, g: gen() }), signal),

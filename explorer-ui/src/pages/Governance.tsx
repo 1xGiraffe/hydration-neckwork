@@ -231,7 +231,7 @@ const COLLECTIONS: { key: string; label: string; kind?: ListedPostKind; table?: 
 function ArchiveRecords({ kind }: { kind: ListedPostKind }) {
   const now = useNow(60_000)
   const subject = SUBJECT_ROUTES.find(s => s.kind === kind) ?? SUBJECT_ROUTES[0]
-  const q = useDiscussions({ sort: 'new', kind })
+  const q = useDiscussions({ kind })
   const rows = q.data?.pages.flatMap(p => p.rows) ?? []
   if (waitingForSnapshot(q)) return <NotReady what="forum" />
   // Six rows of a row's own height, so the list's arrival moves nothing a reader is looking at.
@@ -253,7 +253,7 @@ function Archive({ counts, page, onPage }: { counts?: { democracy: number; counc
   const totals = useQueries({
     queries: COLLECTIONS.filter(c => c.kind).map(c => ({
       queryKey: ['forum-kind-total', c.kind],
-      queryFn: ({ signal }: { signal: AbortSignal }) => govApi.discussions({ sort: 'new', kind: c.kind, limit: 1 }, signal),
+      queryFn: ({ signal }: { signal: AbortSignal }) => govApi.discussions({ kind: c.kind, limit: 1 }, signal),
       staleTime: 300_000,
       ...snapshotRetry,
     })),

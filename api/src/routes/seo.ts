@@ -1133,7 +1133,7 @@ function latestReferendumLinks(): [string, string][] {
 
 function latestDiscussionLinks(): [string, string][] {
   if (!forumReady()) return []
-  return listDiscussions({ sort: 'new', offset: 0, limit: LINKED_DISCUSSIONS }).rows
+  return listDiscussions({ offset: 0, limit: LINKED_DISCUSSIONS }).rows
     .map(r => [clamp(r.title.trim() || 'Discussion', 90), `/discussions/${r.postId}`])
 }
 

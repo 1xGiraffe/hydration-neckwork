@@ -1,7 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { govApi, isNotReady } from '../api/explorer'
 import { shouldRetryQuery } from '../queryRetry'
-import type { DiscussionSort, ListedPostKind, ThreadFilter, ThreadSort } from '../governanceTypes'
+import type { ListedPostKind, ThreadFilter, ThreadSort } from '../governanceTypes'
 
 // Governance and forum reads. The snapshot-backed routes (vote state, the forum
 // store) answer 503 `not-ready` while the api is still loading them after a
@@ -111,9 +111,9 @@ export function useNeedsVote(accounts: string[]) {
 // (api/src/routes/pageReads.ts, pinned by tests/page-reads.test.ts).
 export const DISCUSSIONS_PAGE = 20
 
-export function useDiscussions(opts: { sort: DiscussionSort; kind?: ListedPostKind }) {
+export function useDiscussions(opts: { kind?: ListedPostKind }) {
   return useInfiniteQuery({
-    queryKey: ['forum-discussions', opts.kind ?? 'discussion', opts.sort],
+    queryKey: ['forum-discussions', opts.kind ?? 'discussion'],
     queryFn: ({ signal, pageParam }) => govApi.discussions({ ...opts, cursor: pageParam, limit: DISCUSSIONS_PAGE }, signal),
     initialPageParam: null as string | null,
     getNextPageParam: last => last.nextCursor,

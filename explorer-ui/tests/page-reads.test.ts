@@ -4,7 +4,6 @@ import { api, govApi, positionsApi } from '../src/api/explorer'
 import { volumeApi } from '../src/api/volume'
 import { REFERENDUM_TOP_VOTERS } from '../src/hooks/useExplorerData'
 import { DISCUSSIONS_PAGE, THREAD_PAGE } from '../src/hooks/useGovernance'
-import { DISCUSSIONS_SORT } from '../src/pages/Discussions'
 
 // The api's head renderer preloads a page's path-determined api reads
 // (api/src/routes/pageReads.ts: the api image cannot import the UI). A preload is
@@ -31,7 +30,7 @@ const thread = (key: string) => () => govApi.thread(key, { sort: 'old', filter: 
 const PAGES: Record<string, (() => Promise<unknown>)[]> = {
   '/liquidity': [() => api.pools(), () => positionsApi.yields()],
   '/governance': [() => api.governance()],
-  '/discussions': [() => govApi.discussions({ sort: DISCUSSIONS_SORT, cursor: null, limit: DISCUSSIONS_PAGE })],
+  '/discussions': [() => govApi.discussions({ cursor: null, limit: DISCUSSIONS_PAGE })],
   '/extrinsics': [() => api.daily('extrinsics'), () => api.counts(), () => api.filterNames()],
   '/blocks': [() => api.counts()],
   '/referendum/opengov/475': [

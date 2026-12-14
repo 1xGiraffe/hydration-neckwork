@@ -159,7 +159,7 @@ function FromDiscussion({ onPick }: { onPick: (d: { postId: string; title: strin
   const id = useId()
   const list = useQuery({
     queryKey: ['propose-discussions', term],
-    queryFn: ({ signal }) => govApi.discussions({ sort: term ? 'active' : 'new', q: term || undefined, limit: 6 }, signal),
+    queryFn: ({ signal }) => govApi.discussions({ q: term || undefined, limit: 6 }, signal),
     staleTime: 60_000,
   })
   const [busy, setBusy] = useState<string | null>(null)

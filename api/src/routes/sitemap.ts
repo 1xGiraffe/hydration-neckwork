@@ -202,12 +202,12 @@ async function collect(): Promise<Record<Section, SitemapUrl[]>> {
   // pre-OpenGov archive (a council motion, a tip, a treasury proposal…), each a
   // page under /governance/<route>/<id>.
   if (forumReady()) {
-    governance.push(...listDiscussions({ sort: 'new', offset: 0, limit: Number.MAX_SAFE_INTEGER }).rows.map(r => at(`/discussions/${r.postId}`, r.lastActivityAt)))
+    governance.push(...listDiscussions({ offset: 0, limit: Number.MAX_SAFE_INTEGER }).rows.map(r => at(`/discussions/${r.postId}`, r.lastActivityAt)))
     const routeOfKind = new Map(Object.entries(SUBJECT_ROUTES).map(([route, s]) => [s.kind, { route, ...s }]))
     for (const kind of LISTED_POST_KINDS) {
       const subject = routeOfKind.get(kind)
       if (!subject) continue
-      for (const r of listDiscussions({ sort: 'new', kind, offset: 0, limit: Number.MAX_SAFE_INTEGER }).rows) {
+      for (const r of listDiscussions({ kind, offset: 0, limit: Number.MAX_SAFE_INTEGER }).rows) {
         const id = r.postId.slice(subject.prefix.length + 1)
         if (r.postId.startsWith(`${subject.prefix}:`) && subject.idRe.test(id)) governance.push(at(`/governance/${subject.route}/${id}`, r.lastActivityAt))
       }

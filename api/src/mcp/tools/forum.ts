@@ -29,7 +29,6 @@ import {
 import { addressNotFound, callHint, failure, fit, output, parseInput, settle } from './shared.ts'
 
 const KINDS = ['discussions', 'thread', 'account'] as const
-const DISCUSSION_SORTS = ['active', 'new'] as const
 const THREAD_SORTS = ['old', 'new'] as const
 // The collections the forum lists (forumRead.ts LISTED_POST_KINDS): discussions,
 // and the imported records of the pre-OpenGov archive bodies.
@@ -46,7 +45,7 @@ const CHARS_PER_DISCUSSION = 520
 const DESCRIPTION = `Read Hydration's governance forum (the explorer's own, including the imported history): discussions, a referendum's description and comment thread with the proposer's Updates, and an account's posts and comments.
 
 'kind':
-- 'discussions' (default) — title, author, comments, last activity, excerpt, URL. 'sort' active|new; 'q' searches titles and excerpts; 'label' narrows; 'collection' lists an archive body's imported records instead. Page with the returned 'cursor'.
+- 'discussions' (default) — title, author, comments, last activity, excerpt, URL. Latest activity first; 'q' searches titles and excerpts; 'label' narrows; 'collection' lists an archive body's imported records instead. Page with the returned 'cursor'.
 - 'thread' — one post's body plus a page of comments (replies nested). By 'post_id' ('42', 's248') or by 'pallet' + 'index' for a referendum. 'sort' old|new; 'limit' counts top-level comments; continue with the returned 'cursor' and the same sort. Referendum commenters show their standing vote.
 - 'account' — one 'address''s posts and comments, newest first.
 
@@ -62,7 +61,7 @@ const INPUT_SHAPE = {
   pallet: z.enum(['opengov', 'democracy']).optional().describe("Thread of a referendum, with 'index' (both pallets index from zero)."),
   index: z.coerce.number().int().min(0).optional().describe("Thread of a referendum, with 'pallet'."),
   address: z.string().trim().min(1).max(128).optional().describe("Account: SS58 (any prefix), AccountId32 hex or H160."),
-  sort: z.enum([...DISCUSSION_SORTS, 'old']).optional().describe("Discussions: active (default)|new|top. Thread: old (default)|new|top."),
+  sort: z.enum(THREAD_SORTS).optional().describe("Thread: old (default)|new."),
   q: z.string().trim().min(1).max(120).optional().describe('Discussions: substring of title or excerpt.'),
   label: z.string().trim().min(1).max(40).optional().describe("Discussions: one label as the list prints it."),
   collection: z.enum(COLLECTIONS).optional().describe("Discussions: an archive body's records instead. Default 'discussion'."),
@@ -76,17 +75,16 @@ type Args = z.infer<z.ZodObject<typeof INPUT_SHAPE>>
 /* ============ discussions ============ */
 
 async function discussions(args: Args, ctx: ToolContext): Promise<ToolOutput> {
-  if (args.sort === 'old') return failure(invalidArgument("sort 'old' orders a thread's comments; a discussion list sorts by 'active' or 'new'."))
+  if (args.sort) return failure(invalidArgument("'sort' orders a thread's comments; a discussion list is always latest activity first."))
   if (args.cursor && !/^\d{1,7}$/.test(args.cursor)) return failure(invalidArgument('A discussion-list cursor is the number a previous list answer handed back.'))
   const requested = args.limit ?? 15
   // Sized BEFORE the read, so the page asked for is the page shown and the
   // upstream's next cursor continues exactly after it.
   const limit = Math.max(1, Math.min(requested, Math.floor((ctx.maxTextChars * 0.8) / CHARS_PER_DISCUSSION)))
   const collection = args.collection ?? 'discussion'
-  const sort = args.sort ?? 'active'
   const [pageRes, labelsRes] = await Promise.all([
     settle(ctx.upstream.get<DiscussionsPage>('/explorer/forum/discussions', {
-      sort, q: args.q, label: args.label, cursor: args.cursor, limit, kind: collection === 'discussion' ? undefined : collection,
+      q: args.q, label: args.label, cursor: args.cursor, limit, kind: collection === 'discussion' ? undefined : collection,
     }, { ttlMs: FORUM_TTL_MS }), 'The forum discussion list'),
     // The label vocabulary, so a caller can narrow without guessing spellings.
     args.label || collection !== 'discussion'
@@ -100,10 +98,10 @@ async function discussions(args: Args, ctx: ToolContext): Promise<ToolOutput> {
   const filters = [args.q ? `matching "${userLine(args.q, 60)}"` : null, args.label ? `label "${userLine(args.label, 40)}"` : null].filter(Boolean).join(', ')
   const labels = labelsRes.value?.labels ?? []
   const next = page.nextCursor
-    ? `Next page: ${callHint('get_forum', { kind: 'discussions', sort, q: args.q, label: args.label, collection: args.collection, limit, cursor: page.nextCursor })}.`
+    ? `Next page: ${callHint('get_forum', { kind: 'discussions', q: args.q, label: args.label, collection: args.collection, limit, cursor: page.nextCursor })}.`
     : 'This is the last page.'
   const markdown = joinBlocks(
-    h2(`${what} — ${sort === 'active' ? 'latest activity first' : 'newest first'}${filters ? ` · ${filters}` : ''}`),
+    h2(`${what} — latest activity first${filters ? ` · ${filters}` : ''}`),
     discussionsTable(rows, ctx.explorerBaseUrl),
     rows.length ? note(USER_TITLES_NOTE) : null,
     excerptsBlock(rows),
@@ -128,9 +126,6 @@ function updatesBlock(updates: ForumComment[], budget: number): { text: string |
 }
 
 async function thread(args: Args, ctx: ToolContext): Promise<ToolOutput> {
-  if (args.sort && !(THREAD_SORTS as readonly string[]).includes(args.sort)) {
-    return failure(invalidArgument(`sort '${args.sort}' orders a discussion list; a thread's comments sort by 'old' or 'new'.`))
-  }
   if (args.post_id && (args.pallet || args.index != null)) {
     return failure(invalidArgument("Pass either 'post_id' or 'pallet' + 'index', not both."))
   }
@@ -139,7 +134,7 @@ async function thread(args: Args, ctx: ToolContext): Promise<ToolOutput> {
   }
   const postId = args.post_id ?? `${args.pallet}:${args.index}`
   const referendum = args.pallet != null && args.index != null ? { pallet: args.pallet, index: args.index } : null
-  const sort = (args.sort ?? 'old') as typeof THREAD_SORTS[number]
+  const sort = args.sort ?? 'old'
   const limit = args.limit ?? 10
   const id = encodeURIComponent(postId)
   const [postRes, threadRes] = await Promise.allSettled([

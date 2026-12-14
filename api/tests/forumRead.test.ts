@@ -47,12 +47,12 @@ describe('discussions', () => {
     })
   })
 
-  it('lists visible discussions only, sorted by activity or newness', () => {
-    expect(listDiscussions({ sort: 'active', offset: 0, limit: 10 }).rows.map(r => r.postId)).toEqual(['s1', 's2'])
-    expect(listDiscussions({ sort: 'new', offset: 0, limit: 10 }).rows.map(r => r.postId)).toEqual(['s2', 's1'])
-    const page = listDiscussions({ sort: 'active', label: 'Treasury', offset: 0, limit: 10 })
+  it('lists visible discussions only, most recently active first', () => {
+    // s1 is the older post but its comment is newer than s2's activity.
+    expect(listDiscussions({ offset: 0, limit: 10 }).rows.map(r => r.postId)).toEqual(['s1', 's2'])
+    const page = listDiscussions({ label: 'Treasury', offset: 0, limit: 10 })
     expect(page.total).toBe(1)
-    expect(JSON.stringify(listDiscussions({ sort: 'active', offset: 0, limit: 10 }))).not.toContain('<img')
+    expect(JSON.stringify(listDiscussions({ offset: 0, limit: 10 }))).not.toContain('<img')
   })
 
   it('lists another collection by kind, still visible items only, and refuses an unknown kind', async () => {
@@ -63,7 +63,7 @@ describe('discussions', () => {
         ['council:8', post({ postId: 'council:8', kind: 'council', hidden: true, hiddenReason: 'imported-hidden' })],
       ]),
     })
-    expect(listDiscussions({ sort: 'new', kind: 'council', offset: 0, limit: 10 }).rows.map(r => r.postId)).toEqual(['council:7'])
+    expect(listDiscussions({ kind: 'council', offset: 0, limit: 10 }).rows.map(r => r.postId)).toEqual(['council:7'])
     const app = Fastify()
     await app.register(governanceRoutes)
     expect((await app.inject({ url: '/explorer/forum/discussions?kind=council' })).json().rows.map((r: { postId: string }) => r.postId)).toEqual(['council:7'])
@@ -71,24 +71,10 @@ describe('discussions', () => {
     await app.close()
   })
 
-  it('sorts a thin post nobody engaged with after the rest under active, never under new', () => {
-    setForumSnapshotForTest({
-      posts: new Map([
-        ['s1', post({ postId: 's1', bodyLength: 4000, createdAt: 1, lastActivityAt: 10 })],
-        ['s2', post({ postId: 's2', bodyLength: 1, lastActivityAt: 30, createdAt: 30 })],
-        ['s3', post({ postId: 's3', bodyLength: 1, createdAt: 2, lastActivityAt: 20 })],
-      ]),
-      threads: new Map([['s3', { comments: 1, replies: 0, updates: 0, lastCommentAt: 20, commenters: 1 }]]),
-    })
-    // s2: a one-liner with no comment; s3 is as short but someone commented on it.
-    expect(listDiscussions({ sort: 'active', offset: 0, limit: 10 }).rows.map(r => r.postId)).toEqual(['s3', 's1', 's2'])
-    expect(listDiscussions({ sort: 'new', offset: 0, limit: 10 }).rows[0].postId).toBe('s2')
-  })
-
   it('pages with a cursor that ends', () => {
-    const first = listDiscussions({ sort: 'active', offset: 0, limit: 1 })
+    const first = listDiscussions({ offset: 0, limit: 1 })
     expect(first.nextCursor).toBe('1')
-    expect(listDiscussions({ sort: 'active', offset: 1, limit: 1 }).nextCursor).toBeNull()
+    expect(listDiscussions({ offset: 1, limit: 1 }).nextCursor).toBeNull()
   })
 
   it('answers a hidden post with a stub that carries no text', async () => {

@@ -29,7 +29,6 @@ export interface DiscussionRow {
 
 export interface DiscussionsPage { generation: string; total: number; rows: DiscussionRow[]; nextCursor: string | null }
 
-export type DiscussionSort = 'active' | 'new'
 export type ListedPostKind = 'discussion' | 'democracy_proposal' | 'external' | 'council' | 'tc' | 'treasury_proposal' | 'treasury_spend' | 'tip'
 
 export interface ForumPostStub { postId: string; kind: string; hidden: true; hiddenReason: string; deleted: boolean; createdAt: string }

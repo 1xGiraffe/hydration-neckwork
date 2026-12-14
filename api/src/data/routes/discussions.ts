@@ -3,7 +3,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import { z } from 'zod'
 import type { ClickHouseClient } from '../../db/client.ts'
 import { badRequest, cursorUint, decodeCursor, encodeCursor, errorEnvelope, zCursor, zError, zFeedPage, zIsoTimestamp, zLimit } from '../schemas/common.ts'
-import { DISCUSSION_SORTS, forumSnapshotReady, listDiscussions, loadDiscussion, resolveThreadKey, type DiscussionKey, type DiscussionSort } from '../services/forum.ts'
+import { forumSnapshotReady, listDiscussions, loadDiscussion, resolveThreadKey, type DiscussionKey } from '../services/forum.ts'
 import { forumPost } from '../../services/forumStore.ts'
 import { COMMENT_FEED_RULES, FORUM_RULES, commentCursor, commentFeed, forumUnavailable, zCommentFeedPage, zForumAuthor, zForumSource, zStubFields } from './forumShared.ts'
 
@@ -49,14 +49,14 @@ const zDiscussionDetail = z.object({
   locked: z.boolean().describe('A moderator locked the thread: it takes no new comments.'),
 })
 
-function discussionCursor(raw: string | undefined, sort: DiscussionSort): DiscussionKey | null {
+function discussionCursor(raw: string | undefined): DiscussionKey | null {
   if (!raw) return null
   const decoded = decodeCursor(raw)
   const k = cursorUint(decoded, 'k', Number.MAX_SAFE_INTEGER)
   const t = cursorUint(decoded, 't', Number.MAX_SAFE_INTEGER)
   const id = typeof decoded?.id === 'string' && decoded.id.length <= 40 ? decoded.id : null
-  if (k == null || t == null || id == null || decoded?.s !== sort) {
-    throw badRequest('unreadable cursor: pass back a nextCursor exactly as it was received, with the same sort')
+  if (k == null || t == null || id == null) {
+    throw badRequest('unreadable cursor: pass back a nextCursor exactly as it was received')
   }
   return { k, t, id }
 }
@@ -70,28 +70,27 @@ export const discussionsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }>
       summary: 'Governance forum discussions, paged',
       description: [
         'The governance forum\'s discussions — the threads not tied to one on-chain subject (a referendum\'s own description and comments are on /v1/governance/referenda/{pallet}/{index}). Hidden and deleted discussions are omitted from this list; they stay addressable by id as stubs.',
-        '`sort`: `active` (default; newest `lastActivityAt` first), or `new` (newest `createdAt` first); ties fall to the newer `createdAt`, then the post id. `q` keeps discussions whose title or excerpt contains it (case-insensitive substring); `label` keeps those carrying that exact label.',
-        'The cursor continues after the last item\'s sort position and is valid only for the same `sort`. Under `active` an item whose activity changes between two page reads moves in the order, so it can appear on two pages or on none; read from the start for a consistent pass.',
+        'Newest `lastActivityAt` first; ties fall to the newer `createdAt`, then the post id. `q` keeps discussions whose title or excerpt contains it (case-insensitive substring); `label` keeps those carrying that exact label.',
+        'The cursor continues after the last item\'s position. An item whose activity changes between two page reads moves in the order, so it can appear on two pages or on none; read from the start for a consistent pass.',
         FORUM_RULES,
       ].join('\n\n'),
       querystring: z.object({
         limit: zLimit,
         cursor: zCursor,
-        sort: z.enum(DISCUSSION_SORTS).default('active'),
         q: z.string().trim().min(1).max(100).optional().describe('Case-insensitive substring of the title or excerpt.'),
         label: z.string().min(1).max(64).optional().describe('An exact topic label.'),
       }),
       response: { 200: zFeedPage(zDiscussionItem), 400: zError, 503: zError },
     },
   }, async (request, reply) => {
-    const { limit, sort, q, label } = request.query
-    const after = discussionCursor(request.query.cursor, sort)
+    const { limit, q, label } = request.query
+    const after = discussionCursor(request.query.cursor)
     if (!(await forumSnapshotReady())) return forumUnavailable(reply)
-    const page = listDiscussions({ sort, q, label, after, limit })
+    const page = listDiscussions({ q, label, after, limit })
     return {
       items: page.items,
       hasMore: page.hasMore,
-      ...(page.hasMore && page.last ? { nextCursor: encodeCursor({ s: sort, k: page.last.k, t: page.last.t, id: page.last.id }) } : {}),
+      ...(page.hasMore && page.last ? { nextCursor: encodeCursor({ k: page.last.k, t: page.last.t, id: page.last.id }) } : {}),
     }
   })
 

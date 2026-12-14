@@ -44,8 +44,6 @@ const visible = (p: ForumPostMeta) => forumItemShown(p)
 
 // ---- discussions ----
 
-export type DiscussionSort = 'active' | 'new'
-
 export interface DiscussionRow {
   postId: string
   title: string
@@ -97,21 +95,16 @@ function discussionRow(p: ForumPostMeta): DiscussionRow {
 export const LISTED_POST_KINDS = ['discussion', 'democracy_proposal', 'external', 'council', 'tc', 'treasury_proposal', 'treasury_spend', 'tip'] as const
 export type ListedPostKind = typeof LISTED_POST_KINDS[number]
 
-export function listDiscussions(opts: { sort: DiscussionSort; label?: string; q?: string; offset: number; limit: number; kind?: ListedPostKind }): DiscussionsPage {
+/** One page of the visible posts of a kind, most recently active first. */
+export function listDiscussions(opts: { label?: string; q?: string; offset: number; limit: number; kind?: ListedPostKind }): DiscussionsPage {
   const q = textFold(opts.q?.trim() ?? '')
   const kind = opts.kind ?? 'discussion'
   const metas = [...forumPosts()]
     .filter(p => p.kind === kind && visible(p))
     .filter(p => !opts.label || p.labels.includes(opts.label))
     .filter(p => !q || textFold(p.title).includes(q) || textFold(p.excerpt).includes(q))
-  const thin = new Set(metas.filter(p => p.bodyLength < HIGHLIGHT_MIN_BODY).map(p => p.postId))
   const rows = metas.map(discussionRow)
-  // 'active' ranks a thin post nobody engaged with (a body under HIGHLIGHT_MIN_BODY,
-  // no comment) after every other one, so a one-line test post does not
-  // lead the directory; it stays listed, and 'new' still shows it first.
-  const sunk = (r: DiscussionRow) => (opts.sort === 'active' && thin.has(r.postId) && r.commentsCount === 0 ? 1 : 0)
-  const key = (r: DiscussionRow) => Date.parse(opts.sort === 'new' ? r.createdAt : r.lastActivityAt)
-  rows.sort((a, b) => sunk(a) - sunk(b) || key(b) - key(a) || Date.parse(b.createdAt) - Date.parse(a.createdAt) || (a.postId < b.postId ? -1 : 1))
+  rows.sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt) || Date.parse(b.createdAt) - Date.parse(a.createdAt) || (a.postId < b.postId ? -1 : 1))
   const page = rows.slice(opts.offset, opts.offset + opts.limit)
   return {
     generation: forumGeneration(),

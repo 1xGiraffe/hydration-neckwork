@@ -54,9 +54,6 @@ export function discussionExplorerUrl(postId: string): string {
 // Discussions
 // ---------------------------------------------------------------------------
 
-export const DISCUSSION_SORTS = ['active', 'new'] as const
-export type DiscussionSort = (typeof DISCUSSION_SORTS)[number]
-
 export interface DiscussionItem {
   postId: string
   title: string
@@ -72,13 +69,12 @@ export interface DiscussionItem {
   explorerUrl: string
 }
 
-// The keyset position of a discussion under one sort: the sort's own key, then
-// creation time (newest first), then the post id (ascending) — a total order.
+// The keyset position of a discussion: its last activity, then creation time
+// (newest first), then the post id (ascending) — a total order.
 export interface DiscussionKey { k: number; t: number; id: string }
 
-function discussionKey(meta: ForumPostMeta, sort: DiscussionSort): DiscussionKey {
-  const k = sort === 'new' ? meta.createdAt : postLastActivityAt(meta)
-  return { k, t: meta.createdAt, id: meta.postId }
+function discussionKey(meta: ForumPostMeta): DiscussionKey {
+  return { k: postLastActivityAt(meta), t: meta.createdAt, id: meta.postId }
 }
 
 export function compareDiscussionKeys(a: DiscussionKey, b: DiscussionKey): number {
@@ -103,17 +99,17 @@ function discussionItem(meta: ForumPostMeta): DiscussionItem {
 }
 
 /**
- * One page of the visible discussions under `sort`, after `after` (exclusive). A
+ * One page of the visible discussions, most recently active first, after `after` (exclusive). A
  * filter over the snapshot's ~350 posts: no SQL, no cache.
  */
-export function listDiscussions(opts: { sort: DiscussionSort; label?: string; q?: string; after: DiscussionKey | null; limit: number }): { items: DiscussionItem[]; hasMore: boolean; last: DiscussionKey | null } {
+export function listDiscussions(opts: { label?: string; q?: string; after: DiscussionKey | null; limit: number }): { items: DiscussionItem[]; hasMore: boolean; last: DiscussionKey | null } {
   const q = textFold(opts.q?.trim() ?? '')
   const keyed: Array<{ meta: ForumPostMeta; key: DiscussionKey }> = []
   for (const meta of forumPosts()) {
     if (meta.kind !== 'discussion' || !forumItemShown(meta)) continue
     if (opts.label && !meta.labels.includes(opts.label)) continue
     if (q && !textFold(meta.title).includes(q) && !textFold(meta.excerpt).includes(q)) continue
-    const key = discussionKey(meta, opts.sort)
+    const key = discussionKey(meta)
     if (opts.after && compareDiscussionKeys(key, opts.after) <= 0) continue
     keyed.push({ meta, key })
   }

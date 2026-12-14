@@ -605,7 +605,7 @@ describe('a page head preloads what its first render needs', () => {
     // A democracy referendum has no tally chart.
     expect(pagePreloads('/referendum/democracy/3').api).not.toContain('/api/explorer/referendum/democracy/3/tally-history')
     expect(pagePreloads('/discussions/s160').api).toEqual(['/api/explorer/forum/post/s160', '/api/explorer/forum/thread/s160?sort=old&limit=20'])
-    expect(pagePreloads('/discussions')).toEqual({ page: 'Discussions', api: ['/api/explorer/forum/discussions?sort=active&limit=20'] })
+    expect(pagePreloads('/discussions')).toEqual({ page: 'Discussions', api: ['/api/explorer/forum/discussions?limit=20'] })
     expect(pagePreloads('/discussions/new').api).toEqual([])
     expect(pagePreloads('/omnipool/')).toEqual({ page: 'Omnipool', api: [] })
     expect(pagePreloads('/liquidity').api).toEqual(['/api/explorer/pools', '/api/explorer/yields'])

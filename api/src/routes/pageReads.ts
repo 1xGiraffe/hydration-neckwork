@@ -39,7 +39,7 @@ const threadFirstPage = (key: string): string => `${API}/forum/thread/${encodeUR
 const FIXED: Record<string, readonly string[]> = {
   '/liquidity': [`${API}/pools`, YIELDS],
   '/governance': [`${API}/governance`],
-  '/discussions': [`${API}/forum/discussions?sort=active&limit=${DISCUSSIONS_PAGE}`],
+  '/discussions': [`${API}/forum/discussions?limit=${DISCUSSIONS_PAGE}`],
   '/extrinsics': [`${API}/daily/extrinsics`, COUNTS, `${API}/filter-names`],
   '/blocks': [COUNTS],
 }

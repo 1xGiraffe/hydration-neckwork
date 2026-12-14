@@ -143,10 +143,10 @@ async function walk(url: string, limit: number): Promise<{ pages: string[][]; id
 describe('GET /v1/governance/discussions', () => {
   it('lists visible discussions only, with the wire shape and no hidden text', async () => {
     app = await freshDataApp(forumClient())
-    const { status, body, headers } = await getJson('/v1/governance/discussions?sort=new')
+    const { status, body, headers } = await getJson('/v1/governance/discussions')
     expect(status).toBe(200)
     expect(headers['cache-control']).toBe('private, max-age=10')
-    expect(body.items.map((d: { postId: string }) => d.postId)).toEqual(['s5', 's6', 's4', 's3', 's2', '1'])
+    expect(body.items.map((d: { postId: string }) => d.postId)).toEqual(['s2', 's5', 's6', 's4', 's3', '1'])
     expect(JSON.stringify(body)).not.toContain('onerror')
     expect(body.items.find((d: { postId: string }) => d.postId === '1')).toEqual({
       postId: '1', title: 'Native proposal', excerpt: 'Excerpt 1', labels: ['Treasury'],
@@ -163,11 +163,8 @@ describe('GET /v1/governance/discussions', () => {
     })
   })
 
-  it('orders by activity (default), refuses the retired upvote order, and filters by label and text', async () => {
+  it('filters by label and text', async () => {
     app = await freshDataApp(forumClient())
-    const active = await getJson('/v1/governance/discussions')
-    expect(active.body.items.map((d: { postId: string }) => d.postId)).toEqual(['s2', 's5', 's6', 's4', 's3', '1'])
-    expect((await app.inject({ url: '/v1/governance/discussions?sort=top', headers: AUTH })).statusCode).toBe(400)
     const label = await getJson('/v1/governance/discussions?label=Treasury')
     expect(label.body.items.map((d: { postId: string }) => d.postId)).toEqual(['1'])
     const q = await getJson('/v1/governance/discussions?q=omnipool')
@@ -177,23 +174,18 @@ describe('GET /v1/governance/discussions', () => {
     expect(probe.body.items).toEqual([])
   })
 
-  it('pages every sort in consecutive pages without overlap or gaps', async () => {
+  it('pages in consecutive pages without overlap or gaps', async () => {
     app = await freshDataApp(forumClient())
-    for (const sort of ['new', 'active']) {
-      const whole = (await getJson(`/v1/governance/discussions?sort=${sort}&limit=100`)).body.items.map((d: { postId: string }) => d.postId)
-      for (const limit of [1, 2, 4]) {
-        const { pages, ids } = await walk(`/v1/governance/discussions?sort=${sort}`, limit)
-        expect(ids).toEqual(whole)
-        expect(pages.every(page => page.length <= limit)).toBe(true)
-      }
+    const whole = (await getJson('/v1/governance/discussions?limit=100')).body.items.map((d: { postId: string }) => d.postId)
+    for (const limit of [1, 2, 4]) {
+      const { pages, ids } = await walk('/v1/governance/discussions', limit)
+      expect(ids).toEqual(whole)
+      expect(pages.every(page => page.length <= limit)).toBe(true)
     }
   })
 
-  it('refuses a cursor from another sort and a garbage one', async () => {
+  it('refuses a garbage cursor', async () => {
     app = await freshDataApp(forumClient())
-    const first = await getJson('/v1/governance/discussions?sort=new&limit=1')
-    const crossed = await app.inject({ url: `/v1/governance/discussions?sort=active&cursor=${first.body.nextCursor}`, headers: AUTH })
-    expect(crossed.statusCode).toBe(400)
     expect((await app.inject({ url: '/v1/governance/discussions?cursor=@@', headers: AUTH })).statusCode).toBe(400)
   })
 
