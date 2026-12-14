@@ -83,6 +83,20 @@ describe('the Juicer page', () => {
     expect(html).toContain('-0.40%')
     expect(html).toContain('relevers under 65%, delevers over 83%')
   })
+  it('splits the leaving withdrawals out of the cap once the vault counts the holders who stay', () => {
+    const base = dashboard().vaults[0]
+    const html = render(dashboard({ vaults: [{ ...base, status: 'open', tvl: '44400000000000000000', staying: '29380000000000000000', leaving: '15020000000000000000', remaining: '15020000000000000000' }] }))
+    expect(html).toContain('Staying 29.4 GETH')
+    expect(html).toContain('Leaving 15 GETH')
+    expect(html).toContain('Room 15 GETH')
+    expect(html).not.toContain('past liquidation')
+  })
+  it('says when the delever point sits past the liquidation threshold', () => {
+    const base = dashboard().vaults[0]
+    const html = render(dashboard({ vaults: [{ ...base, targetLtvBps: 7800, releverLtvBps: 7500, deleverLtvBps: 9000 }] }))
+    expect(html).toContain('delevers over 90%')
+    expect(html).toContain('the delever point is past liquidation')
+  })
   it('lists positions with the shares in withdrawal, and each request with its state', () => {
     const html = render(dashboard())
     expect(html).toContain('in withdrawal')

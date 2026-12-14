@@ -39,6 +39,7 @@ const FLOWS_CHART_MIN_DAYS = 14
 const MUTED_SUB = { color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 } as const
 const DEPOSIT_COLOR = CAT.juicer
 const CLAIM_COLOR = CAT.juicerClaim
+const LEAVING_COLOR = CAT.juicerExit
 const HARVEST_COLOR = CAT.juicerKeeper
 const usdTick = (v: number): string => v === 0 ? '$0' : '$' + compactAmount(v)
 const bps = (v: number | null | undefined): string => v == null ? '—' : `${(v / 100).toFixed(v % 100 === 0 ? 0 : 1)}%`
@@ -168,23 +169,32 @@ function Ribbon({ d }: { d: JuicerDashboard }) {
 // 2. the vault — capacity, rate, Main and its settings
 function VaultSection({ v }: { v: JuicerVault }) {
   const st = VAULT_STATUS[v.status]
-  const capSegs: ShareSegment[] = v.tvl != null && v.cap != null ? [
-    { key: 'tvl', label: 'Deposited', color: DEPOSIT_COLOR, value: Number(v.tvl), tip: <><span className="t-d">Deposited</span><TipRow label={v.collateral.symbol} value={F.exact(v.tvl, v.collateral.decimals)} /></> },
-    { key: 'room', label: 'Room left', color: 'var(--separator)', value: Math.max(0, Number(v.cap) - Number(v.tvl)), tip: <><span className="t-d">Room left</span><TipRow label={v.collateral.symbol} value={F.exact(v.remaining, v.collateral.decimals)} /></> },
+  // The cap counts the holders who stay once the vault's implementation states it (staying): requested and
+  // unwinding exits then sit outside the cap, so the bar can run past it by what is leaving.
+  const leaving = v.leaving != null && Number(v.leaving) > 0 ? v.leaving : null
+  const kept = v.staying ?? v.tvl
+  const capSegs: ShareSegment[] = kept != null && v.cap != null ? [
+    { key: 'tvl', label: leaving ? 'Staying' : 'Deposited', color: DEPOSIT_COLOR, value: Number(kept), tip: <><span className="t-d">{leaving ? 'Deposited, staying' : 'Deposited'}</span><TipRow label={v.collateral.symbol} value={F.exact(kept, v.collateral.decimals)} /></> },
+    ...(leaving ? [{ key: 'leaving', label: 'Leaving', color: LEAVING_COLOR, value: Number(leaving), tip: <><span className="t-d">Leaving: requested and unwinding withdrawals, outside the cap</span><TipRow label={v.collateral.symbol} value={F.exact(leaving, v.collateral.decimals)} /></> }] : []),
+    { key: 'room', label: 'Room left', color: 'var(--separator)', value: v.remaining != null ? Number(v.remaining) : Math.max(0, Number(v.cap) - Number(kept)), tip: <><span className="t-d">Room left</span><TipRow label={v.collateral.symbol} value={F.exact(v.remaining, v.collateral.decimals)} /></> },
   ] : []
   return (
     <>
       <SecTitle title={`${v.name} vault`} subtitle={<>deposit {v.collateral.symbol}, hold {v.shareAsset.symbol} · <span className={`badge ${st.tone}`}>{st.label}</span></>} />
       <div className="pf-card">
         {capSegs.length > 0 && <>
-          <ChartLegend items={[{ label: `Deposited ${F.amount(v.tvl, v.collateral.decimals)} ${v.collateral.symbol}`, color: DEPOSIT_COLOR }, { label: `Room ${F.amount(v.remaining, v.collateral.decimals)} ${v.collateral.symbol}`, color: 'var(--separator)' }]} />
+          <ChartLegend items={[
+            leaving ? { label: `Staying ${F.amount(kept, v.collateral.decimals)} ${v.collateral.symbol}`, color: DEPOSIT_COLOR } : { label: `Deposited ${F.amount(v.tvl, v.collateral.decimals)} ${v.collateral.symbol}`, color: DEPOSIT_COLOR },
+            ...(leaving ? [{ label: `Leaving ${F.amount(leaving, v.collateral.decimals)} ${v.collateral.symbol}`, color: LEAVING_COLOR }] : []),
+            { label: `Room ${F.amount(v.remaining, v.collateral.decimals)} ${v.collateral.symbol}`, color: 'var(--separator)' },
+          ]} />
           <ShareBar segments={capSegs} h={18} />
         </>}
         <div className="hdx-cards">
           <Card k="TVL" v={<Usd v={v.tvlUsd} />} dot={DEPOSIT_COLOR} s={v.tvl != null ? <><AssetAmount asset={v.collateral} raw={v.tvl} /> supplied as Main’s collateral</> : 'state unavailable'} />
           <Card k="Est. APY" v={pctOf(v.apyPct)} s={<>at the loop’s target leverage, the official estimate · run-rate now {v.runRateApyPct != null ? <span style={{ color: v.runRateApyPct < 0 ? 'var(--red)' : 'var(--text-high)' }}>{pctOf(v.runRateApyPct)}</span> : '—'} at its live leverage{v.deployedFraction != null ? <>; Main borrowing at {F.share(v.deployedFraction)} of target</> : null}</>} />
           <Card k="Main" v={v.main ? <>HF {hf(v.main.healthFactor)}</> : '—'} s={v.main ? <>{F.usd(v.main.collateralUsd)} collateral · {F.usd(v.main.debtUsd)} HOLLAR debt · LTV {v.main.ltv != null ? F.share(v.main.ltv) : '—'}</> : undefined} />
-          <Card k="Target LTV" v={bps(v.targetLtvBps)} s={<>relevers under {bps(v.releverLtvBps)}, delevers over {bps(v.deleverLtvBps)} · max {bps(v.maxLtvBps)}, liquidation at {bps(v.liquidationThresholdBps)}</>} />
+          <Card k="Target LTV" v={bps(v.targetLtvBps)} s={<>relevers under {bps(v.releverLtvBps)}, delevers over {bps(v.deleverLtvBps)} · max {bps(v.maxLtvBps)}, liquidation at {bps(v.liquidationThresholdBps)}{v.deleverLtvBps != null && v.liquidationThresholdBps != null && v.deleverLtvBps >= v.liquidationThresholdBps ? <>; the delever point is past liquidation, where the synthetic backing holds Main’s health factor</> : null}</>} />
           <Card k="Protocol harvest share" v={bps(v.protocolFeeBps)} s={<>paired with discounted HOLLAR borrowing (Main {bps(v.mainDiscountBps)} off); deposited principal is excluded</>} />
           <Card k="Withdrawal cooldown" v={days(v.withdrawalDelaySec)} s="the earliest an unwind starts; requests cannot be cancelled" />
         </div>

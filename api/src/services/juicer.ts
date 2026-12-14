@@ -521,6 +521,21 @@ export function juicerRunRateApyPct(i: Omit<JuicerAprInputs, 'targetLtv' | 'targ
   return (Math.expm1(i.mainLtv * (loopCarry - fee - mainBorrow)) || 0) * 100
 }
 
+/**
+ * A vault's deposit room as its deposit() checks the cap. An implementation with `stayingAssets()` (the
+ * waiting-withdrawals upgrade) counts only the holders who stay, so exits already requested free room at once and
+ * the vault can hold up to the cap plus what is leaving; one without it counts totalAssets. `leaving` is
+ * null where the basis is totalAssets.
+ */
+export function juicerCapRoom(tvlCap: bigint, totalAssets: bigint, stayingAssets: bigint | null): { basis: bigint; remaining: bigint; leaving: bigint | null } {
+  const basis = stayingAssets ?? totalAssets
+  return {
+    basis,
+    remaining: tvlCap > basis ? tvlCap - basis : 0n,
+    leaving: stayingAssets == null ? null : totalAssets > stayingAssets ? totalAssets - stayingAssets : 0n,
+  }
+}
+
 /** The rebalance band as the contract applies it (SubLoop.setRebalanceBand): gaps from the TARGET, not from max LTV. */
 export function rebalanceBandBps(maxLtvBps: number, band: { targetGapBps: number; releverGapBps: number; deleverGapBps: number }): { target: number; relever: number; delever: number } {
   const target = Math.max(0, maxLtvBps - band.targetGapBps)

@@ -37,6 +37,8 @@ const SEL = {
   targetHf: '0x1c823eff', getConfiguration: '0xc44b11f7',
   addressesProvider: '0x0542975c', getPriceOracle: '0xfca513a8', getAssetPrice: '0xb3596f07',
   sharesOf: '0xf5eb42dc', totalShares: '0x3a98ef39',
+  // the cap's basis since the waiting-withdrawals upgrade; an older implementation reverts
+  stayingAssets: '0xb22fcd3f',
 }
 
 export interface JuicerAccountData {
@@ -53,6 +55,8 @@ export interface JuicerVaultState {
   totalSupply: string
   exchangeRateWad: string
   tvlCap: string
+  /** The cap's basis (CollateralVault.stayingAssets): null on an implementation without it, whose cap counts totalAssets. */
+  stayingAssets: string | null
   paused: boolean
   depositsPaused: boolean
   deficitStop: boolean
@@ -146,9 +150,13 @@ async function readVault(ch: ClickHouseClient, call: TolerantEthCall, v: JuicerV
     { to: v.mainDebt, data: SEL.activeSourceRemaining }, { to: v.mainDebt, data: SEL.pendingSourceAccounting },
     { to: JUICER_POOL, data: SEL.getConfiguration + arg(collateralReserve) },
     { to: v.synthetic, data: SEL.decimals }, { to: JUICER_POOL, data: SEL.addressesProvider },
+    { to, data: SEL.stayingAssets },
   ])
-  const w = core.map(h => word(h, 0))
+  // one batch: a failed request nulls every read, a revert only its own, so the last one alone missing is an
+  // implementation without stayingAssets (the cap then counts totalAssets)
+  const w = core.slice(0, 13).map(h => word(h, 0))
   if (w.some(x => x == null)) return null
+  const staying = word(core[13], 0)
   const [totalAssets, totalSupply, rate, cap, depPaused, deficit, delever, synth, remaining, pending, config, synthDec] = w as bigint[]
   const provider = addr(core[12])
   const [oracleHex] = provider ? await call([{ to: provider, data: SEL.getPriceOracle }]) : [null]
@@ -177,6 +185,7 @@ async function readVault(ch: ClickHouseClient, call: TolerantEthCall, v: JuicerV
   const s = juicerSettings(events, to)
   return {
     vault: to, totalAssets: totalAssets.toString(), totalSupply: totalSupply.toString(), exchangeRateWad: rate.toString(), tvlCap: cap.toString(),
+    stayingAssets: staying?.toString() ?? null,
     paused: s.paused, depositsPaused: depPaused !== 0n, deficitStop: deficit !== 0n, deleverPending: delever > 0n,
     deploying: remaining !== 0n || pending !== 0n,
     withdrawalDelaySec: s.withdrawalDelaySec,

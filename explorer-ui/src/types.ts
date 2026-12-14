@@ -3469,7 +3469,12 @@ export interface JuicerVault {
   tvl: string | null
   tvlUsd: number | null
   cap: string | null
+  /** Room under the cap as deposit() checks it. */
   remaining: string | null
+  /** The cap's basis, tvl less requested and unwinding exits; null before the vault's implementation counts it. */
+  staying?: string | null
+  /** tvl − staying, outside the cap; null with `staying`. */
+  leaving?: string | null
   sharesOutstanding: string | null
   exchangeRate: string | null
   /** The official estimate, at the loop's target leverage. */

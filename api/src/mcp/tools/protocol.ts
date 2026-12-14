@@ -208,9 +208,9 @@ interface JuicerPositionRow { account: AccountRef; totalShares: string; totalAss
 interface JuicerWithdrawalRow { requestId: number; owner: AccountRef; shares: string; status: string; requestedAt: string; eligibleAt: string | null; assets: string | null; valueUsd: number | null }
 interface JuicerVaultRow {
   vault: AccountRef; name: string; shareAsset: AssetRef; collateral: AssetRef; status: string
-  tvl: string | null; tvlUsd: number | null; cap: string | null; remaining: string | null
+  tvl: string | null; tvlUsd: number | null; cap: string | null; remaining: string | null; staying?: string | null; leaving?: string | null
   apyPct: number | null; runRateApyPct: number | null; deployedFraction: number | null; maxLtvBps: number | null; targetLtvBps: number | null
-  releverLtvBps: number | null; deleverLtvBps: number | null
+  releverLtvBps: number | null; deleverLtvBps: number | null; liquidationThresholdBps?: number | null
   main: { collateralUsd: number | null; debtUsd: number | null; healthFactor: number | null; ltv: number | null } | null
   protocolFeeBps: number | null; mainDiscountBps: number | null; withdrawalDelaySec: number | null; holders: number | null
   positions: JuicerPositionRow[]; withdrawals: JuicerWithdrawalRow[]
@@ -248,12 +248,15 @@ function renderJuicer(d: JuicerDashboard, ctx: ToolContext): string {
         ['Vault', explorerLink(accountLabel(v.vault), accountUrl(ctx.explorerBaseUrl, v.vault.address))],
         ['Deposits', v.status],
         ['TVL', v.tvl == null ? null : `${formatAmount(v.tvl, v.collateral.decimals, assetLabel(v.collateral))} · ${formatUsd(v.tvlUsd)}`],
-        ['Cap', v.cap == null ? null : `${formatAmount(v.cap, v.collateral.decimals, assetLabel(v.collateral))} · ${formatAmount(v.remaining ?? '0', v.collateral.decimals, assetLabel(v.collateral))} left`],
+        ['Cap', v.cap == null ? null : `${formatAmount(v.cap, v.collateral.decimals, assetLabel(v.collateral))} · ${formatAmount(v.remaining ?? '0', v.collateral.decimals, assetLabel(v.collateral))} left`
+          + (v.leaving != null && v.leaving !== '0' ? ` (the cap counts the holders who stay: ${formatAmount(v.leaving, v.collateral.decimals, assetLabel(v.collateral))} of the TVL is requested or unwinding withdrawals)` : '')],
         ['Est. APY', v.apyPct == null ? null : `${formatPercent(v.apyPct)} — the official estimate: at TARGET leverage and current rates, after borrowing interest and the protocol harvest share; no minimum yield is promised`],
         ['Run-rate APY', v.runRateApyPct == null ? null : `${formatPercent(v.runRateApyPct)} — the same at the loop's LIVE leverage and Main's live LTV: what holders accrue now`],
         ['Borrowing deployed', v.deployedFraction == null ? null : `${formatPercent(v.deployedFraction * 100)} of target`],
         ['Main (collateral position)', v.main ? `collateral ${formatUsd(v.main.collateralUsd)} (synthetic excluded) · HOLLAR debt ${formatUsd(v.main.debtUsd)} · LTV ${v.main.ltv == null ? DASH : formatPercent(v.main.ltv * 100)} · health factor ${v.main.healthFactor == null ? DASH : v.main.healthFactor.toFixed(2)}` : null],
-        ['Target LTV', v.targetLtvBps == null ? null : `${pctOfBps(v.targetLtvBps)} (max ${pctOfBps(v.maxLtvBps)}; relever under ${pctOfBps(v.releverLtvBps) ?? DASH}, delever over ${pctOfBps(v.deleverLtvBps) ?? DASH})`],
+        ['Target LTV', v.targetLtvBps == null ? null : `${pctOfBps(v.targetLtvBps)} (max ${pctOfBps(v.maxLtvBps)}; relever under ${pctOfBps(v.releverLtvBps) ?? DASH}, delever over ${pctOfBps(v.deleverLtvBps) ?? DASH}`
+          + (v.liquidationThresholdBps != null ? `; collateral liquidation threshold ${pctOfBps(v.liquidationThresholdBps)}` : '')
+          + (v.liquidationThresholdBps != null && v.deleverLtvBps != null && v.deleverLtvBps >= v.liquidationThresholdBps ? ' — the delever point is past it: the synthetic backing, not the collateral, holds Main\'s health factor between the two' : '') + ')'],
         ['Protocol harvest share', v.protocolFeeBps == null ? null : `${pctOfBps(v.protocolFeeBps)} of each harvest's yield (principal excluded)`],
         ['Main HOLLAR discount', pctOfBps(v.mainDiscountBps)],
         ['Withdrawal cooldown', v.withdrawalDelaySec == null ? null : `${formatNumber(v.withdrawalDelaySec / 86_400)} days — requests cannot be cancelled`],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { JUICER_ACTION_SLUGS, JUICER_ACTIONS, JUICER_CUSTODY_CONTRACTS, JUICER_VAULTS, decodeJuicerLog, juicerActionSlug, juicerBeneficialBalances, juicerEstimatedApyPct, juicerRequestStatus, juicerRequests, juicerRunRateApyPct, juicerVaultByShare, juicerVaultLaunched, rebalanceBandBps, targetLoopLeverage, type JuicerEvent, type JuicerLogRow, type JuicerRequest } from '../src/services/juicer.ts'
+import { JUICER_ACTION_SLUGS, JUICER_ACTIONS, JUICER_CUSTODY_CONTRACTS, JUICER_VAULTS, decodeJuicerLog, juicerActionSlug, juicerBeneficialBalances, juicerCapRoom, juicerEstimatedApyPct, juicerRequestStatus, juicerRequests, juicerRunRateApyPct, juicerVaultByShare, juicerVaultLaunched, rebalanceBandBps, targetLoopLeverage, type JuicerEvent, type JuicerLogRow, type JuicerRequest } from '../src/services/juicer.ts'
 import { juicerDays, mainBreakdown } from '../src/services/juicerService.ts'
 import type { ActivityRow } from '../src/services/explorerService.ts'
 
@@ -152,6 +152,25 @@ describe('the rebalance band', () => {
   it('measures its gaps from the target, as SubLoop.setRebalanceBand does', () => {
     // Launch: GETH max LTV 80 %, target gap 5 %, relever 10 %, delever 8 % → 65 / 75 / 83 (under the 85 % threshold).
     expect(rebalanceBandBps(8000, { targetGapBps: 500, releverGapBps: 1000, deleverGapBps: 800 })).toEqual({ target: 7500, relever: 6500, delever: 8300 })
+  })
+  it('may put the delever point past the liquidation threshold (the 78 / 90 band of the waiting-withdrawals upgrade)', () => {
+    expect(rebalanceBandBps(8000, { targetGapBps: 200, releverGapBps: 300, deleverGapBps: 1200 })).toEqual({ target: 7800, relever: 7500, delever: 9000 })
+  })
+})
+
+describe('the deposit room', () => {
+  const e18 = 10n ** 18n
+  it('counts totalAssets on an implementation without stayingAssets', () => {
+    // 8 Dec: cap 44.4, the vault at its cap with 15 GIGAETH on its way out → room 0
+    expect(juicerCapRoom(444n * e18 / 10n, 444n * e18 / 10n, null)).toEqual({ basis: 444n * e18 / 10n, remaining: 0n, leaving: null })
+  })
+  it('counts the holders who stay once the vault states them, and the leaving part sits outside the cap', () => {
+    // the same vault after the upgrade (fork rehearsal, 8 Dec): stayingAssets 29.38 → room 15.02
+    const total = 444n * e18 / 10n, staying = 2938n * e18 / 100n
+    expect(juicerCapRoom(total, total, staying)).toEqual({ basis: staying, remaining: 1502n * e18 / 100n, leaving: total - staying })
+  })
+  it('floors the room at zero when the stayers alone exceed the cap (a lowered cap)', () => {
+    expect(juicerCapRoom(10n, 30n, 20n)).toEqual({ basis: 20n, remaining: 0n, leaving: 10n })
   })
 })
 

@@ -10,7 +10,7 @@ import { getExplorerYields } from './positionYield.ts'
 import {
   DEAD_ADDRESS, JUICER_CUSTODY_CONTRACTS, JUICER_DISCOUNT, JUICER_EXECUTION_CONTROLLER, JUICER_FEE_CONTROLLER, JUICER_HARVESTER, JUICER_KEEPERS,
   JUICER_SUBLOOP, JUICER_VAULTS, PRIME_ATOKEN_ASSET_ID,
-  juicerEstimatedApyPct, juicerRequestStatus, juicerRunRateApyPct, rebalanceBandBps, targetLoopLeverage,
+  juicerCapRoom, juicerEstimatedApyPct, juicerRequestStatus, juicerRunRateApyPct, rebalanceBandBps, targetLoopLeverage,
   type JuicerAction, type JuicerRequest, type JuicerRequestStatus, type JuicerVaultDef,
 } from './juicer.ts'
 import { currentJuicerSnapshot, type JuicerSnapshot, type JuicerVaultState } from './juicerState.ts'
@@ -86,7 +86,12 @@ export interface JuicerVaultView {
   tvl: string | null
   tvlUsd: number | null
   cap: string | null
+  /** Room under the cap as deposit() checks it: against `staying` where the vault has it, else against tvl. */
   remaining: string | null
+  /** The cap's basis: tvl less the exits requested or unwinding. Null before the vault's implementation counts it. */
+  staying: string | null
+  /** tvl − staying: what requested and unwinding exits take out, outside the cap. Null with `staying`. */
+  leaving: string | null
   sharesOutstanding: string | null
   exchangeRate: string | null
   /** The official estimate: the loop at its TARGET leverage and Main at its target LTV. */
@@ -253,7 +258,8 @@ function vaultView(v: JuicerVaultDef, s: JuicerVaultState | null, snap: JuicerSn
   const loopDebt = loop?.account ? Number(loop.account.debtBase) / BASE : null
   const leverage = loopColl != null && loopDebt != null && loopColl > loopDebt ? loopColl / (loopColl - loopDebt) : null
   const runRate = common && leverage != null && main?.ltv != null ? juicerRunRateApyPct({ ...common, leverage, mainLtv: main.ltv }) : null
-  const remaining = s ? (BigInt(s.tvlCap) > BigInt(s.totalAssets) ? (BigInt(s.tvlCap) - BigInt(s.totalAssets)).toString() : '0') : null
+  const room = s ? juicerCapRoom(BigInt(s.tvlCap), BigInt(s.totalAssets), s.stayingAssets == null ? null : BigInt(s.stayingAssets)) : null
+  const remaining = room ? room.remaining.toString() : null
   // The app reads the room left at or below 1 bp of the cap as full (FULL_SHARE_BPS).
   const full = remaining != null && s != null && BigInt(remaining) * 10_000n <= BigInt(s.tvlCap)
   const status: JuicerVaultView['status'] = !s ? 'unavailable'
@@ -266,7 +272,7 @@ function vaultView(v: JuicerVaultDef, s: JuicerVaultState | null, snap: JuicerSn
     status, paused: s?.paused ?? null, depositsPaused: s?.depositsPaused ?? null, deficitStop: s?.deficitStop ?? null,
     deleverPending: s?.deleverPending ?? null, deploying: s?.deploying ?? null,
     tvl: s?.totalAssets ?? null, tvlUsd: rawUsd(ctx.prices, v.collateralAssetId, s?.totalAssets ?? null),
-    cap: s?.tvlCap ?? null, remaining, sharesOutstanding: s?.totalSupply ?? null, exchangeRate: s?.exchangeRateWad ?? null,
+    cap: s?.tvlCap ?? null, remaining, staying: s?.stayingAssets ?? null, leaving: room?.leaving?.toString() ?? null, sharesOutstanding: s?.totalSupply ?? null, exchangeRate: s?.exchangeRateWad ?? null,
     apyPct: apy, runRateApyPct: runRate, deployedFraction: main?.deployedFraction ?? null,
     maxLtvBps: s?.maxLtvBps ?? null, targetLtvBps, releverLtvBps: band?.relever ?? null, deleverLtvBps: band?.delever ?? null,
     liquidationThresholdBps: s?.liquidationThresholdBps ?? null, exitHeadroom: s?.exitHeadroom ?? null,
