@@ -383,7 +383,7 @@ describe('the three XCM materialized views cannot drift apart', () => {
 
   it('keys the sibling on the account and holds no payload', () => {
     expect(occurrences(tables, 'price_data.xcm_event_activity_by_account')).toBe(1)
-    expect(tables).toContain('CREATE TABLE IF NOT EXISTS price_data.xcm_event_activity_by_account (`who` String, `block_height` UInt32, `event_index` UInt32, `extrinsic_index` Nullable(UInt32), `block_timestamp` DateTime, `event_name` LowCardinality(String), `asset_id` UInt32, `amount` String, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY (who, block_height, event_index)')
+    expect(tables).toContain('CREATE TABLE IF NOT EXISTS price_data.xcm_event_activity_by_account (`who` String, `block_height` UInt32, `event_index` UInt32, `extrinsic_index` Nullable(UInt32), `block_timestamp` DateTime, `event_name` LowCardinality(String), `asset_id` UInt32, `amount` String, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYear(block_timestamp) ORDER BY (who, block_height, event_index)')
     // The parent keeps its own key and its payload; the pair is not one table renamed.
     expect(tables).toContain('CREATE TABLE IF NOT EXISTS price_data.xcm_event_activity (`block_height` UInt32')
     expect(tables).toContain('ORDER BY (event_name, asset_id, block_height, event_index)')
