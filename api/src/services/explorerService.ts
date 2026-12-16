@@ -7544,18 +7544,20 @@ async function refreshMoneyMarketAccountValuesUncached(): Promise<'republished' 
     })
   }
 
-  // v1/v2 payloads use aggregate-oracle MM value and can no longer serve once
-  // both exact LP and reserve-principal generations are available.
+  // With both exact LP and reserve-principal generations available the directory
+  // serves only the current model's pages, so every page persisted under another
+  // model or revision is dropped; the count guard keeps periodic refreshes from
+  // creating empty mutations.
   if (omnipoolAccountClaimsReady) {
-    const legacy = await client.query({
-      query: `SELECT count() AS c FROM price_data.account_directory_snapshots
-        WHERE startsWith(snapshot_key,'v1:') OR startsWith(snapshot_key,'v2:')`,
+    // The model version is one of accountDirectoryModelVersion's literals.
+    const retired = `match(snapshot_key, '^v[0-9]+(-r[0-9]*)?:') AND NOT startsWith(snapshot_key, '${accountDirectoryModelVersion()}:')`
+    const stale = await client.query({
+      query: `SELECT count() AS c FROM price_data.account_directory_snapshots WHERE ${retired}`,
       format: 'JSONEachRow',
     })
-    if (Number((await legacy.json<{ c: string }>())[0]?.c ?? 0)>0) {
+    if (Number((await stale.json<{ c: string }>())[0]?.c ?? 0) > 0) {
       await client.command({
-        query: `ALTER TABLE price_data.account_directory_snapshots
-          DELETE WHERE startsWith(snapshot_key,'v1:') OR startsWith(snapshot_key,'v2:')`,
+        query: `ALTER TABLE price_data.account_directory_snapshots DELETE WHERE ${retired}`,
         clickhouse_settings: { mutations_sync: '1' },
       })
     }
@@ -8572,21 +8574,6 @@ async function refreshOmnipoolAccountClaimsUncached(): Promise<'republished' | '
     })
   }
 
-  // v1 directory payloads were computed without Omnipool claims. Remove them
-  // only after v2's complete claim generation is published; the count guard
-  // keeps periodic refreshes from creating empty mutations.
-  const legacy = await client.query({
-    query: `SELECT count() AS c FROM price_data.account_directory_snapshots
-      WHERE startsWith(snapshot_key, 'v1:')`,
-    format: 'JSONEachRow',
-  })
-  if (Number((await legacy.json<{ c: string }>())[0]?.c ?? 0) > 0) {
-    await client.command({
-      query: `ALTER TABLE price_data.account_directory_snapshots
-        DELETE WHERE startsWith(snapshot_key, 'v1:')`,
-      clickhouse_settings: { mutations_sync: '1' },
-    })
-  }
   return 'republished'
 }
 
