@@ -35293,8 +35293,12 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
         .catch(err => console.error('[accounts] deferred page rebuild failed:', err))
       return page
     }
-    // Never persisted for a viewer's fold — see the load-side skip above.
-    if (!viewerFold) await persistAccountDirectorySnapshot(snapshotKey, page).catch(err => console.error('[accounts] snapshot persist failed:', err))
+    // The persisted snapshot IS the shared directory, keyed by (model, sort, offset,
+    // limit) alone: a viewer's fold, a tag's members (a viewer's private list tag
+    // included) and a rank-only read are other row sets and are never written there
+    // — a 50-member tag would otherwise take the public directory's first-page key.
+    // Mirrors the load-side skip above.
+    if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page).catch(err => console.error('[accounts] snapshot persist failed:', err))
     return page
   }
 
