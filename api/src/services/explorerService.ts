@@ -37206,6 +37206,9 @@ export interface SearchResult {
 // prominent accounts (emoji names are shared by hundreds; the dropdown shows a few).
 let acctSuffixIndex = new Map<string, string[]>()
 let acctEmojiIndex = new Map<string, string[]>()
+// id → displayed-address suffix ('' when it has none), from the last build.
+let acctSuffixOf = new Map<string, string>()
+const SUFFIX_INDEX_YIELD_ROWS = 1_000
 let accountSuffixRefreshTimer: ReturnType<typeof setInterval> | null = null
 let accountSuffixInflight: Promise<void> | null = null
 let accountsPrewarmTimer: ReturnType<typeof setInterval> | null = null
@@ -37237,12 +37240,23 @@ async function loadAccountSuffixIndexUncached(): Promise<void> {
     })
     const suf = new Map<string, string[]>()
     const emo = new Map<string, string[]>()
-    for (const r of await res.json<{ account_id: string }>()) {
-      const id = r.account_id
+    const rows = await res.json<{ account_id: string }>()
+    // ~117k rows: deriving each SS58 and icon in one synchronous loop holds the event
+    // loop for seconds, stalling every request in flight. The displayed suffix is a
+    // pure function of the id, so it is carried over from the previous build, and
+    // the loop yields every SUFFIX_INDEX_YIELD_ROWS rows.
+    const suffixes = new Map<string, string>()
+    for (let i = 0; i < rows.length; i++) {
+      if (i > 0 && i % SUFFIX_INDEX_YIELD_ROWS === 0) await new Promise<void>(resolve => setImmediate(resolve))
+      const id = rows[i].account_id
       if (!/^0x[0-9a-fA-F]{64}$/.test(id)) continue
-      const disp = evmFromAccountId(id) ?? polkadotAddress(id) // EVM 0x… or Polkadot SS58, matching the pill
-      if (!disp || disp.length < 3) continue
-      const s = disp.slice(-3).toLowerCase()
+      let s = acctSuffixOf.get(id)
+      if (s === undefined) {
+        const disp = evmFromAccountId(id) ?? polkadotAddress(id) // EVM 0x… or Polkadot SS58, matching the pill
+        s = disp && disp.length >= 3 ? disp.slice(-3).toLowerCase() : ''
+      }
+      suffixes.set(id, s)
+      if (!s) continue
       const sArr = suf.get(s)
       if (sArr) { if (sArr.length < 25) sArr.push(id) } else suf.set(s, [id])
       // Index by the rendered glyph, but skip accounts showing a custom image
@@ -37256,6 +37270,7 @@ async function loadAccountSuffixIndexUncached(): Promise<void> {
     }
     acctSuffixIndex = suf
     acctEmojiIndex = emo
+    acctSuffixOf = suffixes
   } catch (e) { console.error('[suffix-index] load failed', e) }
 }
 
@@ -37430,7 +37445,7 @@ export function stopExplorerBackgroundTasks(): void {
   contractMetricsTimer = null
 }
 
-function accountsBySuffix(suffix: string): string[] {
+export function accountsBySuffix(suffix: string): string[] {
   return acctSuffixIndex.get(suffix.toLowerCase()) ?? []
 }
 function accountsByEmoji(emoji: string): string[] {
