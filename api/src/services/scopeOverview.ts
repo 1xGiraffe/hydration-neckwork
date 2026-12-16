@@ -13,8 +13,13 @@
 // The part keeps running after the response is sent, so the cache entry it fills is
 // the one the follow-up request reads.
 
-/** How long the overview waits for its slowest part before answering it as pending. */
-export const OVERVIEW_PART_BUDGET_MS = 1_500
+/**
+ * How long the overview waits for its slowest part before answering it as pending.
+ * Short on purpose: the page renders every ready part at once and asks a pending
+ * part's own route, which joins the computation in flight, so a longer wait only
+ * holds the parts that are already done behind the one that is not.
+ */
+export const OVERVIEW_PART_BUDGET_MS = 250
 
 export type OverviewPart<T> =
   | { state: 'ready'; value: T }
