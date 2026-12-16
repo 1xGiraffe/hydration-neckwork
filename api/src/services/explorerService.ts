@@ -22078,7 +22078,13 @@ const ACTIVITY_WINDOW_STALE_MS = 5 * 60_000
 // miss again, which is the whole point of not blocking them. While a window is
 // being read the warm-up keeps its build far younger than this
 // (ACTIVITY_WINDOW_WARM_AGE_MS); past its idle window this is the bound again.
-const ACTIVITY_LIVE_STALE_MS = 60_000
+// It also covers the tabs nobody warms: a floored cross-chain or vote tab is read
+// a few times an hour and costs seconds of CPU a build (the cross-chain tab at $10
+// ~5 CPU-s), so a budget of a minute made nearly every visit a cold, blocking
+// build (p95 5.5 s). Ten minutes lets such a visit open on the last build while
+// the new head's rebuild runs on the rebuild lane, and the page's next poll
+// carries it; a forward-only reader never sees this (it keys on the head).
+const ACTIVITY_LIVE_STALE_MS = 600_000
 
 // The slots the live windows' background rebuilds share (a reader's held-window
 // rebuild and the warm-up's): two of the process's pooled sockets, so a rebuild's
