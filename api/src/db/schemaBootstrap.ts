@@ -7,6 +7,7 @@ import { ACCOUNT_ACTIVITY_MV, catchUpAccountActivityWindow } from './accountActi
 import { ATOKEN_PARTY_TRANSFERS_SELECT, ATOKEN_PARTY_TRANSFERS_WHERE, PARTY_TRANSFERS_SELECT, PARTY_TRANSFERS_WHERE, catchUpTransferDeltasWindow } from '../services/erc20WalletService.ts'
 import { BIL_LOGS_SELECT, BIL_LOGS_WHERE } from '../services/bil.ts'
 import { HOLLAR_DEBT_LOGS_SELECT, HOLLAR_DEBT_LOGS_WHERE } from '../services/hollarDiscount.ts'
+import { HOUR_CLOSE_SQL } from '../services/hourCloses.ts'
 
 // xcm_call_destinations_mv's own SELECT and WHERE over raw_extrinsics (013), verbatim:
 // the replay of its swap window and the backfill of `execute` history read the source
@@ -293,6 +294,11 @@ export function createStatementFor(statements: readonly string[], name: string):
  *   hollar_debt_logs — HOLLAR's variable-debt tokens' Mint, Burn and
  *   DiscountPercentUpdated logs, the borrow-discount fold's input
  *   (025_hollar_debt_logs.sql); the first is at block 9,333,143.
+ *   account_balance_hour_closes / reserve_hour_closes — per entity and hour the
+ *   newest balance observation / ReserveDataUpdated (027_hour_closes.sql), the
+ *   bucketed history readers' closes. Aggregated views: each chunk replays with the
+ *   view's GROUP BY, and coverage compares each hour's merged state with raw's own
+ *   (hourCloseKey), not key presence.
  */
 /**
  * The identity coverage is judged on: a raw row's key (`raw`, a SELECT list over
@@ -310,9 +316,18 @@ export interface DataUpgradeKey {
    * (cityHash64 of the key columns) for every key in the region `tableWhere` bounds
    * that chunk's anti-join to, over {first:UInt32}..{head:UInt32}. Omitted: the
    * block-range tableWhere, keyed on the table's own block_height (a test pins every
-   * key that omits it to that tableWhere).
+   * key that omits it to that tableWhere). A table too large to list may fold each
+   * chunk's keys into one `h` (their XOR, over deduplicated keys) instead.
    */
   tableChunks?: string
+  /**
+   * An aggregated table's own chunk check, in place of the key anti-join: a statement
+   * yielding `v`, how many of the chunk's ({lo:UInt32}..{hi:UInt32}) keys the table
+   * does not hold in the state raw implies. Presence alone proves nothing for an
+   * aggregate — a key lands with the first of its rows — so the check compares values
+   * (hourCloseKey).
+   */
+  missing?: string
 }
 export const RAW_ROW_KEY: DataUpgradeKey = {
   raw: 'block_height, event_index',
@@ -335,10 +350,87 @@ const lockAmountSql = (idHex: string): string => {
 }
 export const CONVICTION_VOTING_STATE_SELECT = 'account_id, block_height, block_timestamp, value_json, ingested_at'
 export const ACCOUNT_VOTE_LOCKS_SELECT = `account_id, block_height, block_timestamp, ${lockAmountSql('0x7079636f6e766f74')} AS conviction_lock, ${lockAmountSql('0x73746b5f73746b73')} AS staking_lock, ${lockAmountSql('0x676864786c6f636b')} AS gigahdx_lock, ingested_at`
+
+// The 027 views' SELECTs, WHEREs and GROUP BYs over raw, verbatim (a test pins them to
+// the schema file), and their coverage (hourCloseKey). The hour is the readers' own
+// (hourCloses.ts).
+export const BALANCE_HOUR_CLOSES_WHERE = "raw_balance_observations.account_id != '' AND raw_balance_observations.asset_id != ''"
+export const BALANCE_HOUR_CLOSES_SELECT = `account_id, asset_id, ${HOUR_CLOSE_SQL} AS hour, argMaxState(toUInt256OrZero(ifNull(raw_balance_observations.total, '')), tuple(block_height, observation_id, ingested_at)) AS balance_state, minState(block_height) AS first_block_state, maxState(block_height) AS last_block_state, minState(block_timestamp) AS first_timestamp_state, maxState(block_timestamp) AS last_timestamp_state`
+const RESERVE_ENTITY_SQL = "lower(if(raw_money_market_reserves.pool_address = '', contract_address, raw_money_market_reserves.pool_address)) AS pool_address, lower(ifNull(raw_money_market_reserves.reserve_address, '')) AS reserve_address"
+const RESERVE_VERSION_SQL = 'tuple(block_height, event_index, ingested_at)'
+const reserveFieldSql = (json: string, field: string): string => `toUInt256OrZero(JSONExtractString(${json}, '${field}'))`
+export const RESERVE_HOUR_CLOSES_WHERE = "raw_money_market_reserves.event_name = 'ReserveDataUpdated' AND ifNull(raw_money_market_reserves.reserve_address, '') != ''"
+export const RESERVE_HOUR_CLOSES_SELECT = `${RESERVE_ENTITY_SQL}, ${HOUR_CLOSE_SQL} AS hour, argMaxState(${reserveFieldSql('decoded_args_json', 'liquidityIndex')}, ${RESERVE_VERSION_SQL}) AS liquidity_index_state, argMaxState(${reserveFieldSql('decoded_args_json', 'variableBorrowIndex')}, ${RESERVE_VERSION_SQL}) AS variable_borrow_index_state, argMaxState(${reserveFieldSql('metrics_json', 'liquidityRate')}, ${RESERVE_VERSION_SQL}) AS liquidity_rate_state, argMaxState(${reserveFieldSql('metrics_json', 'variableBorrowRate')}, ${RESERVE_VERSION_SQL}) AS variable_borrow_rate_state, minState(block_height) AS first_block_state, maxState(block_height) AS last_block_state`
+
+/**
+ * Blocks read past each end of a chunk so the hours straddling its boundaries are
+ * whole: an hour holds at most this many at one-second blocks (the chain's fastest
+ * has been two seconds).
+ */
+export const HOUR_MARGIN_BLOCKS = 3_600
+
+/**
+ * An hourly-close table's coverage (027_hour_closes.sql). A close is one
+ * AggregatingMergeTree row per (entity, hour) merging every observation of the hour,
+ * so its key is present as soon as ANY of those rows landed: an anti-join on keys would
+ * call a half-replayed chunk complete. Instead, per chunk, raw's own merged state of
+ * every (entity, hour) the chunk's rows fall in — the winning value(s) and the hour's
+ * first and last block, over the WHOLE hour (HOUR_MARGIN_BLOCKS either side, since an
+ * hour straddling a chunk boundary takes rows from both chunks) — must be held by the
+ * table exactly; `v` counts the hours it is not. A missing hour, a winner that never
+ * landed, a chunk replayed in part each leave one. A straddling hour is complete only
+ * once both its chunks landed, so a failed chunk can show its neighbour incomplete
+ * too, and replaying both is harmless (every state is idempotent). The table side is
+ * read on its primary key: the chunk's entities, within the chunk's hours (`tableWhere`,
+ * which the memo's tableChunks also bounds by).
+ */
+function hourCloseKey(o: { table: string; source: DataUpgrade['source']; where: string; entity: string; entityColumns: string; rawState: string[]; tableState: string[] }): DataUpgradeKey {
+  const chunk = `block_height >= {lo:UInt32} AND block_height < {hi:UInt32} AND (${o.where})`
+  const tableWhere = `hour >= (SELECT toStartOfHour(min(block_timestamp) - toIntervalSecond(1)) FROM price_data.${o.source} PREWHERE ${chunk})
+         AND hour <= (SELECT toStartOfHour(max(block_timestamp) - toIntervalSecond(1)) FROM price_data.${o.source} PREWHERE ${chunk})`
+  const states = o.rawState.map((_, i) => `s${i}`)
+  return {
+    raw: `${o.entity}, ${HOUR_CLOSE_SQL} AS hour`,
+    columns: `${o.entityColumns}, hour`,
+    tableWhere,
+    // Each chunk's hours, from the hour its first row closes through the one its last
+    // row closes, joined on the hour (as hdx_balance_hours) — folded to one XOR per chunk
+    // here, over the table's keys deduplicated by FINAL: tens of millions of closes are
+    // too many to list for the memo's DISTINCT, and an unmerged key would cancel itself
+    // in an XOR. FINAL reads the key columns only, merging as it streams.
+    tableChunks: `SELECT chunk, groupBitXor(h) AS h FROM (
+         SELECT b.chunk AS chunk, cityHash64(${[...o.entityColumns.split(', '), 'hour'].map(c => `t.${c}`).join(', ')}) AS h
+         FROM ${o.table} AS t FINAL
+         INNER JOIN (
+           SELECT chunk, arrayJoin(arrayMap(i -> lo + toIntervalHour(i), range(toUInt32(intDiv(toUInt32(hi) - toUInt32(lo), 3600) + 1)))) AS hour
+           FROM (
+             SELECT intDiv(block_height - {first:UInt32}, {size:UInt32}) AS chunk, toStartOfHour(min(block_timestamp) - toIntervalSecond(1)) AS lo, toStartOfHour(max(block_timestamp) - toIntervalSecond(1)) AS hi
+             FROM price_data.${o.source} WHERE block_height >= {first:UInt32} AND block_height <= {head:UInt32} GROUP BY chunk
+           )
+         ) AS b ON t.hour = b.hour
+       ) GROUP BY chunk`,
+    missing: `SELECT count() AS v FROM (
+         SELECT ${o.entity}, ${HOUR_CLOSE_SQL} AS hour, ${o.rawState.map((s, i) => `${s} AS ${states[i]}`).join(', ')}
+         FROM price_data.${o.source}
+         PREWHERE block_height >= greatest({lo:UInt32}, ${HOUR_MARGIN_BLOCKS}) - ${HOUR_MARGIN_BLOCKS} AND block_height < {hi:UInt32} + ${HOUR_MARGIN_BLOCKS} AND (${o.where})
+         GROUP BY ${o.entityColumns}, hour
+         HAVING countIf(block_height >= {lo:UInt32} AND block_height < {hi:UInt32}) > 0
+       ) WHERE (${o.entityColumns}, hour, ${states.join(', ')}) NOT IN (
+         SELECT ${o.entityColumns}, hour, ${o.tableState.join(', ')}
+         FROM ${o.table}
+         WHERE (${o.entityColumns}) IN (SELECT ${o.entity} FROM price_data.${o.source} PREWHERE ${chunk})
+           AND ${tableWhere}
+         GROUP BY ${o.entityColumns}, hour
+       )`,
+  }
+}
+const HOUR_BOUNDS_RAW = ['min(block_height)', 'max(block_height)']
+const HOUR_BOUNDS_TABLE = ['minMerge(first_block_state)', 'maxMerge(last_block_state)']
+
 export interface DataUpgrade {
   table: string
   /** The raw table the MV reads; all are ordered by block_height first. */
-  source: 'raw_events' | 'raw_evm_logs' | 'raw_balance_observations' | 'raw_extrinsics' | 'raw_account_state_observations'
+  source: 'raw_events' | 'raw_evm_logs' | 'raw_balance_observations' | 'raw_extrinsics' | 'raw_account_state_observations' | 'raw_money_market_reserves'
   /** Coverage identity, when the table does not carry the raw row's (block_height, event_index). */
   key?: DataUpgradeKey
   /** The MV's WHERE over the source, verbatim (columns qualified by the source's name). */
@@ -352,6 +444,14 @@ export interface DataUpgrade {
   fromBlock: number
   /** The MV's SELECT list over the source, verbatim. */
   select: string
+  /** The MV's GROUP BY, verbatim, for a view that aggregates: each chunk's replay groups the same way. */
+  groupBy?: string
+  /**
+   * Replay each chunk in sub-ranges of this many blocks: an aggregating view whose
+   * states for a whole chunk outgrow the memory cap. Each sub-range is a complete,
+   * idempotent insert; the chunk's check still judges the chunk whole.
+   */
+  replayBlocks?: number
 }
 export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
   {
@@ -555,15 +655,73 @@ export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
     fromBlock: 1_900_000,
     select: 'block_height, event_index, extrinsic_index, block_timestamp, event_name, args_json, ingested_at',
   },
+  {
+    // Every balance observation's hourly close (027_hour_closes.sql), from block 1.
+    table: 'price_data.account_balance_hour_closes',
+    source: 'raw_balance_observations',
+    key: hourCloseKey({
+      table: 'price_data.account_balance_hour_closes',
+      source: 'raw_balance_observations',
+      where: BALANCE_HOUR_CLOSES_WHERE,
+      entity: 'account_id, asset_id',
+      entityColumns: 'account_id, asset_id',
+      rawState: ["argMax(toUInt256OrZero(ifNull(raw_balance_observations.total, '')), tuple(block_height, observation_id, ingested_at))", ...HOUR_BOUNDS_RAW],
+      tableState: ['argMaxMerge(balance_state)', ...HOUR_BOUNDS_TABLE],
+    }),
+    where: BALANCE_HOUR_CLOSES_WHERE,
+    fromBlock: 0,
+    select: BALANCE_HOUR_CLOSES_SELECT,
+    groupBy: 'account_id, asset_id, hour',
+    // A dense chunk (mid-2026: 3.2M observations, 1.9M closes) took 3 GB as one insert;
+    // a 10k-block insert peaks at 0.6 GB.
+    replayBlocks: 10_000,
+  },
+  {
+    // Every ReserveDataUpdated's hourly close (027_hour_closes.sql); the first is at
+    // block 6,468,408.
+    table: 'price_data.reserve_hour_closes',
+    source: 'raw_money_market_reserves',
+    key: hourCloseKey({
+      table: 'price_data.reserve_hour_closes',
+      source: 'raw_money_market_reserves',
+      where: RESERVE_HOUR_CLOSES_WHERE,
+      entity: RESERVE_ENTITY_SQL,
+      entityColumns: 'pool_address, reserve_address',
+      rawState: [
+        ...['liquidityIndex', 'variableBorrowIndex'].map(f => `argMax(${reserveFieldSql('decoded_args_json', f)}, ${RESERVE_VERSION_SQL})`),
+        ...['liquidityRate', 'variableBorrowRate'].map(f => `argMax(${reserveFieldSql('metrics_json', f)}, ${RESERVE_VERSION_SQL})`),
+        ...HOUR_BOUNDS_RAW,
+      ],
+      tableState: ['argMaxMerge(liquidity_index_state)', 'argMaxMerge(variable_borrow_index_state)', 'argMaxMerge(liquidity_rate_state)', 'argMaxMerge(variable_borrow_rate_state)', ...HOUR_BOUNDS_TABLE],
+    }),
+    where: RESERVE_HOUR_CLOSES_WHERE,
+    fromBlock: 6_400_000,
+    select: RESERVE_HOUR_CLOSES_SELECT,
+    groupBy: 'pool_address, reserve_address, hour',
+  },
 ]
 export const DATA_UPGRADE_CHUNK_BLOCKS = 100_000
 const DATA_UPGRADE_SETTINGS = { max_threads: 4, max_memory_usage: '3000000000', max_execution_time: 600 } as const
+/**
+ * An aggregated entry's replay and check group a chunk's states (up to ~2M hourly closes
+ * a chunk at the densest), and spill that grouping to disk past this size rather than
+ * reach the cap: measured, a dense chunk's check peaks at 0.7 GB with it and 2.5 GB without.
+ */
+export const AGGREGATED_UPGRADE_SETTINGS = { ...DATA_UPGRADE_SETTINGS, max_bytes_before_external_group_by: '700000000' } as const
 
 /** The chunks covering raw's first record through its head ([from, to) each), or none when raw holds no record. */
 export function dataUpgradeChunks(rawFirst: number | null, rawHead: number): Array<{ from: number; to: number }> {
   if (rawFirst == null) return []
   const out: Array<{ from: number; to: number }> = []
   for (let lo = rawFirst; lo <= rawHead; lo += DATA_UPGRADE_CHUNK_BLOCKS) out.push({ from: lo, to: Math.min(lo + DATA_UPGRADE_CHUNK_BLOCKS, rawHead + 1) })
+  return out
+}
+
+/** A chunk's replay statements' block ranges: the chunk whole, or `[from, to)` cut every `blocks` blocks. */
+export function replayRanges(chunk: { from: number; to: number }, blocks?: number): Array<{ from: number; to: number }> {
+  if (!blocks || blocks <= 0) return [chunk]
+  const out: Array<{ from: number; to: number }> = []
+  for (let lo = chunk.from; lo < chunk.to; lo += blocks) out.push({ from: lo, to: Math.min(lo + blocks, chunk.to) })
   return out
 }
 
@@ -578,8 +736,8 @@ export function mergeRanges(ranges: ReadonlyArray<{ from: number; to: number }>)
   return out
 }
 
-async function scalar(client: ClickHouseClient, query: string, params: Record<string, unknown> = {}): Promise<number | null> {
-  const res = await client.query({ query, query_params: params, format: 'JSONEachRow', clickhouse_settings: DATA_UPGRADE_SETTINGS })
+async function scalar(client: ClickHouseClient, query: string, params: Record<string, unknown> = {}, settings: Record<string, string | number> = DATA_UPGRADE_SETTINGS): Promise<number | null> {
+  const res = await client.query({ query, query_params: params, format: 'JSONEachRow', clickhouse_settings: settings })
   const v = (await res.json<{ v: string | number | null }>())[0]?.v
   return v == null ? null : Number(v)
 }
@@ -630,7 +788,9 @@ export const RAW_CHANGE_MARGIN_SECONDS = 3600
 /** A stable id of everything a chunk's verdict depends on but its blocks: a changed entry re-checks every chunk. */
 export function dataUpgradeFingerprint(u: DataUpgrade): string {
   const key = u.key ?? RAW_ROW_KEY
-  return createHash('sha256').update(JSON.stringify([u.table, u.source, key.raw, key.columns, key.tableWhere, key.tableChunks ?? '', u.where, u.mvWhere ?? '', u.select])).digest('hex').slice(0, 32)
+  // The aggregated entries' fields join only when set, so every other entry keeps its recorded fingerprint.
+  const aggregated = key.missing != null || u.groupBy != null ? [key.missing ?? '', u.groupBy ?? ''] : []
+  return createHash('sha256').update(JSON.stringify([u.table, u.source, key.raw, key.columns, key.tableWhere, key.tableChunks ?? '', u.where, u.mvWhere ?? '', u.select, ...aggregated])).digest('hex').slice(0, 32)
 }
 
 /** The table side's keys per chunk index: SELECT chunk, h (see DataUpgradeKey.tableChunks). */
@@ -749,9 +909,10 @@ async function recordChunkMemos(client: ClickHouseClient, table: string, fp: str
   }
 }
 
-/** How many of raw's event keys in [from, to) the table lacks (0 = the chunk is complete). */
+/** How many of raw's event keys in [from, to) the table lacks (0 = the chunk is complete); an aggregated table's own check where it states one. */
 async function chunkMissingKeys(client: ClickHouseClient, u: DataUpgrade, from: number, to: number): Promise<number> {
   const key = u.key ?? RAW_ROW_KEY
+  if (key.missing != null) return (await scalar(client, key.missing, { lo: from, hi: to }, AGGREGATED_UPGRADE_SETTINGS)) ?? 0
   return (await scalar(client,
     `SELECT count() AS v FROM (
        SELECT DISTINCT ${key.raw} FROM price_data.${u.source}
@@ -831,14 +992,17 @@ export async function applyDataUpgrades(client: ClickHouseClient): Promise<numbe
     if (!incomplete.length) continue
     const u = DATA_UPGRADES[i]
     console.log(`[schema-bootstrap] backfilling ${table} from raw: ${incomplete.length} incomplete chunk(s), blocks ${missing.map(r => `${r.from}..${r.to - 1}`).join(', ')}`)
-    for (const { from, to } of incomplete) {
-      await client.command({
-        query: `INSERT INTO ${table} SELECT ${u.select} FROM price_data.${u.source}
-                PREWHERE block_height >= {lo:UInt32} AND block_height < {hi:UInt32} AND (${u.where})`,
-        query_params: { lo: from, hi: to },
-        clickhouse_settings: DATA_UPGRADE_SETTINGS,
-      })
-      statements++
+    for (const chunk of incomplete) {
+      for (const { from, to } of replayRanges(chunk, u.replayBlocks)) {
+        await client.command({
+          query: `INSERT INTO ${table} SELECT ${u.select} FROM price_data.${u.source}
+                  PREWHERE block_height >= {lo:UInt32} AND block_height < {hi:UInt32} AND (${u.where})${u.groupBy == null ? '' : `
+                  GROUP BY ${u.groupBy}`}`,
+          query_params: { lo: from, hi: to },
+          clickhouse_settings: u.groupBy == null ? DATA_UPGRADE_SETTINGS : AGGREGATED_UPGRADE_SETTINGS,
+        })
+        statements++
+      }
     }
   }
   return statements

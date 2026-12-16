@@ -3,13 +3,27 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ClickHouseClient } from '../src/db/client.ts'
+import { createHash } from 'node:crypto'
 import {
-  DATA_UPGRADES, DATA_UPGRADE_CHECKS_TABLE, DATA_UPGRADE_CHUNK_BLOCKS, RAW_CHANGE_MARGIN_SECONDS, RAW_ROW_KEY, applyDataUpgrades, applySchema,
-  dataUpgradeChunks, dataUpgradeFingerprint, dataUpgradeState, declaredObjects, mergeRanges, selectSchemaFiles, splitSqlStatements, swapView,
-  tableChunksSql,
+  AGGREGATED_UPGRADE_SETTINGS, DATA_UPGRADES, DATA_UPGRADE_CHECKS_TABLE, DATA_UPGRADE_CHUNK_BLOCKS, HOUR_MARGIN_BLOCKS, RAW_CHANGE_MARGIN_SECONDS, RAW_ROW_KEY,
+  applyDataUpgrades, applySchema, dataUpgradeChunks, dataUpgradeFingerprint, dataUpgradeState, declaredObjects, mergeRanges, replayRanges,
+  selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql,
 } from '../src/db/schemaBootstrap.ts'
+import { HOUR_CLOSE_SQL } from '../src/services/hourCloses.ts'
 
 const dir = new URL('../../clickhouse/schema/', import.meta.url)
+/** A SELECT list's items, split at its top-level commas. */
+const topLevelItems = (list: string): string[] => {
+  const items: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === '(') depth++
+    else if (list[i] === ')') depth--
+    else if (list[i] === ',' && depth === 0) { items.push(list.slice(start, i)); start = i + 1 }
+  }
+  return [...items, list.slice(start)]
+}
 const statements = selectSchemaFiles(readdirSync(dir)).flatMap(f => splitSqlStatements(readFileSync(new URL(f, dir), 'utf8')))
 
 describe('schema data upgrades', () => {
@@ -20,7 +34,9 @@ describe('schema data upgrades', () => {
       // A table two views feed (juicer_logs) has an entry per view: one of them must be it.
       const mvs = statements.filter(st => new RegExp(`CREATE MATERIALIZED VIEW IF NOT EXISTS \\S+ TO ${u.table.replace('.', '\\.')} `).test(st))
       expect(mvs.length, u.table).toBeGreaterThan(0)
-      expect(mvs.some(mv => mv.includes(`AS SELECT ${u.select} FROM price_data.${u.source} WHERE ${u.mvWhere ?? u.where}`)), u.table).toBe(true)
+      const body = `AS SELECT ${u.select} FROM price_data.${u.source} WHERE ${u.mvWhere ?? u.where}`
+      // An aggregating view's GROUP BY closes its statement, and the replay groups by it too.
+      expect(mvs.some(mv => u.groupBy == null ? mv.includes(body) : mv.endsWith(`${body} GROUP BY ${u.groupBy}`)), u.table).toBe(true)
     }
   })
 
@@ -45,7 +61,7 @@ describe('schema data upgrades', () => {
         for (const col of u.key.columns.split(',').map(c => c.trim())) expect(create).toContain(`\`${col}\``)
         expect(create).toMatch(/ENGINE = AggregatingMergeTree/)
         expect(create).not.toMatch(/AggregateFunction\((sum|count|uniq)/)
-        expect(u.key.raw.split(',').length).toBe(u.key.columns.split(',').length)
+        expect(topLevelItems(u.key.raw).length).toBe(u.key.columns.split(',').length)
       }
     }
   })
@@ -770,5 +786,114 @@ describe('schema validation compares columns', () => {
     liveColumns[2].type = 'String'
     liveColumns.push({ column: 'd', type: 'UInt64' })
     expect(await validateSchema(client, dir)).toEqual([])
+  })
+})
+
+// The hourly closes (027_hour_closes.sql) are AGGREGATED: a close's key lands with the
+// first of its hour's rows, so their coverage compares states, not keys, and a chunk
+// replays through the view's GROUP BY.
+describe('aggregated data upgrades', () => {
+  const aggregated = DATA_UPGRADES.filter(u => u.groupBy != null)
+
+  it('are the two hour-close tables, keyed by the readers\' own hour', () => {
+    expect(aggregated.map(u => u.table)).toEqual(['price_data.account_balance_hour_closes', 'price_data.reserve_hour_closes'])
+    for (const u of aggregated) {
+      expect(u.select).toContain(`${HOUR_CLOSE_SQL} AS hour`)
+      expect(u.key!.raw).toContain(`${HOUR_CLOSE_SQL} AS hour`)
+      expect(u.groupBy!.endsWith(', hour')).toBe(true)
+    }
+  })
+
+  // Every other entry keeps the fingerprint its memo rows were recorded under, so adding
+  // the aggregated fields re-checks nothing that was already verified.
+  it('leave every other entry\'s memo fingerprint as it was', () => {
+    for (const u of DATA_UPGRADES.filter(d => d.groupBy == null && d.key?.missing == null)) {
+      const key = u.key ?? RAW_ROW_KEY
+      const legacy = createHash('sha256').update(JSON.stringify([u.table, u.source, key.raw, key.columns, key.tableWhere, key.tableChunks ?? '', u.where, u.mvWhere ?? '', u.select])).digest('hex').slice(0, 32)
+      expect(dataUpgradeFingerprint(u), u.table).toBe(legacy)
+    }
+    const u = aggregated[0]
+    expect(dataUpgradeFingerprint({ ...u, groupBy: `${u.groupBy}, 1` })).not.toBe(dataUpgradeFingerprint(u))
+    expect(dataUpgradeFingerprint({ ...u, key: { ...u.key!, missing: `${u.key!.missing} ` } })).not.toBe(dataUpgradeFingerprint(u))
+  })
+
+  // The check recomputes from raw exactly the states the view writes — each argMaxState's
+  // value and version, and the hour's first and last block — over whole hours.
+  it('check each hour\'s merged state against raw\'s, over whole hours', () => {
+    for (const u of aggregated) {
+      const missing = u.key!.missing!
+      for (const [, value, version, column] of u.select.matchAll(/argMaxState\((.+?), (tuple\([^)]*\))\) AS (\w+)/g)) {
+        expect(missing, column).toContain(`argMax(${value}, ${version})`)
+        expect(missing, column).toContain(`argMaxMerge(${column})`)
+      }
+      expect(missing).toContain('minMerge(first_block_state)')
+      expect(missing).toContain('maxMerge(last_block_state)')
+      expect(missing).toContain(`greatest({lo:UInt32}, ${HOUR_MARGIN_BLOCKS}) - ${HOUR_MARGIN_BLOCKS}`)
+      expect(missing).toContain(`{hi:UInt32} + ${HOUR_MARGIN_BLOCKS}`)
+      expect(missing).toContain('HAVING countIf(block_height >= {lo:UInt32} AND block_height < {hi:UInt32}) > 0')
+      expect(missing).toContain(u.key!.tableWhere)
+      // The table side is read by the chunk's own entities, on the primary key.
+      expect(missing).toMatch(/WHERE \(\w+, \w+\) IN \(SELECT /)
+    }
+    // An hour holds at most HOUR_MARGIN_BLOCKS blocks: the chain's fastest is 2 s.
+    expect(HOUR_MARGIN_BLOCKS).toBeGreaterThanOrEqual(3_600 / 1)
+  })
+
+  it('cut a replay into sub-ranges that tile the chunk', () => {
+    expect(replayRanges({ from: 5, to: 25 })).toEqual([{ from: 5, to: 25 }])
+    expect(replayRanges({ from: 5, to: 25 }, 10)).toEqual([{ from: 5, to: 15 }, { from: 15, to: 25 }])
+    expect(replayRanges({ from: 5, to: 26 }, 10)).toEqual([{ from: 5, to: 15 }, { from: 15, to: 25 }, { from: 25, to: 26 }])
+  })
+
+  // An in-memory server whose raw holds one hour-close chunk: the check answers by the
+  // entry's own statement, and the replay is recorded.
+  function fakeAggregatedDb(u: (typeof DATA_UPGRADES)[number], first: number, head: number) {
+    let complete = false
+    const commands: Array<{ query: string; params: Record<string, unknown>; settings: Record<string, unknown> }> = []
+    const checks: Array<Record<string, unknown>> = []
+    const client = {
+      async query({ query, query_params: p = {}, clickhouse_settings: settings = {} }: { query: string; query_params?: Record<string, unknown>; clickhouse_settings?: Record<string, unknown> }) {
+        const rows = (r: unknown[]) => ({ json: async () => r })
+        if (/SELECT max\(block_height\) AS v FROM price_data\.raw_events/.test(query)) return rows([{ v: head }])
+        if (query === u.key!.missing) { checks.push(settings); return rows([{ v: complete ? 0 : 7 }]) }
+        if (/min\(block_height\)/.test(query) && query.includes(`FROM price_data.${u.source}`) && query.includes(u.where)) {
+          return rows([{ v: Number(p.lo) <= first && first < Number(p.hi) ? first : null }])
+        }
+        if (/min\(block_height\)/.test(query)) return rows([{ v: null }])
+        throw new Error('unreadable') // memo, marks and fingerprints: every chunk is checked
+      },
+      async command({ query, query_params: p = {}, clickhouse_settings: settings = {} }: { query: string; query_params?: Record<string, unknown>; clickhouse_settings?: Record<string, unknown> }) {
+        commands.push({ query, params: p, settings })
+        return {}
+      },
+      async insert() { return {} },
+    }
+    return { client: client as unknown as ClickHouseClient, commands, checks, markComplete: () => { complete = true } }
+  }
+
+  it('replay an incomplete chunk through the view\'s GROUP BY, in sub-ranges, spilling its grouping', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const u = aggregated[0]
+      const first = 20_000_000 + 17
+      const db = fakeAggregatedDb(u, first, first + 25_000)
+      const statements = await applyDataUpgrades(db.client)
+      const mine = db.commands.filter(c => c.query.includes(`INSERT INTO ${u.table} `))
+      expect(statements).toBe(mine.length)
+      expect(mine.map(c => [c.params.lo, c.params.hi])).toEqual(replayRanges({ from: first, to: first + 25_001 }, u.replayBlocks).map(r => [r.from, r.to]))
+      for (const c of mine) {
+        expect(c.query).toContain(`GROUP BY ${u.groupBy}`)
+        expect(c.settings).toEqual(AGGREGATED_UPGRADE_SETTINGS)
+      }
+      expect(db.checks.every(st => st === AGGREGATED_UPGRADE_SETTINGS)).toBe(true)
+      db.markComplete()
+      db.commands.length = 0
+      expect(await applyDataUpgrades(db.client)).toBe(0)
+      expect((await dataUpgradeState(db.client)).find(st => st.table === u.table)!.incomplete).toEqual([])
+    } finally {
+      warn.mockRestore()
+      log.mockRestore()
+    }
   })
 })

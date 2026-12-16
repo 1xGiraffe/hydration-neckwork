@@ -16,7 +16,7 @@ const { resetCacheForTests, cacheExpiry } = await import('../src/services/cache.
 
 const seen: Array<{ query: string; params: Record<string, unknown> }> = []
 function rows(query: string): Array<Record<string, unknown>> {
-  if (query.includes('min(block_height) AS minb') || query.includes('minMerge(first_block_state) AS minb')) {
+  if (query.includes('minMerge(first_block_state) AS minb')) {
     return [{ minb: 0, maxb: 0, mint: 0, maxt: 0 }]
   }
   return []

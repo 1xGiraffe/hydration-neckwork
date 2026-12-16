@@ -24,7 +24,7 @@ describe('explorer money-market history', async () => {
     if (query.includes('max(block_height) AS top')) {
       return Array.from({ length: HOURS }, (_, i) => ({ h: T0 + i * H, top: heightAt(T0 + i * H) + 599, at_mark: heightAt(T0 + i * H), top_ts: T0 + i * H + 3_594 }))
     }
-    if (query.includes('min(block_height) AS minb, max(block_height) AS maxb')) return [balanceRange]
+    if (query.includes('minMerge(first_block_state) AS minb, maxMerge(last_block_state) AS maxb')) return [balanceRange]
     if (query.includes('-- mm:history-start')) return [historyStart]
     if (query.includes('-- mm:reserve-map')) return [{ asset_address: DOT, atoken: 'a5', vdebt: 'd5', pool_proxy: CORE, market_key: 'core' }]
     if (query.includes('-- mm:anchor-block')) return [{ b0: 900 }]

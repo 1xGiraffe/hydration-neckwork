@@ -122,12 +122,14 @@ describe('HOLLAR stable-share volume', () => {
 // 84 -> 39 ms; and 25 rows / same checksum, 98 -> 44 ms).
 describe('money-market reserve indices', () => {
   it('resolves duplicates with argMax instead of FINAL', () => {
-    const reads = explorerService.match(/FROM price_data\.money_market_reserve_indices[^\n]*/g) ?? []
+    // The supplied-collateral history's raw tail lives beside its closes (hourCloses.ts).
+    const sources = explorerService + readFileSync(new URL('../src/services/hourCloses.ts', import.meta.url), 'utf8')
+    const reads = sources.match(/FROM price_data\.money_market_reserve_indices[^\n]*/g) ?? []
 
     expect(reads.length).toBe(3)
     for (const read of reads) expect(read, read).not.toContain('FINAL')
     // The dedup must still be explicit wherever the table is read.
-    expect((explorerService.match(/argMax\([a-z_]+, tuple\(block_height,event_index,ingested_at\)\)/g) ?? []).length)
+    expect((sources.match(/argMax\([a-z_]+, tuple\(block_height,\s*event_index,\s*ingested_at\)\)/g) ?? []).length)
       .toBeGreaterThanOrEqual(reads.length)
   })
 })

@@ -91,7 +91,7 @@ describe('explorer liquidity history prices on the chart\'s grain', async () => 
     if (query.includes('max(block_height) AS top')) {
       return Array.from({ length: HOURS }, (_, i) => ({ h: T0 + i * H, top: heightAt(T0 + i * H) + 599, at_mark: heightAt(T0 + i * H), top_ts: T0 + i * H + 3_594 }))
     }
-    if (query.includes('min(block_height) AS minb')) return [{ minb: 1000, maxb: heightAt(T0 + HOURS * H) - 1, mint: T0, maxt: T0 + HOURS * H - 6 }]
+    if (query.includes('minMerge(first_block_state) AS minb')) return [{ minb: 1000, maxb: heightAt(T0 + HOURS * H) - 1, mint: T0, maxt: T0 + HOURS * H - 6 }]
     if (query.includes('AS h, toUnixTimestamp(block_timestamp) AS t')) {
       return [...query.matchAll(/\d{4,}/g)].map(m => Number(m[0])).map(h => ({ h, t: T0 + (h - 1000) * 6 }))
     }

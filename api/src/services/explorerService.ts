@@ -10,6 +10,7 @@ import { blockClock, heightAtOrBeforeExact, timeUpperBoundOfHeight, type BlockCl
 import { chDateTime, chTimestamp } from './clickhouseTime.ts'
 import { INTERVAL_VIEW_MAP, type OHLCVInterval } from './ohlcvService.ts'
 import { makeBucketing, type Bucketing } from './bucketLadder.ts'
+import { balanceBucketsSql, balanceRangeSql, hourCloseCut, reserveIndexBucketsSql } from './hourCloses.ts'
 import { type HistoryGrain } from './historyGrain.ts'
 import { BUCKET_HISTORY_CLOSED_TTL_MS, BUCKET_HISTORY_FINALITY_SEC, BUCKET_HISTORY_SETTLING_TTL_MS, bucketWindowIsClosed, loadFarmRewardHistory, loadLpHistory, loadOmnipoolPrincipalHistory, loadV3PrincipalHistory, loadXykPrincipalHistory, xykLegsByBucket, type FarmRewardHistory, type LpSpan, type LpVenue, type PriceGrain, type OmnipoolPrincipalHistory, type V3PrincipalHistory, type XykBucketLeg } from './lpHistory.ts'
 import { OMNI_FIXED, omnipoolRemoveLiquidity, xykReserveAssets, xykShareLegs, type DecodedPosition, type OmnipoolAssetState } from './lpMath.ts'
@@ -26129,16 +26130,10 @@ async function appendMoneyMarketBalanceRows(
   const usedTokens = [...new Set([...state.values()].map(entry => tokenByContract.get(entry.contract)).filter(Boolean) as MmReserveToken[])]
   const pools = [...new Set(usedTokens.map(token => token.poolProxy.toLowerCase()))]
   const reserves = [...new Set(usedTokens.map(token => token.asset.toLowerCase()))]
+  // Hourly closes up to the cut, the index updates after it (hourCloses.ts).
+  const cut = hourCloseCut(await blockClock(client), bk.endSec(bk.N), maxBlock)
   const indexRes = await client.query({
-    query: `SELECT pool_address AS pool, reserve_address AS reserve,
-              toUInt32(greatest(${anchorBucket}, ${bk.ofTs('block_timestamp')})) AS b,
-              toString(argMax(liquidity_index, tuple(block_height,event_index,ingested_at))) AS liquidity_index
-            -- No FINAL, same reason as reserveIndicesNow: the argMax key already
-            -- covers the replacement key and version column.
-            FROM price_data.money_market_reserve_indices
-            WHERE pool_address IN ({pools:Array(String)}) AND reserve_address IN ({reserves:Array(String)})
-              AND block_height <= {maxBlock:UInt32}
-            GROUP BY pool, reserve, b ORDER BY pool, reserve, b`,
+    query: reserveIndexBucketsSql(bk, anchorBucket, cut),
     query_params: { pools, reserves, maxBlock }, format: 'JSONEachRow',
   })
   const indicesByReserve = new Map<string, ScaledBalanceBucket[]>()
@@ -26313,7 +26308,6 @@ function formatUtcSeconds(sec: number): string {
 // the same either way. The chart keeps its own dating (see heightAtOrBefore).
 interface AccountBucketing {
   list: string
-  useAccountBalanceHourly: boolean
   rng: { minb: number; maxb: number; mint: number; maxt: number }
   clock: BlockClock
   bk: Bucketing
@@ -26334,24 +26328,7 @@ async function accountBucketing(
 ): Promise<AccountBucketing | null> {
   const list = sqlAccountList(accounts)
   if (list === "''") return null
-  // Single ordinary accounts are already selective in the account-first exact
-  // history and avoid the merge overhead of the hourly model. Multi-member tags
-  // and dense structural accounts are the shapes for which hourly compaction is
-  // materially smaller.
-  const useAccountBalanceHourly =
-    (accounts.length > 4 || accounts.some(account => /^0x(6d6f646c|7369626c|70617261)/.test(account)))
-  const rangeRes = await client.query({
-    query: useAccountBalanceHourly
-      ? `SELECT minMerge(first_block_state) AS minb, maxMerge(last_block_state) AS maxb,
-          toUnixTimestamp(minMerge(first_timestamp_state)) AS mint,
-          toUnixTimestamp(maxMerge(last_timestamp_state)) AS maxt
-        FROM price_data.account_balance_hourly WHERE account_id IN (${list})`
-      : `SELECT min(block_height) AS minb, max(block_height) AS maxb,
-          toUnixTimestamp(min(block_timestamp)) AS mint, toUnixTimestamp(max(block_timestamp)) AS maxt
-        FROM price_data.account_balance_history
-        WHERE account_id IN (${list})`,
-    format: 'JSONEachRow',
-  })
+  const rangeRes = await client.query({ query: balanceRangeSql(list), format: 'JSONEachRow' })
   let rng = (await rangeRes.json<{ minb: number; maxb: number; mint: number; maxt: number }>())[0]
   if (!rng || !rng.maxb || rng.maxb <= rng.minb) {
     const start = opts.fallbackStart ? await opts.fallbackStart() : null
@@ -26420,7 +26397,7 @@ async function accountBucketing(
         dating: { key: 'exact', heightAt: sec => heightAtOrBeforeExact(clock, sec) },
       })
     : makeBucketing(clock, rng.mint, rng.maxt, rng.minb)
-  return { list, useAccountBalanceHourly, rng, clock, bk }
+  return { list, rng, clock, bk }
 }
 
 // MM positions are re-snapshotted periodically by the raw indexer (every N
@@ -26438,15 +26415,13 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   const prices = await ensurePrices()
   const grid = await accountBucketing(accounts, window)
   if (!grid) return { portfolioSeries: [], portfolioSeriesExHdx: [], portfolioDates: [], portfolioBlocks: [], balanceHistory: [] }
-  const { list, useAccountBalanceHourly, rng, bk } = grid
+  const { list, rng, clock, bk } = grid
   const N = bk.N
   // A bucket is dated by its END — the value it carries is the balance as at that
   // instant — and the last bucket closes at the range end rather than past it.
   const tsAt = (b: number) => formatUtcSeconds(bk.endSec(b))
   const bucketEndHeight = (b: number) => bk.endHeight(b)
   const bucketOfTs = (tsExpr: string) => bk.ofTs(tsExpr)
-  // Every bucket boundary is an hour mark by construction, so an hourly close can
-  // never straddle one and needs no boundary-hour reconciliation.
 
   // Bucket per (account, asset): for a multi-account tag each account's balance
   // must be forward-filled INDEPENDENTLY and only THEN summed per bucket. A single
@@ -26454,27 +26429,9 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // total per bucket (the one observed latest in that bucket) and drop the others,
   // making the combined series sawtooth as the "winning" account flips bucket to
   // bucket. (For the single-account case this collapses to the original behaviour.)
+  // Hourly closes up to the cut, the observations after it (hourCloses.ts).
   const balRes = await client.query({
-    query: useAccountBalanceHourly
-      // The hourly model is bucketed by its OWN interval, and a whole-hour bucket
-      // boundary never splits one, so its states need no raw-observation repair arm.
-      ? `SELECT account_id, asset_id, ${bucketOfTs('interval_start')} AS b,
-          toString(argMax(balance, candidate_block)) AS bal
-        FROM (
-          SELECT account_id, asset_id, interval_start,
-            argMaxMerge(balance_state) AS balance,
-            argMaxMerge(block_state) AS candidate_block
-          FROM price_data.account_balance_hourly
-          WHERE account_id IN (${list})
-          GROUP BY account_id, asset_id, interval_start
-        )
-        WHERE candidate_block <= ${rng.maxb}
-        GROUP BY account_id, asset_id, b ORDER BY asset_id, account_id, b`
-      : `SELECT account_id, asset_id, ${bucketOfTs('block_timestamp')} AS b,
-          toString(argMax(toUInt256OrZero(total), tuple(block_height, observation_id, ingested_at))) AS bal
-        FROM price_data.account_balance_history
-        WHERE account_id IN (${list}) AND block_height <= ${rng.maxb}
-        GROUP BY account_id, asset_id, b ORDER BY asset_id, account_id, b`,
+    query: balanceBucketsSql(list, bk, rng.maxb, hourCloseCut(clock, rng.maxt, rng.maxb)),
     format: 'JSONEachRow',
   })
   // Fold pool-share series into their underlying main asset (2-Pool-GDOT → GDOT),
