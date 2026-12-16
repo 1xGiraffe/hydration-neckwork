@@ -34292,7 +34292,11 @@ async function directoryKnownKeys(): Promise<Set<string>> {
   return set
 }
 
-export async function getDirectoryActivityCounts(keys: string[], waitMs = 2_500): Promise<LaneAnswer> {
+// How long a directory ask waits for counts still running before answering them as
+// pending. Short: the counts already known answer at once, and the page polls for the
+// rest, so a long wait only holds the known ones back.
+export const DIRECTORY_ACTIVITY_WAIT_MS = 300
+export async function getDirectoryActivityCounts(keys: string[], waitMs = DIRECTORY_ACTIVITY_WAIT_MS): Promise<LaneAnswer> {
   // Without a readable ranking the old shape check stands in, rather than the
   // lane refusing every key.
   const known = await directoryKnownKeys().catch(error => {

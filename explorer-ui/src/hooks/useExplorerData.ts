@@ -905,7 +905,7 @@ export function useDaily(scope: string, params?: { type?: string; action?: strin
 // forth never asks twice inside the server's own freshness window.
 const DIRECTORY_ACTIVITY_TTL_MS = 30 * 60_000
 const DIRECTORY_ACTIVITY_KEYS_MAX = 60
-const DIRECTORY_ACTIVITY_POLLS_MAX = 40
+const DIRECTORY_ACTIVITY_POLLS_MAX = 60
 // The remembered answers: expired ones are dropped and the map is capped (oldest
 // first), so a long session paging through the directory cannot grow it without end.
 const DIRECTORY_ACTIVITY_KNOWN_MAX = 2_000
@@ -967,9 +967,10 @@ export function useDirectoryActivityCounts(keys: string[]) {
       for (const key of sorted) { const hit = known(key); if (hit) counts[key] = hit.value }
       return { counts, pending, failed }
     },
-    // The server waits ~2.5 s per ask, so this paces to roughly one ask every
-    // 4 s while anything is still counting, and gives up after a few minutes.
-    refetchInterval: q => (q.state.data?.pending.length && !directoryActivityPollsSpent(sorted.join(',')) ? 1_500 : false),
+    // The server answers what it knows after a short wait (~0.3 s), so this paces to
+    // roughly one ask every 2.3 s while anything is still counting, and gives up
+    // after a little over two minutes.
+    refetchInterval: q => (q.state.data?.pending.length && !directoryActivityPollsSpent(sorted.join(',')) ? 2_000 : false),
   })
   // Once polling has given up, what is still pending is no longer "counting": it
   // is unavailable, like a failed count, and the cell offers a retry instead.
