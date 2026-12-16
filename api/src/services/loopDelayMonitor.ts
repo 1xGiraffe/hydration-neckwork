@@ -11,7 +11,7 @@ import { revalidationLane } from './cache.ts'
 const STALL_LOG_MS = 250
 const WINDOW_MS = 60_000
 
-export function startLoopDelayMonitor(requestLane: Limiter): () => void {
+export function startLoopDelayMonitor(requestLane: Limiter, upstreamLane?: Limiter): () => void {
   const h = monitorEventLoopDelay({ resolution: 20 })
   h.enable()
   const timer = setInterval(() => {
@@ -23,6 +23,7 @@ export function startLoopDelayMonitor(requestLane: Limiter): () => void {
         loopP99Ms: Math.round(h.percentile(99) / 1e6),
         requestLane: { active: requestLane.active, waiting: requestLane.waiting },
         revalidationLane: { active: revalidationLane.active, waiting: revalidationLane.waiting },
+        ...(upstreamLane ? { upstreamLane: { active: upstreamLane.active, waiting: upstreamLane.waiting } } : {}),
       }))
     }
     h.reset()

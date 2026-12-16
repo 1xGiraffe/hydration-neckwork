@@ -71,6 +71,30 @@ describe('request admission', () => {
     await app.close()
   })
 
+  it('gives the sibling service\'s reads their own lane, so they never hold the readers\' slots', async () => {
+    const { client, raw, open } = heldClient()
+    const app = Fastify()
+    registerErrorPolicy(app)
+    registerRequestAdmission(app, createLimiter(1, 60_000, 10), { userAgent: 'sibling-api', lane: createLimiter(1, 60_000, 10) })
+    app.get('/read', async () => (await client.query({ query: 'SELECT 1', format: 'JSONEachRow' })).json())
+    await app.ready()
+
+    // Two sibling reads fill their own single slot and queue there...
+    const sibling = [1, 2].map(() => app.inject({ url: '/read', headers: { 'user-agent': 'sibling-api' } }))
+    await vi.waitFor(() => expect(raw.query).toHaveBeenCalledTimes(1))
+    // ...while a reader still gets the request lane's slot at once.
+    const reader = app.inject('/read')
+    await vi.waitFor(() => expect(raw.query).toHaveBeenCalledTimes(2))
+    await tick()
+    expect(raw.query).toHaveBeenCalledTimes(2)
+
+    while (open.length || raw.query.mock.calls.length < 3) { open.shift()?.(); await tick() }
+    while (open.length) open.shift()!()
+    expect((await reader).statusCode).toBe(200)
+    expect((await Promise.all(sibling)).map(r => r.statusCode)).toEqual([200, 200])
+    await app.close()
+  })
+
   it('answers a refused read with a 503 that names itself and says when to retry', async () => {
     const { client, open } = heldClient()
     const app = Fastify()

@@ -91,11 +91,24 @@ export function inQueryLane<T>(lane: Limiter, fn: () => T): T {
 }
 
 /**
+ * A sibling service's reads (the public API fetching explorer pages for its own
+ * clients) take their own slots: one of its clients paging deep history would
+ * otherwise hold every slot the explorer's readers wait on. Matched by the user agent
+ * the sibling sends; a client that copies it only moves itself into the smaller lane.
+ */
+export interface UpstreamLane { userAgent: string; lane: Limiter }
+
+/** The user agent the public api's explorer reads carry (public/services/explorerUpstream.ts). */
+export const PUBLIC_API_USER_AGENT = 'hydration-neckwork-public-api'
+
+/**
  * Puts every request this server handles in a request scope, so the queries it
  * starts take a slot from `limiter`. Answers a refusal with Retry-After.
  */
-export function registerRequestAdmission(fastify: FastifyInstance, limiter: Limiter): void {
-  fastify.addHook('onRequest', (_req, _reply, done) => { scope.run(limiter, done) })
+export function registerRequestAdmission(fastify: FastifyInstance, limiter: Limiter, upstream?: UpstreamLane): void {
+  fastify.addHook('onRequest', (req, _reply, done) => {
+    scope.run(upstream && req.headers['user-agent'] === upstream.userAgent ? upstream.lane : limiter, done)
+  })
   fastify.addHook('onSend', async (_req, reply, payload) => {
     if (reply.statusCode === 503 && !reply.hasHeader('retry-after')) reply.header('retry-after', '5')
     return payload

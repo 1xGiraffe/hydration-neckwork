@@ -1,4 +1,5 @@
 import { cached, cachedSwr } from '../../services/cache.ts'
+import { PUBLIC_API_USER_AGENT } from '../../db/admission.ts'
 import { readBytesCapped } from '../../services/cappedBody.ts'
 
 // The public API's read of the explorer api, over the internal network.
@@ -47,7 +48,8 @@ export const EXPLORER_UPSTREAM_TIMEOUT_MS = 12_000
 // rows are each well under 1 MiB.
 export const EXPLORER_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024
 
-const USER_AGENT = 'hydration-neckwork-public-api'
+// The explorer api gives reads carrying this user agent their own query lane (db/admission.ts).
+const USER_AGENT = PUBLIC_API_USER_AGENT
 
 export class ExplorerUpstreamError extends Error {
   readonly statusCode: number

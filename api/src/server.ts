@@ -3,7 +3,7 @@ import cors from '@fastify/cors'
 import compress from '@fastify/compress'
 import { config } from './config.ts'
 import { createClickHouseClient, createLongOpClickHouseClient } from './db/client.ts'
-import { limiterFromEnv, registerRequestAdmission, registerRouteLogComment } from './db/admission.ts'
+import { limiterFromEnv, PUBLIC_API_USER_AGENT, registerRequestAdmission, registerRouteLogComment } from './db/admission.ts'
 import { startLoopDelayMonitor } from './services/loopDelayMonitor.ts'
 import {
   drainAccountSwapActivityQueue,
@@ -158,8 +158,11 @@ registerErrorPolicy(fastify)
 // Each read names its route in system.query_log (db/admission.ts).
 registerRouteLogComment(fastify, 'api')
 const requestLane = limiterFromEnv('API_REQUEST_QUERY', { max: 7, waitMs: 10_000, queue: 400 })
-registerRequestAdmission(fastify, requestLane)
-startLoopDelayMonitor(requestLane)
+// The public API's explorer reads (explorerUpstream.ts, which names itself by this
+// user agent) run on their own few slots, beside the readers' seven.
+const upstreamLane = limiterFromEnv('API_UPSTREAM_QUERY', { max: 3, waitMs: 10_000, queue: 400 })
+registerRequestAdmission(fastify, requestLane, { userAgent: PUBLIC_API_USER_AGENT, lane: upstreamLane })
+startLoopDelayMonitor(requestLane, upstreamLane)
 
 // CORS: anonymous reads for every origin (a fixed '*', so no Vary: Origin), the
 // private /user/ surface for none (routes/corsPolicy.ts).
