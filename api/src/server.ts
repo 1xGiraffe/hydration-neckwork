@@ -4,6 +4,7 @@ import compress from '@fastify/compress'
 import { config } from './config.ts'
 import { createClickHouseClient, createLongOpClickHouseClient } from './db/client.ts'
 import { limiterFromEnv, registerRequestAdmission, registerRouteLogComment } from './db/admission.ts'
+import { startLoopDelayMonitor } from './services/loopDelayMonitor.ts'
 import {
   drainAccountSwapActivityQueue,
   startAccountSwapActivityQueueDrain,
@@ -156,7 +157,9 @@ registerErrorPolicy(fastify)
 // refreshers and the live head always keep some (db/admission.ts).
 // Each read names its route in system.query_log (db/admission.ts).
 registerRouteLogComment(fastify, 'api')
-registerRequestAdmission(fastify, limiterFromEnv('API_REQUEST_QUERY', { max: 7, waitMs: 10_000, queue: 400 }))
+const requestLane = limiterFromEnv('API_REQUEST_QUERY', { max: 7, waitMs: 10_000, queue: 400 })
+registerRequestAdmission(fastify, requestLane)
+startLoopDelayMonitor(requestLane)
 
 // CORS: anonymous reads for every origin (a fixed '*', so no Vary: Origin), the
 // private /user/ surface for none (routes/corsPolicy.ts).

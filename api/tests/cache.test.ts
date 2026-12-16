@@ -87,6 +87,23 @@ describe('cached', () => {
     await expect(cachedSwr('swr', 100, 1000, load)).resolves.toBe('second')
   })
 
+  // The stale reader already has its answer, so the refresh it starts is no part of
+  // its request: it must take slots from the revalidation lane, never from the
+  // request lane whose live reads would otherwise queue behind a whole rebuild.
+  it('runs a stale refresh on the revalidation lane, outside the request lane', async () => {
+    vi.useFakeTimers()
+    const { cachedSwr, revalidationLane } = await import('../src/services/cache.ts')
+    const { createLimiter, currentRequestLimiter, inQueryLane } = await import('../src/db/admission.ts')
+    const requestLane = createLimiter(7, 10_000, 400)
+    const lanes: unknown[] = []
+    const load = vi.fn(async () => { lanes.push(currentRequestLimiter()); return lanes.length })
+    await inQueryLane(requestLane, () => cachedSwr('swr-lane', 100, 1000, load))
+    vi.advanceTimersByTime(101)
+    await expect(inQueryLane(requestLane, () => cachedSwr('swr-lane', 100, 1000, load))).resolves.toBe(1)
+    await Promise.resolve(); await Promise.resolve()
+    expect(lanes).toEqual([requestLane, revalidationLane])
+  })
+
   // A failing background refresh keeps the stale value, but must say so: silently it
   // left the /hdx dashboard's empty warm-up result in place for hours.
   it('logs a failed background refresh and keeps serving the stale value', async () => {

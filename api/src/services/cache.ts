@@ -1,3 +1,17 @@
+import { asBackground, createLimiter, inQueryLane, type Limiter } from '../db/admission.ts'
+
+// The query lane every stale-while-revalidate refresh runs on (cachedSwr): a few
+// slots of the process's pooled sockets, apart from the request lane, so a burst of
+// stale keys (a client paging an unwarmed directory sort) rebuilds in the
+// background at a bounded rate rather than filling the slots live requests wait on.
+const envInt = (name: string, def: number): number => {
+  const v = Number(process.env[name])
+  return Number.isInteger(v) && v > 0 ? v : def
+}
+export const revalidationLane: Limiter = createLimiter(envInt('SWR_REVALIDATE_SLOTS', 3), envInt('SWR_REVALIDATE_WAIT_MS', 120_000), envInt('SWR_REVALIDATE_QUEUE', 4_000))
+// Statements waiting on the lane past which a new refresh is not started at all.
+const REVALIDATION_QUEUE_MAX = envInt('SWR_REVALIDATE_QUEUE_SKIP', 1_000)
+
 // Single-flight TTL cache.
 //
 // This is the core mechanism that keeps ClickHouse load O(1) in the number of
@@ -430,8 +444,13 @@ export async function cachedSwr<T>(key: string, freshMs: number, staleMs: number
     const superseded = generation != null && hit.generation !== generation
     const stale = superseded || (hit.freshUntil ?? hit.expiresAt) <= now
     count(key, stale ? 'stale' : 'hit')
-    if (stale && !inflight.has(key)) {
-      loadAndCache(key, freshMs, staleMs, fn, generation).catch(err => {
+    if (stale && !inflight.has(key) && revalidationLane.waiting < REVALIDATION_QUEUE_MAX) {
+      // The reader already has its answer: the refresh belongs to no request, so it
+      // runs on its own bounded query lane (asBackground drops the request's slots
+      // and route) instead of queueing the request lane's reads behind a rebuild it
+      // did not wait for. A lane already that far behind skips this refresh; the
+      // stale value keeps serving and the next reader asks again.
+      asBackground(() => inQueryLane(revalidationLane, () => loadAndCache(key, freshMs, staleMs, fn, generation))).catch(err => {
         // The stale entry stays valid until staleMs; say so, or a failing recompute
         // keeps serving an old value for hours with nothing in the log.
         console.warn(`[cache] background refresh of ${key} failed; serving the stale value`, err instanceof Error ? err.message : err)
