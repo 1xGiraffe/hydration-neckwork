@@ -901,9 +901,8 @@ svg { display: block; }
   .contracts-tbl .cell-inline .addr-wrap { min-width: 0; }
   /* A shrunk pill must clip its own address, never paint it over the sibling
      beside it: min-width:0 on the pill lets the flex row squeeze it, but the
-     address span defaults to overflow:visible, so its glyphs used to render
-     outside the pill box and land on top of the next item (measured 47px of
-     overlap on a factory row). Same treatment the tag already gets. */
+     address span defaults to overflow:visible, so its glyphs would render
+     outside the pill box and land on top of the next item. Same treatment the tag already gets. */
   .contracts-tbl .cell-inline .addr-pill .a { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   /* The word costs 51px in a column that has room for the address and nothing
      else; the td's title carries it on this layout. It stays visible in the

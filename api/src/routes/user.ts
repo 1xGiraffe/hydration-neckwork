@@ -504,7 +504,7 @@ export async function userRoutes(fastify: FastifyInstance) {
     return withUserErrors(reply, async () => tagRef(await setTagMembers(accountId, id, tagId, body.data.add ?? [], body.data.remove ?? [])))
   })
 
-  // Drag/keyboard reorder of a tag's members (B3): `accountIds` must be a
+  // Drag/keyboard reorder of a tag's members: `accountIds` must be a
   // permutation of the tag's CURRENT members — setMemberOrder 400s otherwise,
   // rather than best-effort applying a client order that dropped or duplicated
   // an id.

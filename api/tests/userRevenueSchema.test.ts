@@ -5,8 +5,7 @@ import { splitSqlStatements } from '../src/db/schemaBootstrap.ts'
 // The user-revenue watermark MVs sit on ingestion paths — raw-live's balance
 // observations, the snapshot MVs' pool-state grids, the money-market and
 // liquidity-mining projections. An MV that throws, or puts a NULL into an
-// ordinary column, fails the SOURCE insert and stalls ingestion (the
-// 2026-10-02 raw-live outage). These pins hold every SELECT to non-Nullable
+// ordinary column, fails the SOURCE insert and stalls ingestion. These pins hold every SELECT to non-Nullable
 // source columns and conversion-free expressions, and keep the declarations
 // idempotent.
 const statementsOf = (file: string) =>

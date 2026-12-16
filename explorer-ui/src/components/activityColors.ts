@@ -279,11 +279,9 @@ export function activityBadge(r: ActivityRow): { label: string; col: string } {
     return { label: a === 'Settle' && r.bilPartial ? 'Redemption partly settled' : BIL_LABELS[a] ?? 'BIL', col: BIL_COLORS[a] ?? CAT.bil }
   }
   if (r.type === 'intent') return { label: intentLabel(r.intentKind, r.intentAction), col: INTENT_COLORS[r.intentAction ?? ''] ?? CAT.intent }
-  // A cross-chain swap is a SWAP, in every state. The badge used to say `Sent`
-  // in the cross-chain colour until the destination resolved, on the reasoning
-  // that the on-chain half says nothing about delivery — but that named the
-  // wrong thing: it read as a transfer of the input asset to the destination
-  // chain, which is never what happens. The action is what the badge names; the
+  // A cross-chain swap is a SWAP, in every state. A `Sent` badge until the
+  // destination resolves would read as a transfer of the input asset to the
+  // destination chain, which is never what happens. The action is what the badge names; the
   // delivery is a state the row shows beside it.
   if (r.type === 'xcswap') {
     const status = r.xcswapStatus

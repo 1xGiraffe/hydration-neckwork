@@ -10,7 +10,7 @@ import { readIceSettlements, type IceCompletionRef } from '../../services/iceSet
 // DCA. Both rest on chain with the owner's `assetIn` under a named reserve until
 // a solver's ICE.submit_solution fills them.
 //
-// Public-owned (spec: "Isolation rule"), so the status rule the explorer's intent
+// Public-owned (api/tests/public/isolation.test.ts), so the status rule the explorer's intent
 // page uses is restated here rather than imported — but it MUST agree with it: an
 // order that reads "open" on one surface may not read "filled" on the other.
 

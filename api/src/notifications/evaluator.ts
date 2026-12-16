@@ -239,9 +239,8 @@ export interface GroupVisit { all: readonly string[]; visited: readonly string[]
  *
  * The fetch budget lets one tick ask only SOURCE_FETCH_CAP groups, so with more
  * groups than that every tick leaves some unasked. Holding the whole lane while
- * any group was deferred was the wrong cure: past the cap EVERY tick defers one,
- * so the cursor never moved again — the account-activity cursor stood at the
- * same block from 2026-09-16 to 2026-09-25 while the clamp re-read the same 600
+ * any group is deferred would not do: past the cap EVERY tick defers one,
+ * so the cursor would never move again while the clamp re-reads the same 600
  * blocks each tick, with a 750-block page for every target where a few blocks
  * would do (and a busy target's page saturates over 750 blocks, which IS a loss).
  *
@@ -1145,8 +1144,7 @@ export function wormholeReleaseText(releasableAt: string | null, nowMs = Date.no
 // One match → the {title, body, path} the shared renderer turns into all three
 // surfaces. Pure: everything it needs is already on the match.
 // `rule` is kept in the signature (every caller has one to hand and a lane may
-// need it again) but no message is shaped by it now that the health-factor body
-// no longer restates the rule description.
+// need it again) but no message is shaped by it.
 export function renderMatch(match: RuleMatch, _rule: NotificationRule, viewerTag: ViewerTag): RenderInput {
   const p = match.payload
   switch (p.lane) {

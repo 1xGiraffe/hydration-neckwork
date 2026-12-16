@@ -649,9 +649,9 @@ describe('loadScaledFlows', () => {
     const client = fakeClient((q, p) => {
       if (tagged('mm:scaled-flows')(q)) {
         expect(p.lo).toBe(999) // bucket 0's end block
-        // One move per (contract, block, event index), never per block (finding 2).
+        // One move per (contract, block, event index), never per block.
         expect(q).toContain('GROUP BY contract_address, block_height, event_index')
-        // The index slice is deduplicated on its replacement key (finding 1) and read at the moves' blocks.
+        // The index slice is deduplicated on its replacement key and read at the moves' blocks.
         expect(q).toMatch(/money_market_reserve_indices FINAL/)
         expect(q).toContain('block_height IN (SELECT block_height FROM price_data.atoken_scaled_deltas')
         return [row(VDEBT, 1, { delta: '500', principal: '550', moves: 1 }), row(ATOKEN, 2, { delta: '-200', principal: '0', moves: 0, nostate: 1, nlo: 2_500, nhi: 2_500, nrids: [1] })]

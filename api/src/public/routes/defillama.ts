@@ -5,7 +5,7 @@ import type { ClickHouseClient } from '../../db/client.ts'
 import { errorEnvelope } from '../schemas/common.ts'
 import { MAX_BACKFILL_DAYS, backfillRangeError, defillamaBackfill, defillamaVolume } from '../services/defillama.ts'
 
-// The DefiLlama facade (spec § Phase 2 → "DefiLlama facade"). These two routes
+// The DefiLlama facade. These two routes
 // replace HydraDX-api's /defillama/v1/* by a base-URL swap, so their paths,
 // field names and JSON types are the incumbent's — deliberately NOT the /v1 wire
 // conventions, which is why they live outside /v1. The semantics behind the

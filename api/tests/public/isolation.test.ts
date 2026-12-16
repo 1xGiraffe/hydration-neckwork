@@ -4,9 +4,8 @@ import { fileURLToPath } from 'node:url'
 import { join, posix } from 'node:path'
 
 // The public API is a frozen, versioned contract; the explorer's read models are
-// not. This test pins the import allow-list from the design spec
-// (AGENTS.md § Public API, "Isolation
-// rule") so neither surface can start depending on the other by accident.
+// not. This test pins the import allow-list (AGENTS.md § Public API) so neither
+// surface can start depending on the other by accident.
 const API_SRC = fileURLToPath(new URL('../../src/', import.meta.url))
 const PUBLIC_DIR = 'public/'
 

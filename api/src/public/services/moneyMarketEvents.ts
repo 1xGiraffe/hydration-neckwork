@@ -7,8 +7,8 @@ import { resolveSingleAccountForms } from './accountBalances.ts'
 // /v1/accounts/:account/money-market-events, read from
 // `account_money_market_activity` — the account-first projection of the raw
 // money-market event stream. Public-owned; the reserve-address mapping below is a
-// deliberate restatement of the explorer's, which the isolation rule keeps out of
-// reach (spec: "Isolation rule").
+// deliberate restatement of the explorer's, which the isolation rule
+// (api/tests/public/isolation.test.ts) keeps out of reach.
 
 // The user-facing events this endpoint publishes, in the model's own pascal case.
 // The table also carries the reserves' ERC-20 plumbing (Transfer, Approval, Mint,
@@ -135,7 +135,7 @@ function amountFor(row: ActivityRow): string | null {
   // LiquidationCall's `amount` is debtToCover, denominated in the DEBT asset,
   // while the row's own asset_address is the COLLATERAL reserve. Publishing that
   // pair would report one asset's amount against another's id, so the seized
-  // collateral is the amount here (spec: "Event names").
+  // collateral is the amount here.
   const value = row.event_name === 'LiquidationCall' ? row.liquidated_collateral_amount : row.amount
   const trimmed = String(value ?? '').trim()
   return /^\d+$/.test(trimmed) ? trimmed : null

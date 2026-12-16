@@ -392,9 +392,9 @@ describe('replayPauses', () => {
 
 // Stableswap stores only NON-default tradability (the setter deletes the row
 // when the state returns to fully tradable), so the current restriction set is
-// the newest event per (pool, asset) whose bits are not 15. This used to be a
-// second whole-history raw_events scan with a window function; it now folds the
-// rows the shared tradability ledger already holds.
+// the newest event per (pool, asset) whose bits are not 15, folded from the rows
+// the shared tradability ledger already holds rather than a second whole-history
+// raw_events scan.
 describe('stableswapTradabilityFromEvents', () => {
   const ev = (block: number, index: number, poolId: number, assetId: number, bits: number, name = 'Stableswap.TradableStateUpdated') =>
     ({ event_name: name, block_height: block, event_index: index, args_json: JSON.stringify({ poolId, assetId, state: { bits } }) })
@@ -474,8 +474,8 @@ describe('egressSinkChain', () => {
 })
 
 // The registry and whitelist families are read whole from an in-process ledger,
-// so the two SQL derivations they used to be — newest-row-per-asset and the
-// whitelisted-minus-dispatched anti-join — are pure functions over its rows.
+// so newest-row-per-asset and the whitelisted-minus-dispatched anti-join are
+// pure functions over its rows.
 const registryEvent = (asset: number, block: number, index: number, limit: string) =>
   ({ block_height: block, block_timestamp: `2026-08-01 00:00:${String(index).padStart(2, '0')}`, extrinsic_index: 1, event_index: index, asset_id: asset, xcm_rate_limit: limit })
 

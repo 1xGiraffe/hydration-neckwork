@@ -264,7 +264,7 @@ describe('Tags hub — smoke render (logged out)', () => {
     // login-lists.spec.ts's "an owned public list links to its detail page").
     expect(hrefOf(html, 'DeFi desks')).toBeUndefined()
     // Logged out: no reorder/new-list affordances, but a real Subscribe
-    // button (C12) — same appearance as the logged-in one, opening the login
+    // button — same appearance as the logged-in one, opening the login
     // dialog instead of a dead "log in first" prompt.
     expect(html).not.toContain('New list')
     expect(html).toContain('Subscribe')
@@ -281,10 +281,9 @@ describe('Lists — smoke render (logged out)', () => {
     expect(html).toMatch(/sign in/i)
     // Owned-list management stays gated: no reorder/new-list affordances.
     expect(html).not.toContain('New list')
-    // New user request: public lists are no longer Tags-hub-only — the same
-    // browsable/subscribable table (PublicListsPanel) now renders here too,
-    // logged out included, with a real Subscribe button (C12) rather than a
-    // dead "log in first" prompt.
+    // Public lists are not Tags-hub-only: the same browsable/subscribable
+    // table (PublicListsPanel) renders here too, logged out included, with a
+    // real Subscribe button rather than a dead "log in first" prompt.
     expect(html).toContain('Public lists')
     expect(html).toContain('DeFi desks')
     expect(html).toContain('Subscribe')

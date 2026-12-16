@@ -18,9 +18,9 @@ import {
   writeBatch, type ForumState, type StoredPost, type WriteBatch,
 } from './store.js'
 
-// The Subsquare → forum sync (spec: a resumable one-time full import, then a batch
-// every few minutes). The user's explicit exception to the per-block preference: this
-// source is not the chain, so it arrives in batches.
+// The Subsquare → forum sync: a resumable one-time full import, then a batch
+// every few minutes. Unlike the chain models it is not per block: this source is
+// not the chain, so it arrives in batches.
 //
 // A cycle:
 //   1. list pass — every collection's list, every page (about twenty requests): an

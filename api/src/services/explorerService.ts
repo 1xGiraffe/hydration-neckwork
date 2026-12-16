@@ -5212,9 +5212,9 @@ export function boundSubstrateAccount(
 }
 
 // The two alias queries below are ORDER BY'd because their rows reach the client as
-// an array. Reading raw_account_aliases they came back in part order, which changed
-// under merges; the directory is small enough to sort outright, so `aliases` is now
-// stable across requests instead of merely usually-stable.
+// an array. Unordered, raw_account_aliases returns them in part order, which changes
+// under merges; the directory is small enough to sort outright, so `aliases` is
+// stable across requests.
 // Like normalizeAddress, but re-anchors a bound EVM H160 to its substrate account
 // (see boundSubstrateAccount). For callers that don't already hold the alias rows.
 async function canonicalizeAddress(input: string): Promise<NormalizedAddress | null> {
@@ -9987,11 +9987,9 @@ function xcswapSettlementFields(settlement: XcswapSettlement | null): Partial<Ac
 // carried out, not actions of their own: fold them wherever the swap row is shown —
 // every surface, with no escape hatch.
 //
-// The extrinsic and block pages used to keep them on `keepPot`, the switch the ICE pot
-// also takes, on the reasoning that those pages answer how an order executed. That was
-// wrong for this family: the legs name neither the destination nor the asset the caller
-// actually bought, so the page read as an unrelated fee swap plus a Wormhole send by a
-// contract, and the swap row beside them only made the duplication plainer. The ICE pot
+// The extrinsic and block pages fold them too: the legs name neither the destination
+// nor the asset the caller actually bought, so unfolded the page would read as an
+// unrelated fee swap plus a Wormhole send by a contract, beside the swap row. The ICE pot
 // keeps its own `keepPot` — a settlement trade there IS a distinct on-chain action by a
 // distinct actor, which is the difference.
 //
@@ -37446,7 +37444,7 @@ export async function getDailyActivity(scope: string, filters: DailyFilters = {}
       let names: readonly string[]
       let ignoreToken = false
       // Intent rows carry asset_refs on the placement alone: Intent.IntentSubmitted
-      // names the pair, every later event carries the id only (spec §5.1). Over an
+      // names the pair, every later event carries the id only. Over an
       // intent-only name list a token filter therefore tests the placements and counts
       // the fills, DCA trades, cancels and expiries without token filtering.
       let intentOnly = false
@@ -37470,7 +37468,7 @@ export async function getDailyActivity(scope: string, filters: DailyFilters = {}
       } else if (type === 'liquidity') {
         // Referral claims render as liquidity rows without being liquidity-pallet
         // events; they carry their own 'ClaimReferral' action, so only that filter
-        // selects Referrals.Claimed — the LM 'Claim' no longer includes it.
+        // selects Referrals.Claimed — the LM 'Claim' excludes it.
         names = filters.action === 'ClaimReferral'
           ? ['Referrals.Claimed']
           : [...liquidityActionEventNames(filters.action), ...v3LiquidityHistogramNames(filters.action)]

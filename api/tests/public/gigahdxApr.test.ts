@@ -9,7 +9,7 @@ import {
 } from '../../src/services/gigahdxApr.ts'
 
 // The GIGAHDX staking APR (Semantics 10). The pinned numbers are computed from
-// the spec's formulas, not from this implementation's output:
+// the formulas below, not from this implementation's output:
 //
 //   votingMeasured = 100 · 8 · paidOut · secondsPerYear/spanSeconds / medianWeighted
 //   baseMeasured   = median over w ∈ {7,14,28} of

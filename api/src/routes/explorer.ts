@@ -146,7 +146,7 @@ const MAX_WINDOWED_ACTIVITY_OFFSET = 900_000
 // its own keyed sources: the Omnipool's ~8.1M trades and liquidity actions, growing by
 // ~50k a week.
 const MAX_LOCATED_ACTIVITY_OFFSET = 20_000_000
-// An action or a token no longer changes which bound applies: both are counted exactly,
+// An action or a token does not change which bound applies: both are counted exactly,
 // so a filtered feed is servable to the end of the total it publishes just like the
 // unfiltered one. A per-account refusal (a structural pot whose transfer subordination
 // exceeds the query memory ceiling) still falls back to the window at request time, and
@@ -172,8 +172,8 @@ export function dateParam(q: Record<string, unknown>, key: string): string | und
 const MAX_LIST_OFFSET = 20_000_000
 const listOffsetSchema = z.coerce.number().int().min(0).max(MAX_LIST_OFFSET).optional()
 // null = out of range. Refused rather than quietly answered with page one, which
-// is what an offset past the ceiling used to get: a stale or hand-edited page
-// number served the newest rows under the reader's page number.
+// would serve a stale or hand-edited page number the newest rows under the
+// reader's page number.
 // Exported (with the parsers below it) so the user-tag aggregate routes
 // (routes/user.ts) accept and validate the same query params the system
 // tag/address routes do, through the exact same code — see that file's
@@ -240,10 +240,10 @@ export function dailyActivityFilters<T extends { type?: string }>(filters: T): T
   return filters.type == null ? filters : { ...filters, type: ACTIVITY_TYPE_ALIASES[filters.type] ?? filters.type }
 }
 
-// A supplied filter the server cannot honour used to be dropped in silence: an
-// unrecognized `type` fell back to `all` and answered with the UNFILTERED total
+// A supplied filter the server cannot honour is never dropped in silence: an
+// unrecognized `type` falling back to `all` would answer with the UNFILTERED total
 // under the caller's own filtered parameters, and a malformed `min`/`unit`/`from`/
-// `to` simply vanished. Silently widening a request is a wrong answer wearing the
+// `to` would simply vanish. Silently widening a request is a wrong answer wearing the
 // caller's query string — strictly worse than refusing it — so every shared list
 // filter is validated once, here, for every route this plugin owns.
 //

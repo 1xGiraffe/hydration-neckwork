@@ -17,8 +17,8 @@ import { resolveDisplayAccountId } from './explorerService.ts'
 import { tagForAccount } from './tagService.ts'
 
 // User tag lists: named collections of tags, each tag holding member
-// accounts. Owned by one account; shareable by invite or publicly (Task 7);
-// prioritized per viewer (Task 8). The api process is the single writer —
+// accounts. Owned by one account; shareable by invite or publicly;
+// prioritized per viewer. The api process is the single writer —
 // these maps ARE the model, ClickHouse is their durability. Every mutation
 // updates memory first, then persists; every row uses the ReplacingMergeTree
 // soft-delete idiom (insert with deleted=1 to remove).
@@ -693,15 +693,11 @@ export interface DirectoryFold {
 // members per list across up to 200 subscriptions, so 4,000,000 pairs is
 // reachable on paper and the fold needs a ceiling of its own.
 //
-// What that ceiling MEANS changed: the fold used to travel as query_params,
-// which @clickhouse/client puts in the request URI, against a 1 MiB
-// max_uri_size that is server config rather than a per-request setting — so
-// the cap had to sit around 3,000, and a viewer past it lost folding
-// everywhere while their tag pills kept rendering from the uncapped
-// client-side tag map. It now rides the query text in the POST body
-// (viewerFoldWithSql in explorerService), bounded only by max_query_size,
-// which the same call raises per request. So this is no longer a transport
-// limit but a plain budget on how much SQL one page build may carry:
+// The fold rides the query text in the POST body (viewerFoldWithSql in
+// explorerService), bounded only by max_query_size, which the same call raises
+// per request — never query_params, which @clickhouse/client puts in the request
+// URI against a 1 MiB max_uri_size that is server config. So the ceiling is not a
+// transport limit but a plain budget on how much SQL one page build may carry:
 // roughly 110 bytes per pair across fold_ids and fold_keys, putting 50,000
 // pairs at ~5.5 MB of literals — comfortably inside the 64 MiB the query
 // asks for, and well past any real viewer (the largest today folds ~6,000).

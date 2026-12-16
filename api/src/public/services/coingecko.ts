@@ -7,7 +7,7 @@ import { DECIMAL_STRINGS, amountUnitSql, formatUnits, legsCteSql, readAnchor, sc
 import { ensurePoolService } from './poolWiring.ts'
 
 // The CoinGecko facade: a drop-in replacement for HydraDX-api's
-// /coingecko/v1/* endpoints (spec § Phase 2 → "CoinGecko facade"). CoinGecko is
+// /coingecko/v1/* endpoints. CoinGecko is
 // registered against the OLD service, so the field names, the pair
 // canonicalisation and the price/volume definitions below are deliberately the
 // old feed's, not this API's /v1 conventions — a base-URL swap must not change

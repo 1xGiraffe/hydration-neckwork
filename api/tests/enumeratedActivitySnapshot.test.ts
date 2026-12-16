@@ -29,7 +29,7 @@ describe('the enumerated activity snapshot is one shared read', () => {
   it('keys on the source set, so types reading the same sources share one entry', () => {
     expect(enumeratedActivityKey(accounts, 'all')).toBe(enumeratedActivityKey(accounts, 'transfer'))
     // `liquidity` reads the concentrated-liquidity acts on top of the reward claims `mm`
-    // shares with it, so the two no longer collapse (they did until 2026-09-09).
+    // shares with it, so the two keys differ.
     expect(enumeratedActivityKey(accounts, 'liquidity')).not.toBe(enumeratedActivityKey(accounts, 'mm'))
     expect(enumeratedActivityKey(accounts, 'liquidity')).toContain(':rewards+v3:')
 

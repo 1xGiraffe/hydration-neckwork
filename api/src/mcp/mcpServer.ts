@@ -111,7 +111,7 @@ function toolCallback(def: ToolDefinition, ctx: ToolContext) {
 /**
  * Builds a fresh MCP server with every registered tool bound to `ctx`.
  *
- * One per request: the transport is stateless (spec § 2), so nothing survives
+ * One per request: the transport is stateless, so nothing survives
  * between calls and any number of agents can connect without server memory.
  */
 export function createMcpServer(ctx: ToolContext): McpServer {

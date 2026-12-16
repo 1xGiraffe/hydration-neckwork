@@ -363,7 +363,7 @@ describe('decideParaBlockTime', () => {
   })
 
   // THE load-bearing guard: an out-of-band sample must not MOVE the value. The
-  // reviewer's 600k-block sweep found ~1% of 100-block windows above the old
+  // a 600k-block sweep finds ~1% of 100-block windows above the
   // 6s/12s boundary; holding is what keeps such a moment from rescaling every
   // projected date and republishing the whole lock snapshot.
   it('holds the previous value on an out-of-band measurement instead of moving', () => {

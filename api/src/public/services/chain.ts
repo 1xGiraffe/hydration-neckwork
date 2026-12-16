@@ -4,8 +4,8 @@ import { iso } from '../schemas/common.ts'
 
 // Chain lookups for GET /v1/extrinsics/*, GET /v1/otc/orders/:orderId and
 // GET /v1/staking/events — the three surfaces the Hydration UI reads out of the
-// archive indexer today. Public-owned: the explorer resolves the same facts, but
-// this file never imports explorerService (spec: "Isolation rule"), so the rules
+// archive indexer. Public-owned: the explorer resolves the same facts, but
+// this file never imports explorerService (api/tests/public/isolation.test.ts), so the rules
 // that give each answer its meaning are restated here rather than shared.
 
 // ---------------------------------------------------------------------------

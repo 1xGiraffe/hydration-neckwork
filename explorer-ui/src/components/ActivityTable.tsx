@@ -431,8 +431,8 @@ function BilFlow({ r, headed }: { r: ActivityRow; headed?: boolean }) {
 export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: boolean; now: number }) {
   // A hop's two ends ARE its phrase, so cross-chain is the one family that keeps
   // them on a headed surface too. Naming one end in a page subtitle is not the same
-  // as drawing the journey: this page's Activity row used to read "AAVE 30.4" and
-  // say nothing about where it came from or landed. So both xcm branches below
+  // as drawing the journey: a bare "AAVE 30.4" says nothing about where it came
+  // from or landed. So both xcm branches below
   // ignore `headed` for the chain badges, and the detail page reads like its row.
   if (r.type === 'xcm' && r.xcmDir === 'in' && r.asset) {
     // Inbound: origin chain (+ source account when the crosschain index resolved

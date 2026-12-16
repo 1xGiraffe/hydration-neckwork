@@ -344,8 +344,7 @@ describe('volume repair helpers', () => {
   // at 0 would put a 0 low into every candle of its bucket). A repair of that
   // block writes exactly what the live path wrote — nothing for the leg — and
   // says so, since a run that skips thousands of legs is a broken price load,
-  // not a gap. H2O had exactly such a gap (blocks 13,029,404–13,033,543,
-  // 2026-07-06 23:50 to 07-07 08:00), which is what aborted the first repair.
+  // not a gap.
   it('books nothing for a targeted leg without an event-time price, like the live extractor, and reports it', () => {
     const aliases: AliasState = { atokenToBase: new Map(), lpToDisplay: new Map(), decimals: new Map([[1, 12], [0, 12]]) }
     const prices = new Map([['123:0', '0.010000000000']])

@@ -41,7 +41,7 @@ const ASSETS_TTL_MS = 30_000
 /**
  * `format: "json"` answers with the INTERPRETED record rather than an echo of
  * the upstream body: amounts scaled out of their raw units, nested asset refs
- * collapsed, accounts named. That is the product (spec § 1), and it is also what
+ * collapsed, accounts named. That is the product, and it is also what
  * keeps a reply inside the text budget.
  */
 function compactHolder(h: HoldersPage['holders'][number], decimals: number, symbol: string) {

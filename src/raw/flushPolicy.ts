@@ -1,10 +1,10 @@
 // When the raw pipeline flushes, and why it is not simply "every SQD batch".
 //
-// Every batch used to end in flushAll(), which is one INSERT per non-empty table.
-// A batch at chain head is ~2 blocks, so that produced ~6,550 parts per day into
-// each of raw_blocks, raw_extrinsics, raw_calls, raw_events and
-// raw_block_snapshots, and the merges that fold those into 3-41 GiB tables re-read
-// ~128 GiB/day (uncompressed) to write ~9 GiB.
+// Ending every batch in flushAll() would be one INSERT per non-empty table. A batch
+// at chain head is ~2 blocks, so that produces ~6,550 parts per day into each of
+// raw_blocks, raw_extrinsics, raw_calls, raw_events and raw_block_snapshots, and
+// the merges that fold those into 3-41 GiB tables re-read ~128 GiB/day
+// (uncompressed) to write ~9 GiB.
 //
 // ClickHouse's own answer to this, async_insert, cannot help here and is already
 // enabled: async_insert=1 and wait_for_async_insert=1 are 26.3 server defaults.

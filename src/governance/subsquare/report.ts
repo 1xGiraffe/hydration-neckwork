@@ -5,7 +5,7 @@ import { COLLECTIONS, SUMMARY_KEY, type SsComment } from './parse.js'
 import { flattenThread, imageUrlsIn } from './rows.js'
 import type { CycleResult } from './sync.js'
 
-// The validation report (spec §5.5) for a full import: Subsquare's totals against what
+// The validation report for a full import: Subsquare's totals against what
 // was read and stored, per-thread comment counts against commentsCount, 20 threads
 // compared field by field with the stored rows, author resolution, Subsquare's own
 // moderation flags, and the image re-hosting outcome. Text bodies never appear in it.

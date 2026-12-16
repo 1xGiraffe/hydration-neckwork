@@ -5,7 +5,7 @@ import {
   routedBucketSql, routedTradesUsd, scaledUsd,
 } from '../../services/poolVolumes.ts'
 
-// The DefiLlama facade (spec § Phase 2 → "DefiLlama facade"). Two endpoints,
+// The DefiLlama facade. Two endpoints,
 // both shaped by HydraDX-api's incumbent /defillama/v1/* so that repointing the
 // adapter is a base-URL swap:
 //
@@ -22,7 +22,7 @@ import {
 // Both numbers come from the same netted-trade chain the /v1 volume surface uses
 // (routedNettedCteSql in poolVolumes.ts), so the facade cannot drift from
 // /v1/stats/platform: a trade counts ONCE, at the larger of its two boundary
-// sides, per the spec's § Semantics 2.
+// sides.
 //
 // The Hydration Data Lake's platformTotalVolumesByPeriod, which the DefiLlama
 // adapter reads today, counts one side of every FILL instead — so a routed
@@ -67,9 +67,8 @@ import {
  * requests, each chunk computed once and then cached for a day.
  *
  * Deliberately left at 62 rather than lowered for the 2 s move: it is quoted in
- * the 400 body, so a consumer's paging loop is written against it, and the
- * failure it used to guard against (a single query breaching the memory cap) is
- * now handled per chunk instead. What it does NOT bound is a request's total wall
+ * the 400 body, so a consumer's paging loop is written against it, and a single
+ * query breaching the memory cap is handled per chunk instead. What it does NOT bound is a request's total wall
  * time, which is the sum of its chunks: 62 days of the busiest era is ~7.7 M legs
  * today (about 6 chunks, ~22 s cold) and ~23 M at 3 x the block rate (about 16
  * chunks, ~60 s cold). That is a slow response for a bulk reindex endpoint whose

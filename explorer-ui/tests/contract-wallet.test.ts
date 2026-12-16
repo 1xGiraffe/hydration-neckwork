@@ -86,7 +86,7 @@ describe('contract wallet store', () => {
   })
 })
 
-// The hard isolation requirement (spec §7.5): the contract-write wallet layer
+// The hard isolation requirement: the contract-write wallet layer
 // must never touch the login session. The runtime test above proves no write
 // happens on the flows we exercise; this one pins the import graph so a future
 // edit can't quietly wire the dialog into session.ts or the authed userApi.

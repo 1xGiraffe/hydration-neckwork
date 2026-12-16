@@ -16,9 +16,8 @@ import { fakeClient, insertedRows, type FakeClient } from './helpers/userFakes.t
 // visible.
 //
 // Advancing the cursor to a block the source could not have shown is a permanent
-// loss: the window only moves forward. Measured live 2026-08-20 — the lane
-// evaluated (13706246, 13706261], the page's newest qualifying row was still
-// 13706219, and the $1,091.96 swap in block 13706258 was never seen again.
+// loss: the window only moves forward, so a row the page did not yet hold is
+// never seen again.
 //
 // So a lane advances only as far as its SOURCE has demonstrably reached.
 describe('the cursor a feed-backed lane may advance to', () => {

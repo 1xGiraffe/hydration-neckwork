@@ -10,7 +10,7 @@
  * line an agent reads: no unscaled integer, no AccountId32 hex, no placeholder
  * block height on an unconfirmed row.
  *
- * Fixture provenance (scratchpad `samples/`, probed 2026-09-18, head ≈ 14,743,700):
+ * Fixtures are real /explorer responses (head ≈ 14,743,700):
  *   SWAP             explorer_address_13b6hRR…p3hMN_activity_limit_5.json[0]
  *   DCA_EXECUTION    explorer_tag_treasury_activity_limit_3.json[0]
  *   LIQUIDITY_ADD    explorer_pool_690_activity_limit_3.json[1]

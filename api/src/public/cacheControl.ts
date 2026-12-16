@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 
 // Explicit HTTP caching for the public surface, aligned with each endpoint's
-// internal freshness window (spec: "Caching"). The nginx sidecar keys its
+// internal freshness window. The nginx sidecar keys its
 // micro-cache on the request URI and honors these headers for entry lifetime, so
 // N clients polling the same endpoint collapse to at most one upstream request
 // per max-age — the same mechanism the explorer's proxy uses.

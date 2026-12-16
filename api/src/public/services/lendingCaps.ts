@@ -6,8 +6,7 @@ import {
 import { type MmReserveState, moneyMarketSupply } from './moneyMarketReserves.ts'
 
 // GET /lending/v1/caps — per-reserve supply/borrow caps, current supply/borrow and
-// utilization for every money-market reserve (spec § Phase 2 → "hydration.net
-// stats + lending caps").
+// utilization for every money-market reserve.
 //
 // The caps themselves — configurator events decoded from `raw_evm_logs`, HOLLAR
 // facilitator buckets attributed to a market through its aToken, and their

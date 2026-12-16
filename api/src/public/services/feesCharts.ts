@@ -15,7 +15,7 @@ import { DECIMAL_STRINGS, scaledUsd } from '../../services/poolVolumes.ts'
 // so the parameter names, the response shape and the bucket timestamps below are
 // the incumbent's, not this surface's. Its values are JSON NUMBERS rather than
 // decimal strings, which makes it one of the inherited-contract exceptions to the
-// design spec's § Wire conventions (with /defillama/v1, /hydration-web/v1 and
+// surface's decimal-string wire convention (with /defillama/v1, /hydration-web/v1 and
 // /lending/v1) — every one of them reproduces a contract this API did not write.
 // Everything numeric is still accumulated as an integer count of 1e-12 USD
 // (poolVolumes' scale) and converted to a double exactly once, at the wire.
@@ -81,9 +81,8 @@ import { DECIMAL_STRINGS, scaledUsd } from '../../services/poolVolumes.ts'
 // oracle instead, which is why per-bucket values agree in magnitude rather than
 // to the cent.
 //
-// ONE DEVIATION FROM THE SPEC'S NAMED SOURCE. It lists `borrow_apr` as coming
-// from `money_market_reserve_rates`. This reads
-// `money_market_reserve_state_history` instead, because a rate alone is not an
+// `borrow_apr` is read from `money_market_reserve_state_history`, not
+// `money_market_reserve_rates`, because a rate alone is not an
 // amount: turning `variable_borrow_rate` into revenue needs the outstanding debt
 // it applies to, and that view is the only model that carries debt over time.
 // Having it, the rate is redundant — Aave's own accrual is

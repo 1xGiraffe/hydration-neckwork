@@ -426,8 +426,8 @@ CREATE TABLE IF NOT EXISTS price_data.routed_volume_hourly (`hour` DateTime, `vo
 -- Staging twin for routed_volume_hourly, identical in every respect (REPLACE PARTITION source).
 CREATE TABLE IF NOT EXISTS price_data.routed_volume_hourly_staging (`hour` DateTime, `volume_usd` Decimal(38, 12), `trades` UInt32, `unpriced_trades` UInt32, `registry_fp` UInt64, `computed_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(computed_at) PARTITION BY toYYYYMM(hour) ORDER BY hour SETTINGS index_granularity = 8192;
 
--- GIGAHDX voting-reward read models, for GET /v1/staking/gigahdx/voting-apr
--- (spec § Semantics 10). Two tiny MV-fed projections over raw_events:
+-- GIGAHDX voting-reward read models, for GET /v1/staking/gigahdx/voting-apr.
+-- Two tiny MV-fed projections over raw_events:
 --
 --   gigahdx_reward_allocations — one row per GigaHdxRewards.RewardPoolAllocated.
 --     The pallet DELETES its per-referendum storage once the last voter's reward

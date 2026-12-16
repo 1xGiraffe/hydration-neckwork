@@ -28,7 +28,7 @@ import {
 //
 // Every response shape below is load-bearing. The rules were established by
 // running forge 1.5.1 and hardhat-verify 3.x against a recording proxy
-// (mrq1911's sourcify-verification branch, adopted as-is per the spec).
+// (mrq1911's sourcify-verification branch, adopted as-is).
 
 const submitBody = z.object({
   stdJsonInput: z.object({ language: z.string(), sources: z.record(z.string(), z.unknown()) }).loose(),

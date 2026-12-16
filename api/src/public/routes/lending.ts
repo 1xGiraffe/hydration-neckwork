@@ -5,8 +5,7 @@ import type { ClickHouseClient } from '../../db/client.ts'
 import { zAssetId, zIsoTimestamp } from '../schemas/common.ts'
 import { lendingCaps } from '../services/lendingCaps.ts'
 
-// Money-market caps and utilization (spec § Phase 2 → "hydration.net stats +
-// lending caps"). A superset of HydraDX-api's `/lending/v1/caps`: same path, the
+// Money-market caps and utilization. A superset of HydraDX-api's `/lending/v1/caps`: same path, the
 // same four field names and JSON-number types on every row, plus the per-reserve
 // detail the incumbent could not serve. Outside /v1 because the inherited fields
 // are not the /v1 wire conventions.

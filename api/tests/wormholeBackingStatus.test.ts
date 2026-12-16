@@ -322,8 +322,8 @@ describe('classifyBacking when custody is a carried-over reading', () => {
 })
 
 describe('classifyBacking when the indexed head is stale', () => {
-  // The 2026-10-02 shape: raw-live stopped, the indexed head froze, and issuance
-  // stayed pinned to it while custody kept being read live. Every outbound send
+  // When ingestion stops, the indexed head freezes and issuance stays pinned to
+  // it while custody keeps being read live. Every outbound send
   // after the freeze was already released from custody on the origin yet still
   // inside the pinned supply, so the residual fell by one transfer per send.
   const short = 227_031_998_904n - 3_532_000_000n

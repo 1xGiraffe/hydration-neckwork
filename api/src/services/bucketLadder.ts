@@ -1,17 +1,15 @@
 // Wall-clock bucket steps for every zoomable history series.
 //
-// History used to be bucketed by BLOCK count — `(maxb - minb) / 180` — so a
-// bucket's duration was whatever 1/180th of the range happened to be in wall
-// time. Block time went 12s -> 6s -> 2s over the chain's life, so a single
-// series carried 2.6-day points early and 0.95-day points at the head, a zoomed
-// window landed on sizes like 75 minutes, and points were stamped at instants
-// like 23:32:24. Worse, unequal wall time per bucket is what forced the charts
-// to place points by TIME while the zoom window addressed them by INDEX; every
-// conversion between the two was a chance to be wrong, and twice it was.
+// Buckets are wall-clock units, not BLOCK counts: block time went 12s -> 6s -> 2s
+// over the chain's life, so a block-count bucket (1/180th of the range) would
+// carry 2.6-day points early and 0.95-day points at the head, land a zoomed
+// window on sizes like 75 minutes, and stamp points at instants like 23:32:24.
+// Unequal wall time per bucket would also force the charts to place points by
+// TIME while the zoom window addresses them by INDEX, and every conversion
+// between the two is a chance to be wrong.
 //
 // A step from this ladder is a round unit a person can name, identical in
-// duration across the whole series, so index and time finally mean the same
-// thing.
+// duration across the whole series, so index and time mean the same thing.
 
 // The rungs are deliberately close at the long end: a step is chosen only if its
 // bucket count FITS the budget, so a sparse ladder wastes it. Over a four-year

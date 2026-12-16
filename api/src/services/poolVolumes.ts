@@ -205,7 +205,7 @@ export function assetSideUsdSql(hasSide: string, legsUsd: string, fillUsd: strin
  * Fee legs are counted whatever their destination, INCLUDING burned ones: this
  * endpoint reports the fee a trade paid. The yield endpoints deliberately count
  * only non-burned legs, because those report what accrues to liquidity providers
- * (spec § Semantics 1 vs 3) — the two must not be quietly unified.
+ * — the two must not be quietly unified.
  *
  * The per-asset detail rides through the fill-level aggregation as an array and is
  * unpacked afterwards, so the leg scan, the deduplication and the price join happen

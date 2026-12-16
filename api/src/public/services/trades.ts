@@ -7,7 +7,7 @@ import { createLimiter } from '../../db/admission.ts'
 
 // Market swaps for GET /v1/trades and GET /v1/trades/routed. Public-owned: it
 // reads the same swap models the explorer's trade feed reads, but never imports
-// explorerService (spec: "Isolation rule"), so the rules that decide WHICH row is
+// explorerService (api/tests/public/isolation.test.ts), so the rules that decide WHICH row is
 // a user trade are restated here rather than shared.
 //
 // One row per user-level trade, never a per-hop leg: `swap_activity` and

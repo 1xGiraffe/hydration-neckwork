@@ -126,7 +126,7 @@ describe('image container walk', () => {
       ...frames.map(([l, t, w, h]) => cat([0x2c, ...u16(l), ...u16(t), ...u16(w), ...u16(h), 0, 2, 2, 0x44, 0x01, 0])),
       [0x3b],
     )
-    // The reviewer's probe: a 1×1 logical screen carrying a 9000×9000 frame.
+    // A 1×1 logical screen carrying a 9000×9000 frame.
     expect(() => sanitizeImage(gifFrames(1, 1, [[0, 0, 9000, 9000]]))).toThrow(ImageError)
     // A frame within the caps but outside the screen (offset overflow).
     expect(() => sanitizeImage(gifFrames(2, 2, [[1, 1, 2, 2]]))).toThrow(/gif-frame-outside/)

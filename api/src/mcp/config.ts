@@ -47,7 +47,7 @@ function parseUrl(value: string | undefined, name: string, fallback: string): st
 }
 
 // Comma-separated bearer keys. Empty means the endpoint is open, which is the
-// default posture (spec § 2 "Auth and abuse control"): the tools read public
+// default posture: the tools read public
 // chain data only. A key shorter than 16 characters is refused because the
 // comparison is constant-time but the key space would not be.
 function parseAccessKeys(value: string | undefined): string[] {

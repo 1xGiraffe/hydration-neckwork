@@ -19,7 +19,7 @@
 --   * metrics_json and decoded_args_json carry byte-identical values for these
 --     keys on every row (0 mismatches over the whole table). The sibling
 --     money_market_reserve_indices_mv reads decoded_args_json; this MV reads
---     metrics_json per the spec. Either is correct; they must not diverge.
+--     metrics_json. Either is correct; they must not diverge.
 --   * pool_address is empty on 1,674,617 of the rows (the event is emitted by
 --     the pool implementation), so it falls back to contract_address exactly as
 --     money_market_reserve_indices_mv does. The fallback yields the three real

@@ -1231,9 +1231,8 @@ type TripRowWithoutSpec = Omit<TripSourceRow, 'spec_version'>
 // blocks the trips sit in, never by joining raw_blocks inside the scan. Joined in
 // place, each arm hashed the whole of raw_blocks as its right side (the predicates
 // live in the left side's JSON, so nothing narrows it on a full-history read): three
-// tables of 16.8M rows, 1 GiB each until raw_blocks passed 2^24 rows on 2026-11-08,
-// when each doubled to 2 GiB and the cold read overran the api's 4 GB cap on every
-// attempt. The trips are a few hundred rows; their blocks are a key lookup.
+// hash tables of the whole of raw_blocks, which overrun the per-query memory cap. The
+// trips are a few hundred rows; their blocks are a key lookup.
 async function queryTripsAbove(fromBlock: number): Promise<TripSourceRow[]> {
   const moduleIndex = `JSONExtractUInt(error_json, 'value', 'index')`
   const errorByte = (col: string) => `reinterpretAsUInt8(substring(unhex(substring(JSONExtractString(${col}, 'value', 'error'), 3)), 1, 1))`

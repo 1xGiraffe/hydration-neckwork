@@ -15,7 +15,7 @@ import {
 export const UPSTREAM_MAX_BYTES = 16 * 1024 * 1024
 
 // Allow-listed passthrough to the third-party APIs the Hydration UI needs
-// alongside indexed data (spec: "Proxies (data-lake host compatibility)"). The
+// alongside indexed data, on the data-lake host's paths. The
 // allow-list and the upstream mapping live in ../services/proxyUpstreams.ts.
 //
 // Caching is in-process (src/services/cache.ts), never in the nginx micro-cache:

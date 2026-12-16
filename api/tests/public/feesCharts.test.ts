@@ -427,8 +427,8 @@ describe('response', () => {
 
   // The parse above proves the types the UI validates; this pins the serialized
   // document, which the schema cannot express. The incumbent aggregator is not
-  // reachable from this host, so the reference is the shape recorded off it in
-  // task-b2-report.md and reconfirmed live on api-public 2026-08-13:
+  // reachable from the tests, so the reference is the incumbent's recorded
+  // response shape:
   //   {"data":[{"timestamp":"2026-08-06T00:00:00.000Z","value":440.352085412421}],
   //    "periodAggregate":1756.9516986682381}
   it('serves the incumbent\'s two top-level keys in order, with numeric values', async () => {

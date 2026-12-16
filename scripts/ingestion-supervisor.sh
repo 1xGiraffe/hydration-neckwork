@@ -54,8 +54,7 @@ RPC_URL="${RPC_URL:-https://hydration-rpc.neckwork.net}"
 # is no longer on chain ("already indexed block N#hash was not found on chain"),
 # and nothing walks the checkpoint back, so a reorg above the raw-live checkpoint
 # wedges the live tip in a restart loop until an operator rewrites the checkpoint
-# by hand. observed on the basilisk fork of this indexer on 2026-08-29, where a
-# 2-block reorg cost ~12h of tip while the backfill ran on fine.
+# by hand.
 LIVE_RAW_PIPELINE_ID="${LIVE_RAW_PIPELINE_ID:-raw-live}"
 LIVE_RAW_SERVICE="${LIVE_RAW_SERVICE:-raw-live}"
 REORG_HEAL_ENABLED="${REORG_HEAL_ENABLED:-true}"

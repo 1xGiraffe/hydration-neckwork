@@ -19,7 +19,7 @@ import {
 //    price at all — and therefore cannot be distorted by a stale or missing feed.
 //  * A stableswap pool's fees arrive in several assets, so the ratio only exists
 //    in USD: `Σ fee_legs_usd / avg_pool_tvl_usd`, both sides valued event-time.
-//    This is the spec's documented deviation from the data lake, which averages
+//    This is a documented deviation from the data lake, which averages
 //    per-asset raw ratios unweighted.
 //
 // The denominator is a simple mean over the state-history samples that fall

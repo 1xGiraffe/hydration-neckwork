@@ -11,7 +11,7 @@ import { EVM_RPC_URL } from './evmRpc'
 export const HYDRATION_CHAIN_ID_HEX = '0x3640e'   // chain id 222222
 export const HYDRATION_CHAIN_ID = 222222          // the EIP-712 domain wants it as a number
 
-// wallet_addEthereumChain parameters (spec §7.5). The explorer origin is the
+// wallet_addEthereumChain parameters. The explorer origin is the
 // caller's window.location.origin — the same self-reference the verify panel
 // uses for its CLI commands.
 export function hydrationChainParams(explorerOrigin: string) {
@@ -41,7 +41,7 @@ export async function ensureHydrationChain(provider: Eip1193Provider, explorerOr
   }
 }
 
-// 25% headroom over eth_estimateGas, integer math (spec §7.5: estimate + margin).
+// 25% headroom over eth_estimateGas, integer math (estimate + margin).
 export function gasWithMargin(estimate: bigint): bigint {
   return estimate + estimate / 4n
 }

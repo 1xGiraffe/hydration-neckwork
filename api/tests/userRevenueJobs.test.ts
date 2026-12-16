@@ -105,9 +105,9 @@ describe('user revenue staleness', () => {
     expect(sql).not.toContain('0x45544800')
     // The live month waits an hour whatever moved; a bound H160's month moves to the owner's key.
     expect(sql).toContain('OR ((NOT src.p = (SELECT p FROM last_month) OR der.der_computed < now() - INTERVAL 3600 SECOND)')
-    // …except after a cascade moved its opening anchor: then at once (M9).
+    // …except after a cascade moved its opening anchor: then at once.
     expect(sql).toContain('OR (src.p = (SELECT p FROM last_month) AND der.opening_fp != a_open.fp)')
-    // The holder set joins per month, narrowed to the month's own accounts (M8): read by account prefix, never the table.
+    // The holder set joins per month, narrowed to the month's own accounts: read by account prefix, never the table.
     expect(sql).toContain("FROM price_data.t_daily WHERE account IN {hk:Array(String)} AND stream != '' GROUP BY p, account")
     expect(sql).toContain('LEFT JOIN holders ON holders.p = src.p')
     expect(sql).toContain('holders.hfp)')

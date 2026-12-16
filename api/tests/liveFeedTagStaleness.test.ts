@@ -12,10 +12,8 @@ const explorerService = readFileSync(new URL('../src/services/explorerService.ts
 // that only moves forward — the notification evaluator's per-kind cursor — steps
 // past every row that arrived meanwhile and never looks again.
 //
-// Measured live 2026-08-20: the large-trade lane went 17h and 22 qualifying trades
-// without a single match while its cursor tracked the head, because day-bounding its
-// fetch flipped it onto the 'tw' tag. Driving the same window with a cold cache
-// matched every one of them.
+// Day-bounding a lane's fetch must not flip it onto the 'tw' tag: the lane would
+// match nothing while its cursor tracked the head.
 describe('a dated feed window that reaches today', () => {
   const TODAY = '2026-08-20'
 

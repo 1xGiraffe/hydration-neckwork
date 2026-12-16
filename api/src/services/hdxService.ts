@@ -1302,12 +1302,11 @@ export const HDX_BALANCE_SERIES_START = '2022-07-04'
 // than holder decentralization, so they get their own class.
 //
 // Deliberately the 'kraken' tag ALONE. 'hdx-kraken-lp' — the wallet running the
-// HDX market-making inventory — used to be merged in here on the grounds that
-// it is the same custodian, which made the /hdx "Kraken custody" card read
-// ~4.1M above the /tag/kraken page for the same name with nothing disclosing
-// the difference. A figure that cannot be reconciled with the tag it is named
-// after costs more than the extra precision was worth; the LP wallet now falls
-// into the user class like any other holder.
+// HDX market-making inventory — is the same custodian, but merged in here it would
+// make the /hdx "Kraken custody" card read above the /tag/kraken page for the same
+// name with nothing disclosing the difference. A figure that cannot be reconciled
+// with the tag it is named after costs more than the extra precision is worth; the
+// LP wallet falls into the user class like any other holder.
 const KRAKEN_TAG_IDS = ['kraken']
 // Non-modl accounts that are still protocol plumbing: AMM pool accounts and
 // money-market reserve contracts. HDX inside them is pooled/custodial, not a

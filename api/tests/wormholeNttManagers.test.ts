@@ -145,8 +145,8 @@ describe('buildNttManagers', () => {
   })
 })
 
-// The 2026-10-12 regression: four sends by 14jDRF… rendered as a bare trade. Each now
-// builds a cross-chain row to Robinhood with the amount the manager logged.
+// A locking-manager send builds a cross-chain row to Robinhood with the amount the
+// manager logged, never a bare trade.
 describe('locking-manager rows', () => {
   it('builds the HDX send (pallet lock leg) as an xcm out row to Robinhood', () => {
     const row = nttSendRow({

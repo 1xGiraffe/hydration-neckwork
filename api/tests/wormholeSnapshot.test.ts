@@ -1352,8 +1352,8 @@ describe('reads pinned to the indexed head', () => {
     expect((await getWormholeBridgeDetail()).assets.find(a => a.symbol === 'USDC')!.status).toBe('deficit')
   })
 
-  // 2026-10-02: raw-live stopped and the indexed head froze while custody kept
-  // being read live, so outbound sends already released on the origin still sat
+  // When ingestion stops, the indexed head freezes while custody keeps being
+  // read live, so outbound sends already released on the origin still sat
   // inside the pinned supply. A stalled head must hold the shortfall at
   // unverified, never confirm it, and never reset a streak it did not refute.
   it('holds a shortfall read against a stalled index at unverified and never confirms it', async () => {

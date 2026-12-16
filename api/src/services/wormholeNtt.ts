@@ -1391,11 +1391,11 @@ export function backingTolerance(decimals: number, priceUsd: number | null): big
 }
 
 // How far behind wall clock the indexed head may be before a shortfall measured
-// against it stops being evidence. Measured on this deployment (2026-10-02):
+// against it stops being evidence. Measured:
 //
 // - normal head age is 37–76 s, not seconds — raw-live ingests finalized blocks,
 //   so `now − max(block_timestamp)` sits at p50 ≈ 45 s, p99 ≈ 60 s, 7-day max
-//   76 s outside the 12:58–13:39Z outage;
+//   76 s while ingestion is healthy;
 // - an outbound send redeems on the origin chain 49–850 s after its Hydration
 //   block (Wormholescan, 50 newest chain-73 operations; typical ~60 s).
 //
@@ -1407,7 +1407,7 @@ export function backingTolerance(decimals: number, priceUsd: number | null): big
 // sees a head ≥ ~64 s old. 60 s is therefore the highest value that keeps every
 // stall shortfall from confirming. "A few minutes" would not: a send right
 // after a freeze redeems in about a minute and would confirm long before the
-// head was minutes old — exactly the 2026-10-02 PRIME false page.
+// head was minutes old.
 //
 // The cost of sitting inside the normal-lag tail is small and only ever on the
 // quiet side: the ~1% of cycles whose head is a little over a minute old hold a
@@ -1565,7 +1565,7 @@ export function classifyBacking(input: BackingInput): BackingVerdict {
   // to the indexed head, custody is live. With the head stalled, every outbound
   // send since it is already released from custody on the origin yet still
   // counted in the pinned supply, so the gap grows by one transfer per send
-  // until indexing catches up (2026-10-02: raw-live down, −3,591 PRIME read).
+  // until indexing catches up.
   if (input.indexLagMs == null || !(input.indexLagMs <= INDEX_STALE_AFTER_MS)) {
     const behind = input.indexLagMs == null
       ? 'The Hydration index head could not be dated this cycle'

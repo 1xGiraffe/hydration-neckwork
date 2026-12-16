@@ -75,9 +75,8 @@ const BOND_NAV: NavItem[] = BOND_FAMILIES_UI.map(f => ({ to: paths.bonds(f.key),
 // while the trigger keeps Blocks.
 const ASSETS_GROUP: NavGroup = { label: 'Assets', items: [IT.assets, IT.hdx, IT.hollar, IT.liquidity, IT.volume, IT.oracles, IT.juicer, IT.bil, ...BOND_NAV], menuItems: [IT.hdx, IT.hollar, IT.liquidity, IT.volume, IT.oracles, IT.preis, IT.juicer, IT.bil, ...BOND_NAV] }
 // Same shape as Assets: the trigger still goes to Accounts (items[0]), and the
-// menu lists only the destination the trigger is not. Tags used to be reachable
-// only from a link on the accounts page itself, which is a place you have to
-// already be in order to leave.
+// menu lists only the destination the trigger is not, so Tags is reachable from
+// anywhere, not only from a link on the accounts page.
 const ACCOUNTS_GROUP: NavGroup = { label: 'Accounts', items: [IT.accounts, IT.tags], menuItems: [IT.tags] }
 // Same shape again: the trigger goes to the /revenue overview (items[0]) and
 // the menu lists the two breakdown pages it is not.

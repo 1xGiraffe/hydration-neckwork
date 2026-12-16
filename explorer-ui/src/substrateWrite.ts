@@ -20,7 +20,7 @@ export function deriveEvmSource(address: string): string {
   return u8aToHex(decodeAddress(address).slice(0, 20))
 }
 
-// The ten EVM.call arguments in declaration order (spec §7.5): gas_limit is
+// The ten EVM.call arguments in declaration order: gas_limit is
 // the eth_estimateGas answer plus margin, max_fee_per_gas the eth_gasPrice
 // answer plus the same margin (a ceiling the moving base fee cannot outrun —
 // see gasPriceWithMargin); max_priority_fee_per_gas and nonce stay None

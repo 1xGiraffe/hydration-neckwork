@@ -5,7 +5,7 @@ import { iso } from '../schemas/common.ts'
 // Indexer status for GET /v1/status. The SQL is the ClickHouse half of
 // api/src/routes/indexer.ts (the explorer's /indexer route), duplicated
 // deliberately: the public contract is versioned and frozen while the explorer's
-// is not, so the two must be free to diverge (spec: "Isolation rule").
+// is not, so the two must be free to diverge (api/tests/public/isolation.test.ts).
 //
 // The chain-head RPC sampler is NOT copied. This service does no chain access at
 // all, so `chainBlockHeight` is the raw pipeline's own checkpoint (the same

@@ -136,7 +136,7 @@
 /* Recently used write-argument values: the combo popover, widened for long
    addresses and with room for the per-row forget button. */
 /* The wrapper the suggestion popover anchors to must not shrink the field: the
-   shared `.input` reset drops `width`, so an input that used to stretch as a
+   shared `.input` reset drops `width`, so an input that stretches as a
    `.field` flex child needs it back once it sits inside this wrapper. */
 .recent-field { width: 100%; }
 .recent-field > .input { width: 100%; }

@@ -132,10 +132,9 @@ describe('window freshness', () => {
     expect(plan(0, { min: 95_000 })!.live).toBe(false)
   })
 
-  // The 2026-08-29 incident: `type=all&token=0&min=10` — the page default floor
-  // plus the HDX token filter on the merged feed — built for ~5 minutes per
-  // window, and on the per-block live key that build restarted every block and
-  // piled up until the whole api starved (486 responses >5 s in one hour). The
+  // `type=all&token=0&min=10` — the page default floor plus the HDX token filter
+  // on the merged feed — can build for minutes per window, and on the per-block
+  // live key that build restarts every block and piles up until the api starves. The
   // token filter on the MERGE is a cost class of its own: every source must
   // match the token against every referenced asset, however small the floor.
   it('takes a token-filtered merged window off the live TTL, whatever the floor', () => {

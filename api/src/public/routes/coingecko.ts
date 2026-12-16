@@ -5,7 +5,7 @@ import type { ClickHouseClient } from '../../db/client.ts'
 import { errorEnvelope } from '../schemas/common.ts'
 import { SUPPLY_TOKENS, SupplyUnresolvableError, coingeckoTickers, coingeckoTotalSupply } from '../services/coingecko.ts'
 
-// The CoinGecko facade (spec § Phase 2 → "CoinGecko facade"). These two routes
+// The CoinGecko facade. These two routes
 // exist to replace HydraDX-api's /coingecko/v1/* with a base-URL swap, so their
 // shapes follow CoinGecko's DEX ticker spec and the OLD feed's field names —
 // they are deliberately NOT the /v1 wire conventions the rest of this API uses,

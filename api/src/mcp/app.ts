@@ -28,7 +28,7 @@ export interface McpAppOptions {
 }
 
 // The headers the Streamable HTTP transport needs a browser-hosted client to be
-// allowed to send and read (spec § 2 "Transport").
+// allowed to send and read.
 const CORS_ALLOW_HEADERS = 'Authorization, Content-Type, mcp-session-id, mcp-protocol-version, Last-Event-ID'
 const CORS_EXPOSE_HEADERS = 'mcp-session-id, mcp-protocol-version'
 

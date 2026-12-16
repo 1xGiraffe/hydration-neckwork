@@ -52,7 +52,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     expect(body).not.toContain("if(t.lid = '', a.account_id, t.lid) AS gkey")
   })
 
-  // C1 fix: `grouped`'s OTHER half of the same grouping key. gkeySql alone
+  // `grouped`'s OTHER half of the same grouping key. gkeySql alone
   // only overrides `gkey` — but directoryFoldFor can legitimately fold an
   // account that STILL carries a real system label_id (a personal list
   // outranks the reserved 'system' slot by default), and `grouped` groups by
@@ -60,7 +60,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
   // would split into one row per distinct label_id among its members, and
   // the gkey-only satellite joins (lp_grouped, trade_volume,
   // liquidation_volume) would then hand EACH split row the whole group's
-  // totals — see the 'C1 regression' suite below for the concrete proof.
+  // totals — see the mixed-membership suite below for the concrete proof.
   it('labelIdSql degrades to the original bare `t.lid` when no fold is passed, and grouped routes through it', () => {
     const body = accountsPageBody()
     const at = body.indexOf('const labelIdSql = ')
@@ -140,7 +140,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
   // A viewer's fold never touches the shared entry (own key prefix), but DOES
   // reuse the shared stale-while-revalidate mechanism — a hard-TTL cached()
   // equal to the client's own poll interval would force a blocking rebuild on
-  // nearly every poll (I1). `generation` is passed to cachedSwr rather than
+  // nearly every poll. `generation` is passed to cachedSwr rather than
   // folded into the key, so a generation advance marks the entry stale
   // (served immediately, refreshed in the background) rather than absent.
   it('a viewerFold request returns via cachedSwr(..., generation) before the shared cacheRefresh/cachedSwr calls, on its own key prefix without generation baked in', () => {
@@ -163,7 +163,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     expect(explorerService).toContain('const ACCOUNTS_STALE_MS = 30 * 60_000')
     expect(explorerService).toContain('const ACCOUNTS_VIEWER_STALE_MS = 5 * 60_000')
     const body = accountsPageBody()
-    // The shared path's two callers are unchanged by this fix.
+    // The shared path's two callers keep the shared stale windows.
     expect(body).toContain('if (refresh) return cacheRefresh(key, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, build, generation)')
     expect(body).toContain('return cachedSwr(key, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, build, generation)')
     // The per-viewer caller never references the shared constant at all.
@@ -212,19 +212,17 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
   })
 })
 
-// C1 regression — a mixed-membership fold (one user tag holding both a
+// A mixed-membership fold (one user tag holding both a
 // system-tagged account and a system-tagless one) must collapse to exactly
 // one (gkey, label_id) group, not one per distinct label_id among its
 // members. There is no fake-ClickHouse harness for accountsPage's assembled
-// SQL (building one was judged disproportionate to this codebase's own
-// precedent for this function — see accountDirectoryGenerations.test.ts's
-// source-text pins), and the e2e mock's buildAccountsForViewer is
+// SQL (accountDirectoryGenerations.test.ts pins its source text instead), and the e2e mock's buildAccountsForViewer is
 // structurally unable to reproduce this (no label_id notion at all — see its
 // own comment in tests/fixtures/mockApi.ts). So this transcribes gkeySql's
 // and labelIdSql's real fold-branch semantics (`if`, and ClickHouse
 // `transform(id, from, to, '')`, whose default is '' on no match) 1:1 and
 // runs them against a synthetic `latest ⋈ tags` row set shaped exactly like
-// the real query's inputs — proving the fix's actual decision function, not
+// the real query's inputs — exercising the actual decision function, not
 // just pinning more source text.
 describe('C1 — a mixed-membership fold groups to exactly one row', () => {
   const TAG = 'tag-uuid'

@@ -15,7 +15,7 @@ import { iso } from '../schemas/common.ts'
 // Account valuation for GET /v1/accounts/balances and
 // GET /v1/accounts/:account/balance-history. Public-owned: it reads the same
 // ClickHouse models the explorer's account page reads, but never imports
-// explorerService (spec: "Isolation rule"), so the versioned public contract and
+// explorerService (api/tests/public/isolation.test.ts), so the versioned public contract and
 // the explorer's read models are free to diverge.
 //
 // Money is integer arithmetic end to end (AGENTS.md): raw on-chain amounts are
@@ -1072,7 +1072,7 @@ export async function queryLatestBalances(client: ClickHouseClient, accounts: st
         seen = true
         if (custody) continue
         // Supplied collateral is withdrawable, so it belongs with transferable
-        // rather than locked (spec "Semantics" rule 7).
+        // rather than locked.
         transferable += usdScaled(raw, priceFor(prices, assetId), assetDescriptor(assetId).decimals)
       }
       for (const [assetId, raw] of mm?.debt.get(form) ?? []) {

@@ -171,7 +171,7 @@ async function resolveNumeric(id: string, ctx: ToolContext): Promise<Resolved | 
     if (view && String(view.json.index ?? '') === id) candidates.push(view)
   }
 
-  // The spec's order: prefer the block, then the registry asset, then whatever
+  // The order: prefer the block, then the registry asset, then whatever
   // else the number addresses. Everything not taken is named in the answer.
   const chosen = candidates[0]
   if (!chosen) {

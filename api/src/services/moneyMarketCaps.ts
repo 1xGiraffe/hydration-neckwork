@@ -326,8 +326,8 @@ const RESERVE_COLD_MARGIN_BLOCKS = 150
  * How often the cold part is rebuilt (in the background — readers keep the previous
  * one meanwhile, which stays exact for every block above its own cut). The rebuild is
  * what brings a row backfilled BELOW the cut into the totals, so this is how late such
- * a repair can show; rows at the head are never late. Each rebuild is the one full
- * pass the view used to make on every call (~2 CPU-s).
+ * a repair can show; rows at the head are never late. Each rebuild is one full pass
+ * (~2 CPU-s), which reading the view would cost on every call.
  */
 const RESERVE_COLD_REFRESH_MS = 15 * 60_000
 // The FINAL reads are a few hundred granules (tail) or the whole table (cold);

@@ -4,8 +4,7 @@ import { z } from 'zod'
 import type { ClickHouseClient } from '../../db/client.ts'
 import { webStats } from '../services/webStats.ts'
 
-// The hydration.net homepage feed (spec § Phase 2 → "hydration.net stats +
-// lending caps"). A drop-in for HydraDX-api's `/hydration-web/v1/stats`: same
+// The hydration.net homepage feed. A drop-in for HydraDX-api's `/hydration-web/v1/stats`: same
 // path, same five field names, same JSON-number types — deliberately NOT the /v1
 // wire conventions, which is why it lives outside /v1. What each number MEANS
 // here is documented below and in src/public/services/webStats.ts.

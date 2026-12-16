@@ -203,7 +203,7 @@ export const MV_UPGRADES: ReadonlyArray<MvUpgrade> = [
     catchUp: catchUpTransferDeltasWindow,
   },
   {
-    // 2026-10 (runtime 455): a MatchFirstSwap intent's terms sit under `data.swap`, not
+    // Runtime 455: a MatchFirstSwap intent's terms sit under `data.swap`, not
     // `data.value`; the view reads either, and keeps its matching window.
     name: 'price_data.intent_orders_mv',
     marker: 'match_until_ms',
@@ -218,7 +218,7 @@ export const MV_UPGRADES: ReadonlyArray<MvUpgrade> = [
     catchUp: catchUpRawEventsView('price_data.activity_histogram_events_mv', 'price_data.activity_histogram_events'),
   },
   {
-    // 2026-10: the view also keeps PolkadotXcm.execute and its `message` slice.
+    // The view keeps PolkadotXcm.execute and its `message` slice.
     name: 'price_data.xcm_call_destinations_mv',
     marker: 'message_json',
     backfill: 'schemaBootstrap.catchUpXcmCallDestinationsWindow over that window; the execute history itself is the DATA_UPGRADES entry',
@@ -455,8 +455,8 @@ export interface DataUpgrade {
 }
 export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
   {
-    // PolkadotXcm.execute joined xcm_call_destinations in 2026-10 (013); its history
-    // is replayed here. Coverage is the extrinsic's own key, and the predicate names
+    // PolkadotXcm.execute's rows in xcm_call_destinations (013) are replayed here
+    // over its history. Coverage is the extrinsic's own key, and the predicate names
     // only call_name, so a chunk's check never reads call_args_json — the widest
     // column in the database — beyond the execute rows themselves. The first execute
     // is at block 2,094,994.

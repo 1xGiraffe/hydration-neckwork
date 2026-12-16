@@ -1,6 +1,6 @@
 // Reconstructs account-first ownership intervals for XYK farm deposits (collection 5389)
 // from their NFT + liquidity-mining lifecycle. Pure and deterministic for unit testing and
-// idempotent re-runs. Verified against raw_events (Phase 2 design doc):
+// idempotent re-runs. Verified against raw_events:
 //   - collection 5389 NFT is the deposit; its owner is the economic owner throughout
 //     (unlike Omnipool there is no separate "bare" NFT — direct XYK LP is a fungible balance).
 //   - XYKLiquidityMining.SharesDeposited{lpToken,amount} sets the principal (once).

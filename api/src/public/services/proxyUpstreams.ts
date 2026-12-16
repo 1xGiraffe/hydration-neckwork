@@ -79,7 +79,7 @@ export const PROXY_UPSTREAMS: ProxyUpstream[] = [
     // data-lake: resources/subsquare.ts —
     // `https://hydration-api.subsquare.io/users/${address}/${apiName}/${section}`
     // with allowedQueriesSubsquare = referenda/votes. `gov2/referendums` is the
-    // referendum list the design spec adds; the data-lake handler's fixed
+    // referendum list this surface adds; the data-lake handler's fixed
     // users/<address>/… shape cannot express it.
     name: 'subsquare',
     base: 'https://hydration-api.subsquare.io/{1}',

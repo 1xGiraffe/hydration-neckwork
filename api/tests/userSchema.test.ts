@@ -65,7 +65,7 @@ describe('004_user.sql', () => {
     expect(stmt).toContain('TTL hour_start + INTERVAL 400 DAY')
   })
 
-  // Ordered membership (B3): a fresh database gets the column from this
+  // Ordered membership: a fresh database gets the column from this
   // declaration directly. ensureTagMemberPositionColumn below is what
   // carries an existing deployment (created before this column existed) to
   // the same shape.

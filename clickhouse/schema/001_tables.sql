@@ -153,12 +153,12 @@ CREATE TABLE IF NOT EXISTS price_data.blocks (`block_height` UInt32, `block_time
 -- primary-key point lookups of a page's blocks, hence granularity 256.
 CREATE TABLE IF NOT EXISTS price_data.block_relay_height (`block_height` UInt32, `relay_parent_number` UInt32, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) ORDER BY block_height SETTINGS index_granularity = 256;
 CREATE TABLE IF NOT EXISTS price_data.daily_chain_identity_counts_v2 (`kind` LowCardinality(String), `day` Date, `identity_state` AggregateFunction(groupBitmap, UInt64)) ENGINE = AggregatingMergeTree PARTITION BY toYear(day) ORDER BY (kind, day) SETTINGS index_granularity = 64;
--- `error` carries DCA.TradeFailed's dispatch error, decoded once by the MV. The
--- failure feeds used to re-read raw_events.args_json for the page's keys, but an
--- event_name predicate cannot prune granules, so args_json was decompressed for
--- every row in every granule the keys touched: one deep failure page read 49.0M
--- rows / 7.88 GiB / 887 ms, and above ~20,900 keys the IN list alone exceeded
--- ClickHouse's max_query_size and the request failed outright.
+-- `error` carries DCA.TradeFailed's dispatch error, decoded once by the MV, so the
+-- failure feeds never re-read raw_events.args_json for the page's keys: an
+-- event_name predicate cannot prune granules, so args_json would be decompressed for
+-- every row in every granule the keys touched (one deep failure page read 49.0M
+-- rows / 7.88 GiB / 887 ms), and above ~20,900 keys the IN list alone exceeds
+-- ClickHouse's max_query_size.
 CREATE TABLE IF NOT EXISTS price_data.dca_events (`id` UInt64, `event_name` LowCardinality(String), `block_height` UInt32, `block_timestamp` DateTime, `event_index` UInt32, `extrinsic_index` Nullable(UInt32), `who` String, `amount_in` String, `amount_out` String, `planned_block` UInt32, `error` String) ENGINE = ReplacingMergeTree(block_height) ORDER BY (event_name, block_height, event_index, id) SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS price_data.dca_schedules (`id` UInt64, `block_height` UInt32, `block_timestamp` DateTime, `extrinsic_index` Nullable(UInt32), `who` String, `asset_in` UInt32, `asset_out` UInt32, `direction` LowCardinality(String), `amount_per` String, `total_amount` String, `period` UInt32, `max_retries` UInt32) ENGINE = ReplacingMergeTree(block_height) ORDER BY id SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS price_data.erc20_transfer_deltas (`contract_address` String, `holder` String, `block_height` UInt32, `event_index` UInt32, `block_timestamp` DateTime, `leg_index` UInt8, `balance_delta` Int256, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY (holder, contract_address, block_height, event_index, leg_index) SETTINGS index_granularity = 4096;
@@ -433,16 +433,15 @@ CREATE TABLE IF NOT EXISTS price_data.raw_account_state_observations (`block_hei
 CREATE TABLE IF NOT EXISTS price_data.raw_balance_observations (`block_height` UInt32, `block_timestamp` DateTime, `observation_id` String CODEC(ZSTD(6)), `account_id` String, `asset_kind` LowCardinality(String), `asset_id` String, `free` Nullable(String), `reserved` Nullable(String), `frozen` Nullable(String), `total` Nullable(String), `nonce` Nullable(UInt64), `flags` Nullable(String), `source_kind` LowCardinality(String), `source_name` LowCardinality(String), `source_event_index` Nullable(UInt32), `source_call_address` Nullable(String), `evidence_json` String CODEC(ZSTD(6)), `ingest_source` LowCardinality(String) DEFAULT 'sqd', `ingested_at` DateTime DEFAULT now(), INDEX idx_balance_account account_id TYPE bloom_filter(0.01) GRANULARITY 4) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY (block_height, account_id, asset_kind, asset_id, observation_id) SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS price_data.raw_block_snapshots (`block_height` UInt32, `block_hash` String, `block_timestamp` DateTime, `spec_version` UInt32, `snapshot_version` UInt16 DEFAULT 1, `families` Array(String), `payload_format` LowCardinality(String) DEFAULT 'json', `payload_json` String CODEC(ZSTD(9)), `payload_sha256` String, `payload_size_bytes` UInt32 MATERIALIZED toUInt32(length(payload_json)), `ingest_source` LowCardinality(String) DEFAULT 'rpc', `ingested_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY block_height SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS price_data.raw_blocks (`block_height` UInt32, `block_hash` String, `parent_hash` String, `state_root` Nullable(String), `extrinsics_root` Nullable(String), `block_timestamp` DateTime, `spec_version` UInt32, `author` Nullable(String), `ingest_source` LowCardinality(String) DEFAULT 'sqd', `ingested_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY block_height SETTINGS index_granularity = 8192;
--- Search by block hash otherwise scans the whole 1.1 GiB hash column. Existing parts were
--- indexed once by hand on 2026-11-13 (MATERIALIZE INDEX idx_block_hash); new parts carry it.
+-- Search by block hash otherwise scans the whole 1.1 GiB hash column. New parts carry the
+-- index; parts written before it existed need a one-time MATERIALIZE INDEX idx_block_hash.
 ALTER TABLE price_data.raw_blocks ADD INDEX IF NOT EXISTS idx_block_hash block_hash TYPE bloom_filter(0.01) GRANULARITY 1;
--- args_json no longer stores ParachainSystem.set_validation_data's relay-chain
--- storage proof (src/raw/callArgs.ts): one inherent per block at ~95 KiB was
--- 98.5-99.9% of this column in every era, and because a call_name predicate cannot
--- prune granules it was decompressed by every unrelated read as well. Its place is
--- taken by a {trieNodeCount, trieNodesOmitted} marker. Rows indexed before that
--- change still hold the full proof; only a deliberate offline rewrite would
--- reclaim it, so a fresh database is the smaller of the two.
+-- args_json omits ParachainSystem.set_validation_data's relay-chain storage proof
+-- (src/raw/callArgs.ts): one inherent per block at ~95 KiB would be 98.5-99.9% of
+-- this column in every era, and because a call_name predicate cannot prune granules
+-- it would be decompressed by every unrelated read as well. A {trieNodeCount,
+-- trieNodesOmitted} marker takes its place. A row without the marker holds the full
+-- proof; only a deliberate offline rewrite reclaims it.
 --
 -- Besides the processor's own rows ('root' and dot-joined numeric addresses), the
 -- indexer synthesizes rows for inner calls the processor does not decompose
@@ -457,12 +456,12 @@ CREATE TABLE IF NOT EXISTS price_data.raw_events (`block_height` UInt32, `block_
 CREATE TABLE IF NOT EXISTS price_data.raw_evm_logs (`block_height` UInt32, `block_timestamp` DateTime, `event_index` UInt32, `extrinsic_index` Nullable(UInt32), `call_address` Nullable(String), `contract_address` String, `topic0` Nullable(String), `topics` Array(String), `data` String, `decode_status` LowCardinality(String), `event_signature` Nullable(String), `event_name` Nullable(String), `decoded_args_json` String CODEC(ZSTD(6)), `participants` Array(String), `assets` Array(String), `warning` Nullable(String), `raw_log_json` String CODEC(ZSTD(6)), `ingest_source` LowCardinality(String) DEFAULT 'sqd', `ingested_at` DateTime DEFAULT now(), INDEX idx_evm_contract contract_address TYPE bloom_filter(0.01) GRANULARITY 4, INDEX idx_evm_event event_name TYPE set(100) GRANULARITY 4, INDEX idx_evm_participants participants TYPE bloom_filter(0.01) GRANULARITY 4) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY (block_height, event_index) SETTINGS index_granularity = 8192;
 -- call_args_json is byte-identical to raw_calls.args_json for the same extrinsic's
 -- root call (call_address = 'root') — verified exact over 189,919 pairs spanning
--- blocks 2M to 13.02M — so it carries, and now omits, the same relay-chain storage
+-- blocks 2M to 13.02M — so it omits the same relay-chain storage
 -- proof as raw_calls.args_json.
 CREATE TABLE IF NOT EXISTS price_data.raw_extrinsics (`block_height` UInt32, `block_timestamp` DateTime, `extrinsic_index` UInt32, `extrinsic_hash` String, `version` UInt8, `signer` Nullable(String), `effective_signer` Nullable(String), `fee` Nullable(String), `tip` Nullable(String), `success` UInt8, `signature_json` Nullable(String) CODEC(ZSTD(6)), `call_name` LowCardinality(String), `call_args_json` String CODEC(ZSTD(6)), `error_json` Nullable(String) CODEC(ZSTD(6)), `ingest_source` LowCardinality(String) DEFAULT 'sqd', `ingested_at` DateTime DEFAULT now(), INDEX idx_signers (signer, effective_signer) TYPE bloom_filter(0.01) GRANULARITY 4) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY (block_height, extrinsic_index) SETTINGS index_granularity = 8192;
 -- Hash lookups (the extrinsic page, search) otherwise scan the whole 2.4 GiB hash column
--- twice per call. Existing parts were indexed once by hand on 2026-11-13 with
--- `ALTER TABLE price_data.raw_extrinsics MATERIALIZE INDEX idx_extrinsic_hash`; new parts carry it.
+-- twice per call. New parts carry the index; parts written before it existed need a one-time
+-- `ALTER TABLE price_data.raw_extrinsics MATERIALIZE INDEX idx_extrinsic_hash`.
 ALTER TABLE price_data.raw_extrinsics ADD INDEX IF NOT EXISTS idx_extrinsic_hash extrinsic_hash TYPE bloom_filter(0.01) GRANULARITY 1;
 CREATE TABLE IF NOT EXISTS price_data.raw_ingestion_range_failures (`range_id` String, `pipeline_id` String, `from_block` UInt32, `to_block` UInt32, `reason` String, `failed_at` DateTime DEFAULT now()) ENGINE = MergeTree PARTITION BY toYYYYMM(failed_at) ORDER BY (from_block, to_block, failed_at) SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS price_data.raw_ingestion_ranges (`range_id` String, `pipeline_id` String, `from_block` UInt32, `to_block` UInt32, `status` LowCardinality(String), `first_hash` String DEFAULT '', `first_parent_hash` String DEFAULT '', `last_hash` String DEFAULT '', `block_count` UInt32 DEFAULT 0, `expected_block_count` UInt32 DEFAULT 0, `broken_parent_links` UInt32 DEFAULT 0, `error` Nullable(String) CODEC(ZSTD(6)), `started_at` DateTime DEFAULT now(), `completed_at` Nullable(DateTime), `updated_at` DateTime64(3) DEFAULT now64(3)) ENGINE = ReplacingMergeTree(updated_at) ORDER BY range_id SETTINGS index_granularity = 8192;

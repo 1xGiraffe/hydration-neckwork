@@ -192,16 +192,16 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS price_data.account_trade_volume_watermark
 -- topic into the same index and flags the bucket (`v3`), whose fingerprint then
 -- also covers the pools' tokens and the token → asset map.
 CREATE MATERIALIZED VIEW IF NOT EXISTS price_data.account_trade_volume_watermarks_v3_mv TO price_data.account_trade_volume_watermarks (`bucket` UInt32, `src_ingest` SimpleAggregateFunction(max, DateTime), `src_maxb` SimpleAggregateFunction(max, UInt32), `src_min_ts` SimpleAggregateFunction(min, DateTime), `src_max_ts` SimpleAggregateFunction(max, DateTime), `assets` SimpleAggregateFunction(groupUniqArrayArray, Array(UInt32)), `v3` SimpleAggregateFunction(max, UInt8)) AS SELECT intDiv(block_height, 1800) AS bucket, max(ingested_at) AS src_ingest, max(block_height) AS src_maxb, min(block_timestamp) AS src_min_ts, max(block_timestamp) AS src_max_ts, CAST([], 'Array(UInt32)') AS assets, toUInt8(1) AS v3 FROM price_data.raw_evm_logs WHERE topic0 = '0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67' GROUP BY bucket;
--- who / asset_id / amount are extracted here exactly as the count arm and the row-path
--- sibling matcher in api/src/services/explorerService.ts used to extract them for
--- themselves — lower() on the account id, toUInt32 on currencyId, the amount left as
+-- who / asset_id / amount are extracted here exactly as the dust-transfer sibling
+-- matching in api/src/services/explorerService.ts expects them — lower() on the
+-- account id, toUInt32 on currencyId, the amount left as
 -- its raw integer string — so the pair still matches on identical values.
 CREATE MATERIALIZED VIEW IF NOT EXISTS price_data.dust_lost_events_mv TO price_data.dust_lost_events (`block_height` UInt32, `event_index` UInt32, `who` String, `asset_id` UInt32, `amount` String, `block_timestamp` DateTime, `ingested_at` DateTime) AS SELECT block_height, event_index, lower(JSONExtractString(args_json, 'who')) AS who, toUInt32(JSONExtractInt(args_json, 'currencyId')) AS asset_id, JSONExtractString(args_json, 'amount') AS amount, block_timestamp, ingested_at FROM price_data.raw_events WHERE event_name = 'Tokens.DustLost';
 CREATE MATERIALIZED VIEW IF NOT EXISTS price_data.liquidation_extrinsics_mv TO price_data.liquidation_extrinsics (`block_height` UInt32, `extrinsic_index` UInt32, `block_timestamp` DateTime, `ingested_at` DateTime) AS SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, block_timestamp, ingested_at FROM price_data.raw_events WHERE (event_name = 'Liquidation.Liquidated') AND (extrinsic_index IS NOT NULL);
 -- account_id, pool_address and asset_address are folded to lower case exactly as every
 -- money-market read folds them, and the collateral amount is the same
--- JSONExtractString the volume read used to run over decoded_args_json itself, so the
--- projected value is byte-identical to what the reader extracted (verified over all
+-- JSONExtractString over decoded_args_json a reader would run itself, so the
+-- projected value is byte-identical to what a reader would extract (verified over all
 -- 8,842 rows). The amount stays a raw integer string: it is a uint256 wei-scale figure
 -- the reader parses with toDecimal256(_, 0), and no float ever touches it.
 CREATE MATERIALIZED VIEW IF NOT EXISTS price_data.money_market_liquidation_calls_mv TO price_data.money_market_liquidation_calls (`account_id` String, `block_height` UInt32, `event_index` UInt32, `block_timestamp` DateTime, `pool_address` String, `asset_address` String, `liquidated_collateral_amount` String, `ingested_at` DateTime) AS SELECT lower(ifNull(account_id, '')) AS account_id, block_height, event_index, block_timestamp, lower(ifNull(pool_address, '')) AS pool_address, lower(ifNull(asset_address, '')) AS asset_address, JSONExtractString(decoded_args_json, 'liquidatedCollateralAmount') AS liquidated_collateral_amount, ingested_at FROM price_data.raw_money_market_events WHERE (event_name = 'LiquidationCall') AND (ifNull(account_id, '') != '');

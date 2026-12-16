@@ -200,8 +200,7 @@ async function protocolRevenueTotals(client: ClickHouseClient): Promise<Platform
 }
 
 /**
- * TVL as a 2-decimal string, the surface's USD wire shape (spec § Wire
- * conventions) — the same one the volume half arrives in from renderUsd, so both
+ * TVL as a 2-decimal string, the surface's USD wire shape — the same one the volume half arrives in from renderUsd, so both
  * halves of this response and the accounts endpoints all publish cents.
  *
  * Pool TVL is computed in floating point inside poolService (current holdings ×

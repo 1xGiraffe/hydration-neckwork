@@ -510,9 +510,9 @@ export function ShortAddr({ addr, full }: { addr: string; full?: boolean }) {
   const tail = addr.slice(-5)
   // Everything up to the last three characters carries the colour, and those
   // three the higher contrast — the shape a pill has always had (.addr-pill .a
-  // is this same --sky, with .last3 overriding its tail), now applied to a bare
-  // address too. It used to inherit whatever colour surrounded it, so a 48-char
-  // SS58 in a card header read as one undifferentiated run of mono.
+  // is this same --sky, with .last3 overriding its tail), applied to a bare
+  // address too. Inheriting whatever colour surrounds it, a 48-char SS58 in a
+  // card header would read as one undifferentiated run of mono.
   const short = <><span className="addr-head">{head}…{tail.slice(0, 2)}</span><span className="last3">{tail.slice(-3)}</span></>
   if (!full) return short
   // `full` renders both forms; ≤720px CSS swaps in the middle-ellipsis one so a

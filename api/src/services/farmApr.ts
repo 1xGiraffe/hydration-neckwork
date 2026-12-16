@@ -5,7 +5,6 @@ import { DECIMAL_STRINGS, PRICE_LOOKBACK_DAYS, scaledDecimal, scaledUsd } from '
 
 // Liquidity-mining ("farm") APR per Omnipool asset, from the indexed farm
 // lifecycle in `price_data.farm_config_events` (clickhouse/schema/006_public.sql).
-// Normative definition: spec § Semantics 9.
 //
 // Shared by /v1/pools/omnipool/yield (per asset, `omnipoolFarmAprByAsset`) and the
 // explorer's /explorer/yields (per farm, `omnipoolFarmAprs`, plus the XYK farms

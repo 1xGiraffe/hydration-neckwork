@@ -851,7 +851,7 @@ async function assetLiquidityHistory(
 //
 // The chain's liquidity is spread across three venues that behave differently —
 // the Omnipool's shared reserve, the stableswaps' pegged baskets, and the XYK
-// pairs — and nothing until now listed them together. A pool is not a single
+// pairs — listed here together. A pool is not a single
 // number though: it is a MIXTURE, so each entry carries its own composition and
 // the page draws it, which is what tells a 50/50 basket apart from a venue
 // holding twenty slivers.

@@ -133,8 +133,8 @@ const cell = (text: string | null | undefined, max = 110): string => userLine(te
  * them off mid-way. Measured on the live motions payload at ~230 characters a
  * row, held to 80% of the budget so the headings, notes and an error block fit
  * beside it. Trimming BEFORE rendering is the contract (AGENTS.md § MCP server);
- * letting the transport do it drops whichever table sorts last, which is how
- * `limit: 100` used to answer "the Council has 232 motions" and then show none.
+ * letting the transport do it drops whichever table sorts last, so a large
+ * `limit` could announce rows it never shows.
  */
 const CHARS_PER_ROW = 230
 const rowsPerTable = (ctx: ToolContext, limit: number, tables: number): number =>

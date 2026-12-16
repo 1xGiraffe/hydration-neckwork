@@ -6,8 +6,7 @@ import type { ClickHouseClient } from '../db/client.ts'
 // tables are keyed by block, and two of them carry no timestamp at all. So each
 // bucket boundary needs the height it corresponds to. That mapping is a property
 // of the CHAIN, not of any account, which is what makes it cheap: one index
-// serves every request instead of the per-account boundary lookup the block-
-// bucketed reconstruction used to run.
+// serves every request instead of a per-account boundary lookup.
 //
 // Granularity is one hour because every ladder step is a whole number of hours,
 // so every boundary lands on an hour mark this index already holds. ~39k rows

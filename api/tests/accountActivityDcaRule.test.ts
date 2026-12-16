@@ -8,9 +8,6 @@ import type { NotificationRule } from '../src/notifications/notificationStore.ts
 // on the FETCH side, so asking for type=dca correctly returns rows whose own `type`
 // reads 'trade'. The matcher then compared the rule's word to `row.type` directly, so
 // 'trade' === 'dca' was never true and every dca rule was permanently silent.
-//
-// Measured live 2026-08-20: rule b6cb22d7 (dca activity of 14DnBuA7Qt…) sat 46h and
-// two real DCA executions — 2026-08-19 03:02 and 2026-08-20 01:42 — without firing.
 const row = (over: Partial<ActivityRow> = {}): ActivityRow => ({
   type: 'trade', blockHeight: 100, eventIndex: 1, timestamp: '2026-08-20 01:42:48',
   finalized: true, ...over,

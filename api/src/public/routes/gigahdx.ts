@@ -6,7 +6,7 @@ import { cached } from '../../services/cache.ts'
 import { zIsoTimestamp } from '../schemas/common.ts'
 import { VOTING_WINDOW_DAYS, gigahdxApr } from '../../services/gigahdxApr.ts'
 
-// GIGAHDX staking: the APR the staking dashboard displays (spec § Semantics 10).
+// GIGAHDX staking: the APR the staking dashboard displays.
 // One aggregate resource carrying exactly what the UI renders — the three
 // percentages of the header ("total = base + voting") and the two terms its
 // stake modal personalizes with — so the endpoint stays cacheable for every

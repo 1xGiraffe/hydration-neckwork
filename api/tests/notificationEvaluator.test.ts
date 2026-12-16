@@ -193,8 +193,7 @@ describe('large-trade matching', () => {
   // An order is not a trade until somebody takes it. Placing an OTC order or a
   // limit order (swap intent) reserves funds and trades nothing, and a pull,
   // cancel or expiry undoes that — only a fill moves value, so only a fill can be
-  // a large trade. The user asked for exactly this after placements of the same
-  // 1.2M HDX OTC order kept arriving as "large trades".
+  // a large trade.
   it('fires on order fills alone, never on a placement or a cancel', () => {
     const big = rule('large-trade', { minUsd: 1_000 })
     const rows = [

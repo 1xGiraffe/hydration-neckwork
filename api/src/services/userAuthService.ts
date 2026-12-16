@@ -159,8 +159,8 @@ export function verifySignedLogin(message: string, address: string, signature: s
 // from a broken wallet and would silently eat a login.) ----
 interface PendingChallenge { accountId: string; address: string; message: string; expiresAt: number; client: string }
 // Long enough to cover a hardware signer: plugging a Ledger in, unlocking it,
-// opening the Polkadot app and confirming does not fit in the five minutes this
-// used to allow, and overrunning it produced the same misleading
+// opening the Polkadot app and confirming does not fit in five minutes, and
+// overrunning it produces the same misleading
 // "Signature verification failed" as a genuinely bad signature. A challenge is
 // single-use and bound to one address, so the only cost of the longer window is
 // a slightly larger pending set, which is capped below.

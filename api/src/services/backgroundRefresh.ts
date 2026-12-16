@@ -17,9 +17,8 @@ import { refreshPreimageDeposits } from './governanceDeposits.ts'
 import { refreshTreasurySpends } from './governanceTreasury.ts'
 
 // Coordinated scheduler for the background refreshers that read node-full
-// (chain-state enumeration and EVM eth_call). Previously each ran on its own
-// independent setInterval (15 / 10 / 10 min), so their phases could align and
-// stack concurrent RPC bursts on the one archive node. Here they share a single
+// (chain-state enumeration and EVM eth_call). On independent timers their phases
+// could align and stack concurrent RPC bursts on the one archive node, so they share a single
 // timer and run SEQUENTIALLY, so node-full only ever sees one refresh lane. The
 // HDX lock breakdown (an unstake, a claimed vesting tranche, a vote lock removed)
 // is re-read every five minutes: each pass re-reads every account's locks (~45k

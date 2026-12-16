@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
 
 // Yield endpoints and the APR/APY math. The pinned numbers below are computed
-// from the spec's formulas, not from this implementation's output:
+// from the formulas below, not from this implementation's output:
 //   annualizeApr(f, W) = 100 · f · 365/W
 //   aprToApy(apr, W)   = 100 · ((1 + (apr/100)·W/365)^(365/W) − 1)
 type Row = Record<string, unknown>

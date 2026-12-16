@@ -692,7 +692,7 @@ function relationshipsBlock(d: AddressDetail, base: string, summarized: boolean)
  * `format: "json"` is answered with the INTERPRETED record, not an echo of the
  * upstream body: amounts arrive scaled out of their raw units, USD arrives as
  * USD rather than 1e8 fixed point, and nested asset refs collapse to
- * `{assetId, symbol, decimals}`. That is the product (spec § 1) and it also
+ * `{assetId, symbol, decimals}`. That is the product, and it also
  * keeps the reply inside the text budget — the raw echo of a large account
  * exceeds it on its own, and a truncated JSON document parses as nothing.
  */

@@ -17,8 +17,7 @@ import {
 } from '../services/chain.ts'
 
 // Direct chain lookups: one extrinsic, one OTC order, the staking event streams.
-// These are the surfaces the Hydration UI reads out of the archive indexer today
-// (spec section "First-party /v1 additions").
+// These are the surfaces the Hydration UI reads out of the archive indexer.
 
 const zError = z.object({ error: z.object({ code: z.string(), message: z.string() }) })
 

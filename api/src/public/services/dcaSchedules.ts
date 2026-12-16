@@ -3,7 +3,7 @@ import { iso } from '../schemas/common.ts'
 import { resolveSingleAccountForms } from './accountBalances.ts'
 
 // DCA schedules and their executions, for the three /v1/dca endpoints. Public-owned
-// (spec: "Isolation rule"), so the status rule the explorer's DCA page uses is
+// (api/tests/public/isolation.test.ts), so the status rule the explorer's DCA page uses is
 // restated here rather than imported — but it MUST agree with it: a schedule that
 // reads "cancelled" on one surface may not read "terminated" on the other.
 
@@ -94,7 +94,7 @@ async function dcaRetirementBlock(client: ClickHouseClient): Promise<number | nu
 // execution's own swap leg — the terms are never invented from a swap.
 //
 // Both rules are the ones the explorer's DCA page uses. They are restated here rather
-// than imported (spec: "Isolation rule") and MUST keep agreeing with it: a schedule
+// than imported (api/tests/public/isolation.test.ts) and MUST keep agreeing with it: a schedule
 // that reads WETH->HDX on one surface may not read HDX->HDX on the other.
 // ---------------------------------------------------------------------------
 

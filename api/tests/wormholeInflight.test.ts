@@ -297,9 +297,8 @@ describe('decideInflight — a destination only its own manager can resolve (NEA
   // the 2026-11-05/06 ZEC sends (73/…0dd43a80…/67 and /68) carry no targetChain
   // although NEAR's `transfer_received` executed both a minute after the send.
   // The NEAR manager's own `is_executed` is the only authority; when it does not
-  // answer for a digest, the scan must not stand in for it (2026-11-07 false
-  // ZEC deficit page: FastNear 429s after a restart, the scan read both as
-  // pending, and their already-released amounts were subtracted a second time).
+  // answer for a digest, the scan must not stand in for it: it would read both
+  // as pending and subtract their already-released amounts a second time.
   const NEAR = 15
   const ZEC_EMITTER = '0dd43a80c6f96019b8f5699df1890dfa33bdde85'
   const nearSend = (sequence: string, amount: bigint): OutboundSend => ({

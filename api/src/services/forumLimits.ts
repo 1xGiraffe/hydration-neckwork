@@ -9,7 +9,7 @@ export interface Window { max: number; ms: number; label: string }
 
 const MINUTE = 60_000, HOUR = 3_600_000, DAY = 86_400_000
 
-/** The spec's limits, per action. `label` is how the refusal names the window. */
+/** The limits, per action. `label` is how the refusal names the window. */
 export const FORUM_LIMITS = {
   discussion: [{ max: 3, ms: HOUR, label: 'hour' }, { max: 10, ms: DAY, label: 'day' }],
   comment: [{ max: 10, ms: MINUTE, label: 'minute' }, { max: 100, ms: DAY, label: 'day' }],

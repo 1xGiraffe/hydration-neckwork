@@ -35,7 +35,7 @@ import '../styles/revenue.css'
 // window figures and as-of lines stay on the page (hidden by the stylesheet);
 // each band keeps only a one-word label, its live counter and the exit
 // control, overlaid. The budget grows with the canvas (a full-width half-screen
-// band each; the protocol river alone used to get 160), and a phone or a short
+// band each), and a phone or a short
 // landscape screen keeps a phone-sized budget.
 
 const BUDGET = { desktop: 90, mobile: 20 } as const

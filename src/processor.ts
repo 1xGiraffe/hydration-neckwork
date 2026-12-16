@@ -46,8 +46,8 @@ export const processor = new SubstrateBatchProcessor()
       // thing that puts the fill's two accounts on their true sides
       // (src/blocks/otcCounterparty.ts). The extractor reads whichever of these
       // sits immediately before the Broadcast fill, so they have to be in the
-      // block's events — without the subscription the rule silently books every
-      // fill the old way, which is how it shipped once already.
+      // block's events — without the subscription every fill silently loses its
+      // taker.
       'OTC.Filled',
       'OTC.PartiallyFilled',
       // Also not a swap: an ICE solution's route legs name the solver's pot as

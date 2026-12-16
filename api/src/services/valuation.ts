@@ -290,8 +290,7 @@ export function formatUnits(raw: string, decimals: number): string {
 }
 
 /**
- * The wire form of a USD value: 2 decimals, rounded half-up (spec § Wire
- * conventions). Every `*Usd` field on the public surface carries this shape,
+ * The wire form of a USD value: 2 decimals, rounded half-up. Every `*Usd` field on the public surface carries this shape,
  * matching formatUsd in accountBalances.ts — the accounts and pool surfaces must
  * not publish the same kind of number in two different precisions.
  *
@@ -315,8 +314,7 @@ export function usdString(value: string | number | null | undefined): string {
 
 /**
  * A routed trade's single-counted value: the larger of what entered and what left
- * across the route's boundary assets (spec § Semantics 2, the
- * `account_trade_volume` netting rule). The two sides differ by fees and
+ * across the route's boundary assets (the `account_trade_volume` netting rule). The two sides differ by fees and
  * slippage, and a multi-hop route's intermediate assets have already cancelled in
  * the per-asset net, so taking the max counts the trade exactly once.
  *

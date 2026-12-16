@@ -104,7 +104,7 @@ async function build() {
 // the address changed under it, or the signature really is wrong — and only
 // the last one is a signature problem. Saying "Signature verification failed"
 // for the other three sends the person to debug their wallet over a server
-// event, which is exactly what happened on 2026-09-16.
+// event.
 describe('verifyChallenge tells the four failures apart', () => {
   beforeEach(async () => {
     resetUserAuthForTests()
