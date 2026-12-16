@@ -68,6 +68,22 @@ CREATE TABLE IF NOT EXISTS price_data.account_swap_activity (`account` String, `
 CREATE TABLE IF NOT EXISTS price_data.account_swap_activity_queue (`queued_at` DateTime64(3), `block_height` UInt32, `event_index` UInt32, `extrinsic_index` Nullable(UInt32), `block_timestamp` DateTime, `event_name` LowCardinality(String), `asset_in` UInt32, `asset_out` UInt32, `amount_in` String, `amount_out` String, `ingested_at` DateTime) ENGINE = MergeTree PARTITION BY toYYYYMM(queued_at) ORDER BY (queued_at, block_height, event_index, ingested_at) TTL toDateTime(queued_at) + toIntervalDay(7) SETTINGS index_granularity = 1024;
 CREATE TABLE IF NOT EXISTS price_data.account_swap_activity_queue_state (`id` UInt8, `queued_at` DateTime64(3), `block_height` UInt32, `event_index` UInt32, `ingested_at` DateTime, `updated_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(updated_at) ORDER BY id SETTINGS index_granularity = 64;
 CREATE TABLE IF NOT EXISTS price_data.account_tags (`label_id` String, `label_name` String, `color` String DEFAULT '', `note` String DEFAULT '', `icon` String DEFAULT '', `account_id` String, `deleted` UInt8 DEFAULT 0, `created_at` DateTime DEFAULT now(), `updated_at` DateTime64(3) DEFAULT now64(3)) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (label_id, account_id) SETTINGS index_granularity = 8192;
+-- The exact activity store (services/activityScopeStore.ts): a scope's classified rows per
+-- block — the `per_block` relation countExactActivity/locateExactActivity build, written by
+-- the same statement under a fresh `gen` — and, in the header, the gen that is whole and
+-- the watermark it is exact at. A scope is an account set (`gkey`) under one feed shape
+-- (`family`: type, action, filters, window). Blocks are written first, then the header that
+-- names their gen, so a header never names a gen that is not wholly written; a reader sums
+-- only the header's gen at or below its `raw_head` and checks that sum and block count
+-- against the header's `total` / `blocks`, so a partial gen, an orphaned block of an older
+-- gen or a block a newer gen's merge replaced is never counted. The marks are the swept
+-- totals' (activitySourceMarksOf at `raw_head`, as text so the empty mark stays distinct),
+-- `enum_fp` fingerprints the enumerated rows at or below it and `rule_fp` the plan's SQL
+-- shape, so a classification or registry change is a miss rather than a stale hit. A
+-- newer gen replaces an older one's blocks on merge; the TTL clears scopes no one reads
+-- (a header is trusted for hours, never days, so nothing it can name is ever expired).
+CREATE TABLE IF NOT EXISTS price_data.activity_scope_blocks (`gkey` String, `family` String, `gen` UInt64, `block_height` UInt32, `rows` UInt32, `written_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(gen) ORDER BY (gkey, family, block_height) TTL written_at + toIntervalDay(3) SETTINGS index_granularity = 1024;
+CREATE TABLE IF NOT EXISTS price_data.activity_scope_headers (`gkey` String, `family` String, `gen` UInt64, `raw_head` UInt32, `raw_keys` UInt64, `raw_mm_keys` UInt64, `raw_change` String, `raw_mm_change` String, `raw_mm_fp` String, `enum_fp` String, `rule_fp` String, `blocks` UInt64, `total` UInt64, `based_at` UInt64, `written_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(gen) ORDER BY (gkey, family) TTL written_at + toIntervalDay(3) SETTINGS index_granularity = 1024;
 -- `toDateTime(block_height * 12)` — the synthetic block clock.
 -- ────────────────────────────────────────────────────────────────────────────
 -- The 12 here is NOT the chain's block time — the chain ran at ~12-15s until

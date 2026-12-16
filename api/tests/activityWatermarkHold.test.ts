@@ -199,10 +199,12 @@ describe('every scoped activity total is counted through the one path', () => {
     expect(body('async function heldLocatedActivityPage')).toContain('locatedAccountActivityPage(accounts, type, limit, offset')
     expect(sites(/heldLocatedActivityPage\(/g)).toBe(2)
     expect(body('async function getAccountActivity')).toContain('await heldLocatedActivityPage(accounts, type, readLimit, readOffset')
-    // The exact count is reached from the total and from a locate that found no block —
-    // the offset-past-the-end case, which is what an idle watched account with no matching
-    // rows hits on every poll. Both sit under a hold now.
-    expect(sites(/countExactActivity\(/g)).toBe(3)
+    // The exact count is reached from the total alone (definition + countAccountActivity);
+    // the statement under it is reached from that count and from a locate that found no
+    // block — the offset-past-the-end case, which is what an idle watched account with no
+    // matching rows hits on every poll. Both sit under a hold now.
+    expect(sites(/countExactActivity\(/g)).toBe(2)
+    expect(sites(/countPerBlock\(/g)).toBe(3)
   })
 
   it('sweeps the directories through the very endpoints the detail pages call', () => {

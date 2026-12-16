@@ -67,8 +67,8 @@ describe('the enumerated activity snapshot is one shared read', () => {
   it('reads the snapshot once per plan and hands that array to the page', () => {
     // Read once, beside the plan's other independent reads.
     expect(sites(/enumeratedActivityRows\(accounts, /g)).toBe(1)
-    expect(body('async function planExactActivity')).toContain('const [enumerated, withHsm, overBudget, potFilters, erc20Rows] = await Promise.all([\n    enumeratedActivityRows(accounts, type, from, to),')
-    expect(body('async function planExactActivity')).toContain('return { arms, enumerated }')
+    expect(body('async function planExactActivity')).toContain('const [enumerated, withHsm, overBudget, potFilters] = await Promise.all([\n    enumeratedActivityRows(accounts, type, from, to),')
+    expect(body('async function planExactActivity')).toContain('return {\n    arms,\n    enumerated,')
     // The page pass takes it from the plan; the located page is the only place it enters.
     expect(sites(/enumerated: plan\.enumerated/g)).toBe(1)
     // One read per enumerated source, all six out of the plan's array — a source the page

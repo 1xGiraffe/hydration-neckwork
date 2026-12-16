@@ -786,6 +786,10 @@ services:
       # evicts what its pages keep re-reading. The size is an estimate that undercounts
       # deep values, so raise it in steps against the 4 GiB heap, watching heap use.
       - API_CACHE_MAX_BYTES=${API_CACHE_MAX_BYTES:-536870912}
+      # The exact activity store (services/activityScopeStore.ts): `off` counts every feed
+      # directly; the shadow rate is the fraction of stored answers recounted and compared.
+      - ACTIVITY_SCOPE_STORE=${ACTIVITY_SCOPE_STORE:-}
+      - ACTIVITY_SCOPE_STORE_SHADOW_RATE=${ACTIVITY_SCOPE_STORE_SHADOW_RATE:-}
       # Per-group page/window logging for the notification lanes; off unless set.
       - NOTIFICATIONS_DEBUG=${NOTIFICATIONS_DEBUG:-}
       # HMAC key for the group digests the notification evaluator logs (evaluator.ts
@@ -957,6 +961,10 @@ services:
       # heap is about 1 GiB and its cache holds a few MiB, so 256 MiB of distinct
       # request keys could take a quarter of the heap before eviction starts.
       - API_CACHE_MAX_BYTES=${API_PUBLIC_CACHE_MAX_BYTES:-134217728}
+      # The exact activity store (services/activityScopeStore.ts): `off` counts every feed
+      # directly; the shadow rate is the fraction of stored answers recounted and compared.
+      - ACTIVITY_SCOPE_STORE=${ACTIVITY_SCOPE_STORE:-}
+      - ACTIVITY_SCOPE_STORE_SHADOW_RATE=${ACTIVITY_SCOPE_STORE_SHADOW_RATE:-}
       # Pair candles' price source, the same value as api's (services/pairPriceSource.ts).
       - PAIR_PRICE_SOURCE=${PAIR_PRICE_SOURCE:-usd-ratio}
       - CLICKHOUSE_HOST=http://clickhouse:8123
@@ -1017,6 +1025,10 @@ services:
       # In-process cache budget (cache.ts; 256 MiB by default), against a heap of
       # about 512 MiB: distinct request keys must not be able to fill half of it.
       - API_CACHE_MAX_BYTES=${API_DATA_CACHE_MAX_BYTES:-67108864}
+      # The exact activity store (services/activityScopeStore.ts): `off` counts every feed
+      # directly; the shadow rate is the fraction of stored answers recounted and compared.
+      - ACTIVITY_SCOPE_STORE=${ACTIVITY_SCOPE_STORE:-}
+      - ACTIVITY_SCOPE_STORE_SHADOW_RATE=${ACTIVITY_SCOPE_STORE_SHADOW_RATE:-}
       # Admin wallet accounts (comma-separated 0x-64-hex): exempt from rate
       # limits here; the same list gates the admin routes on `api`.
       - ADMIN_ACCOUNT_IDS=${ADMIN_ACCOUNT_IDS:-}

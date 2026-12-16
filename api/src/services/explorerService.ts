@@ -17,7 +17,8 @@ import { OMNI_FIXED, omnipoolRemoveLiquidity, xykReserveAssets, xykShareLegs, ty
 import { currentLmRewardGenerationSql, lmCountedClaimable, lmCountedRewardRowsSql, loadLmRewards, type LmRewardRow } from './lmRewardSnapshot.ts'
 import { headSingleFlight } from './headSingleFlight.ts'
 import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheFreshUntil, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
-import { asBackground, createLimiter, inQueryLane } from '../db/admission.ts'
+import { asBackground, createLimiter, currentRequestLimiter, inQueryLane } from '../db/admission.ts'
+import { enumeratedFingerprint, locateInView, resolveScopeViewShared, retireScopeStore, scopeFamily, scopeGkey, sha256Hex, shadowRate, viewTotal, type ScopeResolution, type ScopeSource, type ScopeStoreTables, type ScopeView } from './activityScopeStore.ts'
 import { noteActivityWindowRead } from './activityWindowWarmup.ts'
 import { allocateFundingPools } from './dcaFunding.ts'
 import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } from './dcaRetirement.ts'
@@ -28432,20 +28433,28 @@ interface ExactActivityLocation {
   blocks: number[]
   perBlock: Map<number, number>
   above: number
+  // Read from the exact store rather than from the arms.
+  stored?: boolean
 }
 
 // Everything needed to count and locate one (account set, type, filters) feed.
 interface ExactActivityPlan {
-  arms: ActivityCountArm[]
+  // The arms over the whole window, or over only the blocks above `floor` (the exact
+  // store's live delta). Built on demand, so a request the store answers never reads
+  // what only the whole window's arms need.
+  arms: (floor?: number) => Promise<ActivityCountArm[]>
   // Handed to the page pass so it renders the same enumerated rows the total counted,
   // rather than reading them a second time at a different depth.
   enumerated: EnumeratedActivity
+  // The scope's identity in the exact store and the fingerprints a stored gen must match
+  // (activityScopeStore.ts): the plan's SQL shape, and its enumerated data at a head.
+  store: { accounts: string[]; gkey: string; family: string; ruleFp: string; enumFp: (head: number) => string }
 }
 
-function perBlockSql(plan: ExactActivityPlan): string {
+function perBlockSql(arms: ActivityCountArm[]): string {
   return `WITH per_block AS (
     SELECT block_height, sum(rows) AS rows
-    FROM (${plan.arms.join('\n    UNION ALL\n    ')})
+    FROM (${arms.join('\n    UNION ALL\n    ')})
     GROUP BY block_height)`
 }
 
@@ -28456,9 +28465,15 @@ const EXACT_ACTIVITY_QUERY_SETTINGS = { max_query_size: '33554432' }
 // The two queries below share their first 100 KB verbatim — the per_block CTE carries
 // the enumerated literal — and ClickHouse hashes the LOGGED text, which
 // log_queries_cut_to_length truncates there, so in system.query_log they collide into
-// one normalized_query_hash. The comment is the only thing that tells them apart.
+// one normalized_query_hash. The comment is the only thing that tells them apart. The
+// store's statements are told apart the same way: the relation written whole
+// (`exact-store`), the live rows above a stored head (`exact-delta`) and the sampled
+// recount a stored answer is checked against (`exact-shadow`).
 const EXACT_TOTAL_LOG_COMMENT = 'activity:exact-total'
 const EXACT_LOCATE_LOG_COMMENT = 'activity:exact-locate'
+const EXACT_STORE_LOG_COMMENT = 'activity:exact-store'
+const EXACT_DELTA_LOG_COMMENT = 'activity:exact-delta'
+const EXACT_SHADOW_LOG_COMMENT = 'activity:exact-shadow'
 
 // The total runs at 4 threads, not the client's 8: its peak memory is per-thread
 // aggregation state over the deepest feeds, and on 2026-10-04/05 two entities reached
@@ -28470,23 +28485,237 @@ const EXACT_LOCATE_LOG_COMMENT = 'activity:exact-locate'
 // locate query keeps 8: it serves a page, the total mostly the background sweep.
 const EXACT_TOTAL_MAX_THREADS = 4
 
+// ── The exact store (activityScopeStore.ts) ──────────────────────────────────────
+//
+// Both the total and a located page are walks over `per_block`. The store keeps that
+// relation per scope, written by the same statement (INSERT … SELECT of the same CTE),
+// and answers from it while the scope's source marks at its settled head stand, adding
+// the live rows above that head from the same arms with a block floor. A miss — no
+// header, a moved mark, a changed plan shape or enumerated set, a partial gen, an age
+// past EXACT_SCOPE_MAX_AGE_MS — rebuilds and rewrites it; a store that cannot be used
+// at all answers from the statements below, exactly as before it existed.
+//
+// Its validity conditions are the held results' (markRevalidated): a head
+// MARKED_HOLD_SETTLED_BLOCKS under the indexed head with the account-swap queue drained
+// to it, the same source marks, and the same two-hour bound on what no mark covers.
+const EXACT_SCOPE_MAX_AGE_MS = 2 * 3_600_000
+// Part of the plan-shape fingerprint: bumped when the TypeScript side changes what a
+// stored row means in a way the arms' SQL text does not show.
+const ACTIVITY_SCOPE_STORE_RULE = 'activity-scope-store/1'
+const NO_BLOCK_CEILING = 4_294_967_295
+
+const EXACT_SCOPE_TABLES: ScopeStoreTables = {
+  async readHeader(gkey, family) {
+    const res = await client.query({
+      query: `SELECT toString(gen) AS gen, raw_head, toString(raw_keys) AS raw_keys, toString(raw_mm_keys) AS raw_mm_keys,
+                     raw_change, raw_mm_change, raw_mm_fp, enum_fp, rule_fp, toString(blocks) AS blocks, toString(total) AS total,
+                     toString(based_at) AS based_at
+              FROM price_data.activity_scope_headers FINAL
+              WHERE gkey = {gkey:String} AND family = {family:String}
+              LIMIT 1`,
+      query_params: { gkey, family }, format: 'JSONEachRow',
+    })
+    const row = (await res.json<{ gen: string; raw_head: number; raw_keys: string; raw_mm_keys: string; raw_change: string; raw_mm_change: string; raw_mm_fp: string; enum_fp: string; rule_fp: string; blocks: string; total: string; based_at: string }>())[0]
+    if (!row) return null
+    return {
+      gen: row.gen, rawHead: Number(row.raw_head),
+      marks: { activity: Number(row.raw_keys), mm: Number(row.raw_mm_keys), activityChange: row.raw_change, mmChange: row.raw_mm_change, mmFp: row.raw_mm_fp },
+      enumFp: row.enum_fp, ruleFp: row.rule_fp, blocks: Number(row.blocks), total: Number(row.total), basedAt: Number(row.based_at),
+    }
+  },
+  // A gen's rows are read deduplicated per block (a replayed write of the same gen
+  // repeats identical rows), never with FINAL: FINAL would hand a block to a newer gen
+  // and silently drop it from this one, where the count check below has to SEE it gone.
+  async summary(gkey, family, gen, head) {
+    const res = await client.query({
+      query: `SELECT toString(countIf(block_height <= {head:UInt32})) AS head_blocks, toString(sumIf(r, block_height <= {head:UInt32})) AS head_total,
+                     toString(count()) AS all_blocks, toString(sum(r)) AS all_total
+              FROM (SELECT block_height, any(rows) AS r FROM price_data.activity_scope_blocks
+                    WHERE gkey = {gkey:String} AND family = {family:String} AND gen = {gen:UInt64}
+                    GROUP BY block_height)`,
+      query_params: { gkey, family, gen, head }, format: 'JSONEachRow',
+    })
+    const row = (await res.json<{ head_blocks: string; head_total: string; all_blocks: string; all_total: string }>())[0]
+    return {
+      atHead: { blocks: Number(row?.head_blocks ?? 0), total: Number(row?.head_total ?? 0) },
+      all: { blocks: Number(row?.all_blocks ?? 0), total: Number(row?.all_total ?? 0) },
+    }
+  },
+  // locateExactActivity's window walk, over the stored gen instead of the arms.
+  async walk(gkey, family, gen, head, offset, limit) {
+    const res = await client.query({
+      query: `SELECT block_height, toUInt32(r) AS block_rows, toString(cum) AS cum_rows, toString(total) AS total_rows, toString(n) AS n_blocks
+              FROM (
+                SELECT block_height, r,
+                       sum(r) OVER (ORDER BY block_height DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum,
+                       sum(r) OVER () AS total, count() OVER () AS n
+                FROM (SELECT block_height, any(rows) AS r FROM price_data.activity_scope_blocks
+                      WHERE gkey = {gkey:String} AND family = {family:String} AND gen = {gen:UInt64} AND block_height <= {head:UInt32}
+                      GROUP BY block_height))
+              WHERE cum > {off:UInt64} AND cum - r < {off:UInt64} + {lim:UInt64}
+              ORDER BY block_height DESC`,
+      query_params: { gkey, family, gen, head: head ?? NO_BLOCK_CEILING, off: offset, lim: limit }, format: 'JSONEachRow',
+    })
+    const rows = await res.json<{ block_height: number; block_rows: number; cum_rows: string; total_rows: string; n_blocks: string }>()
+    return {
+      rows: rows.map(r => ({ block: Number(r.block_height), rows: Number(r.block_rows), cum: Number(r.cum_rows) })),
+      total: rows.length ? Number(rows[0].total_rows) : null,
+      blocks: rows.length ? Number(rows[0].n_blocks) : null,
+    }
+  },
+  async writeHeader(gkey, family, header) {
+    await client.insert({
+      table: 'price_data.activity_scope_headers',
+      values: [{
+        gkey, family, gen: header.gen, raw_head: header.rawHead,
+        raw_keys: header.marks.activity, raw_mm_keys: header.marks.mm,
+        raw_change: header.marks.activityChange, raw_mm_change: header.marks.mmChange, raw_mm_fp: header.marks.mmFp,
+        enum_fp: header.enumFp, rule_fp: header.ruleFp, blocks: header.blocks, total: header.total, based_at: header.basedAt,
+      }],
+      format: 'JSONEachRow',
+    })
+  },
+}
+
+function exactScopeSource(plan: ExactActivityPlan, maxThreads?: number): ScopeSource {
+  const { accounts, gkey, family } = plan.store
+  return {
+    gkey, family, ruleFp: plan.store.ruleFp, enumFp: plan.store.enumFp,
+    settledHead: async () => Math.max(0, (await indexedRawHead()) - MARKED_HOLD_SETTLED_BLOCKS),
+    drainedTo: swapQueueDrainedTo,
+    marksAt: async head => (await activitySourceMarksOf(new Map([[gkey, { accounts, head }]]))).get(gkey)
+      ?? { activity: 0, mm: 0, activityChange: '', mmChange: '', mmFp: '' },
+    // The relation the total and the locate query build, written instead of read: the
+    // same CTE, so the stored rows are the arms' own classification. A command takes no
+    // request slot by itself, so it is admitted like the read it replaces.
+    writeBlocks: async gen => {
+      const arms = await plan.arms()
+      const release = await currentRequestLimiter()?.acquire()
+      try {
+        await client.command({
+          query: `INSERT INTO price_data.activity_scope_blocks (gkey, family, gen, block_height, rows)
+            ${perBlockSql(arms)}
+            SELECT {gkey:String}, {family:String}, {gen:UInt64}, toUInt32(block_height), toUInt32(rows) FROM per_block`,
+          query_params: { gkey, family, gen },
+          clickhouse_settings: { ...EXACT_ACTIVITY_QUERY_SETTINGS, ...(maxThreads ? { max_threads: maxThreads } : {}), log_comment: EXACT_STORE_LOG_COMMENT },
+        })
+      } finally {
+        release?.()
+      }
+    },
+    delta: async floor => {
+      const arms = await plan.arms(floor)
+      const res = await client.query({
+        query: `${perBlockSql(arms)} SELECT block_height, toString(rows) AS rows FROM per_block`,
+        clickhouse_settings: { ...EXACT_ACTIVITY_QUERY_SETTINGS, log_comment: EXACT_DELTA_LOG_COMMENT }, format: 'JSONEachRow',
+      })
+      return (await res.json<{ block_height: number; rows: string }>()).map(r => [Number(r.block_height), Number(r.rows)] as [number, number])
+    },
+    isRefusal: exactActivityRefusal,
+  }
+}
+
+// How the store answered, summed and logged every quarter hour: the hit rate, and why
+// the misses missed, are what tell whether it earns its writes.
+const scopeResolutions = new Map<ScopeResolution, number>()
+let scopeResolutionsSince = Date.now()
+function noteScopeResolution(resolution: ScopeResolution): void {
+  scopeResolutions.set(resolution, (scopeResolutions.get(resolution) ?? 0) + 1)
+  if (Date.now() - scopeResolutionsSince < 900_000) return
+  console.info('[explorer] activity scope store', Object.fromEntries(scopeResolutions))
+  scopeResolutions.clear()
+  scopeResolutionsSince = Date.now()
+}
+
+// A viewer's own list tag is a private account set: its feed is counted as before and
+// never written to the shared store (the per-block rows of a set and its key would
+// persist what the viewer grouped). Entered by the list-tag entry points.
+const privateActivityScope = new AsyncLocalStorage<true>()
+function inPrivateActivityScope<T>(fn: () => T): T {
+  return privateActivityScope.run(true, fn)
+}
+
+async function exactScopeView(plan: ExactActivityPlan, maxThreads?: number): Promise<ScopeView | null> {
+  if (privateActivityScope.getStore()) return null
+  const { view, resolution } = await resolveScopeViewShared(exactScopeSource(plan, maxThreads), EXACT_SCOPE_TABLES, { maxAgeMs: EXACT_SCOPE_MAX_AGE_MS })
+  noteScopeResolution(resolution)
+  return view
+}
+
+// Shadow mode: a sampled fraction of the answers taken from a STORED gen are recounted
+// whole, off the request, and any difference is logged — the stored part against the
+// recount at or below the head, the delta against the recount up to the newest block
+// the delta held (a row landing after the delta was read can only show here as a
+// spurious delta difference, never a stored one).
+function shadowExactScopeView(plan: ExactActivityPlan, view: ScopeView): void {
+  if (view.fresh || view.head == null || Math.random() >= shadowRate()) return
+  const head = view.head
+  const top = view.delta.length ? view.delta[0][0] : head
+  const deltaToTop = view.delta.reduce((n, [block, rows]) => n + (block <= top ? rows : 0), 0)
+  void asBackground(async () => {
+    const arms = await plan.arms()
+    const res = await client.query({
+      query: `${perBlockSql(arms)}
+        SELECT toString(sumIf(rows, block_height <= {head:UInt32})) AS stored, toString(sumIf(rows, block_height > {head:UInt32} AND block_height <= {top:UInt32})) AS delta
+        FROM per_block`,
+      query_params: { head, top },
+      clickhouse_settings: { ...EXACT_ACTIVITY_QUERY_SETTINGS, max_threads: EXACT_TOTAL_MAX_THREADS, log_comment: EXACT_SHADOW_LOG_COMMENT }, format: 'JSONEachRow',
+    })
+    const row = (await res.json<{ stored: string; delta: string }>())[0]
+    const stored = Number(row?.stored ?? 0)
+    const delta = Number(row?.delta ?? 0)
+    if (stored !== view.stored.total || delta !== deltaToTop) {
+      console.warn('[explorer] activity scope store shadow MISMATCH', {
+        gkey: plan.store.gkey, family: plan.store.family, gen: view.gen, head, top,
+        stored: view.stored.total, recountedStored: stored, delta: deltaToTop, recountedDelta: delta,
+      })
+    }
+  }).catch(error => console.warn('[explorer] activity scope store shadow failed', (error as Error).message))
+}
+
 async function countExactActivity(plan: ExactActivityPlan): Promise<number> {
+  const view = await exactScopeView(plan, EXACT_TOTAL_MAX_THREADS)
+  if (view) {
+    shadowExactScopeView(plan, view)
+    return viewTotal(view)
+  }
+  return countPerBlock(await plan.arms())
+}
+
+async function countPerBlock(arms: ActivityCountArm[]): Promise<number> {
   const res = await client.query({
-    query: `${perBlockSql(plan)} SELECT toString(sum(rows)) AS total FROM per_block`,
+    query: `${perBlockSql(arms)} SELECT toString(sum(rows)) AS total FROM per_block`,
     clickhouse_settings: { ...EXACT_ACTIVITY_QUERY_SETTINGS, max_threads: EXACT_TOTAL_MAX_THREADS, log_comment: EXACT_TOTAL_LOG_COMMENT }, format: 'JSONEachRow',
   })
   return Number((await res.json<{ total: string }>())[0]?.total ?? 0)
 }
 
-// The blocks holding ranks [offset, offset+limit). `cum` is the feed's running row
-// count newest-block-first, so a block overlaps the requested ranks exactly when it
-// ends after the first one and starts before the last. `sum(rows) OVER ()` takes the
-// total from the same single pass — a scalar subquery over `per_block` made
-// ClickHouse compute the whole aggregation twice (1.9s -> 0.5s on the deepest page of
-// the largest account).
+// The blocks holding ranks [offset, offset+limit): from the store when it can answer
+// (locateInView, the same walk over the stored gen and the live delta), else straight
+// from the arms.
 async function locateExactActivity(plan: ExactActivityPlan, offset: number, limit: number): Promise<ExactActivityLocation> {
+  const view = await exactScopeView(plan)
+  if (view) {
+    try {
+      const located = await locateInView(EXACT_SCOPE_TABLES, plan.store.gkey, plan.store.family, view, offset, limit)
+      shadowExactScopeView(plan, view)
+      return { ...located, stored: !view.fresh }
+    } catch (error) {
+      if (exactActivityRefusal(error)) throw error
+      console.warn('[explorer] activity scope store locate failed, locating directly', (error as Error).message)
+    }
+  }
+  return locatePerBlock(await plan.arms(), offset, limit)
+}
+
+// `cum` is the feed's running row count newest-block-first, so a block overlaps the
+// requested ranks exactly when it ends after the first one and starts before the last.
+// `sum(rows) OVER ()` takes the total from the same single pass — a scalar subquery over
+// `per_block` made ClickHouse compute the whole aggregation twice (1.9s -> 0.5s on the
+// deepest page of the largest account).
+async function locatePerBlock(arms: ActivityCountArm[], offset: number, limit: number): Promise<ExactActivityLocation> {
   const res = await client.query({
-    query: `${perBlockSql(plan)},
+    query: `${perBlockSql(arms)},
       ranked AS (
         SELECT block_height, rows,
                sum(rows) OVER (ORDER BY block_height DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum,
@@ -28502,7 +28731,7 @@ async function locateExactActivity(plan: ExactActivityPlan, offset: number, limi
   const rows = await res.json<{ block_height: number; block_rows: number; cum_rows: string; total_rows: string }>()
   // No block overlaps the requested ranks: the offset is past the end of the feed.
   // The total still has to be reported, so take it from its own pass.
-  if (!rows.length) return { total: await countExactActivity(plan), blocks: [], perBlock: new Map(), above: 0 }
+  if (!rows.length) return { total: await countPerBlock(arms), blocks: [], perBlock: new Map(), above: 0 }
   return {
     total: Number(rows[0].total_rows),
     blocks: rows.map(r => r.block_height),
@@ -28862,18 +29091,21 @@ async function planExactActivity(
   // A transfer carries no action of its own, so every action keeps every transfer —
   // exactly what activityRowMatchesAction's default arm says.
   const transferTokenFilter = armTokenFilter(tokenIds, ids => `asset_id IN (${ids})`)
-  const erc20RowsP: Promise<Erc20CandidateRow[]> = transferInputs
+  // The EVM-only transfer candidates are read per arm bound (the whole window, or only
+  // the blocks above a stored head), and only when arms are actually built: a request
+  // the exact store answers never reads the whole window's.
+  const erc20RowsFor = (armBound: string): Promise<Erc20CandidateRow[]> => transferInputs
     ? Promise.all([erc20CandidateScope(accCond), transferCandidatePotFiltersSql(accCond, { erc20: true })])
-      .then(([scope, filters]) => scope ? erc20CandidateRows(scope, bound, filters, transferTokenFilter) : [])
+      .then(([scope, filters]) => scope ? erc20CandidateRows(scope, armBound, filters, transferTokenFilter) : [])
     : Promise.resolve([])
-  const [enumerated, withHsm, overBudget, potFilters, erc20Rows] = await Promise.all([
+  const [enumerated, withHsm, overBudget, potFilters] = await Promise.all([
     enumeratedActivityRows(accounts, type, from, to),
     wantTrades || wantTransfers ? hasDirectHsmTrades(list) : Promise.resolve(false),
     transferInputs ? transferCandidatesExceedExactBudget(accCond) : Promise.resolve(false),
     transferInputs ? transferCandidatePotFiltersSql(accCond) : Promise.resolve(''),
-    erc20RowsP,
   ])
   if (!enumerated) return null
+  if (transferInputs && overBudget) return null
 
   // Money-market rows are indexed under the account's truncated-H160 form. A module
   // account's rows are protocol internals the feed never shows, so one that only HAS a
@@ -28923,55 +29155,102 @@ async function planExactActivity(
   // through the inverse of the mapping that labels the row.
   const swapArmAction = !action || action === 'swap'
   const dcaArmAction = !action || action === 'dca'
-  const arms: ActivityCountArm[] = [enumeratedArm([...perBlock])]
-  if (wantTrades) {
-    arms.push(swapArmAction ? accountSwapTradeArm(list, bound, tokenIds, withHsm) : emptyActivityCountArm())
-    arms.push(dcaArmAction ? accountDcaTradeArm(list, bound, tokenIds) : emptyActivityCountArm())
+  // A transfer feed needs the enumerated sources' suppression identities too. Only
+  // their SIGNED rows contribute extrinsics and only their HOOK rows contribute owners,
+  // which is exactly the split suppressSubordinateActivityRows makes.
+  const pairOf = (key: string): [number, number] => {
+    const at = key.indexOf(':')
+    return [Number(key.slice(0, at)), Number(key.slice(at + 1))]
   }
-  // The action applies whatever the TYPE is. `type=all&action=swap` keeps only the
-  // trade rows that are swaps, so the liquidity and money-market arms must select
-  // nothing for it — the page's activityRowMatchesAction drops those rows, and an arm
-  // that ignored the action because the type is not its own would count a feed the page
-  // never renders. (Measured: it inflated one account's `all&action=swap` total by its
-  // 319,179 liquidity rows.)
-  if (type === 'all' || type === 'liquidity') {
-    arms.push(accountLiquidityArm(list, bound, liquidityActionEventNames(action), tokenIds))
-  }
-  if ((type === 'all' || type === 'mm') && userEvmList) {
-    arms.push(accountMoneyMarketArm(userEvmList, moneyMarketEventNames(action), bound, tokenIds, filters.market))
-  }
-  if (transferInputs) {
-    if (overBudget) return null
-    // A transfer feed needs the enumerated sources' suppression identities too. Only
-    // their SIGNED rows contribute extrinsics and only their HOOK rows contribute owners,
-    // which is exactly the split suppressSubordinateActivityRows makes.
-    const signed = new Set(all.filter(row => row.extrinsicIndex != null && !isStrategyRow(row))
-      .map(row => `${row.blockHeight}:${row.extrinsicIndex}`))
-    const owners = new Set(all.filter(row => row.extrinsicIndex == null && hookActivityOwnsBlockTransfers(row))
+  const enumeratedExtrinsics: [number, number][] = transferInputs
+    ? [...new Set(all.filter(row => row.extrinsicIndex != null && !isStrategyRow(row)).map(row => `${row.blockHeight}:${row.extrinsicIndex}`))].map(pairOf)
+    : []
+  const strategyExtrinsics: Array<{ type: StrategyType; pairs: [number, number][] }> = transferInputs
+    ? STRATEGY_FAMILIES.map(f => ({
+      type: f.type,
+      pairs: [...new Set(all.filter(row => row.extrinsicIndex != null && row.type === f.type).map(row => `${row.blockHeight}:${row.extrinsicIndex}`))].map(pairOf),
+    }))
+    : []
+  const enumeratedOwners: [number, string][] = transferInputs
+    ? [...new Set(all.filter(row => row.extrinsicIndex == null && hookActivityOwnsBlockTransfers(row))
       .flatMap(row => [row.who?.accountId, row.to?.accountId]
         .filter((id): id is string => !!id)
-        .map(id => `${row.blockHeight}:${id.toLowerCase()}`)))
-    arms.push(accountTransferArm({
-      accounts, accList: accCond.map(a => `'${a}'`).join(','), list, evmList, bound,
-      potFilters, tokenFilter: transferTokenFilter, withHsm,
-      erc20Candidates: erc20CandidateLiteralSql(erc20Rows),
-      viewingTreasury: accCond.includes(TREASURY_POT),
-      enumeratedExtrinsics: [...signed].map(key => {
-        const at = key.indexOf(':')
-        return [Number(key.slice(0, at)), Number(key.slice(at + 1))] as [number, number]
-      }),
-      strategyExtrinsics: STRATEGY_FAMILIES.map(f => ({
-        type: f.type,
-        pairs: [...new Set(all.filter(row => row.extrinsicIndex != null && row.type === f.type).map(row => `${row.blockHeight}:${row.extrinsicIndex}`))]
-          .map(key => { const at = key.indexOf(':'); return [Number(key.slice(0, at)), Number(key.slice(at + 1))] as [number, number] }),
-      })),
-      enumeratedOwners: [...owners].map(key => {
-        const at = key.indexOf(':')
-        return [Number(key.slice(0, at)), key.slice(at + 1)] as [number, string]
-      }),
-    }))
+        .map(id => `${row.blockHeight}:${id.toLowerCase()}`)))].map(key => {
+      const at = key.indexOf(':')
+      return [Number(key.slice(0, at)), key.slice(at + 1)] as [number, string]
+    })
+    : []
+  const perBlockPairs = [...perBlock]
+
+  // The arms over `armBound`, carrying the enumerated data above `floor` (all of it when
+  // null). Every arm classifies a block from that block's own rows — ownership is by
+  // (block, extrinsic) or (block, owner), the dust pair is two adjacent events of one
+  // block — so the arms over the blocks above a floor give exactly the whole relation's
+  // rows above it, which is what lets the exact store add a live delta to a stored head.
+  // `withEnumerated: false` builds the plan's SHAPE alone (no enumerated or EVM-candidate
+  // data), which the store fingerprints as the rule its rows were classified under.
+  const buildArms = (armBound: string, floor: number | null, erc20Rows: readonly Erc20CandidateRow[], withEnumerated = true): ActivityCountArm[] => {
+    const keep = <T extends readonly [number, unknown]>(pairs: readonly T[]): T[] =>
+      withEnumerated ? pairs.filter(([block]) => floor == null || block > floor) : []
+    const arms: ActivityCountArm[] = [enumeratedArm(keep(perBlockPairs))]
+    if (wantTrades) {
+      arms.push(swapArmAction ? accountSwapTradeArm(list, armBound, tokenIds, withHsm) : emptyActivityCountArm())
+      arms.push(dcaArmAction ? accountDcaTradeArm(list, armBound, tokenIds) : emptyActivityCountArm())
+    }
+    // The action applies whatever the TYPE is. `type=all&action=swap` keeps only the
+    // trade rows that are swaps, so the liquidity and money-market arms must select
+    // nothing for it — the page's activityRowMatchesAction drops those rows, and an arm
+    // that ignored the action because the type is not its own would count a feed the page
+    // never renders. (Measured: it inflated one account's `all&action=swap` total by its
+    // 319,179 liquidity rows.)
+    if (type === 'all' || type === 'liquidity') {
+      arms.push(accountLiquidityArm(list, armBound, liquidityActionEventNames(action), tokenIds))
+    }
+    if ((type === 'all' || type === 'mm') && userEvmList) {
+      arms.push(accountMoneyMarketArm(userEvmList, moneyMarketEventNames(action), armBound, tokenIds, filters.market))
+    }
+    if (transferInputs) {
+      arms.push(accountTransferArm({
+        accounts, accList: accCond.map(a => `'${a}'`).join(','), list, evmList, bound: armBound,
+        potFilters, tokenFilter: transferTokenFilter, withHsm,
+        erc20Candidates: withEnumerated ? erc20CandidateLiteralSql(erc20Rows) : '',
+        viewingTreasury: accCond.includes(TREASURY_POT),
+        enumeratedExtrinsics: keep(enumeratedExtrinsics),
+        strategyExtrinsics: strategyExtrinsics.map(x => ({ type: x.type, pairs: keep(x.pairs) })),
+        enumeratedOwners: keep(enumeratedOwners),
+      }))
+    }
+    return arms
   }
-  return { arms, enumerated }
+  let wholeArms: Promise<ActivityCountArm[]> | undefined
+  const arms = async (floor?: number): Promise<ActivityCountArm[]> => {
+    if (floor == null) return (wholeArms ??= erc20RowsFor(bound).then(rows => buildArms(bound, null, rows)))
+    // The floor's own timestamp beside its height, as a block-floor `from` is stated
+    // (timeWindow): the height cuts exactly, the timestamp prunes the month partitions.
+    // Without it every part of every month is still asked for each account's last
+    // granule below the floor — measured on a small account, 6–9M rows read for the
+    // blocks above a head a hundred blocks old, against 13M for its whole history; with
+    // it ~175k rows / 14 MiB, the granules of the current month's parts.
+    const at = await blockTimestampOf(floor)
+    const floored = `(${bound}) AND ${at ? `block_timestamp >= '${at}' AND ` : ''}block_height > ${Math.trunc(floor)}`
+    return buildArms(floored, floor, await erc20RowsFor(floored))
+  }
+  return {
+    arms,
+    enumerated,
+    store: {
+      accounts,
+      gkey: scopeGkey(accounts),
+      family: scopeFamily(type, action, from, to, filterKey(filters)),
+      ruleFp: sha256Hex(`${ACTIVITY_SCOPE_STORE_RULE}\n${buildArms(bound, null, [], false).join('\n;\n')}`),
+      enumFp: head => enumeratedFingerprint([
+        ['per_block', perBlockPairs],
+        ['extrinsics', enumeratedExtrinsics],
+        ['owners', enumeratedOwners],
+        ...strategyExtrinsics.map(x => [`strategy:${x.type}`, x.pairs] as [string, [number, number][]]),
+      ], head),
+    },
+  }
 }
 
 // Which block's count SQL and the classifier disagree on, or null when they agree.
@@ -29931,15 +30210,29 @@ async function locatedAccountActivityPage(
   try {
     const plan = await planExactActivity(accounts, normalizeActivityTypeKey(type), action, filters, from, to)
     if (!plan) return null
-    const location = await locateExactActivity(plan, offset, limit)
+    let location = await locateExactActivity(plan, offset, limit)
     if (!location.blocks.length) return { rows: [], generation: plan.enumerated.generation }
     // Only the SQL-counted sources are still read here, and the closed block set — not a
     // row limit — is what bounds them: a source's CANDIDATES in a block can far outnumber
     // the rows it contributes (a block with one real transfer can hold fifty plumbing
     // legs), so a limit scaled to the located row count would truncate the very context
     // the classification needs. The enumerated sources are handed over from the plan.
-    const built = await collectAccountActivity(accounts, type, MAX_LOCATED_BLOCK_SOURCE_ROWS, action, filters, from, to,
-      { blocks: location.blocks, perBlock: location.perBlock, enumerated: plan.enumerated })
+    const build = (at: ExactActivityLocation) => collectAccountActivity(accounts, type, MAX_LOCATED_BLOCK_SOURCE_ROWS, action, filters, from, to,
+      { blocks: at.blocks, perBlock: at.perBlock, enumerated: plan.enumerated })
+    let built: Awaited<ReturnType<typeof build>>
+    try {
+      built = await build(location)
+    } catch (error) {
+      // A location read from the exact store that the classifier disagrees with is the
+      // store's fault until shown otherwise: the scope's store is retired (the next
+      // request rebuilds it) and the page is located again from the arms.
+      if (!(error instanceof ExactActivityDisagreement) || !location.stored) throw error
+      console.warn('[explorer] activity scope store location disagreed with the classifier, locating directly', { gkey: plan.store.gkey, family: plan.store.family, offset, limit })
+      await retireScopeStore(EXACT_SCOPE_TABLES, plan.store.gkey, plan.store.family)
+      location = await locatePerBlock(await plan.arms(), offset, limit)
+      if (!location.blocks.length) return { rows: [], generation: plan.enumerated.generation }
+      built = await build(location)
+    }
     return {
       rows: built.rows.slice(offset - location.above, offset - location.above + limit),
       generation: plan.enumerated.generation,
@@ -36982,7 +37275,7 @@ export async function getListTagVolumeHistory(listId: string, tagId: string, mem
 async function getListTagActivityUnmarked(listId: string, tagId: string, members: string[], type = 'all', limit = 40, offset = 0, action?: string, filters: ValueListFilters = {}, from?: string, to?: string, opts: ActivityPageOptions = {}): Promise<ActivityRow[]> {
   const valid = listTagMembers(members)
   if (!valid.length) return []
-  return getScopedAccountActivity(valid, listTagScope(listId, tagId, valid), type, limit, offset, action, filters, from, to, opts)
+  return inPrivateActivityScope(() => getScopedAccountActivity(valid, listTagScope(listId, tagId, valid), type, limit, offset, action, filters, from, to, opts))
 }
 // The cacheKey MUST name the list kind as well as the scope: both builders compose
 // `explorer:<cacheKey>:<limit>:<offset>:<from>:<to>:<filterKey>`, so a bare shared
@@ -37021,7 +37314,7 @@ export async function getListTagTabCounts(listId: string, tagId: string, members
 export async function getListTagListTotal(listId: string, tagId: string, members: string[], query: ScopedListQuery): Promise<ScopedListTotal> {
   const valid = listTagMembers(members)
   if (!valid.length) return { total: 0, complete: true }
-  return scopedListTotal(valid, listTagScope(listId, tagId, valid), query)
+  return inPrivateActivityScope(() => scopedListTotal(valid, listTagScope(listId, tagId, valid), query))
 }
 export async function getListTagValueEvents(listId: string, tagId: string, members: string[], from?: string, to?: string): Promise<ValueEvent[]> {
   const valid = listTagMembers(members)

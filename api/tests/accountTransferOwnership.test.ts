@@ -160,7 +160,7 @@ describe('ERC-20 transfer candidates', () => {
     // them to the arm as data (erc20CandidateLiteralSql).
     expect(explorerService).toContain('evmTransferCandidateSql(erc20Scope, bound, erc20PotFilters, assetIdFilterSql(\'asset_id\', tokenIds))')
     expect(body('erc20CandidateRows')).toContain('FROM (${evmTransferCandidateSql(scope, bound, potFilters, tokenFilter)})')
-    expect(explorerService).toContain('erc20Candidates: erc20CandidateLiteralSql(erc20Rows),')
+    expect(explorerService).toContain('erc20Candidates: withEnumerated ? erc20CandidateLiteralSql(erc20Rows) : \'\',')
     expect((explorerService.match(/transferCandidatePotFiltersSql\(accCond, \{ erc20: true \}\)/g) ?? []).length).toBe(2)
     const arm = body('accountTransferArm')
     expect(arm).toContain('toUInt8(1) AS erc20')
