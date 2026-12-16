@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   verifiedArtifactRows,
   verificationDisplay,
-  blockscoutImportRows,
   parseSettings,
   searchVerifiedNames,
   type VerifiedContractInfo,
@@ -115,48 +114,6 @@ describe('verificationDisplay', () => {
 
   it('returns an explicit unverified status for contracts with no verification', () => {
     expect(verificationDisplay(null, '0xc0de')).toEqual({ status: 'unverified' })
-  })
-})
-
-describe('blockscoutImportRows', () => {
-  const detail = {
-    name: 'DIAOracleV2',
-    compiler_version: 'v0.8.13+commit.abaa5c0e',
-    optimization_enabled: true,
-    optimization_runs: 200,
-    evm_version: 'london',
-    constructor_args: '0x',
-    abi: [{ type: 'function', name: 'getValue' }],
-    source_code: 'contract DIAOracleV2 {}',
-    file_path: 'DIAOracleV2.sol',
-    additional_sources: [{ file_path: 'lib/Ownable.sol', source_code: 'contract Ownable {}' }],
-    compiler_settings: { evmVersion: 'london', optimizer: { enabled: true, runs: 200 } },
-    is_fully_verified: false,
-    is_partially_verified: true,
-  }
-
-  it('transforms a Blockscout smart-contract detail into import-labelled rows', () => {
-    const rows = blockscoutImportRows(detail, ADDRESS, '0xc0de')
-    expect(rows).not.toBeNull()
-    expect(rows!.abiRow).toMatchObject({
-      address: ADDRESS,
-      contract_name: 'DIAOracleV2',
-      compiler_version: 'v0.8.13+commit.abaa5c0e',
-      source: 'import:blockscout',
-      match_type: 'PARTIAL',
-      code_hash: '0xc0de',
-      deleted: 0,
-    })
-    expect(JSON.parse(rows!.abiRow.abi_json as string)).toEqual(detail.abi)
-    expect(rows!.sourceRows).toHaveLength(2)
-    expect(rows!.sourceRows.map(r => r.path).sort()).toEqual(['DIAOracleV2.sol', 'lib/Ownable.sol'])
-    expect(rows!.sourceRows[0]).toMatchObject({ optimizer_enabled: 1, optimizer_runs: 200, evm_version: 'london' })
-  })
-
-  it('maps full verification to FULL and rejects a payload without an ABI', () => {
-    const full = blockscoutImportRows({ ...detail, is_fully_verified: true, is_partially_verified: false }, ADDRESS, '')
-    expect(full!.abiRow.match_type).toBe('FULL')
-    expect(blockscoutImportRows({ ...detail, abi: undefined }, ADDRESS, '')).toBeNull()
   })
 })
 

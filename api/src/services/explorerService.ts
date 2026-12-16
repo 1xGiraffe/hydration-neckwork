@@ -19012,12 +19012,6 @@ export interface BondSaleRef {
   /** An LBP fill's payment asset and the bond's underlying (the face `price` is in). */
   paymentAsset?: AssetRef; faceAsset?: AssetRef
 }
-/** The primary-sale act a row is, venue-agnostic (bonds.ts); null for any other row. */
-export function bondPrimarySaleOf(r: Pick<ActivityRow, 'bondSale'>): BondSaleRef | null {
-  return r.bondSale ?? null
-}
-/** The bond actions a primary-sale row answers to: opening and closing an offer, a purchase, a rollover, a sell back into an LBP. */
-export const BOND_SALE_ACTIONS = ['SaleOpen', 'SaleClose', 'Purchase', 'Rollover', 'SellBack'] as const
 export function bondSaleAction(r: Pick<ActivityRow, 'bondSale' | 'otcAction'>): string | null {
   const b = r.bondSale
   if (!b) return null

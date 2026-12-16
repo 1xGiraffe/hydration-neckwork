@@ -481,10 +481,6 @@ export function startConvictionSnapshotRefresh(intervalMs = 6_000): void {
   timer.unref()
 }
 
-export function stopConvictionSnapshotRefresh(): void {
-  if (timer) clearInterval(timer)
-  timer = null
-}
 
 export function convictionSnapshotReady(): boolean { return snapshot != null }
 export function convictionSnapshotBlock(): number | null { return snapshot?.block ?? null }
@@ -576,10 +572,6 @@ export function delegatorsOf(target: string): { accountId: string; cls: number; 
   return snapshot?.delegatorsOf.get(target) ?? []
 }
 
-/** Every account's newest state — for the needs-vote and calendar reads. */
-export function allConvictionStates(): Iterable<AccountConvictionState> {
-  return snapshot?.states.values() ?? []
-}
 
 /**
  * Every observation of the given accounts at or below `toBlock`, oldest first — the

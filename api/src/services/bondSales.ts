@@ -90,10 +90,6 @@ export const OTC_BOND_SALE_SOURCE: BondSaleSource = {
 
 // ── LBP ───────────────────────────────────────────────────────────────────────
 
-/** The LBP events a source reads (020_lbp.sql's lbp_activity holds exactly these). */
-export const LBP_EVENT_NAMES = ['LBP.PoolCreated', 'LBP.PoolUpdated', 'LBP.LiquidityAdded', 'LBP.LiquidityRemoved', 'LBP.SellExecuted', 'LBP.BuyExecuted'] as const
-export const LBP_TRADE_EVENT_NAMES = ['LBP.SellExecuted', 'LBP.BuyExecuted'] as const
-
 /**
  * pallet-lbp's `fee: (u32, u32)`. The indexer writes a numeric tuple whose elements
  * all fit a byte as its bytes in hex (`(1, 200)` → "0x01c8"), a wider one as an array.

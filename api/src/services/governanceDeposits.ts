@@ -233,7 +233,6 @@ export async function refreshPreimageDeposits(): Promise<void> {
   preimageState = { block: pin.block, rows }
 }
 
-export function preimageDepositsReady(): boolean { return preimageState != null }
 
 /** The referenda whose proposal is a preimage hash (Lookup), with their status. */
 async function referendaByPreimage(): Promise<Map<string, { index: number; status: string }[]>> {

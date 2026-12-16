@@ -481,58 +481,6 @@ export function parseSettings(raw: string): { evmVersion: string; optimizerEnabl
   }
 }
 
-// Pure transform of a Blockscout `/api/v2/smart-contracts/:address` detail
-// payload into our rows, `source='import:blockscout'` (§4.5). The invocation is
-// a one-time ad-hoc rollout step; only this transform is committed. Returns
-// null when the payload carries no ABI — an import without one is useless.
-export function blockscoutImportRows(detail: unknown, address: string, codeHash: string): { abiRow: Record<string, unknown>; sourceRows: Record<string, unknown>[] } | null {
-  const d = detail as {
-    name?: unknown
-    compiler_version?: unknown
-    optimization_enabled?: unknown
-    optimization_runs?: unknown
-    evm_version?: unknown
-    constructor_args?: unknown
-    abi?: unknown
-    source_code?: unknown
-    file_path?: unknown
-    additional_sources?: { file_path?: unknown; source_code?: unknown }[]
-    compiler_settings?: unknown
-    is_fully_verified?: unknown
-    is_partially_verified?: unknown
-  }
-  if (!d || !Array.isArray(d.abi)) return null
-  const sourceFiles: Record<string, string> = {}
-  if (typeof d.source_code === 'string' && d.source_code) {
-    const path = typeof d.file_path === 'string' && d.file_path ? d.file_path : `${String(d.name ?? 'Contract')}.sol`
-    sourceFiles[path] = d.source_code
-  }
-  for (const extra of Array.isArray(d.additional_sources) ? d.additional_sources : []) {
-    if (typeof extra?.file_path === 'string' && typeof extra?.source_code === 'string') {
-      sourceFiles[extra.file_path] = extra.source_code
-    }
-  }
-  const settings = d.compiler_settings != null && typeof d.compiler_settings === 'object' ? JSON.stringify(d.compiler_settings) : ''
-  return verifiedArtifactRows({
-    address: address.toLowerCase(),
-    result: {
-      matchType: d.is_fully_verified === true ? 'FULL' : 'PARTIAL',
-      contractName: String(d.name ?? ''),
-      abi: JSON.stringify(d.abi),
-      compilerVersion: String(d.compiler_version ?? ''),
-      compilerSettings: settings || JSON.stringify({
-        evmVersion: typeof d.evm_version === 'string' ? d.evm_version : '',
-        optimizer: { enabled: d.optimization_enabled === true, runs: typeof d.optimization_runs === 'number' ? d.optimization_runs : 0 },
-      }),
-      constructorArguments: typeof d.constructor_args === 'string' ? d.constructor_args : '',
-      sourceFiles,
-    },
-    codeHash,
-    previousPaths: [],
-    source: 'import:blockscout',
-  })
-}
-
 // --- submit --------------------------------------------------------------
 
 export type SubmitInput = {

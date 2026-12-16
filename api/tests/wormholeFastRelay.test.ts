@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   buildFastRelayIndex,
-  decodeFastRelayFilled,
   fastRelayDeliveryFromInput,
   fastRelayFeeRaw,
   fastRelayLegExclusionSql,
@@ -52,18 +51,6 @@ describe('wormhole fast relay', () => {
     expect(fastRelayDeliveryFromInput(SETTLEMENT_INPUT)).toBeNull()
     expect(fastRelaySettlementKeyFromInput(DELIVERY_INPUT)).toBeNull()
     expect(fastRelayDeliveryFromInput('0xdeadbeef' + DELIVERY_INPUT.slice(10))).toBeNull()
-  })
-
-  it("decodes the pool's Filled log", () => {
-    expect(decodeFastRelayFilled([
-      '0x975e82bfde4922e2ce69ecae9a999f21616c5511424de460faee50bfaea5da02',
-      '0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
-      '0x0000000000000000000000000000000000000000000000000000000100000015',
-      USER,
-    ], '0x00000000000000000000000000000000000000000000000000000000012fa660')).toEqual({
-      originToken: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', assetId: 21, recipient: USER, amount: '19900000',
-    })
-    expect(decodeFastRelayFilled(['0x' + '11'.repeat(32)], '0x')).toBeNull()
   })
 })
 

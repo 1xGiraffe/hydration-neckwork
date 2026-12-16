@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { decodeCompact, decodeProxiesValue, decodeMultisigOpValue, deriveMultisigAccountId, proxyTypeName } from '../src/services/proxyMultisigService.ts'
+import { decodeCompact, decodeProxiesValue, deriveMultisigAccountId, proxyTypeName } from '../src/services/proxyMultisigService.ts'
 import { signedOrigin } from '../src/services/explorerService.ts'
 
 describe('decodeProxiesValue', () => {
@@ -53,35 +53,6 @@ describe('deriveMultisigAccountId', () => {
       '0x8a28eac392445da66dc712363927619965f95b7983d64df8df51a9dc74588c5b',
     ]
     expect(deriveMultisigAccountId(signatories, 2)).toBe('0x93b7ca11cee981dff749f838c0c9e1cbd86e7fb33652f9e22b72e3ddbe00f699')
-  })
-})
-
-describe('decodeMultisigOpValue', () => {
-  it('decodes timepoint, depositor and approvals', () => {
-    const depositor = 'aa'.repeat(32)
-    const approval1 = 'bb'.repeat(32)
-    const approval2 = 'cc'.repeat(32)
-    // Timepoint{height=0x01020304 LE, index=2} + deposit u128 + depositor + Vec[2]
-    const hex = '0x' + '04030201' + '02000000' + '00'.repeat(16) + depositor + '08' + approval1 + approval2
-    const op = decodeMultisigOpValue(hex)
-    expect(op).toEqual({
-      sinceBlock: 0x01020304,
-      depositor: '0x' + depositor,
-      approvals: ['0x' + approval1, '0x' + approval2],
-    })
-  })
-
-  it('returns null for truncated values', () => {
-    expect(decodeMultisigOpValue('0x0403')).toBeNull()
-  })
-
-  it('keeps block heights unsigned and rejects partial approval vectors', () => {
-    const depositor = 'aa'.repeat(32)
-    const unsigned = `0x${'ff'.repeat(4)}${'00'.repeat(4 + 16)}${depositor}00`
-    expect(decodeMultisigOpValue(unsigned)?.sinceBlock).toBe(0xffff_ffff)
-
-    const partial = `0x${'00'.repeat(4 + 4 + 16)}${depositor}08${'bb'.repeat(32)}`
-    expect(decodeMultisigOpValue(partial)).toBeNull()
   })
 })
 

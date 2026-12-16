@@ -25,7 +25,6 @@
 // chain and sender are not in our data and stay unresolved.
 
 import { bytesToHex, hexToBytes, parseNttTransceiverMessage } from './wormholeNtt.ts'
-import { assetIdFromPrecompile } from './chainPrimitives.ts'
 
 // Filled(address indexed originToken, address indexed localToken, bytes32 indexed
 // recipient, uint256 amount) — the pool's own statement of one delivery. The local
@@ -37,20 +36,6 @@ export const FAST_RELAY_FILLED_TOPIC = '0x975e82bfde4922e2ce69ecae9a999f21616c55
 // through any other wrapper keeps an unpaired row rather than a guessed one.
 const RECEIVE_MESSAGE_SELECTOR = 'f953cec7'
 
-export interface FastRelayFilled { originToken: string; assetId: number; recipient: string; amount: string }
-
-export function decodeFastRelayFilled(topics: readonly string[], data: string): FastRelayFilled | null {
-  if (topics[0]?.toLowerCase() !== FAST_RELAY_FILLED_TOPIC || topics.length < 4) return null
-  const assetId = assetIdFromPrecompile(topics[2] ?? '')
-  const recipient = (topics[3] ?? '').toLowerCase()
-  if (assetId == null || !/^0x[0-9a-f]{64}$/.test(recipient)) return null
-  const body = (data ?? '').replace(/^0x/, '')
-  if (body.length < 64 || /[^0-9a-fA-F]/.test(body)) return null
-  return {
-    originToken: '0x' + (topics[1] ?? '').toLowerCase().replace(/^0x/, '').slice(-40),
-    assetId, recipient, amount: BigInt('0x' + body.slice(0, 64)).toString(),
-  }
-}
 
 export interface ParsedVaa { emitterChain: number; emitterAddress: string; sequence: string; payload: string }
 

@@ -91,20 +91,6 @@ export function decodeProxiesValue(hex: string): { delegate: string; proxyType: 
   return out
 }
 
-// Multisig.Multisigs value: Timepoint{height: u32, index: u32} + deposit u128 +
-// depositor AccountId32 + approvals Vec<AccountId32>.
-export function decodeMultisigOpValue(hex: string): { sinceBlock: number; depositor: string; approvals: string[] } | null {
-  const v = hexToU8a(hex)
-  if (v.length < 8 + 16 + 32 + 1) return null
-  const sinceBlock = (v[0] | (v[1] << 8) | (v[2] << 16) | (v[3] << 24)) >>> 0
-  let off = 8 + 16
-  const depositor = u8aToHex(v.slice(off, off + 32)); off += 32
-  const [len, o2] = decodeCompact(v, off); off = o2
-  if (off + len * 32 > v.length) return null
-  const approvals: string[] = []
-  for (let i = 0; i < len; i++) { approvals.push(u8aToHex(v.slice(off, off + 32))); off += 32 }
-  return { sinceBlock, depositor, approvals }
-}
 
 export function deriveMultisigAccountId(signatories: string[], threshold: number): string {
   return u8aToHex(createKeyMulti(signatories.map(s => hexToU8a(s)), threshold))

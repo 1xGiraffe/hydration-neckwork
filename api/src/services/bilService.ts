@@ -40,7 +40,6 @@ const dashboard = strategyDashboardCache({
   name: 'bil', key: 'explorer:bil-dashboard', snapshot: () => currentBilSnapshot(), build: snap => buildBilDashboard(snap),
 })
 export function initBilService(c: ClickHouseClient): void { client = c; dashboard.init() }
-export const prewarmBilDashboard = (): Promise<void> => dashboard.prewarm()
 export const getBilDashboard = (): Promise<BilDashboard> => dashboard.get()
 
 const WAD = 10n ** 18n

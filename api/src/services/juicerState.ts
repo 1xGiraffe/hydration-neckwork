@@ -277,5 +277,3 @@ export function juicerBeneficialFor(contract: string): { block: number; balances
   const v = s?.vaults.find(x => x.vault === contract.toLowerCase())
   return s && v ? { block: s.block, balances: v.beneficial } : null
 }
-/** Test seam. */
-export function setJuicerSnapshotForTest(s: JuicerSnapshot | null): void { refresher.setForTest(s) }

@@ -195,5 +195,3 @@ const refresher = createStrategyRefresher<BondSnapshot>({
 export function initBondState(c: ClickHouseClient): void { refresher.init(c) }
 export const refreshBondState = (): Promise<void> => refresher.refresh()
 export const currentBondSnapshot = (nowMs = Date.now()): BondSnapshot | null => refresher.current(nowMs)
-/** Test seam. */
-export function setBondSnapshotForTest(s: BondSnapshot | null): void { refresher.setForTest(s) }

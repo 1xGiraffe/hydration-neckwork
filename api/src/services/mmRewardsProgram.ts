@@ -378,8 +378,6 @@ export interface DistributorState {
 }
 
 let distributorState: DistributorState | null = null
-/** The newest distributor read (the mm-incentives cycle's). */
-export const currentDistributorState = (): DistributorState | null => distributorState
 
 type EthCallFn = (calls: Array<{ to: string; data: string }>, blockTag: string | { blockHash: string }) => Promise<string[]>
 

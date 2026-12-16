@@ -273,5 +273,3 @@ export function bilBeneficialFor(contract: string): { block: number; balances: M
   const s = currentBilSnapshot()
   return s?.beneficial ? { block: s.block, balances: s.beneficial } : null
 }
-/** Test seam. */
-export function setBilSnapshotForTest(s: BilSnapshot | null): void { refresher.setForTest(s) }

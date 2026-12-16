@@ -117,9 +117,6 @@ const CONTRACT_SET = new Set(JUICER_CONTRACTS)
  * protocol's money, not restated by a share, so they stay counted.
  */
 export const JUICER_CUSTODY_CONTRACTS: readonly string[] = [...JUICER_VAULTS.map(v => v.vault), JUICER_SUBLOOP, ...JUICER_YIELD_ACCOUNTINGS]
-export function isJuicerContract(h160: string | null | undefined): boolean {
-  return h160 != null && CONTRACT_SET.has(h160.toLowerCase())
-}
 export function juicerVaultByAddress(h160: string | null | undefined): JuicerVaultDef | null {
   const a = (h160 ?? '').toLowerCase()
   return JUICER_VAULTS.find(v => v.vault === a || v.mainDebt === a) ?? null
@@ -197,8 +194,6 @@ export const JUICER_TOPIC = {
 export const JUICER_LOOP_TOPICS: readonly string[] = [JUICER_TOPIC.LoopBorrowed, JUICER_TOPIC.LoopRepaid, JUICER_TOPIC.IntentSubmitted, JUICER_TOPIC.IntentSettled]
 /** The fee-controller topics juicer_fee_logs_mv copies (ProtocolFeeAccrued is juicer_logs_mv's). */
 export const JUICER_FEE_TOPICS: readonly string[] = [JUICER_TOPIC.SourceFeeAccrued]
-/** The two fee accruals the juicer_protocol_fee revenue stream books: a harvest's collateral fee and an exit's HOLLAR fee. */
-export const JUICER_FEE_ACCRUAL_TOPICS: readonly string[] = [JUICER_TOPIC.ProtocolFeeAccrued, JUICER_TOPIC.SourceFeeAccrued]
 /** An IntentSubmitted/Settled `kind`: 1 buys PRIME with borrowed HOLLAR (levers up), 2 sells it back (levers down). */
 export const LOOP_INTENT_ENTRY = 1
 export type JuicerTopicName = keyof typeof JUICER_TOPIC
