@@ -307,11 +307,11 @@ describe('GET /v1/accounts/:address/balances/history', () => {
     const res = await app.inject({ url: `/v1/accounts/${ACC}/balances/history?asset=5&bucket=day&limit=1`, headers: AUTH })
     expect(res.statusCode).toBe(200)
     expect(res.json().items).toEqual([{ intervalStart: '2026-08-28T00:00:00.000Z', balance: '1000', lastBlock: 100 }])
-    expect(seen[0]).toContain('FROM price_data.account_balance_hourly')
-    expect(seen[0]).toContain('GROUP BY account_id, asset_id, toStartOfDay(interval_start)')
+    expect(seen[0]).toContain('FROM price_data.account_balance_hour_closes')
+    expect(seen[0]).toContain('GROUP BY account_id, asset_id, toStartOfDay(hour)')
     const next = await app.inject({ url: `/v1/accounts/${ACC}/balances/history?asset=5&bucket=day&limit=1&cursor=${res.json().nextCursor}`, headers: AUTH })
     expect(next.json().items.map((i: { intervalStart: string }) => i.intervalStart)).toEqual(['2026-08-27T00:00:00.000Z'])
-    expect(seen[1]).toContain('toStartOfDay(interval_start) < toDateTime({cursor:UInt32})')
+    expect(seen[1]).toContain('toStartOfDay(hour) < toDateTime({cursor:UInt32})')
   })
 
   it('rejects an unknown bucket', async () => {

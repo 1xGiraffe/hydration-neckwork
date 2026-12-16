@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  ACCOUNT_BALANCE_WEEKLY_CLOSE, HDX_CLOSES_TOUCHED_REBUILD_MS, closesAssets, hdxClosesFor, hdxClosesParams, hdxWeeklyCloseRowsSql, initHdxWeeklyCloses, refreshHdxWeeklyCloses,
+  ACCOUNT_BALANCE_WEEK_SQL, ACCOUNT_BALANCE_WEEKLY_CLOSE, HDX_CLOSES_TOUCHED_REBUILD_MS, closesAssets, hdxClosesFor, hdxClosesParams, hdxWeeklyCloseRowsSql, initHdxWeeklyCloses, refreshHdxWeeklyCloses,
 } from '../src/services/hdxWeeklyCloses.ts'
 
 const views = readFileSync(new URL('../../clickhouse/schema/003_materialized_views.sql', import.meta.url), 'utf8')
@@ -12,7 +12,10 @@ describe('the weekly closes the /hdx history reads', () => {
     const mv = views.split('\n').find(l => l.includes('VIEW IF NOT EXISTS price_data.account_balance_weekly_mv '))!
     expect(mv).toContain(`argMaxState(${ACCOUNT_BALANCE_WEEKLY_CLOSE.slice('argMax('.length)} AS balance_state`)
     expect(mv).toContain("WHERE (account_id != '') AND (asset_id != '')")
-    expect(mv).toContain('toMonday(block_timestamp) AS week_start')
+    // The week a close ENDS (week_start, week_start + 7d]: an observation stamped exactly on
+    // Monday 00:00 closes the week before it, in the view and in the raw tail alike.
+    expect(ACCOUNT_BALANCE_WEEK_SQL).toBe('toMonday(block_timestamp - toIntervalSecond(1))')
+    expect(mv).toContain(`${ACCOUNT_BALANCE_WEEK_SQL} AS week_start`)
   })
 
   it('reads the generation before its cut and raw from the cut, the filter inside both', () => {
@@ -22,7 +25,9 @@ describe('the weekly closes the /hdx history reads', () => {
     expect(snapshot).toContain('snapshot_id = {closesGen:String} AND week_start < {closesCut:Date}')
     expect(raw).toContain('FROM price_data.raw_balance_observations')
     // the block bound prunes by primary key; the timestamp bound is the exact one
-    expect(raw).toContain('block_height > {closesCutHeight:UInt32} AND block_timestamp >= toDateTime({closesCut:Date})')
+    // the cut's own instant closes the week before it, so the raw tail starts strictly after it
+    expect(raw).toContain('block_height > {closesCutHeight:UInt32} AND block_timestamp > toDateTime({closesCut:Date})')
+    expect(raw).toContain(`${ACCOUNT_BALANCE_WEEK_SQL} AS week_start`)
     expect(raw).toContain("account_id != '' AND asset_id IN {closesAssets:Array(String)}")
     expect(raw).toContain('GROUP BY account_id, asset_id, week_start')
     expect(sql.match(/AND \(asset_id = '0'\)/g)).toHaveLength(2)

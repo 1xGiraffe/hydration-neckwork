@@ -1216,7 +1216,7 @@ export function resolveHistoryGrid(options: BalanceHistoryOptions, nowMs: number
  * model, valued at each bucket's closed candle, plus money-market debt.
  *
  * This series is NARROWER than GET /v1/accounts/balances, deliberately, and the
- * route description says so. It covers only what `account_balance_hourly` records —
+ * route description says so. It covers only what `account_balance_hour_closes` records —
  * pallet-side balances. Two pots are absent because no per-bucket history of them
  * exists: money-market SUPPLIED balances (the value snapshot is current-state only,
  * with no history, so applying it to a past bucket would value that bucket at
@@ -1229,7 +1229,7 @@ export function resolveHistoryGrid(options: BalanceHistoryOptions, nowMs: number
  * route description states that plainly.
  *
  * `lockedUsd` is always "0.00": the historical balance models
- * (`account_balance_hourly`, `account_balance_history`) store only the TOTAL
+ * (`account_balance_hour_closes`, `account_balance_history`) store only the TOTAL
  * balance, and the free/reserved split exists solely in `raw_balance_observations`,
  * whose block-first key makes a per-account historical read unbounded (measured:
  * 28.7 M rows / 2.02 GiB for one account). The whole pallet-side valued balance
@@ -1253,18 +1253,19 @@ export async function queryBalanceHistory(
       // grouping to the requested bucket here makes the result O(assets x buckets)
       // and sparse, since only buckets the account was actually observed in appear.
       //
-      // An hour is assigned to the FIRST bucket whose close it precedes —
-      // ceil((hour + 1h - from) / step) - 1 — which is the closed-interval rule the
-      // valuation uses, applied once in SQL instead of per bucket in TS.
+      // A close's `hour` covers (hour, hour + 1h] (027_hour_closes.sql: an observation
+      // stamped on a mark closes the hour before it), so the hour belongs to the FIRST
+      // bucket whose close it does not pass — ceil((hour + 1h - from) / step) - 1 — the
+      // (start, end] rule the valuation uses, applied once in SQL instead of per bucket in TS.
       query: `
           SELECT
             account_id,
             asset_id,
-            toUInt32(intDiv(toUnixTimestamp(interval_start) + 3600 - {from:UInt32} + {step:UInt32} - 1, {step:UInt32}) - 1) AS bucket,
-            toString(toUInt256OrZero(argMaxMerge(balance_state))) AS balance
-          FROM price_data.account_balance_hourly
+            toUInt32(intDiv(toUnixTimestamp(hour) + 3600 - {from:UInt32} + {step:UInt32} - 1, {step:UInt32}) - 1) AS bucket,
+            toString(argMaxMerge(balance_state)) AS balance
+          FROM price_data.account_balance_hour_closes
           WHERE account_id IN ({accounts:Array(String)})
-            AND interval_start >= toDateTime({from:UInt32}) AND interval_start < toDateTime({to:UInt32})
+            AND hour >= toDateTime({from:UInt32}) AND hour < toDateTime({to:UInt32})
           GROUP BY account_id, asset_id, bucket
           ORDER BY account_id, asset_id, bucket
         `,
@@ -1272,8 +1273,8 @@ export async function queryBalanceHistory(
       format: 'JSONEachRow',
     }),
     client.query({
-      // The state entering the window: the last hour observed before it, per
-      // (account, asset). Without this an account that simply held a balance
+      // The state entering the window: the last hour closed at or before its start, per
+      // (account, asset) — an observation stamped exactly on the start is part of it. Without this an account that simply held a balance
       // through the whole window — never transacting inside it — would chart zero.
       // The result is one row per asset however long the history is.
       query: `
@@ -1281,11 +1282,11 @@ export async function queryBalanceHistory(
             SELECT
               account_id,
               asset_id,
-              toUnixTimestamp(interval_start) AS ts,
-              toUInt256OrZero(argMaxMerge(balance_state)) AS balance
-            FROM price_data.account_balance_hourly
-            WHERE account_id IN ({accounts:Array(String)}) AND interval_start < toDateTime({from:UInt32})
-            GROUP BY account_id, asset_id, interval_start
+              toUnixTimestamp(hour) AS ts,
+              argMaxMerge(balance_state) AS balance
+            FROM price_data.account_balance_hour_closes
+            WHERE account_id IN ({accounts:Array(String)}) AND hour < toDateTime({from:UInt32})
+            GROUP BY account_id, asset_id, hour
           )
           GROUP BY account_id, asset_id
         `,

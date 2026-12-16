@@ -38,7 +38,7 @@ export const BUCKET_STEPS_SEC = [
 
 /**
  * One hour is the floor deliberately. It is the finest granularity the
- * compacted sources can express (`account_balance_hourly`, `pool_swap_hourly`),
+ * compacted sources can express (`account_balance_hour_closes`, `pool_swap_hourly`),
  * so every pipeline can reach it and none can be asked for a resolution it
  * cannot serve. Charts whose source is coarser than this raise their own floor
  * via `minStepSec`; they never claim a resolution their data lacks.

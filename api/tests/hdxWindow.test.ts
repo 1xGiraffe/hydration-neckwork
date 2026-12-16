@@ -106,11 +106,11 @@ describe('holder structure SQL', () => {
     expect(weekly).toContain('FROM price_data.hdx_weekly_closes')
     expect(weekly).toContain('FROM price_data.raw_balance_observations')
     expect(weekly).not.toContain('price_data.account_balance_weekly')
-    expect(weekly).not.toContain('account_balance_hourly')
+    expect(weekly).not.toContain('account_balance_hour_closes')
     const hourly = hdxStructureSql('hourly')
-    expect(hourly).toContain('interval_start >= toDateTime({w0:UInt32}) AND interval_start < toDateTime({end:UInt32})')
+    expect(hourly).toContain('hour >= toDateTime({w0:UInt32}) AND hour < toDateTime({end:UInt32})')
     // Replayable AggregatingMergeTree inputs are merged per key before use.
-    expect(hourly).toContain('GROUP BY account_id, asset_id, interval_start')
+    expect(hourly).toContain('GROUP BY account_id, asset_id, hour')
     expect(hourly).toContain('GROUP BY account_id, asset_id, week_start')
   })
 
@@ -220,7 +220,7 @@ describe('getHdxChartWindow', () => {
           if (pointer(query)) return GENERATION
           if (query.includes('FROM price_data.blocks')) return blocks
           if (query.includes('staking_activity')) return stakedRows
-          if (query.includes('SELECT count() AS n FROM price_data.account_balance_hourly')) return [{ n: hourlyRows }]
+          if (query.includes('SELECT count() AS n FROM price_data.account_balance_hour_closes')) return [{ n: hourlyRows }]
           if (query.includes('kraken_forwarders')) return []
           return []
         },
@@ -247,7 +247,7 @@ describe('getHdxChartWindow', () => {
     hourlyRows = 10
     const fine = await getHdxChartWindow('ownership', { fromSec: from, toSec: to, points: 180 })
     expect(fine.stepSec).toBe(H)
-    expect(seen.some(q => q.includes('interval_start >= toDateTime({w0:UInt32})') && q.includes('groupArraySortedIf'))).toBe(true)
+    expect(seen.some(q => q.includes('hour >= toDateTime({w0:UInt32})') && q.includes('groupArraySortedIf'))).toBe(true)
 
     resetCacheForTests(); seen.length = 0
     hourlyRows = HDX_STRUCTURE_HOURLY_ROW_BUDGET + 1
@@ -256,7 +256,7 @@ describe('getHdxChartWindow', () => {
     expect(coarse.buckets).toEqual(['2026-09-14'])
     const structure = seen.filter(q => q.includes('groupArraySortedIf'))
     expect(structure).toHaveLength(1)
-    expect(structure[0]).not.toContain('account_balance_hourly')
+    expect(structure[0]).not.toContain('account_balance_hour_closes')
   })
 
   it('answers an empty grid for a window past the indexed head', async () => {
@@ -314,9 +314,9 @@ describe('structure windows of a week or more land on whole weeks', () => {
     const structure = seen.filter(q => q.includes('groupArraySortedIf'))
     expect(structure).toHaveLength(1)
     expect(structure[0]).toContain('price_data.hdx_weekly_closes')
-    expect(structure[0]).not.toContain('account_balance_hourly')
+    expect(structure[0]).not.toContain('account_balance_hour_closes')
     // The hourly source was never even sized: a week-or-more step is coarsened outright.
-    expect(seen.some(q => q.includes('SELECT count() AS n FROM price_data.account_balance_hourly'))).toBe(false)
+    expect(seen.some(q => q.includes('SELECT count() AS n FROM price_data.account_balance_hour_closes'))).toBe(false)
   })
 
   it('keeps a window that resolves to whole weeks on its own grid', async () => {
@@ -324,7 +324,7 @@ describe('structure windows of a week or more land on whole weeks', () => {
     const w = await getHdxChartWindow('ownership', { fromSec: at('2023-02-08T10:00:00'), toSec: at('2025-12-01T00:00:00'), points: 180 })
     expect(w.stepSec).toBe(7 * D)
     expect(w.buckets[0]).toBe('2023-02-06')
-    expect(seen.filter(q => q.includes('groupArraySortedIf'))[0]).not.toContain('account_balance_hourly')
+    expect(seen.filter(q => q.includes('groupArraySortedIf'))[0]).not.toContain('account_balance_hour_closes')
   })
 
   it('refuses an hourly-source structure of a week or more per bucket before any query', async () => {
@@ -352,7 +352,7 @@ describe('structure window concurrency', () => {
       json: async () => {
         if (pointer(query)) return GENERATION
         if (query.includes('FROM price_data.blocks')) return blocks
-        if (query.includes('SELECT count() AS n FROM price_data.account_balance_hourly')) return [{ n: 10 }]
+        if (query.includes('SELECT count() AS n FROM price_data.account_balance_hour_closes')) return [{ n: 10 }]
         if (query.includes('groupArraySortedIf')) return new Promise<unknown[]>(resolve => held.push(resolve))
         return []
       },

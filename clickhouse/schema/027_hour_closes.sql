@@ -18,7 +18,7 @@
 -- raw arms resolve by — or a min/max, all idempotent, so a re-inserted observation
 -- changes nothing and a corrected one wins exactly as it does in the source.
 --
--- Partitioned by year, as account_balance_hourly: an account-first read touches one
+-- Partitioned by year: an account-first read touches one
 -- granule range per partition, and a closed year merges into few parts. The reserve
 -- closes are small (tens of rows per reserve per day) and unpartitioned. An upgraded
 -- database fills both from raw by the views' own SELECTs (DATA_UPGRADES in

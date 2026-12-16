@@ -8,7 +8,7 @@ describe('assertNoShadowedAlias', () => {
   it('rejects a String alias compared against the DateTime column it shadows', () => {
     expect(() => assertNoShadowedAlias(`
       SELECT toString(interval_start) AS interval_start, argMaxMerge(balance_state) AS balance
-      FROM price_data.account_balance_hourly
+      FROM price_data.account_balance_hour_closes
       WHERE account_id = {account:String} AND interval_start < toDateTime({cursor:UInt32})
       GROUP BY account_id, asset_id, interval_start
       ORDER BY interval_start DESC`)).toThrow(/interval_start/)

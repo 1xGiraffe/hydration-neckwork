@@ -35,7 +35,7 @@ export interface HdxClosesGeneration {
   snapshotId: string
   /** First week NOT in the generation (YYYY-MM-DD, a Monday); raw states it and every later one. */
   cut: string
-  /** The newest block timestamped before `cut`: the raw read's block bound. */
+  /** The newest block timestamped at or before `cut`: the raw read's block bound (a week closes on its end instant). */
   cutHeight: number
   /** The server time the generation's read began, less a minute: an insert into a week before the cut at or after it is not in the generation. */
   sourceAt: string
@@ -164,7 +164,7 @@ async function writeGeneration(assets: string[]): Promise<HdxClosesGeneration> {
     query: `
       -- hdx:closes-cut
       SELECT toString(toMonday(now() - INTERVAL 1 HOUR)) AS cut, toString(now() - INTERVAL 60 SECOND) AS source_at,
-        (SELECT max(block_height) FROM price_data.blocks WHERE block_timestamp < toDateTime(toMonday(now() - INTERVAL 1 HOUR))) AS cut_height`,
+        (SELECT max(block_height) FROM price_data.blocks WHERE block_timestamp <= toDateTime(toMonday(now() - INTERVAL 1 HOUR))) AS cut_height`,
     query_params: {},
     format: 'JSONEachRow',
   })
@@ -235,12 +235,19 @@ export function hdxWeeklyCloseRowsSql(filter: string): string {
           FROM price_data.hdx_weekly_closes
           WHERE snapshot_id = {closesGen:String} AND week_start < {closesCut:Date} AND (${filter})
           UNION ALL
-          SELECT account_id, asset_id, toMonday(block_timestamp) AS week_start, ${ACCOUNT_BALANCE_WEEKLY_CLOSE} AS wbal
+          SELECT account_id, asset_id, ${ACCOUNT_BALANCE_WEEK_SQL} AS week_start, ${ACCOUNT_BALANCE_WEEKLY_CLOSE} AS wbal
           FROM price_data.raw_balance_observations
-          WHERE block_height > {closesCutHeight:UInt32} AND block_timestamp >= toDateTime({closesCut:Date})
+          WHERE block_height > {closesCutHeight:UInt32} AND block_timestamp > toDateTime({closesCut:Date})
             AND account_id != '' AND asset_id IN {closesAssets:Array(String)} AND (${filter})
           GROUP BY account_id, asset_id, week_start`
 }
+
+/**
+ * account_balance_weekly_mv's week (003_materialized_views.sql): the Monday week a close
+ * ENDS — (week_start, week_start + 7d] — so an observation stamped exactly on Monday
+ * 00:00 is the close of the week before it, as every history bucket is (start, end].
+ */
+export const ACCOUNT_BALANCE_WEEK_SQL = 'toMonday(block_timestamp - toIntervalSecond(1))'
 
 /** account_balance_weekly_mv's close (003_materialized_views.sql), as a plain aggregate over raw rows. */
 export const ACCOUNT_BALANCE_WEEKLY_CLOSE =

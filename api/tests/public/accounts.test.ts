@@ -329,7 +329,7 @@ function fakeClient(overrides: {
         const wanted = new Set((params.accounts as string[]) ?? [])
         return queryResult((overrides.erc20 ?? ERC20_BALANCE_ROWS).filter(r => wanted.has(String(r.account_id))))
       }
-      if (query.includes('FROM price_data.account_balance_hourly')) {
+      if (query.includes('FROM price_data.account_balance_hour_closes')) {
         // The seed query is the one with no upper bound and no bucket column.
         const isSeed = !query.includes('AS bucket')
         if (isSeed) return queryResult(overrides.hourlySeed ?? (overrides.hourly ? [] : HOURLY_SEED_ROWS))
@@ -1321,11 +1321,11 @@ describe('GET /v1/accounts/:account/balance-history', () => {
     const app2 = await buildPublicApp({ client: probe as never, logger: false })
     try {
       await app2.inject(`/v1/accounts/${ACCOUNT_A}/balance-history?from=2026-06-24T00:00:00Z&to=2026-06-24T03:00:00Z`)
-      const hourly = probe.seen.filter(s => s.query.includes('FROM price_data.account_balance_hourly'))
+      const hourly = probe.seen.filter(s => s.query.includes('FROM price_data.account_balance_hour_closes'))
       expect(hourly).toHaveLength(2)
       const windowed = hourly.find(s => s.query.includes('AS bucket'))!
-      expect(windowed.query).toContain('interval_start >= toDateTime({from:UInt32})')
-      expect(windowed.query).toContain('interval_start < toDateTime({to:UInt32})')
+      expect(windowed.query).toContain('hour >= toDateTime({from:UInt32})')
+      expect(windowed.query).toContain('hour < toDateTime({to:UInt32})')
       expect(windowed.query).toContain('GROUP BY account_id, asset_id, bucket')
       // The seed collapses all earlier history to one row per (account, asset).
       const seed = hourly.find(s => !s.query.includes('AS bucket'))!
@@ -1434,7 +1434,7 @@ describe('GET /v1/accounts/:account/balance-history', () => {
       expect(res.statusCode).toBe(200)
       const reads = probe.seen.filter(s =>
         s.query.includes('FROM price_data.account_money_market_position_history')
-        || s.query.includes('FROM price_data.account_balance_hourly'))
+        || s.query.includes('FROM price_data.account_balance_hour_closes'))
       expect(reads.length).toBeGreaterThan(0)
       for (const call of reads) expect(call.params.accounts).toContain(UNBOUND_EVM_STORED)
     } finally {

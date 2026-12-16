@@ -329,12 +329,15 @@ export interface BalanceHistoryOptions {
 }
 
 export async function balanceHistory(client: ClickHouseClient, parsed: ParsedAddress, options: BalanceHistoryOptions): Promise<{ items: BalanceHistoryPoint[]; hasMore: boolean }> {
-  // A day has no aggregate of its own: it is the hourly states merged per UTC day.
-  // Those states are argMax by (block, observation, ingested_at), so merging a
-  // day's hours yields exactly that day's last observation — the end-of-day
-  // balance — from the same (account, asset, …) key range an hourly read uses.
-  const table = options.bucket === 'week' ? 'account_balance_weekly' : 'account_balance_hourly'
-  const column = options.bucket === 'week' ? 'week_start' : options.bucket === 'day' ? 'toStartOfDay(interval_start)' : 'interval_start'
+  // Every interval is (start, end] and keyed by its start: an hour close's `hour` covers
+  // (hour, hour + 1h] and a week's `week_start` (week_start, week_start + 7d], so an
+  // observation stamped exactly on a boundary is the balance AT the end of the interval
+  // it closes. A day has no aggregate of its own: it is the hourly closes merged per UTC
+  // day. Those states are argMax by (block, observation, ingested_at), so merging a
+  // day's hours yields exactly the newest observation at or before its end — the
+  // end-of-day balance — from the same (account, asset, …) key range an hourly read uses.
+  const table = options.bucket === 'week' ? 'account_balance_weekly' : 'account_balance_hour_closes'
+  const column = options.bucket === 'week' ? 'week_start' : options.bucket === 'day' ? 'toStartOfDay(hour)' : 'hour'
   const params: Record<string, unknown> = { account: parsed.accountId, asset: options.assetId, bound: options.limit + 1 }
   const clauses: string[] = ['account_id = {account:String}', 'asset_id = {asset:String}']
   if (options.fromTime != null) { clauses.push(`${column} >= toDateTime({fromTime:UInt32})`); params.fromTime = options.fromTime }
@@ -346,7 +349,7 @@ export async function balanceHistory(client: ClickHouseClient, parsed: ParsedAdd
   const res = await client.query({
     query: `-- data:accounts:balance-history
         SELECT toString(${column}) AS ts,
-               argMaxMerge(balance_state) AS balance,
+               toString(argMaxMerge(balance_state)) AS balance,
                maxMerge(last_block_state) AS last_block
         FROM price_data.${table}
         WHERE ${clauses.join(' AND ')}

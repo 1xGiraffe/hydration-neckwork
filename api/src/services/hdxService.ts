@@ -1446,7 +1446,7 @@ export function backfillAllocationMintsAt(
 //   - `weekly`: account_balance_weekly, whose argMax is each Monday week's LAST
 //     observation — exact for any Monday-aligned grid whose step is whole weeks
 //     (the dashboard's, and a zoom resolving to 7 days or more).
-//   - `hourly`: account_balance_hourly for everything else. The opening is the
+//   - `hourly`: account_balance_hour_closes for everything else. The opening is the
 //     last weekly close before the window's own Monday, overtaken by any hourly
 //     row between that Monday and the window start; weekly and hourly closes are
 //     the same observation at every Monday (verified: 0 of 103,006 accounts
@@ -1526,13 +1526,13 @@ export function hdxStructureSql(source: HdxStructureSource, scope: HdxStructureS
   if (source === 'hourly') {
     parts.push(`
         SELECT account_id, asset_id,
-          if(interval_start < toDateTime({from:UInt32}), toInt64(0), intDiv(toInt64(toUnixTimestamp(interval_start)) - {from:UInt32}, {step:UInt32}) + 1) AS bi,
-          max(interval_start) + 3600 AS cl, argMax(hbal, interval_start) AS bal, toDate('1970-01-01') AS nz, toUInt64(0) AS nzn
+          if(hour < toDateTime({from:UInt32}), toInt64(0), intDiv(toInt64(toUnixTimestamp(hour)) - {from:UInt32}, {step:UInt32}) + 1) AS bi,
+          max(hour) + 3600 AS cl, argMax(hbal, hour) AS bal, toDate('1970-01-01') AS nz, toUInt64(0) AS nzn
         FROM (
-          SELECT account_id, asset_id, interval_start, argMaxMerge(balance_state) AS hbal
-          FROM price_data.account_balance_hourly
-          WHERE ${assets} AND interval_start >= toDateTime({w0:UInt32}) AND interval_start < toDateTime({end:UInt32})${scoped}
-          GROUP BY account_id, asset_id, interval_start)
+          SELECT account_id, asset_id, hour, toString(argMaxMerge(balance_state)) AS hbal
+          FROM price_data.account_balance_hour_closes
+          WHERE ${assets} AND hour >= toDateTime({w0:UInt32}) AND hour < toDateTime({end:UInt32})${scoped}
+          GROUP BY account_id, asset_id, hour)
         GROUP BY account_id, asset_id, bi`)
   }
   // Each (account, asset) balance is carried forward on its own — its opening, then
@@ -1701,7 +1701,7 @@ async function loadRotationAnchors(): Promise<{ accounts: string[]; anchors: str
         -- double toward the 90% threshold
         legs AS (
           SELECT block_height AS h, event_index AS ei, any(to_account) AS b, any(from_account) AS a,
-            any(toFloat64OrZero(amount)) AS amt_row, any(toMonday(block_timestamp)) AS wk
+            any(toFloat64OrZero(amount)) AS amt_row, any(toMonday(block_timestamp - toIntervalSecond(1))) AS wk
           FROM price_data.hdx_user_transfers
           GROUP BY h, ei
         ),
@@ -1804,8 +1804,8 @@ async function hourlyRowsFor(g: ChartGrid): Promise<number> {
   const w0 = keySeconds(WEEKLY_MONDAY_GRAIN.keyOf(g.fromSec))
   return cachedSwr(`explorer:hdx:hourly-rows:${w0}:${g.endSec}`, 600_000, 600_000, async () => {
     const res = await client.query({
-      query: `SELECT count() AS n FROM price_data.account_balance_hourly
-              WHERE asset_id = '0' AND interval_start >= toDateTime({w0:UInt32}) AND interval_start < toDateTime({end:UInt32})`,
+      query: `SELECT count() AS n FROM price_data.account_balance_hour_closes
+              WHERE asset_id = '0' AND hour >= toDateTime({w0:UInt32}) AND hour < toDateTime({end:UInt32})`,
       query_params: { w0, end: g.endSec },
       format: 'JSONEachRow',
     })
@@ -1881,7 +1881,7 @@ async function loadAllocationMints(): Promise<HdxAllocationMintRow[]> {
         WITH
         ${tagAccountsSql(KRAKEN_TAG_IDS)} AS kraken_accts,
         ${tagAccountsSql(POOL_TAG_IDS)} AS pool_accts
-        SELECT toString(toMonday(block_timestamp)) AS week, toUnixTimestamp(block_timestamp) AS ts,
+        SELECT toString(toMonday(block_timestamp - toIntervalSecond(1))) AS week, toUnixTimestamp(block_timestamp) AS ts,
           multiIf(
             who = '${TREASURY_ACCOUNT}', 'treasury',
             startsWith(who, '0x6d6f646c') OR has(pool_accts, who), 'protocol',
