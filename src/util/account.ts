@@ -17,25 +17,6 @@ export function derivePalletAccount(palletId: string): Uint8Array {
   return preimage
 }
 
-// Derives a sub-account from a base account using Substrate's into_sub_account_truncating.
-// Used for pool-specific accounts: first 12 bytes of base (modl+palletId) + index LE (4 bytes) + zero padding (16 bytes).
-// No hashing.
-export function deriveSubAccount(baseAccount: Uint8Array, index: number): Uint8Array {
-  if (baseAccount.length !== 32) {
-    throw new Error(`Base account must be 32 bytes, got ${baseAccount.length}`)
-  }
-
-  const prefix = baseAccount.slice(0, 12)
-
-  const indexBytes = new Uint8Array(4)
-  const view = new DataView(indexBytes.buffer)
-  view.setUint32(0, index, true)
-
-  const zeroPadding = new Uint8Array(16)
-
-  return u8aConcat(prefix, indexBytes, zeroPadding)
-}
-
 let cachedOmnipoolAccount: Uint8Array | null = null
 
 export function deriveOmnipoolAccount(): Uint8Array {

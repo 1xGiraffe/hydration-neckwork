@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolvePrices, priceTo24, price24ToString, buildGraph, bfsResolvePrices, resolveGraphPricesByWeightedMedian, computeLpNavPrices, collectUnpricedConnectedAssets } from '../../src/price/graph.ts';
+import { resolvePrices, priceTo24, price24ToString, buildGraph, resolveGraphPricesByWeightedMedian, computeLpNavPrices, collectUnpricedConnectedAssets } from '../../src/price/graph.ts';
 import type { OmnipoolAssetState, XYKPool, StableswapPool, AssetDecimals, PriceMap, GraphEdge } from '../../src/price/types.ts';
 
 describe('priceTo24', () => {
@@ -757,28 +757,7 @@ describe('buildGraph', () => {
   });
 });
 
-describe('bfsResolvePrices', () => {
-  it('seeds Omnipool-priced assets at depth 0 and expands outward', () => {
-    // XYK pool: assetA(0) / assetB(1)
-    const xykPools: XYKPool[] = [
-      { assetA: 0, assetB: 1, reserveA: 1000000000000n, reserveB: 1000000000000n },
-    ];
-    const decimals: AssetDecimals = new Map([[0, 12], [1, 12]]);
-    const graph = buildGraph(xykPools, [], [], decimals);
-
-    // Seed asset 0 at $1.0
-    const seeds = new Map([[0, priceTo24('1.000000000000')]]);
-    const omnipoolPricedAssets = new Set([0]);
-
-    const result = bfsResolvePrices(seeds, omnipoolPricedAssets, graph);
-
-    // Asset 0 is in result at depth 0, asset 1 is resolved at depth 1
-    expect(result.has(0)).toBe(true);
-    expect(result.has(1)).toBe(true);
-    expect(result.get(0)!.hopCount).toBe(0);
-    expect(result.get(1)!.hopCount).toBe(1);
-  });
-
+describe('resolvePrices graph expansion', () => {
   it('aToken equivalences do not increment hop count', () => {
     // Setup: Omnipool prices HDX(0). XYK: HDX(0) -> AssetA(50).
     // aToken: [50, 150] (AssetA and its aToken).
@@ -802,28 +781,17 @@ describe('bfsResolvePrices', () => {
       [0, 12], [10, 6], [50, 12], [60, 12], [150, 12],
     ]);
 
-    const { prices } = resolvePrices(omnipoolAssets, xykPools, [], decimals, 10, 1, [10], atokenEquivalences);
+    const { prices, hopCounts } = resolvePrices(omnipoolAssets, xykPools, [], decimals, 10, 1, [10], atokenEquivalences);
 
     // All 4 custom assets should be priced
     expect(prices.has(50)).toBe(true);   // AssetA (depth 1)
     expect(prices.has(150)).toBe(true);  // aToken (depth 1, zero-cost)
     expect(prices.has(60)).toBe(true);   // AssetB (depth 2, not depth 3)
 
-    // To confirm depth 2: let's use bfsResolvePrices directly to check hop count
-    const graph = buildGraph(xykPools, [], atokenEquivalences, decimals);
-    const seeds = new Map<number, bigint>();
-    // Seed with HDX price from Omnipool
-    const hdxPrice = prices.get(0)!;
-    seeds.set(0, priceTo24(hdxPrice));
-    const omnipoolPricedSet = new Set([0, 1, 10]); // H2O + USDT + HDX
-
-    const bfsResult = bfsResolvePrices(seeds, omnipoolPricedSet, graph);
-    // AssetA at depth 1
-    expect(bfsResult.get(50)?.hopCount).toBe(1);
-    // aToken at depth 1 (zero-cost crossing from AssetA)
-    expect(bfsResult.get(150)?.hopCount).toBe(1);
-    // AssetB at depth 2 (1 real hop AssetA->... wait, 150->60 is 1 XYK hop from aToken at depth 1)
-    expect(bfsResult.get(60)?.hopCount).toBe(2);
+    expect(hopCounts.get(50)).toBe(1);
+    // The aToken crossing from AssetA costs no hop.
+    expect(hopCounts.get(150)).toBe(1);
+    expect(hopCounts.get(60)).toBe(2);
   });
 
   it('liquidity tiebreaker picks the higher-liquidity path', () => {

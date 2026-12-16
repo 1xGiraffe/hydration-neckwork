@@ -64,12 +64,6 @@ export interface GraphEdge {
   computeLiquidityUsd?: (knownPrice: bigint, computedPrice: bigint) => bigint;
 }
 
-export interface QueueEntry {
-  assetId: number;
-  priceBigint: bigint;   // 24-decimal internal representation
-  hopCount: number;       // real pool crossings (aToken edges = 0 cost)
-}
-
 export interface ResolvedPrices {
   prices: PriceMap;
   hopCounts: Map<number, number>;

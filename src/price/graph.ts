@@ -1,4 +1,4 @@
-import type { OmnipoolAssetState, XYKPool, UniswapV3PoolEdge, StableswapPool, AssetDecimals, PriceMap, GraphEdge, EdgeKind, QueueEntry, ResolvedPrices } from './types.ts';
+import type { OmnipoolAssetState, XYKPool, UniswapV3PoolEdge, StableswapPool, AssetDecimals, PriceMap, GraphEdge, EdgeKind, ResolvedPrices } from './types.ts';
 import { calculateH2OPrice, calculateOmnipoolPrices } from './omnipool.ts';
 import { calculateSpotPrice } from './stableswap.ts';
 
@@ -424,55 +424,6 @@ function weightedMedianPathObservation(observations: PricePathObservation[]): Pr
 
 const MAX_HOPS = 3;
 const BFS_PRECISION = 24;
-
-// Multi-source BFS from Omnipool-seeded assets outward to resolve unpriced assets.
-// Seeds: Map of assetId -> 24-decimal bigint price (from Omnipool H2O pass).
-// omnipoolPricedAssets: Guard set — BFS must not override these prices.
-// graph: Bidirectional adjacency map from buildGraph().
-// maxHops: Maximum real pool crossings (default 3). aToken edges are zero-cost.
-export function bfsResolvePrices(
-  seeds: Map<number, bigint>,
-  omnipoolPricedAssets: Set<number>,
-  graph: Map<number, GraphEdge[]>,
-  maxHops: number = MAX_HOPS
-): Map<number, { priceBigint: bigint; hopCount: number }> {
-  const resolved = new Map<number, { priceBigint: bigint; hopCount: number }>();
-
-  // Seed all Omnipool-priced assets at depth 0
-  const queue: QueueEntry[] = [];
-  for (const [assetId, price] of seeds) {
-    resolved.set(assetId, { priceBigint: price, hopCount: 0 });
-    queue.push({ assetId, priceBigint: price, hopCount: 0 });
-  }
-
-  let head = 0;
-  while (head < queue.length) {
-    const { assetId, priceBigint, hopCount } = queue[head++];
-
-    const edges = graph.get(assetId) ?? [];
-    // Edges are pre-sorted by liquidity desc + pool-type rank from buildGraph()
-
-    for (const edge of edges) {
-      // Omnipool prices remain authoritative.
-      if (omnipoolPricedAssets.has(edge.toAsset)) continue;
-      // First-arrival wins (edges sorted by liquidity, so best path wins)
-      if (resolved.has(edge.toAsset)) continue;
-
-      // Wrapper equivalences do not add a real pool crossing.
-      const nextHopCount = edge.kind === 'atoken' ? hopCount : hopCount + 1;
-      // Limit the number of real pool crossings.
-      if (nextHopCount > maxHops) continue;
-
-      const nextPrice = edge.computePrice(priceBigint, BFS_PRECISION);
-      if (nextPrice === 0n) continue;
-
-      resolved.set(edge.toAsset, { priceBigint: nextPrice, hopCount: nextHopCount });
-      queue.push({ assetId: edge.toAsset, priceBigint: nextPrice, hopCount: nextHopCount });
-    }
-  }
-
-  return resolved;
-}
 
 export function resolveGraphPricesByWeightedMedian(
   seeds: Map<number, bigint>,

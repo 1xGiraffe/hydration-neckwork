@@ -1,6 +1,6 @@
 import type { SsAppendant, SsItem } from './parse.js'
 import {
-  SOURCE, appendantRow, flattenThread, kindOfSubject, linkedOf, postRow, seqFor, stubPostRow, ts,
+  appendantRow, flattenThread, kindOfSubject, linkedOf, postRow, seqFor, stubPostRow, ts,
   type BuildContext, type CommentRow, type Group, type ModLogRow, type PostRow, type RevisionRow,
 } from './rows.js'
 import { emptyBatch, type ForumState, type StoredComment, type StoredPost, type WriteBatch } from './store.js'

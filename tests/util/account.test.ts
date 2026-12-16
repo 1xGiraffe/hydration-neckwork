@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   derivePalletAccount,
-  deriveSubAccount,
   deriveOmnipoolAccount,
   deriveStableswapPoolAccount,
 } from '../../src/util/account.ts'
@@ -54,67 +53,6 @@ describe('derivePalletAccount', () => {
     const hex = u8aToHex(account)
     // "modl" (4 bytes) + "omnipool" (8 bytes) + 20 zero bytes = raw preimage
     expect(hex).toBe('0x6d6f646c6f6d6e69706f6f6c0000000000000000000000000000000000000000')
-  })
-})
-
-describe('deriveSubAccount', () => {
-  it('returns 32-byte Uint8Array', () => {
-    const baseAccount = new Uint8Array(32)
-    const subAccount = deriveSubAccount(baseAccount, 100)
-
-    expect(subAccount).toBeInstanceOf(Uint8Array)
-    expect(subAccount.length).toBe(32)
-  })
-
-  it('produces different accounts for different pool IDs', () => {
-    const baseAccount = derivePalletAccount('stblpool')
-    const pool0 = deriveSubAccount(baseAccount, 0)
-    const pool100 = deriveSubAccount(baseAccount, 100)
-
-    expect(u8aToHex(pool0)).not.toBe(u8aToHex(pool100))
-  })
-
-  it('pool ID 0 and pool ID 100 produce distinct accounts', () => {
-    const baseAccount = derivePalletAccount('stblpool')
-    const pool0 = deriveSubAccount(baseAccount, 0)
-    const pool100 = deriveSubAccount(baseAccount, 100)
-    const pool101 = deriveSubAccount(baseAccount, 101)
-
-    const hex0 = u8aToHex(pool0)
-    const hex100 = u8aToHex(pool100)
-    const hex101 = u8aToHex(pool101)
-
-    expect(hex0).not.toBe(hex100)
-    expect(hex100).not.toBe(hex101)
-    expect(hex0).not.toBe(hex101)
-  })
-
-  it('is deterministic - same inputs produce same output', () => {
-    const baseAccount = derivePalletAccount('stblpool')
-    const sub1 = deriveSubAccount(baseAccount, 100)
-    const sub2 = deriveSubAccount(baseAccount, 100)
-
-    expect(u8aToHex(sub1)).toBe(u8aToHex(sub2))
-  })
-
-  it('throws error if base account is not 32 bytes', () => {
-    const shortAccount = new Uint8Array(16)
-    expect(() => deriveSubAccount(shortAccount, 100)).toThrow('must be 32 bytes')
-  })
-
-  it('produces non-zero result (actual derivation, not empty bytes)', () => {
-    const baseAccount = derivePalletAccount('stblpool')
-    const subAccount = deriveSubAccount(baseAccount, 100)
-    const isAllZeros = subAccount.every(byte => byte === 0)
-    expect(isAllZeros).toBe(false)
-  })
-
-  it('produces correct raw preimage structure (no hashing)', () => {
-    const baseAccount = derivePalletAccount('stblpool')
-    const subAccount = deriveSubAccount(baseAccount, 100)
-    const hex = u8aToHex(subAccount)
-    // "modl" (4) + "stblpool" (8) + 100 as u32 LE (64000000) + 16 zero bytes
-    expect(hex).toBe('0x6d6f646c7374626c706f6f6c6400000000000000000000000000000000000000')
   })
 })
 

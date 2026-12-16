@@ -765,7 +765,6 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
       const changedAssets = await tracePhase(blockHeight, 'asset_registry', () => registry.maybeSnapshot(blockHeight, block.header, { force: hasAssetRegistryMetadataEvent(block.events) }))
       if (changedAssets.length > 0) await atokenReserves.refresh()
       const atokenEquivalences = registry.getAtokenEquivalences(atokenReserves.underlyings)
-      const atokenIds = registry.getAtokenIds(atokenReserves.underlyings)
       const lpEquivalences = registry.getLpAliases(atokenReserves.underlyings)
       updateErc20Registry(registry.getErc20Contracts(), registry.getReserveAtokenIds(atokenReserves.underlyings), atokenReserves.reserves)
 

@@ -556,10 +556,6 @@ function assetFilterSql(assetIds: Set<number> | undefined, column: string): stri
   return ids && ids.length > 0 ? ` AND ${column} IN (${ids.join(', ')})` : ''
 }
 
-function tradeKey(row: TradeVolumeRow): string {
-  return `${row.asset_id}:${row.block_height}:${row.account}`
-}
-
 /**
  * One trade's per-account and per-asset volume rows. `targetAssetIds` is the
  * repair's asset scope: only legs of a targeted (canonical) asset are written.
