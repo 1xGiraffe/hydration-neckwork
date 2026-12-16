@@ -10,8 +10,9 @@ import {
   limitParam, offsetParam, badOffset, textParam, activityTypeParam,
   extrinsicFilters, eventFilters, dateParam, activityOffsetParam, boundedActivityOffset,
   maxActivityOffsetFor, maxScopedActivityOffsetFor, scopedListQuery, listTabSchema,
-  accountSortParam, historyWindowSchema, optionalHistoryWindow, orderHistoryQuery,
+  accountSortParam, historyWindowSchema, optionalHistoryWindow, orderHistoryQuery, overviewListQueries,
 } from './explorer.ts'
+import { buildScopeOverview, overviewComplete } from '../services/scopeOverview.ts'
 import { getMembersGovernance } from '../services/governanceRead.ts'
 import { convictionSnapshotReady } from '../services/convictionState.ts'
 import { getListTagLiquidityRewards, getListTagOrderHistory, getListTagPositionsPresence } from '../services/positionsPresence.ts'
@@ -280,6 +281,23 @@ export function listTagReadRoutes(fastify: FastifyInstance, surface: ListTagRead
     const listQuery = scopedListQuery(q)
     if (!listQuery) return reply.status(400).send({ error: `List tab must be one of ${listTabSchema.options.join(', ')}` })
     return getListTagListTotal(resolved.listId, resolved.tagId, resolved.tag.members, listQuery)
+  })
+
+  // The page's first reads in one request (services/scopeOverview.ts), each part the
+  // standalone route's own call on the resolved membership.
+  fastify.get(`${base}/overview`, async (req, reply) => {
+    const resolved = resolve(req, reply)
+    if (!resolved) return
+    const { listId, tagId, tag } = resolved
+    const lists = overviewListQueries()
+    const overview = await buildScopeOverview({
+      counts: () => getListTagTabCounts(listId, tagId, tag.members),
+      activity: () => getListTagListTotal(listId, tagId, tag.members, lists.activity),
+      votes: () => getListTagListTotal(listId, tagId, tag.members, lists.votes),
+      presence: () => getListTagPositionsPresence(listId, tagId, tag.members),
+    })
+    if (!overviewComplete(overview)) reply.header('cache-control', 'no-store')
+    return overview
   })
 
   fastify.get(`${base}/value-events`, async (req, reply) => {

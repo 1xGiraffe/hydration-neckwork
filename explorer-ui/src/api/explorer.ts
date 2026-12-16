@@ -197,6 +197,15 @@ export interface ListCountQuery extends ValueFilters, ExtrinsicFilters, EventFil
 // list that runs deeper than one candidate window reaches, so the pages it numbers
 // are real but are not all the list has.
 export interface ListCount { total: number | null; complete: boolean }
+// GET …/overview: the detail page's first reads in one request (the api's
+// services/scopeOverview.ts). Each part is its standalone route's answer, or `pending`
+// (still running at the api's budget) / `failed`, which the page asks for alone.
+export type OverviewPart<T> = { state: 'ready'; value: T } | { state: 'pending' } | { state: 'failed' }
+export interface ScopeOverview {
+  counts: OverviewPart<TabCounts>
+  listCounts: { activity: OverviewPart<ListCount>; votes: OverviewPart<ListCount> }
+  positionsPresence: OverviewPart<PositionsPresence>
+}
 // The chain-wide Activity feed's length under the filters shown, plus the deepest
 // offset the API serves it at. `total: null` = this category is assembled from
 // several sources and cannot be counted without classifying chain-wide history, so
@@ -316,6 +325,7 @@ export const api = {
   accountRevenueBreakdown: (address: string, signal?: AbortSignal) =>
     getJson<RevenueBreakdown>(`/explorer/address/${seg(address)}/revenue-breakdown`, signal),
   accountActivityCounts: (address: string, signal?: AbortSignal) => getJson<TabCounts>(`/explorer/address/${seg(address)}/counts`, signal),
+  accountOverview: (address: string, signal?: AbortSignal) => getJson<ScopeOverview>(`/explorer/address/${seg(address)}/overview`, signal),
   // How many rows one list holds under exactly the filters it is showing. `total` is
   // exact for the rows it covers; `complete: false` = the list runs deeper than the
   // pages that total can number. `total: null` = no countable prefix at all.
@@ -366,6 +376,7 @@ export const api = {
   tagVotesByReferendum: (tagId: string, offset = 0, limit = 25, signal?: AbortSignal) =>
     getJson<VotesByReferendumPage>(withQuery(`/explorer/tag/${seg(tagId)}/votes-by-referendum`, { offset, limit }), signal),
   tagActivityCounts: (tagId: string, signal?: AbortSignal) => getJson<TabCounts>(`/explorer/tag/${seg(tagId)}/counts`, signal),
+  tagOverview: (tagId: string, signal?: AbortSignal) => getJson<ScopeOverview>(`/explorer/tag/${seg(tagId)}/overview`, signal),
   tagListCount: (tagId: string, query: ListCountQuery, signal?: AbortSignal) =>
     getJson<ListCount>(withQuery(`/explorer/tag/${seg(tagId)}/list-count`, { ...query }), signal),
   search: (query: string, signal?: AbortSignal) => getJson<SearchResult[]>(withQuery('/explorer/search', { q: query }), signal),

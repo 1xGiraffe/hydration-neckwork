@@ -5,7 +5,9 @@ import { blockRangeForWindow } from '../utils/chartRefine'
 import { useAccountBil, useAccountBonds, useAccountJuicer, useAddress, useAddressHistory, useAddressValueEvents, useAccountActivityCounts, useAccountListCount, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
-import { canonicalNamedByDetail, provenCanonicalAddress } from '../canonicalAccount'
+import { canonicalNamedByDetail, derivedCanonicalAddress, provenCanonicalAddress, seedCanonicalDetail } from '../canonicalAccount'
+import { useIdleGate } from '../hooks/useIdleGate'
+import { markFeedOf, useActivityMarkRefresh } from '../hooks/useActivityMark'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { accountTitle } from '../pageTitles'
 import { Link, paths, redirect, useQueryValue, setQuery } from '../router'
@@ -55,7 +57,12 @@ function hydrationAppUrl(address: string): string {
 
 export function Account({ address }: { address: string }) {
   useTagMapVersion()   // re-render when the viewer's tag map changes
-  const { data, isLoading, isError } = useAddress(address)
+  // A spelling whose canonical form the string alone decides (any SS58 or raw id of
+  // a substrate account) is redirected before anything is read; only an EVM
+  // spelling, which a binding may re-anchor, waits for the detail to say.
+  const derived = derivedCanonicalAddress(address)
+  const redirectFirst = derived != null && derived !== address
+  const { data, isLoading, isError } = useAddress(redirectFirst ? null : address)
   const session = useSession()
   const isOwn = !!session && !!data && session.accountId === data.accountId
   const me = useMe()
@@ -98,19 +105,24 @@ export function Account({ address }: { address: string }) {
   // series carries no blocks, so it simply doesn't refine).
   const historyBlocks = history.data?.portfolioBlocks && history.data.portfolioBlocks.length === history.data.portfolioSeries.length
     ? history.data.portfolioBlocks : undefined
-  const valueEvents = useAddressValueEvents(canonicalAddress)
+  // The secondary reads — the chart's markers, the strategy positions, the forum
+  // count — start once the detail is in and the browser is idle (useIdleGate), or
+  // at once when the URL opens the tab they decide. Their tabs still appear.
+  const idle = useIdleGate(canonicalAddress, !!data)
+  const valueEvents = useAddressValueEvents(idle ? canonicalAddress : null)
   // Strategy positions (Juicer's vaults, Brazilian Invoice Loans, bonds): the Strategies tab,
   // shown only when there is one.
-  const juicer = useAccountJuicer(canonicalAddress)
-  const bil = useAccountBil(canonicalAddress)
-  const bonds = useAccountBonds(canonicalAddress)
+  const strategiesAddress = idle || view === 'strategies' ? canonicalAddress : null
+  const juicer = useAccountJuicer(strategiesAddress)
+  const bil = useAccountBil(strategiesAddress)
+  const bonds = useAccountBonds(strategiesAddress)
   // The Activity tab badge is the exact length of the activity list, shared with
   // the list's own unfiltered total; absent while it resolves, and absent for good
   // on a feed too deep to count (rather than showing an overshooting estimate).
   const activityTotal = useAccountListCount(canonicalAddress, activityListCount('all', '', {}))
   const votesTotal = useAccountListCount(canonicalAddress, voteListCount())
   // The Governance tab also shows for an account with forum activity and no vote.
-  const forumCount = useAccountForumCount(canonicalAddress)
+  const forumCount = useAccountForumCount(idle || view === 'governance' || view === 'votes' ? canonicalAddress : null)
   // Raw extrinsic/event counts badge the two promoted tabs; ScopedActivity asks
   // for the same key (it is handed the canonical address as well), so the two
   // share one request.
@@ -128,12 +140,23 @@ export function Account({ address }: { address: string }) {
 
   // Canonicalize the URL: always show the Polkadot SS58 (substrate) or EVM H160
   // address, never the raw AccountId32 / Hydration SS58. Replace (not push) so the
-  // back button still works.
+  // back button still works. A spelling the string decides goes before any read; any
+  // other once the detail names its canonical form, which is seeded under that form
+  // first, so the target renders from it instead of reading it again.
   useEffect(() => {
+    if (redirectFirst && derived) { redirect(`${paths.account(derived)}${window.location.search}`); return }
     if (!data) return
     const canonical = data.evmAddress ?? data.ss58Polkadot
-    if (canonical && address !== canonical) redirect(`${paths.account(canonical)}${window.location.search}`)
-  }, [data, address])
+    if (canonical && address !== canonical) {
+      seedCanonicalDetail(queryClient, data)
+      redirect(`${paths.account(canonical)}${window.location.search}`)
+    }
+  }, [data, address, redirectFirst, derived, queryClient])
+
+  // The open Activity, Extrinsics or Events list refreshes when the account's
+  // activity mark moves (useActivityMark.ts); without a mark it polls.
+  const markFeed = canonicalAddress && typeof data?.activityMark === 'number' ? markFeedOf({ kind: 'account', address: canonicalAddress }) : undefined
+  useActivityMarkRefresh(markFeed ?? null, data?.activityMark)
 
   // Fellow members of this account's tags open their own pages from here, not
   // the tag's combined view (TagScope).
@@ -338,11 +361,11 @@ export function Account({ address }: { address: string }) {
                   <ContractTab address={data.evmAddress ?? data.contract.address} contract={data.contract} />
                 )}
 
-                {activeView === 'activity' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="activity" />}
+                {activeView === 'activity' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="activity" markFeed={markFeed} />}
 
-                {activeView === 'extrinsics' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="extrinsics" />}
+                {activeView === 'extrinsics' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="extrinsics" markFeed={markFeed} />}
 
-                {activeView === 'events' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="events" />}
+                {activeView === 'events' && <ScopedActivity scope={{ kind: 'account', address: canonicalAddress ?? address }} tab="events" markFeed={markFeed} />}
 
                 {activeView === 'governance' && <AccountGovernance address={canonicalAddress ?? address} />}
 

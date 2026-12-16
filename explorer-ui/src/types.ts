@@ -831,6 +831,10 @@ export interface AddressDetail {
   farmRewards?: FarmRewardsSummary
   moneyMarketRewards?: MoneyMarketRewardsSummary
   rewardsProgram?: AccountRewardsProgram
+  // The newest block holding a row of the account's activity (the watermark its
+  // activity pages are keyed by): the page refreshes its open list when it moves.
+  // Absent on the hover summary, from an older api, or when it could not be read.
+  activityMark?: number
 }
 
 export interface AssetBalancePoint { ts: string; blockHeight: number; balance: number }
@@ -2031,6 +2035,8 @@ export interface IceOpenIntents {
 }
 
 export interface TagDetail {
+  // As AddressDetail.activityMark, over the tag's members (system tags only).
+  activityMark?: number
   tagId: string
   name: string
   color: string

@@ -95,6 +95,7 @@ import { intentLimitPrice } from './intentLimitPrice.ts'
 import { loadStrategyShareRates, withDerivedSharePrices, type StrategyShareRate } from './strategySharePrice.ts'
 import { BONDS_POT_ACCOUNT, BOND_WAD, bondValueFactorWad, fillPaidFace, fillYield, netPriceWad, paysInFaceUnits, primaryOtcSaleKind, wadNumber, type BondSale, type BondSaleKind, type BondSaleVenue, type BondTerms } from './bonds.ts'
 import { BIL_ACTIONS, BIL_ACTION_SLUGS, BIL_ASSET_ID, BIL_CONTRACTS, BIL_HOLLAR_ASSET_ID, BIL_MM_POOL, BIL_TOPIC, BIL_VAULT, DECENTRAL_POOL, UBIL_ASSET_ID, UBIL_RESERVE, BIL_ACTION_ASSETS, bilActionOf, bilActionRowSql, bilEventKey, bilFirstInvestmentBlock, bilReinvestPieces, bilRowAssets, decentralBorrowers, decodeBilLog, type BilAction, type BilEvent, type BilLogRow } from './bil.ts'
+import { resolveBridgeMarkers } from './valueEventBridges.ts'
 import { TREASURY_POT, XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, liquidityLegAssetIds, matchLiquidityAmounts, missingLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg } from './liquidityLegs.ts'
 import { HOLLAR_ASSET_ID as JUICER_HOLLAR_ASSET_ID, JUICER_ACTION_SLUGS, JUICER_CONTRACTS, LOOP_INTENT_ENTRY, PRIME_ASSET_ID, JUICER_ACTION_TOPIC, JUICER_SUBLOOP, JUICER_TOPIC, JUICER_VAULTS, decodeJuicerLog, isJuicerSynthetic, juicerVaultByAddress, type JuicerAction, type JuicerEvent, type JuicerLogRow } from './juicer.ts'
 export { XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, matchLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg }
@@ -30194,6 +30195,22 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
   })
 }
 
+// The activity mark an account's or a tag's detail page carries (`activityMark` on
+// GET /explorer/address/:a and /explorer/tag/:t): the watermark its scoped activity
+// pages are keyed by, over the same account set, so the page refetches its open
+// Activity, Extrinsics or Events list exactly when a row landed for the scope instead
+// of on a timer. The account's signed extrinsics and the events naming it move it
+// too: a signed extrinsic's fee payment and every event naming the account are rows
+// of account_activity_v3, the mark's `indexed` arm. null = unknown account or tag.
+export async function getAddressActivityMark(addressInput: string): Promise<number | null> {
+  const resolved = await resolveRelatedAccounts(addressInput)
+  return resolved ? accountActivityWatermark(resolved.related) : null
+}
+export async function getTagActivityMark(tagId: string): Promise<number | null> {
+  const members = tagMembers(tagId)
+  return members ? accountActivityWatermark(members) : null
+}
+
 async function getScopedAccountActivity(
   accounts: string[],
   cacheScope: string,
@@ -31100,8 +31117,9 @@ const VALUE_EVENT_LIQUIDITY_NAMES = [
 const VALUE_EVENT_XCM_IN_NAMES = ['Currencies.Deposited', 'Tokens.Deposited']
 const VALUE_EVENT_XCM_OUT_NAMES = ['Currencies.Withdrawn', 'Tokens.Withdrawn']
 const VALUE_EVENT_DEFAULT_LIMIT = 12
-// Blocks a value-events read may resolve bridge markers against (one block activity
-// read each) — the chosen markers are at most the limit plus the reserved slots.
+// Blocks a value-events read may resolve bridge markers in (one extrinsic activity
+// read per marker extrinsic in them) — the chosen markers are at most the limit plus
+// the reserved slots.
 const VALUE_EVENT_BRIDGE_BLOCKS = 24
 // A liquidation is a high-signal event even when a routine transfer moved more
 // value, so guarantee the top few always surface rather than letting a whale's
@@ -31906,32 +31924,10 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
     // was named a "Transfer out" to that intermediate account. The activity feed has
     // the one classification of what an extrinsic did; a marker in an extrinsic whose
     // row is a cross-chain send or receive of the same asset IS that row: its kind,
-    // its event (so the marker links to it) and its other end.
-    const bridgeMarkers = chosen.filter(e => e.extrinsicIndex != null && e.asset != null
-      && (e.kind === 'transfer-out' || e.kind === 'transfer-in' || e.kind === 'cross-chain'))
-    const bridgeBlocks = [...new Set(bridgeMarkers.map(e => e.blockHeight))].slice(0, VALUE_EVENT_BRIDGE_BLOCKS)
-    const blockRows = new Map<number, ActivityRow[]>()
-    await Promise.all(bridgeBlocks.map(async height => {
-      blockRows.set(height, await getBlockActivity(height).catch(() => [] as ActivityRow[]))
-    }))
-    for (const e of bridgeMarkers) {
-      const out = e.kind === 'transfer-out' || (e.kind === 'cross-chain' && e.direction === 'out')
-      const row = (blockRows.get(e.blockHeight) ?? []).find(r => r.type === 'xcm' && r.extrinsicIndex === e.extrinsicIndex
-        && r.asset?.assetId === e.asset!.assetId && r.xcmDir === (out ? 'out' : 'in'))
-      if (!row) continue
-      e.kind = 'cross-chain'
-      e.direction = row.xcmDir
-      e.eventIndex = row.eventIndex ?? e.eventIndex
-      e.linkable = true
-      const account = out ? row.destAccount : row.fromAccount
-      e.remote = {
-        chain: (out ? row.destChain : row.fromChain) ?? null,
-        address: account?.address ?? null,
-        url: account?.subscanUrl ?? null,
-        bridge: row.bridge ?? null,
-      }
-      e.counterparty = null
-    }
+    // its event (so the marker links to it) and its other end. Read from the marker's
+    // own extrinsic's activity, never its whole block's (valueEventBridges.ts says why
+    // the row found is the same).
+    await resolveBridgeMarkers(chosen, (height, index) => getExtrinsicActivity(height, index), VALUE_EVENT_BRIDGE_BLOCKS)
 
     // Chronological order for rendering.
     return chosen.sort((x, y) => x.blockHeight - y.blockHeight || x.eventIndex - y.eventIndex)

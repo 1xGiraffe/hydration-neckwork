@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { blake2AsU8a, encodeAddress } from 'dedot/utils'
 import { normalizeAddress } from '../../api/src/services/addressIdentity'
-import { blake2b512SingleBlock, provenCanonicalAddress } from '../src/canonicalAccount'
+import { QueryClient } from '@tanstack/react-query'
+import { blake2b512SingleBlock, derivedCanonicalAddress, provenCanonicalAddress, seedCanonicalDetail } from '../src/canonicalAccount'
+import type { AddressDetail } from '../src/types'
 
 // The account page starts its per-account reads from the URL only when the URL is
 // already the spelling the api's detail answers as canonical; any other spelling
@@ -84,6 +86,60 @@ describe('provenCanonicalAddress', () => {
     expect(provenCanonicalAddress(hex(evm.subarray(4, 24)))).toBeNull()
     expect(provenCanonicalAddress(encodeAddress(ACCOUNTS['omnipool pallet account'], 63))).toBeNull()
     for (const junk of ['', '1', '1'.repeat(48), 'not an address', `${omnipool} `]) expect(provenCanonicalAddress(junk)).toBeNull()
+  })
+})
+
+// The account page redirects a spelling whose canonical form the string decides
+// BEFORE reading anything, so that decision must be the api's on every spelling: a
+// wrong one would send the reader to another account's page.
+describe('derivedCanonicalAddress', () => {
+  it('names exactly the canonical form the api answers for every substrate account, and nothing for an EVM one', () => {
+    for (const [kind, bytes] of Object.entries(ACCOUNTS)) {
+      for (const [spelling, address] of Object.entries(spellings(bytes))) {
+        const norm = normalizeAddress(address)
+        // A substrate account is canonical as its Polkadot SS58 whatever spelled it; an
+        // EVM one may be re-anchored by a binding the string cannot see.
+        const expected = norm && norm.kind === 'substrate' ? norm.ss58Polkadot : null
+        expect(derivedCanonicalAddress(address), `${kind}, ${spelling}`).toBe(expected)
+      }
+    }
+  })
+
+  it('decides the other spellings the api accepts: a bare account id, a two-byte prefix, a truncated module account', () => {
+    const omnipool = ACCOUNTS['omnipool pallet account']
+    const canonical = encodeAddress(omnipool, 0)
+    expect(derivedCanonicalAddress(hex(omnipool).slice(2))).toBe(canonical)
+    expect(normalizeAddress(hex(omnipool).slice(2))?.ss58Polkadot).toBe(canonical)
+    const twoBytePrefix = encodeAddress(ACCOUNTS['random account 3'], 1284)
+    expect(derivedCanonicalAddress(twoBytePrefix)).toBe(normalizeAddress(twoBytePrefix)?.ss58Polkadot)
+    // The H160 the runtime truncates the Omnipool's account to is that account.
+    expect(derivedCanonicalAddress(hex(omnipool.subarray(0, 20)))).toBe(canonical)
+    for (const junk of ['', '0x', '0x' + '1'.repeat(63), 'not an address', `${canonical} `]) expect(derivedCanonicalAddress(junk)).toBeNull()
+  })
+
+  it('agrees with provenCanonicalAddress where the URL already is the canonical form', () => {
+    for (const bytes of Object.values(ACCOUNTS)) {
+      for (const address of Object.values(spellings(bytes))) {
+        const derived = derivedCanonicalAddress(address)
+        expect(provenCanonicalAddress(address)).toBe(derived === address ? address : null)
+      }
+    }
+  })
+})
+
+describe('seedCanonicalDetail', () => {
+  const detail = { input: '0xalias', evmAddress: null, ss58Polkadot: '1canonical', accountId: '0x01' } as unknown as AddressDetail
+  it('files an alias spelling\'s detail under the canonical spelling the page redirects to', () => {
+    const client = new QueryClient()
+    seedCanonicalDetail(client, detail)
+    expect(client.getQueryData(['address', '1canonical'])).toEqual({ ...detail, input: '1canonical' })
+  })
+  it('never replaces a detail the canonical key already holds', () => {
+    const client = new QueryClient()
+    const own = { ...detail, input: '1canonical', portfolioUsd: 7 }
+    client.setQueryData(['address', '1canonical'], own)
+    seedCanonicalDetail(client, detail)
+    expect(client.getQueryData(['address', '1canonical'])).toBe(own)
   })
 })
 

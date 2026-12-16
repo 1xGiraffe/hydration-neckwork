@@ -209,7 +209,14 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 900 }, { name: 'mobile
   })
 }
 
+// These two answer positions-presence themselves. The page takes it from the
+// account's overview on a load (hooks/scopeOverview.ts) and asks its own route only
+// when the overview cannot answer, so the overview is made unavailable here.
+const noOverview = (page: import('@playwright/test').Page) =>
+  page.route(/\/api\/explorer\/address\/[^/]+\/overview$/, route => route.fulfill({ status: 404, json: { error: 'not here' } }))
+
 test('an account with only history gets a closed card derived from it', async ({ page }) => {
+  await noOverview(page)
   await page.route(/\/api\/explorer\/address\/[^/]+\/positions-presence$/, route => route.fulfill({ json: { orderHistory: 0, liquidityHistory: false, moneyMarketHistory: true } }))
   await page.goto(`/account/${OWL}?view=borrow`)
   const card = page.locator('.bw-card[data-market-key="core"]')
@@ -225,6 +232,7 @@ test('an account with only history gets a closed card derived from it', async ({
 test('a deep link to Borrow holds while positions-presence loads', async ({ page }) => {
   let release!: () => void
   const gate = new Promise<void>(r => { release = r })
+  await noOverview(page)
   await page.route(/\/api\/explorer\/address\/[^/]+\/positions-presence$/, async route => {
     await gate
     await route.fulfill({ json: { orderHistory: 0, liquidityHistory: false, moneyMarketHistory: true } })

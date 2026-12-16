@@ -227,7 +227,9 @@ describe('every scoped activity total is counted through the one path', () => {
     expect(body('async function accountActivityWatermark')).toContain("cached(`explorer:acct-watermark:${accounts.join(',')}`, 2_000")
     // Five list/total sites plus the account tab badges (getAccountTabCounts), the
     // key of the count's held ERC-20 candidates (erc20CandidateRows), and the address
-    // payload's SWR generation (getAddress, addressPayloadGeneration).
-    expect(sites(/accountActivityWatermark\(/g)).toBe(8)
+    // payload's SWR generation (getAddress, addressPayloadGeneration), and the
+    // `activityMark` the account and tag detail payloads carry for the UI's refetch
+    // (addressActivityMark / tagActivityMark) — the same 2 s cached read.
+    expect(sites(/accountActivityWatermark\(/g)).toBe(10)
   })
 })

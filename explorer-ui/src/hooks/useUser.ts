@@ -262,6 +262,28 @@ export function useUserMutation<A extends unknown[], R>(fn: (...args: A) => Prom
   })
 }
 
+// A tag's member edit (add, remove, reorder) answers with that tag as the list
+// detail carries it, so the change lands in the open list straight from the reply.
+// Refetching the whole list instead (every tag with every member) made each edit
+// wait seconds on a large list. The list is only marked stale, for its next mount;
+// everything that shows tags elsewhere (the tag map, account pages) refreshes as
+// after any other edit.
+export function useTagMembersMutation<A extends unknown[]>(listId: string, fn: (...args: A) => Promise<ListTagDetail>) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (args: A) => fn(...args),
+    onSuccess: tag => {
+      qc.setQueriesData<ListDetailResponse>({ queryKey: ['list', listId] }, old => (
+        old ? { ...old, tags: old.tags.map(t => (t.tagId === tag.tagId ? tag : t)) } : old
+      ))
+      void qc.invalidateQueries({ queryKey: ['list', listId], refetchType: 'none' })
+      void qc.invalidateQueries({ queryKey: ['user'] })
+      void qc.invalidateQueries({ queryKey: ['lists'] })
+      void qc.invalidateQueries({ queryKey: ['address'] })
+    },
+  })
+}
+
 export async function logout(): Promise<void> {
   // Unsent forum drafts belong to the account: a person logging out of a shared
   // browser leaves none behind for the next one.

@@ -6,19 +6,21 @@ import { encodeAddress } from 'dedot/utils'
 import { Account } from '../src/pages/Account'
 import type { AddressDetail } from '../src/types'
 
-// The account page's per-account reads (value chart, markers, strategies, tab
-// badges and the raw counts behind two of them, forum, position presence, the
-// lists the account owns and the public lists tagging it) are keyed on the
-// canonical address. When the
-// URL already IS that address they start with the detail instead of after it;
-// any other spelling waits for the detail as before, because the page redirects
-// it and an early wave would be read twice. Either way the reads that run once the
-// detail is in are exactly the ones that would have run without the early start.
+// The account page's per-account reads (value chart, tab badges and the raw counts
+// behind two of them, position presence, the lists the account owns and the
+// public lists tagging it) are keyed on the canonical address. When the URL
+// already IS that address they start with the detail instead of after it; a
+// spelling whose canonical form the string decides is redirected before anything
+// is read; any other (an EVM spelling) waits for the detail, because the page
+// redirects it and an early wave would be read twice. Either way the reads that
+// run once the detail is in are exactly the ones that would have run without the
+// early start. The secondary reads (markers, strategies, forum) wait for an idle
+// moment after the detail (useIdleGate), so no first render enables them.
 
-const WAVE = new Set(['address-history', 'address-value-events', 'account-juicer', 'account-bil', 'account-bonds',
-  'account-list-count', 'forum-account-count', 'positions-presence',
+const WAVE = new Set(['address-history', 'account-list-count', 'positions-presence',
   'account-activity-counts', 'address-lists', 'address-tagged-in'])
-const WAVE_READS = 12
+const WAVE_READS = 7
+const DEFERRED = new Set(['address-value-events', 'account-juicer', 'account-bil', 'account-bonds', 'forum-account-count'])
 
 const pad = (head: number[]): Uint8Array => { const out = new Uint8Array(32); out.set(head); return out }
 const ascii = (s: string): number[] => [...s].map(c => c.charCodeAt(0))
@@ -44,15 +46,19 @@ type Cached = [queryKey: unknown[], detail: AddressDetail]
  * The enabled wave reads (their query hashes) a render of `/account/<address>`
  * starts, with its own detail (if given) and any other responses already cached.
  */
-function waveReads(address: string, detail?: AddressDetail, cached: Cached[] = []): string[] {
+function render(address: string, detail?: AddressDetail, cached: Cached[] = []): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   for (const [key, value] of cached) client.setQueryData(key, value)
   if (detail) client.setQueryData(['address', address], detail)
   renderToStaticMarkup(<QueryClientProvider client={client}><Account address={address} /></QueryClientProvider>)
-  return client.getQueryCache().getAll()
-    .filter(q => WAVE.has(String(q.queryKey[0])) && q.options.enabled !== false)
-    .map(q => q.queryHash)
-    .sort()
+  return client
+}
+const enabledOf = (client: QueryClient, names: Set<string>): string[] => client.getQueryCache().getAll()
+  .filter(q => names.has(String(q.queryKey[0])) && q.options.enabled !== false)
+  .map(q => q.queryHash)
+  .sort()
+function waveReads(address: string, detail?: AddressDetail, cached: Cached[] = []): string[] {
+  return enabledOf(render(address, detail, cached), WAVE)
 }
 
 describe('account page early reads', () => {
@@ -65,10 +71,23 @@ describe('account page early reads', () => {
     expect(waveReads(url, detailOf(OMNIPOOL, null))).toEqual(early)
   })
 
+  it('starts none of the secondary reads beside the detail', () => {
+    const url = encodeAddress(OMNIPOOL, 0)
+    expect(enabledOf(render(url), DEFERRED)).toEqual([])
+    expect(enabledOf(render(url, detailOf(OMNIPOOL, null)), DEFERRED)).toEqual([])
+  })
+
+  it.each([
+    ['a Hydration-prefix SS58', encodeAddress(OMNIPOOL, 63)],
+    ['a raw account id', hex(OMNIPOOL)],
+  ])('redirects %s before reading anything, not even its detail', (_, url) => {
+    const client = render(url)
+    expect(enabledOf(client, WAVE)).toEqual([])
+    expect(client.getQueryCache().getAll().filter(q => q.queryKey[0] === 'address' && q.options.enabled !== false)).toEqual([])
+  })
+
   it.each([
     ['the SS58 of an EVM-derived account', encodeAddress(EVM, 0), detailOf(EVM, H160)],
-    ['a Hydration-prefix SS58', encodeAddress(OMNIPOOL, 63), detailOf(OMNIPOOL, null)],
-    ['a raw account id', hex(OMNIPOOL), detailOf(OMNIPOOL, null)],
     ['a mixed-case H160', '0x' + 'aB'.repeat(20), detailOf(pad([...ascii('ETH'), 0, ...Array.from({ length: 20 }, () => 0xab)]), '0x' + 'ab'.repeat(20))],
     ['a lowercase H160 (a binding may re-anchor it)', H160, detailOf(EVM, H160)],
   ])('waits for the detail on %s', (_, url, detail) => {

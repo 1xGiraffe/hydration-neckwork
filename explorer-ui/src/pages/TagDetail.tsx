@@ -10,6 +10,8 @@ import { Crumbs, AddrPill, Copy, ProfilePageSkeleton, DetailTabs, TableSkeleton,
 import { AccountsTable } from '../components/AccountsTable'
 import { CloseAccountsSection } from '../components/CloseAccountsSection'
 import { ScopedActivity } from '../components/ScopedActivity'
+import { useIdleGate } from '../hooks/useIdleGate'
+import { markFeedOf, useActivityMarkRefresh } from '../hooks/useActivityMark'
 import { activityListCount, voteListCount } from '../utils/activityPaging'
 import { TagGovernance } from '../components/gov/TagGovernance'
 import { RevenueBreakdownTab } from '../components/RevenueBreakdownTab'
@@ -120,7 +122,13 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
   // Exact list lengths for the tab badges, shared with the lists' own totals.
   const activityTotal = useTagListCount(tagId, activityListCount('all', '', {}))
   const votesTotal = useTagListCount(tagId, voteListCount())
-  const valueEvents = useTagValueEvents(tagId)
+  // The chart's markers wait for the tag's own detail and an idle moment (useIdleGate).
+  const idle = useIdleGate(tagId, !!data)
+  const valueEvents = useTagValueEvents(idle ? tagId : null)
+  // The open Activity, Extrinsics or Events list refreshes when the tag's activity
+  // mark moves (useActivityMark.ts); without a mark it polls.
+  const markFeed = typeof data?.activityMark === 'number' ? markFeedOf({ kind: 'tag', tagId }) : undefined
+  useActivityMarkRefresh(markFeed ?? null, data?.activityMark)
   useDocumentTitle(data?.name)
   const now = useNow()
   const { data: stats } = useStats(!!data?.activeDcas?.length)
@@ -249,11 +257,11 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
                     DefiSim simulates one account at a time. */}
                 {activeView === 'borrow' && <BorrowTab areas={borrowAreas} showOwner />}
 
-                {activeView === 'activity' && <ScopedActivity scope={{ kind: 'tag', tagId }} tab="activity" />}
+                {activeView === 'activity' && <ScopedActivity scope={{ kind: 'tag', tagId }} tab="activity" markFeed={markFeed} />}
 
-                {activeView === 'extrinsics' && <ScopedActivity scope={{ kind: 'tag', tagId }} tab="extrinsics" />}
+                {activeView === 'extrinsics' && <ScopedActivity scope={{ kind: 'tag', tagId }} tab="extrinsics" markFeed={markFeed} />}
 
-                {activeView === 'events' && <ScopedActivity scope={{ kind: 'tag', tagId }} tab="events" />}
+                {activeView === 'events' && <ScopedActivity scope={{ kind: 'tag', tagId }} tab="events" markFeed={markFeed} />}
 
                 {activeView === 'governance' && <TagGovernance scope={{ kind: 'tag', tagId }} votesCount={votesTotal.data?.total ?? undefined} />}
 

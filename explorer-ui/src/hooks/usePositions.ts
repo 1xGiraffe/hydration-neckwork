@@ -1,4 +1,5 @@
-import { useQueries, useQuery, keepPreviousData } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { viaOverview } from './scopeOverview'
 import { positionsApi, PUBLIC_LIST_TAG } from '../api/explorer'
 import { useSession } from '../session'
 import type { OrderHistoryKind, PositionScope } from '../types'
@@ -31,11 +32,20 @@ export function useYields(enabled = true) {
   })
 }
 
+// An account's or system tag's presence comes from its overview on a page load
+// (scopeOverview.ts); a list tag's has its own read.
 export function usePositionsPresence(scope: PositionScope, enabled = true) {
   const readable = useScopeReadable(scope)
+  const client = useQueryClient()
+  const key = ['positions-presence', ...scopeKey(scope)]
   return useQuery({
-    queryKey: ['positions-presence', ...scopeKey(scope)],
-    queryFn: ({ signal }) => positionsApi.presence(scope, signal),
+    queryKey: key,
+    queryFn: ({ signal }) => {
+      const own = () => positionsApi.presence(scope, signal)
+      if (scope.kind === 'list-tag') return own()
+      const overviewScope = scope.kind === 'account' ? { kind: 'account' as const, address: scope.address } : { kind: 'tag' as const, tagId: scope.tagId }
+      return viaOverview(client, overviewScope, key, o => o.positionsPresence, own)
+    },
     enabled: enabled && readable,
     staleTime: 60_000,
   })

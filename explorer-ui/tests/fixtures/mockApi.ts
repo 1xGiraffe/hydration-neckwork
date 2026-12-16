@@ -2729,6 +2729,9 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
       return out.slice(0, limit)
     },
   },
+  // The page's first reads in one (the api's services/scopeOverview.ts): each part is
+  // this mock's own answer for that part's route, so the two can never disagree.
+  { re: /^\/explorer\/(address|tag)\/([^/]+)\/overview$/, fn: m => mockOverview(`/explorer/${m[1]}/${m[2]}`) },
   { re: /^\/explorer\/address\/(.+)\/counts$/, fn: () => ({ extrinsics: 1451, extrinsicsOnBehalf: 0, events: 26787, votes: 0 }) },
   // Per-account balance/portfolio history, keyed by the account it names.
   // `series=1` is the Overview's shape: the value series without the per-asset
@@ -3129,6 +3132,18 @@ const MOCK_REFERENDA: SearchResult[] = [
   { type: 'referendum', value: 'opengov:263', label: 'Treasury spend for Bifrost integration', pallet: 'opengov', index: 263, status: 'deciding' },
   { type: 'referendum', value: 'democracy:263', label: 'Treasury Council election', pallet: 'democracy', index: 263, status: 'passed' },
 ]
+
+function mockOverview(base: string) {
+  const part = (path: string) => {
+    const value = mockSync<unknown>(path)
+    return value === undefined ? { state: 'failed' as const } : { state: 'ready' as const, value }
+  }
+  return {
+    counts: part(`${base}/counts`),
+    listCounts: { activity: part(`${base}/list-count?tab=activity&type=all`), votes: part(`${base}/list-count?tab=votes`) },
+    positionsPresence: part(`${base}/positions-presence`),
+  }
+}
 
 export function mockSync<T>(path: string): T | undefined {
   const [p, query] = path.split('?')

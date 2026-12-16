@@ -121,6 +121,90 @@ export function provenCanonicalAddress(address: string): string | null {
   return evmForm ? null : address
 }
 
+function base58Encode(bytes: Uint8Array): string {
+  let n = 0n
+  for (const b of bytes) n = n * 256n + BigInt(b)
+  let out = ''
+  while (n > 0n) { out = BASE58[Number(n % 58n)] + out; n /= 58n }
+  for (const b of bytes) { if (b !== 0) break; out = '1' + out }
+  return out
+}
+
+/** The Polkadot (prefix 0) SS58 of a 32-byte account. */
+function polkadotSs58(account: Uint8Array): string {
+  const payload = new Uint8Array([0, ...account])
+  const checksum = blake2b512SingleBlock(new Uint8Array([...SS58_CONTEXT, ...payload]))
+  return base58Encode(new Uint8Array([...payload, checksum[0], checksum[1]]))
+}
+
+// The api's SS58 decode (omniwatchIdentity ss58AccountIdBytes): any prefix, one byte
+// below 64 and two from there, a 32-byte payload and a valid checksum.
+function ss58AccountBytes(value: string): Uint8Array | null {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{1,60}$/.test(value)) return null
+  const decoded = base58Decode(value)
+  if (!decoded || decoded.length < 35) return null
+  const prefixLength = decoded[0] < 64 ? 1 : 2
+  if (decoded.length !== prefixLength + 32 + 2) return null
+  const checksum = blake2b512SingleBlock(new Uint8Array([...SS58_CONTEXT, ...decoded.subarray(0, prefixLength + 32)]))
+  if (checksum[0] !== decoded[prefixLength + 32] || checksum[1] !== decoded[prefixLength + 33]) return null
+  return decoded.subarray(prefixLength, prefixLength + 32)
+}
+
+function hexBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return out
+}
+
+// A module, sibling or parachain account truncated to 20 bytes (addressIdentity
+// RESERVED_H160_PREFIXES): its real account is those bytes and 12 zero bytes.
+const RESERVED_H160_HEADS = ['modl', 'sibl', 'para'].map(s => [...s].map(c => c.charCodeAt(0)))
+function reservedAccountOf(h160: Uint8Array): Uint8Array | null {
+  if (!RESERVED_H160_HEADS.some(head => head.every((b, i) => h160[i] === b))) return null
+  const out = new Uint8Array(32)
+  out.set(h160)
+  return out
+}
+
+/**
+ * The canonical spelling of an account (`evmAddress ?? ss58Polkadot` of its detail)
+ * when the string alone decides it, else null. Every account the api reads as a
+ * SUBSTRATE account is decided: any SS58 (any prefix) or raw account id of a non-EVM
+ * account, and a module/sovereign truncation however it is spelled (an H160, or the
+ * EVM form of one), all canonical as the Polkadot SS58 of the 32-byte account. An
+ * EVM account (an H160, or the ETH-marker form) is not: a binding or a tagged
+ * derived account can re-anchor it, which only the api knows. The account page
+ * redirects a decided spelling before reading anything, so a non-canonical URL
+ * costs no detail read under the spelling it leaves.
+ */
+export function derivedCanonicalAddress(address: string): string | null {
+  if (/^0x[0-9a-fA-F]{40}$/.test(address)) {
+    const reserved = reservedAccountOf(hexBytes(address.slice(2)))
+    return reserved ? polkadotSs58(reserved) : null
+  }
+  const account = /^(0x)?[0-9a-fA-F]{64}$/.test(address) ? hexBytes(address.slice(address.length - 64)) : ss58AccountBytes(address)
+  if (!account) return null
+  const evmForm = ETH_MARKER.every((b, i) => account[i] === b) && account.subarray(24).every(b => b === 0)
+  if (evmForm) {
+    const reserved = reservedAccountOf(account.subarray(4, 24))
+    return reserved ? polkadotSs58(reserved) : null
+  }
+  return polkadotSs58(account)
+}
+
+/**
+ * Seeds the detail an alias spelling's read returned under the canonical spelling
+ * the page is about to redirect to, so the target renders from it instead of
+ * reading it again. The api answers every spelling of an account with the same
+ * detail (it is cached by account id); only `input` echoes the spelling asked.
+ * A canonical key that already holds a detail is left as it is.
+ */
+export function seedCanonicalDetail(client: QueryClient, detail: AddressDetail): void {
+  const canonical = detail.evmAddress ?? detail.ss58Polkadot
+  if (!canonical || client.getQueryData(['address', canonical]) !== undefined) return
+  client.setQueryData<AddressDetail>(['address', canonical], { ...detail, input: canonical })
+}
+
 /**
  * The address itself when an address detail in the cache (`['address', <any
  * spelling>]`, the full detail, never a hover summary) names it as its account's

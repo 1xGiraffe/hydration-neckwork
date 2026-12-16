@@ -15,7 +15,7 @@ import {
   getRecentEvents, getEventAt, getTradeDetail, getTradeDetailByEvent, getRecentActivity, getGlobalActivityTotal, getMoneyMarket, getAssetDetail, getAssetDcas, getAssetLimitOrders, getXcDestination, getAssetActivity, getDailyActivity, getDailyAccounts, getListCounts, getTag, getTagMemberAccounts,
   getAddressActivity, getAddressExtrinsics, getAddressEvents, getAddressTabCounts, getTagTabCounts,
   getAddressListTotal, getTagListTotal, getDirectoryActivityCounts, DIRECTORY_ACTIVITY_KEYS_MAX,
-  getAddressValueEvents, getTagValueEvents,
+  getAddressValueEvents, getTagValueEvents, getAddressActivityMark, getTagActivityMark, tagMembers,
   getAssetPriceWindow, getAddressHistoryWindow, getAddressLiquidityHistory, getAddressMoneyMarketHistory, getTagHistoryWindow, getTagLiquidityHistory, getAddressVolumeHistory, getTagVolumeHistory,
   getTagActivity, getTagExtrinsics, getTagEvents,
   getAddressVotes, getTagVotes, getTagVotesByReferendum,
@@ -51,6 +51,8 @@ import {
   getTagLiquidityRewards, getTagOrderHistory, getTagPositionsPresence, type OrderHistoryQuery,
 } from '../services/positionsPresence.ts'
 import { ORDER_HISTORY_MAX_LIMIT } from '../services/orderHistory.ts'
+import { OVERVIEW_LIST_QUERIES, buildScopeOverview, overviewComplete } from '../services/scopeOverview.ts'
+import { normalizeAddress } from '../services/addressIdentity.ts'
 import { getIceDashboard, getOpenIntents } from '../services/iceService.ts'
 import { getSecurityDashboard, getTechCommittee } from '../services/securityService.ts'
 import { getWithdrawLimitBreakdown } from '../services/withdrawLimitBreakdown.ts'
@@ -383,6 +385,23 @@ export function extrinsicFilters(query: Record<string, unknown>): ExtrinsicListF
 
 export function eventFilters(query: Record<string, unknown>): EventListFilters {
   return { event: textParam(query, 'event', 128) }
+}
+
+/** The two list totals a detail page's overview badges its tabs with, as the page asks them. */
+export function overviewListQueries(): { activity: ScopedListQuery; votes: ScopedListQuery } {
+  return {
+    activity: scopedListQuery({ ...OVERVIEW_LIST_QUERIES.activity })!,
+    votes: scopedListQuery({ ...OVERVIEW_LIST_QUERIES.votes })!,
+  }
+}
+
+// A detail payload with its scope's activity mark beside it (getAddressActivityMark):
+// read concurrently, outside the payload's own cache, and left off when it cannot be
+// read, so the page falls back to polling its lists rather than holding them still.
+async function withActivityMark<T extends object>(detail: Promise<T | null>, mark: Promise<number | null> | null): Promise<(T & { activityMark?: number }) | null> {
+  const [value, activityMark] = await Promise.all([detail, mark ? mark.catch(() => null) : null])
+  if (!value) return null
+  return activityMark != null && activityMark > 0 ? { ...value, activityMark } : value
 }
 
 async function closeAccountsResponse<T>(reply: FastifyReply, load: () => Promise<T | null>, notFoundError: string): Promise<T | FastifyReply> {
@@ -843,7 +862,8 @@ export async function explorerRoutes(fastify: FastifyInstance) {
   fastify.get('/explorer/tag/:tagId', async (req, reply) => {
     const params = tagParam.safeParse(req.params)
     if (!params.success) return reply.status(400).send({ error: 'Invalid tag id' })
-    const tag = await getTag(params.data.tagId, { summary: (req.query as { summary?: string })?.summary === '1' })
+    const summary = (req.query as { summary?: string })?.summary === '1'
+    const tag = await withActivityMark(getTag(params.data.tagId, { summary }), summary ? null : getTagActivityMark(params.data.tagId))
     if (!tag) return reply.status(404).send({ error: 'Tag not found' })
     return tag
   })
@@ -1012,7 +1032,8 @@ export async function explorerRoutes(fastify: FastifyInstance) {
   fastify.get('/explorer/address/:address', async (req, reply) => {
     const params = addressParam.safeParse(req.params)
     if (!params.success) return reply.status(400).send({ error: 'Invalid address' })
-    const detail = await getAddress(params.data.address, { summary: (req.query as { summary?: string })?.summary === '1' })
+    const summary = (req.query as { summary?: string })?.summary === '1'
+    const detail = await withActivityMark(getAddress(params.data.address, { summary }), summary ? null : getAddressActivityMark(params.data.address))
     if (!detail) return reply.status(404).send({ error: 'Address not recognized' })
     return detail
   })
@@ -1223,6 +1244,42 @@ export async function explorerRoutes(fastify: FastifyInstance) {
     const counts = await getAddressTabCounts(params.data.address)
     if (!counts) return reply.status(404).send({ error: 'Address not recognized' })
     return counts
+  })
+
+  // The page's first reads in one request (services/scopeOverview.ts): /counts, the
+  // Activity and Governance badges' /list-count, and /positions-presence, each the
+  // standalone route's own call, so the values and cache entries are theirs. A part
+  // still running at the budget is `pending` and the page asks its own route.
+  fastify.get('/explorer/address/:address/overview', async (req, reply) => {
+    const params = analyzableAddressParam.safeParse(req.params)
+    if (!params.success) return reply.status(400).send({ error: 'Invalid address' })
+    const address = params.data.address
+    if (!normalizeAddress(address)) return reply.status(404).send({ error: 'Address not recognized' })
+    const lists = overviewListQueries()
+    const overview = await buildScopeOverview({
+      counts: () => getAddressTabCounts(address),
+      activity: () => getAddressListTotal(address, lists.activity),
+      votes: () => getAddressListTotal(address, lists.votes),
+      presence: () => getAddressPositionsPresence(address),
+    })
+    if (!overviewComplete(overview)) reply.header('cache-control', 'no-store')
+    return overview
+  })
+
+  fastify.get('/explorer/tag/:tagId/overview', async (req, reply) => {
+    const params = tagParam.safeParse(req.params)
+    if (!params.success) return reply.status(400).send({ error: 'Invalid tag id' })
+    const tagId = params.data.tagId
+    if (!tagMembers(tagId)) return reply.status(404).send({ error: 'Tag not found' })
+    const lists = overviewListQueries()
+    const overview = await buildScopeOverview({
+      counts: () => getTagTabCounts(tagId),
+      activity: () => getTagListTotal(tagId, lists.activity),
+      votes: () => getTagListTotal(tagId, lists.votes),
+      presence: () => getTagPositionsPresence(tagId),
+    })
+    if (!overviewComplete(overview)) reply.header('cache-control', 'no-store')
+    return overview
   })
 
   fastify.get('/explorer/tag/:tagId/counts', async (req, reply) => {

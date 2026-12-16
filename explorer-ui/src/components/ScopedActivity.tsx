@@ -39,7 +39,11 @@ type ActivityScope =
 // Which of the three lists shows is the PAGE's decision: Activity, Extrinsics
 // and Events are first-level detail tabs (`?view=`), so the host passes the one
 // its view selected rather than this component running a second tab bar.
-export function ScopedActivity({ scope, tab }: { scope: ActivityScope; tab: 'activity' | 'extrinsics' | 'events' }) {
+//
+// `markFeed` (an account or system tag page whose detail carries `activityMark`)
+// makes the newest page refresh when the page sees that mark move instead of on a
+// timer (hooks/useActivityMark.ts); without it the newest page polls.
+export function ScopedActivity({ scope, tab, markFeed }: { scope: ActivityScope; tab: 'activity' | 'extrinsics' | 'events'; markFeed?: string }) {
   const accountAddress = scope.kind === 'account' ? scope.address : null
   const systemTagId = scope.kind === 'tag' ? scope.tagId : null
   const listId = scope.kind === 'list-tag' ? scope.listId : null
@@ -113,8 +117,8 @@ export function ScopedActivity({ scope, tab }: { scope: ActivityScope; tab: 'act
       market: activityMarket,
     },
   ] as const
-  const accountActivity = useAccountActivity(activeTab === 'activity' ? accountAddress : null, ...commonActivityArgs)
-  const tagActivity = useTagActivity(activeTab === 'activity' ? systemTagId : null, ...commonActivityArgs)
+  const accountActivity = useAccountActivity(activeTab === 'activity' ? accountAddress : null, ...commonActivityArgs, markFeed)
+  const tagActivity = useTagActivity(activeTab === 'activity' ? systemTagId : null, ...commonActivityArgs, markFeed)
   const listTagActivity = useListTagActivity(listId, activeTab === 'activity' ? listTagId : null, ...commonActivityArgs)
   const activity = scope.kind === 'account' ? accountActivity : scope.kind === 'tag' ? tagActivity : listTagActivity
   const activityRows = activity.data ?? []
@@ -124,6 +128,7 @@ export function ScopedActivity({ scope, tab }: { scope: ActivityScope; tab: 'act
     extrinsicFilters.values.from,
     extrinsicFilters.values.to,
     { call: extrinsicFilters.values.call, result: extrinsicFilters.values.result, origin: extrinsicFilters.values.origin },
+    markFeed,
   )
   const tagExtrinsics = useTagExtrinsics(
     activeTab === 'extrinsics' ? systemTagId : null,
@@ -131,6 +136,7 @@ export function ScopedActivity({ scope, tab }: { scope: ActivityScope; tab: 'act
     extrinsicFilters.values.from,
     extrinsicFilters.values.to,
     { call: extrinsicFilters.values.call, result: extrinsicFilters.values.result, origin: extrinsicFilters.values.origin },
+    markFeed,
   )
   const listTagExtrinsics = useListTagExtrinsics(
     listId,
@@ -147,6 +153,7 @@ export function ScopedActivity({ scope, tab }: { scope: ActivityScope; tab: 'act
     eventFilters.values.from,
     eventFilters.values.to,
     { event: eventFilters.values.event },
+    markFeed,
   )
   const tagEvents = useTagEvents(
     activeTab === 'events' ? systemTagId : null,
@@ -154,6 +161,7 @@ export function ScopedActivity({ scope, tab }: { scope: ActivityScope; tab: 'act
     eventFilters.values.from,
     eventFilters.values.to,
     { event: eventFilters.values.event },
+    markFeed,
   )
   const listTagEvents = useListTagEvents(
     listId,

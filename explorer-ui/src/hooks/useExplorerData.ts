@@ -1,4 +1,5 @@
-import { useQuery, keepPreviousData } from '@tanstack/react-query'
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { overviewListPart, viaOverview } from './scopeOverview'
 import { mergeBreakdownCatchup, mergeDashboardCatchup } from '../utils/userRevenueMerge'
 import { api, positionsApi, userApi } from '../api/explorer'
 import type { EventFilters, ExtrinsicFilters, ListCountQuery, ValueFilters } from '../api/explorer'
@@ -50,6 +51,15 @@ export function pendingPageInterval(otherwise: number | false) {
 export function useInterval(intervalMs = LIVE_MS, pushed = false): number | false {
   const streaming = useHeadStream()
   return pushed && streaming ? false : intervalMs
+}
+
+// A detail page's newest page of Activity, Extrinsics or Events. Given the page's
+// mark feed (useActivityMarkRefresh: the scope's activity mark rides on its detail
+// payload) it does not poll: the page invalidates it when the mark moves, so it is
+// read again exactly when a row landed for the scope. Without one it polls.
+export function markDrivenPolling(offset: number, interval: number | false, markFeed?: string): { refetchInterval: number | false; meta?: { markFeed: string } } {
+  if (offset !== 0) return { refetchInterval: false }
+  return markFeed ? { refetchInterval: false, meta: { markFeed } } : { refetchInterval: interval }
 }
 
 export function useStats(enabled = true) {
@@ -386,7 +396,7 @@ export function useTagCloseAccounts(tagId: string | null, enabled = false) {
     retry: false,
   })
 }
-export function useAccountActivity(address: string | null, type = 'all', offset = 0, action?: string, from?: string, to?: string, filters?: ValueFilters) {
+export function useAccountActivity(address: string | null, type = 'all', offset = 0, action?: string, from?: string, to?: string, filters?: ValueFilters, markFeed?: string) {
   const ri = useInterval()
   const viewer = useViewerFeed(filters)
   const key = viewer.authed
@@ -402,18 +412,18 @@ export function useAccountActivity(address: string | null, type = 'all', offset 
         return api.accountActivity(address as string, type, offset, undefined, action, from, to, filters, signal)
       }
     },
-    enabled: !!address, refetchInterval: offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData,
+    enabled: !!address, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData,
   }), key, offset === 0)
 }
-export function useAccountExtrinsics(address: string | null, offset = 0, from?: string, to?: string, filters?: ExtrinsicFilters) {
+export function useAccountExtrinsics(address: string | null, offset = 0, from?: string, to?: string, filters?: ExtrinsicFilters, markFeed?: string) {
   const ri = useInterval()
   const key = ['account-extrinsics', address, offset, from, to, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountExtrinsics(address as string, offset, undefined, from, to, filters, signal), enabled: !!address, refetchInterval: offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountExtrinsics(address as string, offset, undefined, from, to, filters, signal), enabled: !!address, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
-export function useAccountEvents(address: string | null, offset = 0, from?: string, to?: string, filters?: EventFilters) {
+export function useAccountEvents(address: string | null, offset = 0, from?: string, to?: string, filters?: EventFilters, markFeed?: string) {
   const ri = useInterval()
   const key = ['account-events', address, offset, from, to, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountEvents(address as string, offset, undefined, from, to, filters, signal), enabled: !!address, refetchInterval: offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountEvents(address as string, offset, undefined, from, to, filters, signal), enabled: !!address, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useAccountVotes(address: string | null, offset = 0, from?: string, to?: string, limit?: number) {
   const ri = useInterval()
@@ -479,26 +489,47 @@ export function useTagRevenueBreakdown(tagId: string | null) {
 // Lazy per-account / per-tag activity totals (extrinsic + event counts). The
 // first hit can take a few seconds server-side, so no live polling and a long
 // staleTime — badges simply appear once the count query resolves.
+// On a page load the counts come from the account's overview (scopeOverview.ts).
 export function useAccountActivityCounts(address: string | null) {
-  return useQuery({ queryKey: ['account-activity-counts', address], queryFn: ({ signal }) => api.accountActivityCounts(address as string, signal), enabled: !!address, staleTime: 600_000 })
+  const client = useQueryClient()
+  const key = ['account-activity-counts', address]
+  return useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => viaOverview(client, { kind: 'account', address: address as string }, key, o => o.counts,
+      () => api.accountActivityCounts(address as string, signal)),
+    enabled: !!address, staleTime: 600_000,
+  })
 }
 // The exact length of one detail-page list under exactly the filters it shows —
 // what its pager numbers pages from, and what the Activity tab badge reports.
 // Walking a classified feed to its end is the expensive part of the page, so this
 // never polls; the total appears (and the pager grows numbered pages) once it
 // resolves. `total: null` means the list is too deep to count.
+// The Activity and Governance badges' two totals come from the overview on a page load.
 export function useAccountListCount(address: string | null, query: ListCountQuery | null) {
+  const client = useQueryClient()
+  const key = ['account-list-count', address, query]
   return useQuery({
-    queryKey: ['account-list-count', address, query],
-    queryFn: ({ signal }) => api.accountListCount(address as string, query as ListCountQuery, signal),
+    queryKey: key,
+    queryFn: ({ signal }) => {
+      const own = () => api.accountListCount(address as string, query as ListCountQuery, signal)
+      const part = overviewListPart(query as ListCountQuery)
+      return part ? viaOverview(client, { kind: 'account', address: address as string }, key, o => o.listCounts[part], own) : own()
+    },
     enabled: !!address && !!query,
     staleTime: 120_000,
   })
 }
 export function useTagListCount(tagId: string | null, query: ListCountQuery | null) {
+  const client = useQueryClient()
+  const key = ['tag-list-count', tagId, query]
   return useQuery({
-    queryKey: ['tag-list-count', tagId, query],
-    queryFn: ({ signal }) => api.tagListCount(tagId as string, query as ListCountQuery, signal),
+    queryKey: key,
+    queryFn: ({ signal }) => {
+      const own = () => api.tagListCount(tagId as string, query as ListCountQuery, signal)
+      const part = overviewListPart(query as ListCountQuery)
+      return part ? viaOverview(client, { kind: 'tag', tagId: tagId as string }, key, o => o.listCounts[part], own) : own()
+    },
     enabled: !!tagId && !!query,
     staleTime: 120_000,
   })
@@ -529,7 +560,14 @@ export function useVolumeHistory(scope: VolumeScope | null, enabled = true) {
   })
 }
 export function useTagActivityCounts(tagId: string | null) {
-  return useQuery({ queryKey: ['tag-activity-counts', tagId], queryFn: ({ signal }) => api.tagActivityCounts(tagId as string, signal), enabled: !!tagId, staleTime: 600_000 })
+  const client = useQueryClient()
+  const key = ['tag-activity-counts', tagId]
+  return useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => viaOverview(client, { kind: 'tag', tagId: tagId as string }, key, o => o.counts,
+      () => api.tagActivityCounts(tagId as string, signal)),
+    enabled: !!tagId, staleTime: 600_000,
+  })
 }
 export function useTag(tagId: string | null) {
   return useQuery({ queryKey: ['tag', tagId], queryFn: ({ signal }) => api.tag(tagId as string, signal), enabled: !!tagId, refetchInterval: useInterval(DETAIL_POLL_MS), staleTime: BLOCK_STALE_MS })
@@ -538,7 +576,7 @@ export function useTag(tagId: string | null) {
 export function useTagSummary(tagId: string | null) {
   return useQuery({ queryKey: ['tag-summary', tagId], queryFn: ({ signal }) => api.tagSummary(tagId as string, signal), enabled: !!tagId, staleTime: 30_000 })
 }
-export function useTagActivity(tagId: string | null, type = 'all', offset = 0, action?: string, from?: string, to?: string, filters?: ValueFilters) {
+export function useTagActivity(tagId: string | null, type = 'all', offset = 0, action?: string, from?: string, to?: string, filters?: ValueFilters, markFeed?: string) {
   const ri = useInterval()
   const viewer = useViewerFeed(filters)
   const key = viewer.authed
@@ -554,18 +592,18 @@ export function useTagActivity(tagId: string | null, type = 'all', offset = 0, a
         return api.tagActivity(tagId as string, type, offset, undefined, action, from, to, filters, signal)
       }
     },
-    enabled: !!tagId, refetchInterval: offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData,
+    enabled: !!tagId, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData,
   }), key, offset === 0)
 }
-export function useTagExtrinsics(tagId: string | null, offset = 0, from?: string, to?: string, filters?: ExtrinsicFilters) {
+export function useTagExtrinsics(tagId: string | null, offset = 0, from?: string, to?: string, filters?: ExtrinsicFilters, markFeed?: string) {
   const ri = useInterval()
   const key = ['tag-extrinsics', tagId, offset, from, to, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.tagExtrinsics(tagId as string, offset, undefined, from, to, filters, signal), enabled: !!tagId, refetchInterval: offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.tagExtrinsics(tagId as string, offset, undefined, from, to, filters, signal), enabled: !!tagId, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
-export function useTagEvents(tagId: string | null, offset = 0, from?: string, to?: string, filters?: EventFilters) {
+export function useTagEvents(tagId: string | null, offset = 0, from?: string, to?: string, filters?: EventFilters, markFeed?: string) {
   const ri = useInterval()
   const key = ['tag-events', tagId, offset, from, to, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.tagEvents(tagId as string, offset, undefined, from, to, filters, signal), enabled: !!tagId, refetchInterval: offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.tagEvents(tagId as string, offset, undefined, from, to, filters, signal), enabled: !!tagId, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useTagVotes(tagId: string | null, offset = 0, from?: string, to?: string) {
   const ri = useInterval()
