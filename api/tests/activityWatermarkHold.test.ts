@@ -225,8 +225,9 @@ describe('every scoped activity total is counted through the one path', () => {
   // against the 1.68 CPU-seconds of the count it spares.
   it('reads the watermark once per scope per burst', () => {
     expect(body('async function accountActivityWatermark')).toContain("cached(`explorer:acct-watermark:${accounts.join(',')}`, 2_000")
-    // Five list/total sites plus the account tab badges (getAccountTabCounts), and the
-    // key of the count's held ERC-20 candidates (erc20CandidateRows).
-    expect(sites(/accountActivityWatermark\(/g)).toBe(7)
+    // Five list/total sites plus the account tab badges (getAccountTabCounts), the
+    // key of the count's held ERC-20 candidates (erc20CandidateRows), and the address
+    // payload's SWR generation (getAddress, addressPayloadGeneration).
+    expect(sites(/accountActivityWatermark\(/g)).toBe(8)
   })
 })

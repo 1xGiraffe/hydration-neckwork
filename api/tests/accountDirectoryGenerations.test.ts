@@ -182,10 +182,12 @@ describe('the directory wiring keeps the generation out of its keys', () => {
     // `explorer:account-history` dropped it too (accountHistoryShared.test.ts owns
     // that): the reconstruction is valued at closed historical candles and never
     // reads the pinned price map, so the generation invalidated work it could not
-    // change. The five that remain are 8-15s detail reads whose whole payload IS
-    // valued at the pinned map.
+    // change. The four that remain are 8-15s detail reads whose whole payload IS
+    // valued at the pinned map. `explorer:address` left too: it is served
+    // stale-while-revalidate under a generation passed beside its key
+    // (addressPayloadGeneration), so a moved generation refreshes it in the
+    // background instead of making every reader rebuild it.
     expect(generationKeys).toEqual([
-      'explorer:address:${accountValueGenerationEpoch}:p${pricing.gen}:${norm.accountId}${summary ? \':summary\' : \'\'}',
       'explorer:mm-positions:${accountValueGenerationEpoch}:${h160.toLowerCase()}',
       'explorer:mm-reserves:${accountValueGenerationEpoch}:p${pricing.gen}:${h160.toLowerCase()}',
       'explorer:lp-recon:${accountValueGenerationEpoch}:${accs.sort().join(\',\')}',
@@ -262,5 +264,23 @@ describe('the persisted snapshot reads separate serving from refreshing', () => 
   it('no longer rejects a serveable page for being one generation behind', () => {
     expect(explorerService).not.toContain('covers_claims')
     expect(explorerService).not.toContain('covers_money_market')
+  })
+})
+
+describe('the address payload generation', () => {
+  it('moves with each of its inputs and only with them', async () => {
+    const { addressPayloadGeneration } = await import('../src/services/explorerService.ts')
+    const base = addressPayloadGeneration(4, 17, 18_000_000)
+    expect(addressPayloadGeneration(4, 17, 18_000_000)).toBe(base)
+    expect(addressPayloadGeneration(5, 17, 18_000_000)).not.toBe(base)
+    expect(addressPayloadGeneration(4, 18, 18_000_000)).not.toBe(base)
+    expect(addressPayloadGeneration(4, 17, 18_000_001)).not.toBe(base)
+    // The parts are delimited, so neighbouring digits never alias.
+    expect(addressPayloadGeneration(41, 7, 1)).not.toBe(addressPayloadGeneration(4, 17, 1))
+  })
+
+  it('serves the address payload through cachedSwr keyed without the generation', () => {
+    expect(explorerService).toContain("cachedSwr(`explorer:address:${norm.accountId}${summary ? ':summary' : ''}`, ADDRESS_FRESH_MS, ADDRESS_STALE_MS")
+    expect(explorerService).toContain('}, addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark)))')
   })
 })

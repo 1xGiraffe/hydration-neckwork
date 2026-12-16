@@ -5313,9 +5313,17 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
   // the expensive extras it never renders (LP positions, DCA, proxy/multisig live
   // reads) so the preview loads fast; the detail page still requests the full object.
   const summary = opts.summary === true
-  // Valued at one price generation (see withAccountValuePrices), and cached per
-  // generation, so a moved price is a new page while a quiet one is shared.
-  return withAccountValuePrices(pricing => cached(`explorer:address:${accountValueGenerationEpoch}:p${pricing.gen}:${norm.accountId}${summary ? ':summary' : ''}`, 8000, async () => {
+  // Valued at one price generation (see withAccountValuePrices). Served
+  // stale-while-revalidate (ADDRESS_FRESH_MS / ADDRESS_STALE_MS): the page polls this
+  // every 15 s and the hover card asks for it on sight, and a hard 8 s TTL made every
+  // poll a ~115-statement rebuild on the request lane. The entry's generation is the
+  // account-value generation, the price generation and the account's own activity
+  // watermark (accountActivityWatermark over its related ids), so a reader is answered
+  // at once and a payload whose inputs moved — a price, a refresher cycle, a new event
+  // for the account — is rebuilt in the background on the revalidation lane, the next
+  // poll carrying it. An unchanged account is rebuilt at most once a minute.
+  const mark = await accountActivityWatermark(resolved.related)
+  return withAccountValuePrices(pricing => cachedSwr(`explorer:address:${norm.accountId}${summary ? ':summary' : ''}`, ADDRESS_FRESH_MS, ADDRESS_STALE_MS, async () => {
     // 1. Aliases — discover all account_ids belonging to the same entity.
     const related = new Set<string>(resolved.related)
     const list = sqlAccountList([...related])
@@ -5536,7 +5544,18 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
       multisigMemberships,
       contract,
     }
-  }))
+  }, addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark)))
+}
+
+// Freshness budget: an account payload may be served up to about a minute behind
+// when nothing it reads moved, and is never held past ADDRESS_STALE_MS.
+const ADDRESS_FRESH_MS = 60_000
+const ADDRESS_STALE_MS = 120_000
+/** One number naming every input generation of an address payload (FNV-1a over the parts). */
+export function addressPayloadGeneration(...parts: number[]): number {
+  let h = 0x811c9dc5
+  for (const ch of parts.join(':')) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0 }
+  return h
 }
 
 // `seriesOnly` drops the per-asset balance history, which is 98-99% of this
