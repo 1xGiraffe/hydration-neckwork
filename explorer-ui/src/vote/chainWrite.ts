@@ -355,11 +355,6 @@ export async function readReferendum(index: number): Promise<LiveReferendum> {
   }
 }
 
-/** Which referenda (of a list) are no longer ongoing — their votes can be removed and their locks settle. */
-export async function finishedPolls(polls: number[]): Promise<Set<number>> {
-  const out = await pollOutcomes(polls)
-  return new Set(polls.filter(p => out.get(p)?.state !== 'ongoing'))
-}
 
 /**
  * A referendum as conviction voting sees it when a vote on it is removed: still
@@ -417,10 +412,6 @@ export type VoteAction =
   | { kind: 'note-preimage'; bytes: string }
   | { kind: 'submit'; origin: ProposalOrigin; proposal: { hash: string; len: number }; enactment: { after: number } | { at: number } }
 
-/** Actions that move or return deposits rather than votes (they need no voting state). */
-export const DEPOSIT_ACTION_KINDS = new Set<VoteAction['kind']>([
-  'place-decision-deposit', 'refund-decision-deposit', 'refund-submission-deposit', 'unnote-preimage', 'note-preimage', 'submit',
-])
 
 export type ProxyType = 'Any' | 'Governance'
 

@@ -1,4 +1,4 @@
-import type { ActivityRow, AssetRef, VoteRow } from '../types'
+import type { AssetRef } from '../types'
 
 // How this app writes a vote side, whatever token the source used for it. A side
 // reaches the UI as the chain's own AccountVote wording — 'Aye'/'Nay' for a Standard
@@ -21,40 +21,6 @@ export function voteSideLabel(side: string | null | undefined): VoteSideLabel {
     default: return 'VOTE'
   }
 }
-
-// A vote as the activity feed renders it. Mapping to ActivityRow rather than giving
-// this tab a table of its own means one renderer for both surfaces — the same asset
-// chip and amount, the muted #index ahead of a linked referendum title, the AYE/NAY
-// badge, the conviction, the hover cards and the row navigation — so the same vote
-// cannot read one way here and another on /activity.
-export function voteToActivityRow(vote: VoteRow): ActivityRow {
-  return {
-    type: 'vote',
-    blockHeight: vote.blockHeight,
-    timestamp: vote.timestamp,
-    eventIndex: vote.eventIndex,
-    extrinsicIndex: vote.extrinsicIndex,
-    who: vote.account,
-    to: null,
-    asset: vote.asset,
-    assetIn: null,
-    assetOut: null,
-    amount: vote.amount,
-    amountIn: null,
-    amountOut: null,
-    valueUsd: vote.valueUsd,
-    votePallet: vote.pallet,
-    voteAction: vote.action,
-    voteRef: vote.referendum,
-    voteSide: vote.side,
-    voteConviction: vote.conviction,
-    voteRefPallet: vote.voteRefPallet ?? null,
-    voteRefTitle: vote.voteRefTitle ?? null,
-    linkBlock: vote.blockHeight,
-    linkIndex: vote.extrinsicIndex,
-  }
-}
-
 
 // What a vote was ABOUT, in one phrase, wherever a vote row shows its subject.
 //

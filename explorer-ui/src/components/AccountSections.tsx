@@ -320,13 +320,6 @@ export function VolumeSection({ scope, tradingVolumeUsd }: {
   )
 }
 
-// One count per isolated market: the API aggregates money market positions to
-// one entry per market (core, GIGAHDX, BIL, …), and the Borrow tab renders one
-// card per entry — so the tab badge counts what the tab shows. Collapsing the
-// family to 1 undercounted every multi-market account and tag.
-export function mmPositionCount(markets: MoneyMarketPosition[]): number {
-  return markets.length
-}
 
 // A strategy custody account's market (the Juicer vault's Main, its loop) is shown but
 // in no value — its share token's holders carry it — so its debt nets nothing either.

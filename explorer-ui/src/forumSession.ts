@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ApiError, forumApi, setForumGeneration, userApi } from './api/explorer'
-import { getSession, setSession, useSession } from './session'
+import { setSession, useSession } from './session'
 import { getChainWallets, reconnectRemembered, signMessage, signerFor, type ChainAccount } from './chainWallet'
 import { F } from './components/ui'
 import type { ForumAction, ForumMe } from './governanceTypes'
@@ -50,11 +50,6 @@ export function useAfterForumWrite(): (generation: string | null | undefined) =>
   return g => afterForumWrite(qc, g)
 }
 
-/** True when the item is the signed-in account's own (its author). */
-export function isMine(accountId: string | null | undefined): boolean {
-  const s = getSession()
-  return !!s && !!accountId && s.accountId === accountId
-}
 
 const ERROR_FALLBACK = 'This could not be saved — your text is still here. Try again.'
 

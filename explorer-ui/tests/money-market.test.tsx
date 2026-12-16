@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { ProfileStats, mmPositionCount, moneyMarketDebtUsd, profileTabs, resolveProfileView } from '../src/components/AccountSections'
+import { ProfileStats, moneyMarketDebtUsd, profileTabs, resolveProfileView } from '../src/components/AccountSections'
 
 const NO_POSITIONS = { orders: 0, liquidity: 0, borrow: 0 }
 import { ActivityBadge } from '../src/components/ActivityTable'
@@ -44,15 +44,10 @@ const supplemental = position({
 })
 
 describe('money-market profile helpers', () => {
-  it('counts one position per isolated money market', () => {
-    expect(mmPositionCount([])).toBe(0)
-    expect(mmPositionCount([position(), supplemental])).toBe(2)
-  })
-
   it('shares profile debt and tab calculations between accounts and tags', () => {
     const markets = [position(), supplemental]
     expect(moneyMarketDebtUsd(markets)).toBe(6_240)
-    expect(profileTabs(3, { orders: 2, liquidity: 1, borrow: mmPositionCount(markets) }, { total: 42, complete: true }, 7, false, 120, 340)).toEqual([
+    expect(profileTabs(3, { orders: 2, liquidity: 1, borrow: markets.length }, { total: 42, complete: true }, 7, false, 120, 340)).toEqual([
       { key: 'overview', label: 'Overview' },
       { key: 'balances', label: 'Balances', count: 3 },
       { key: 'orders', label: 'Orders', count: 2 },

@@ -169,8 +169,3 @@ function vecBytes(v: Uint8Array): Uint8Array | null {
   return n >= 0 && off + n === v.length ? v.slice(off) : null
 }
 
-/** The number the next submitted referendum gets (Referenda.ReferendumCount). */
-export async function nextReferendumIndex(): Promise<number> {
-  const c = await client()
-  return Number(await c.query.referenda.referendumCount())
-}

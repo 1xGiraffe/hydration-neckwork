@@ -1257,19 +1257,6 @@ export interface VoteGroupRow {
 // ceiling, so rows cover only the newest part of it.
 export interface VotesByReferendumPage { rows: VoteGroupRow[]; total: number; complete: boolean }
 
-export interface MoneyMarketRow {
-  account: AccountRef
-  supplyUsd: number
-  debtUsd: number
-  netWorthUsd: number
-  healthFactor: string
-  blockHeight: number
-}
-export interface MoneyMarketResponse {
-  totalSupplyUsd: number
-  totalDebtUsd: number
-  positions: MoneyMarketRow[]
-}
 
 // One day of collateral seized from borrowers in the primary money market:
 // `amount` is the raw token amount, `valueUsd` its value at the time it happened.

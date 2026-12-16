@@ -28,9 +28,6 @@ export const SUBJECT_ROUTES: SubjectRoute[] = [
   { route: 'tip', kind: 'tip', prefix: 'tip', label: 'Treasury tip', plural: 'Treasury tips', idRe: HASH_AT_BLOCK },
 ]
 
-export function subjectRouteByKind(kind: string): SubjectRoute | null {
-  return SUBJECT_ROUTES.find(s => s.kind === kind) ?? null
-}
 
 /** `/governance/motion/council/7` → the council route and id '7' (null when it is not a subject path). */
 export function subjectFromParts(parts: string[]): { subject: SubjectRoute; id: string } | null {

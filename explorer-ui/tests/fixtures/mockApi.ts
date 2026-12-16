@@ -2,7 +2,7 @@
 import { POSITIONS_ROUTES } from './positionsMock'
 import type {
   ExplorerStats, BlockSummary, BlockDetail, ExtrinsicSummary, ExtrinsicDetail,
-  TransferRow, EventRow, TradeRow, ActivityRow, MoneyMarketResponse, AssetDetail, HoldersResponse,
+  TransferRow, EventRow, TradeRow, ActivityRow, AssetDetail, HoldersResponse,
   AddressDetail, AddressBalance, CloseAccountsResponse, TagDetail, SearchResult, AssetListItem, TopAccountRow, AccountsPage, DailyPoint, Tag,
   ContractInfo, ContractsPage, ContractTransactionsPage, ContractEventsPage, ContractEventRow, DecodedEvmCall, EvmLogDecode, EvmReceipt, EvmTransactionFacts,
   AccountRef, AssetRef, FeePayment, AssetLiquidationDay, AssetLiquidationTotal, HdxDashboard, HdxCohort, HdxLockType, HdxUnlockBucket, HdxDailyFlow, HdxMover,
@@ -2621,12 +2621,6 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
         h -= 1 + Math.floor(r() * 3)
       }
       return out.slice(0, limit)
-    },
-  },
-  {
-    re: /^\/explorer\/money-market$/, fn: () => {
-      const positions = [A.krakenEvm, A.binance, A.fox].map(a => { const mm = mmFor(a.accountId.length * 7); return { account: a, supplyUsd: mm.supply, debtUsd: mm.debt, netWorthUsd: mm.supply - mm.debt, healthFactor: mm.debt > 0 ? BigInt(Math.round(mm.hf * 1e18)).toString() : 'inf', blockHeight: TIP - 8 } })
-      return { totalSupplyUsd: positions.reduce((s, p) => s + p.supplyUsd, 0), totalDebtUsd: positions.reduce((s, p) => s + p.debtUsd, 0), positions } satisfies MoneyMarketResponse
     },
   },
   {

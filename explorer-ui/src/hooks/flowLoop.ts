@@ -32,5 +32,3 @@ export function subscribeFrame(fn: FrameFn): () => void {
   }
 }
 
-/** Subscribed frame callbacks right now (tests: one loop serves every river). */
-export const frameSubscriberCount = (): number => subscribers.size

@@ -69,7 +69,7 @@ function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
   return [ref, w]
 }
 
-function CurvePanel({ label, tone, series, domain, anchors, msPerBlock, nowBlock, projectTo, confirmStart, yMax, live, elapsedAxis }: {
+function CurvePanel({ label, tone, series, domain, anchors, msPerBlock, nowBlock, projectTo, confirmStart, yMax, live }: {
   label: string
   tone: 'approval' | 'support'
   series: CurveSeries
@@ -81,8 +81,6 @@ function CurvePanel({ label, tone, series, domain, anchors, msPerBlock, nowBlock
   confirmStart: number | null
   yMax: number
   live: boolean
-  /** Label the x axis in days from the start (a track's curves), not dates. */
-  elapsedAxis?: boolean
 }) {
   const [wrapRef, width] = useWidth<HTMLDivElement>()
   const [hover, setHover] = useState<number | null>(null)
@@ -107,16 +105,8 @@ function CurvePanel({ label, tone, series, domain, anchors, msPerBlock, nowBlock
 
   const ticks = useMemo(() => {
     const n = W < 420 ? 3 : 5
-    if (elapsedAxis) {
-      // Whole days on an elapsed axis: day 0, then an even step.
-      const totalDays = ((domain.to - domain.from) * msPerBlock) / 86_400_000
-      const step = Math.max(1, Math.ceil(totalDays / (n - 1)))
-      const out: number[] = []
-      for (let d = 0; d <= totalDays + 1e-9; d += step) out.push(domain.from + (d * 86_400_000) / msPerBlock)
-      return out
-    }
     return Array.from({ length: n }, (_, i) => domain.from + ((domain.to - domain.from) * i) / (n - 1))
-  }, [W, domain.from, domain.to, elapsedAxis, msPerBlock])
+  }, [W, domain.from, domain.to])
   const yTicks = [0, yMax / 2, yMax]
 
   const onMove = (e: PointerEvent<SVGSVGElement>) => {
@@ -149,7 +139,7 @@ function CurvePanel({ label, tone, series, domain, anchors, msPerBlock, nowBlock
           ))}
           {ticks.map((b, i) => (
             <text key={i} x={x(b)} y={H - 6} className="curve-axis" textAnchor={i === 0 ? 'start' : i === ticks.length - 1 ? 'end' : 'middle'}>
-              {elapsedAxis ? `day ${Math.round(((b - domain.from) * msPerBlock) / 86_400_000)}` : humanDate(blockToMs(b, anchors, msPerBlock), false).replace(/^\w+ /, '')}
+              {humanDate(blockToMs(b, anchors, msPerBlock), false).replace(/^\w+ /, '')}
             </text>
           ))}
           {passArea && <path d={passArea} className="curve-pass" />}
@@ -176,7 +166,7 @@ function CurvePanel({ label, tone, series, domain, anchors, msPerBlock, nowBlock
       )}
       {hover != null && (
         <div className="curve-tip" style={{ left: tipLeft }}>
-          <div className="curve-tip-date">{elapsedAxis ? `${(((hover - domain.from) * msPerBlock) / 86_400_000).toFixed(1)} days in` : Number.isFinite(hoverMs) ? humanDate(hoverMs) : '—'}{hover > (nowBlock ?? Infinity) ? ' (ahead)' : ''}</div>
+          <div className="curve-tip-date">{Number.isFinite(hoverMs) ? humanDate(hoverMs) : '—'}{hover > (nowBlock ?? Infinity) ? ' (ahead)' : ''}</div>
           {hv != null && hover <= stepEnd && <div>{label}: <strong>{pct(hv, 2)}</strong></div>}
           {ht != null && <div>Needs: <strong>{pct(ht, 2)}</strong></div>}
           <div className="curve-tip-block">block ≈ {F.int(Math.round(hover))}</div>
@@ -241,23 +231,6 @@ export function TallyChart({ history, headBlock, headMs, msPerBlock, legend = tr
         {history.periodsApproximate && <> This referendum ran across a change of block time, so its curve is approximate.</>}
         {live && supportPts.length > 0 && <> Support is shown against today’s HDX in circulation.</>}
       </figcaption>
-    </figure>
-  )
-}
-
-/** A track page's chart: the two threshold curves over the decision period, in days. */
-export function TrackCurves({ curve, decisionPeriod, msPerBlock }: { curve: { block: number; approval: number; support: number }[]; decisionPeriod: number; msPerBlock: number }) {
-  const anchors: TimeAnchor[] = []
-  const supportMax = Math.min(PERBILL, Math.max(...curve.map(c => c.support), 0.05 * PERBILL) * 1.15)
-  return (
-    <figure className="curve-chart">
-      <div className="curve-panels">
-        <CurvePanel label="Approval needed" tone="approval" series={{ thresholds: curve.map(c => ({ block: c.block, value: c.approval })) }}
-          domain={{ from: 0, to: decisionPeriod }} anchors={anchors} msPerBlock={msPerBlock} nowBlock={null} projectTo={null} confirmStart={null} yMax={PERBILL} live={false} elapsedAxis />
-        <CurvePanel label="Support needed" tone="support" series={{ thresholds: curve.map(c => ({ block: c.block, value: c.support })) }}
-          domain={{ from: 0, to: decisionPeriod }} anchors={anchors} msPerBlock={msPerBlock} nowBlock={null} projectTo={null} confirmStart={null} yMax={supportMax} live={false} elapsedAxis />
-      </div>
-      <figcaption className="curve-caption">Dashed line: the bar a referendum must stay above; the tinted area passes. Days from the start of the decision period.</figcaption>
     </figure>
   )
 }

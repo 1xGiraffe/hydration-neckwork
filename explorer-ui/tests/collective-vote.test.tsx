@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ActivityTable } from '../src/components/ActivityTable'
 import { VotesTable } from '../src/components/VotesTable'
-import { voteSubjectLabel, voteToActivityRow, assetDescriptorFallback } from '../src/utils/voteRows'
+import { voteSubjectLabel, assetDescriptorFallback } from '../src/utils/voteRows'
 import { collectiveVoteRowAtHeight, MOCK_TC_MOTION_HASH } from './fixtures/mockApi'
 import type { ActivityRow, VoteRow } from '../src/types'
 
@@ -13,6 +13,35 @@ import type { ActivityRow, VoteRow } from '../src/types'
 // these tests pin how it reads without a referendum page behind it.
 
 const now = Date.UTC(2026, 7, 18, 12)
+
+// The vote as the merged feed carries it.
+function voteToActivityRow(vote: VoteRow): ActivityRow {
+  return {
+    type: 'vote',
+    blockHeight: vote.blockHeight,
+    timestamp: vote.timestamp,
+    eventIndex: vote.eventIndex,
+    extrinsicIndex: vote.extrinsicIndex,
+    who: vote.account,
+    to: null,
+    asset: vote.asset,
+    assetIn: null,
+    assetOut: null,
+    amount: vote.amount,
+    amountIn: null,
+    amountOut: null,
+    valueUsd: vote.valueUsd,
+    votePallet: vote.pallet,
+    voteAction: vote.action,
+    voteRef: vote.referendum,
+    voteSide: vote.side,
+    voteConviction: vote.conviction,
+    voteRefPallet: vote.voteRefPallet ?? null,
+    voteRefTitle: vote.voteRefTitle ?? null,
+    linkBlock: vote.blockHeight,
+    linkIndex: vote.extrinsicIndex,
+  }
+}
 const row = collectiveVoteRowAtHeight(7_000_000)
 
 describe('voteSubjectLabel', () => {
