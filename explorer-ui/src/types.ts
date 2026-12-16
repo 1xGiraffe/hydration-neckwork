@@ -137,6 +137,9 @@ export interface TopAccountRow {
   topAssets?: { asset: AssetRef; valueUsd: number }[]
   // Further holdings over $10 the four icons leave out.
   otherAssets?: number
+  // Values the server has not stated exactly yet (a cold page served at once): the
+  // sparkline is absent or an earlier build's, the icons an earlier or approximate set.
+  pending?: ('sparkline' | 'topAssets')[]
 }
 
 export type AccountSort = 'value' | 'supplied' | 'borrowed' | 'health' | 'identity' | 'activity' | 'volume' | 'liquidation' | 'revenue' | 'user-revenue'
@@ -146,6 +149,8 @@ export interface AccountsPage {
   // Sort=activity only: how many leading rows the activity ordering is provably
   // established for (the leaderboard's counted prefix); the pager notes where it ends.
   rankedDepth?: number
+  // A partial page: some row is `pending` and the server rebuilds the page shortly.
+  pending?: boolean
 }
 
 // A registry contract, as the /contracts directory and AddressDetail.contract

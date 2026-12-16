@@ -23,7 +23,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     // Both extras are optional and trailing, so every existing caller — and the
     // anonymous path these tests guard — is unchanged.
     expect(explorerService).toContain(
-      'async function accountsPage(offset: number, limit: number, sort: AccountSort, refresh: boolean, viewerFold?: ViewerFold, members?: string[], { rankOnly = false }: { rankOnly?: boolean } = {}): Promise<AccountsPage> {',
+      "async function accountsPage(offset: number, limit: number, sort: AccountSort, refresh: boolean, viewerFold?: ViewerFold, members?: string[], { rankOnly = false, rowStore }: { rankOnly?: boolean; rowStore?: 'read' | 'write' } = {}): Promise<AccountsPage> {",
     )
   })
 
@@ -145,11 +145,11 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
   // (served immediately, refreshed in the background) rather than absent.
   it('a viewerFold request returns via cachedSwr(..., generation) before the shared cacheRefresh/cachedSwr calls, on its own key prefix without generation baked in', () => {
     const body = accountsPageBody()
-    const foldReturn = body.indexOf('if (viewerFold) {')
+    const foldReturn = body.indexOf('if (viewerKey) return cachedSwr(viewerKey,')
     const cacheRefreshCall = body.indexOf('if (refresh) return cacheRefresh(key,')
     expect(foldReturn).toBeGreaterThan(-1)
     expect(cacheRefreshCall).toBeGreaterThan(foldReturn)
-    expect(body).toContain('const viewerKey = `user-accounts:${modelVersion}:${viewerFold.fingerprint}:${sort}:${offset}:${limit}`')
+    expect(body).toContain('const viewerKey = viewerFold ? `user-accounts:${modelVersion}:${viewerFold.fingerprint}:${sort}:${offset}:${limit}` : null')
     expect(body).toContain('return cachedSwr(viewerKey, ACCOUNTS_FRESH_MS, ACCOUNTS_VIEWER_STALE_MS, build, generation)')
   })
 
@@ -195,8 +195,8 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     }
     const body = accountsPageBody()
     expect(body).toContain('await enrichAccountRows(raw, rows, foldMembersByKey)')
-    expect(body).toContain('await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred)')
-    expect(body).toContain('await enrichTopAssets(raw, rows, prices, foldMembersByKey, deferred)')
+    expect(body).toContain('await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred, rowValues)')
+    expect(body).toContain('await enrichTopAssets(raw, rows, prices, foldMembersByKey, deferred, rowValues)')
   })
 
   // getAccountsForViewerFold falls back to the plain shared path — not a

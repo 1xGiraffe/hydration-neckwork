@@ -5,7 +5,7 @@ import { alignBalanceHistoryDailyPoints, resampleValueSeriesToTrailingYear, SPAR
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 
 const fn = (name: string) => {
-  const at = explorerService.indexOf(`async function ${name}(`)
+  const at = explorerService.indexOf(`function ${name}(`)
   expect(at, name).toBeGreaterThan(-1)
   return explorerService.slice(at, explorerService.indexOf('\n}\n', at))
 }
@@ -73,8 +73,11 @@ describe('the shared reconstruction outlives an account-value generation', () =>
       expect(body, consumer).toContain('const portfolioSeries = history.portfolioSeries.slice()')
       expect(body, consumer).toContain('portfolioSeries[portfolioSeries.length - 1] = +(')
     }
-    // The directory row pins its own authoritative Value column into the last bucket.
-    expect(fn('enrichAccountSparklines')).toContain('series[SPARK_WEEKS - 1] = +Number(raw[i].usd_total ?? 0).toFixed(2)')
+    // The directory row pins its own authoritative Value column into the last bucket —
+    // a fresh reconstruction and a stored series (directoryRowStore) alike.
+    expect(fn('pinnedDirectorySparkline')).toContain('out[SPARK_WEEKS - 1] = +Number(usdTotal ?? 0).toFixed(2)')
+    expect(fn('enrichAccountSparklines')).toContain('pinnedDirectorySparkline(composed.series, usdTotal)')
+    expect(fn('storedDirectorySparkline')).toContain('return pinnedDirectorySparkline(moved, usdTotal)')
     // The markers read deltas, and skip the one that lands on the pinned point.
     expect(fn('getAccountValueEvents')).toContain('getAccountHistoryShared(historyAccounts, cacheKey)')
     const jumps = explorerService.indexOf('function selectValueJumps(')
@@ -88,8 +91,12 @@ describe('the shared reconstruction outlives an account-value generation', () =>
   it('never turns a failed reconstruction into a blank row', () => {
     const body = fn('enrichAccountSparklines')
 
-    expect([...body.matchAll(/rows\[i\]\.sparkline = /g)]).toHaveLength(1)
-    expect(body).toContain('if (portfolioSeries.length > 1) {')
+    // Two writes, each only of a series that exists: a stored one placed on today's
+    // grid, or a fresh reconstruction with more than one point (directoryRowSeries).
+    expect([...body.matchAll(/rows\[i\]\.sparkline = /g)]).toHaveLength(2)
+    expect(body).toContain('if (fromStore) rows[i].sparkline = fromStore')
+    expect(body).toContain('if (series) rows[i].sparkline = series')
+    expect(fn('directoryRowSeries')).toContain('history.portfolioSeries.length > 1 ?')
     const at = body.indexOf('} catch {')
     expect(at).toBeGreaterThan(-1)
     expect(body.slice(at)).not.toContain('sparkline')

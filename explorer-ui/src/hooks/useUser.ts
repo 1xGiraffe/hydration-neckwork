@@ -12,7 +12,7 @@ import { BLOCK_STALE_MS } from '../live'
 import { useHeldRows } from './useHeldRows'
 // The same poll cadence the public feeds use — the list-tag feeds below are the
 // authed twins of the system-tag ones, so they share one rule for when to poll.
-import { useInterval } from './useExplorerData'
+import { pendingPageInterval, useInterval } from './useExplorerData'
 
 export function useMe() {
   const session = useSession()
@@ -94,6 +94,7 @@ export function useListTagMembers(listId: string | null, tagId: string | null) {
     queryKey: ['list-tag-members', listId, tagId],
     queryFn: ({ signal }) => userApi.listTagMembers(listId as string, tagId as string, signal),
     enabled: listTagReadable(session, listId) && !!tagId,
+    refetchInterval: pendingPageInterval(false),
     staleTime: 60_000,
   })
 }

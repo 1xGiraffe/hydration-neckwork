@@ -32762,7 +32762,14 @@ export interface TopAccountRow {
   topAssets?: { asset: AssetRef; valueUsd: number }[]
   // How many further holdings clear the same $10 without making the top four.
   otherAssets?: number
+  // The per-row values this build could not state exactly yet and has queued for the
+  // background lane (a cold page served at once, see accountsPage): a pending
+  // `sparkline` is absent or the persisted series of an earlier build, a pending
+  // `topAssets` the persisted set or the wallet-only SQL approximation. Absent when
+  // every value on the row is exact.
+  pending?: DirectoryRowValue[]
 }
+export type DirectoryRowValue = 'sparkline' | 'topAssets'
 
 // 1Y value sparkline
 export const SPARK_WEEKS = 53
@@ -32890,6 +32897,9 @@ export interface AccountsPage {
   // For an ordering that can only be established for part of the directory, how many
   // leading rows are provably in the right order. Absent means the whole ordering is.
   rankedDepth?: number
+  // True on a partial page: some row is still `pending` and the page is rebuilt once
+  // the background fills land. A partial page is never persisted.
+  pending?: boolean
 }
 
 // ─── The activity ordering ────────────────────────────────────────────────────
@@ -34241,6 +34251,7 @@ export function composeAccountBlocks(pages: AccountsPage[], skip: number, limit:
     rows: rows.slice(skip, skip + limit),
     total: head.total,
     ...(head.rankedDepth != null ? { rankedDepth: head.rankedDepth } : {}),
+    ...(pages.some(page => page.pending) ? { pending: true } : {}),
   }
 }
 
@@ -34333,7 +34344,9 @@ function viewerFoldSettings(viewerFold?: ViewerFold): Record<string, string> {
 // the route answers 404 rather than an empty list that reads as "no members".
 export function getTagMemberAccounts(tagId: string, sort: AccountSort = 'value'): Promise<AccountsPage> | null {
   const members = tagMembers(tagId)
-  return members ? getAccountsForMembers(members, sort) : null
+  // A system tag's membership is public, so its member rows may be written to the
+  // shared row store; a user list's (getAccountsForMembers' default) only reads it.
+  return members ? getAccountsForMembers(members, sort, false, { persistRows: true }) : null
 }
 
 // The directory rows for exactly these accounts — one row each, never folded
@@ -34342,7 +34355,11 @@ export function getTagMemberAccounts(tagId: string, sort: AccountSort = 'value')
 // CALLER's member sequence instead of the directory sort — a user list tag's
 // members carry the order their owner arranged them in, and the page should
 // show that arrangement, not re-rank it by value.
-export async function getAccountsForMembers(members: string[], sort: AccountSort = 'value', keepOrder = false): Promise<AccountsPage> {
+//
+// `persistRows` lets the build write its rows' sparklines and top holdings to the
+// shared account_directory_rows store. Only a PUBLIC member set may: a user list can
+// be private, and a row written for its members would say which accounts it names.
+export async function getAccountsForMembers(members: string[], sort: AccountSort = 'value', keepOrder = false, { persistRows = false }: { persistRows?: boolean } = {}): Promise<AccountsPage> {
   // Resolved to the DISPLAY identity before it is asked for, because that is
   // what the directory keys its rows by. A tag stores whichever address form its
   // author wrote down, and one of those forms — a tagged derived account's H160,
@@ -34352,7 +34369,7 @@ export async function getAccountsForMembers(members: string[], sort: AccountSort
   // account's $607k row was simply absent from its own tag.
   const ids = [...new Set(members.map(m => memberRowKey(resolveDisplayAccountId(m.toLowerCase()))))].sort()
   if (!ids.length) return { rows: [], total: 0 }
-  const page = await accountsPage(0, Math.min(ids.length, 500), sort, false, undefined, ids)
+  const page = await accountsPage(0, Math.min(ids.length, 500), sort, false, undefined, ids, { rowStore: persistRows ? 'write' : 'read' })
   const all = [...page.rows, ...absentMemberRows(ids, page.rows)].slice(0, Math.min(ids.length, 500))
   if (!keepOrder) return { ...page, rows: all }
   const position = new Map(members.map((m, i) => [memberRowKey(resolveDisplayAccountId(m)), i]))
@@ -34580,7 +34597,7 @@ export function stopFoldActivitySweep(): void {
   foldSweepTimer = null
 }
 
-async function accountsPage(offset: number, limit: number, sort: AccountSort, refresh: boolean, viewerFold?: ViewerFold, members?: string[], { rankOnly = false }: { rankOnly?: boolean } = {}): Promise<AccountsPage> {
+async function accountsPage(offset: number, limit: number, sort: AccountSort, refresh: boolean, viewerFold?: ViewerFold, members?: string[], { rankOnly = false, rowStore }: { rankOnly?: boolean; rowStore?: 'read' | 'write' } = {}): Promise<AccountsPage> {
   // Whole-directory ranking: every rebuild re-aggregates all balances (+ MM
   // positions, and full-history volume CTEs for some sorts) just to render one
   // page — seconds of ClickHouse time. Serve stale-while-revalidating so no
@@ -34595,16 +34612,31 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
   // fraction of the whole-directory ranking and needs none of its
   // stale-while-revalidate machinery — an ordinary cache is enough.
   const memberKey = members ? `:m${members.length}:${members.join(',')}` : ''
+  // The key this page is cached under, and how long it may be served stale: a
+  // member page and a viewer's fold each have their own (never the shared
+  // directory's), and every build below — a deferred one's follow-up rebuild
+  // included — refreshes that key and no other.
+  const viewerKey = viewerFold ? `user-accounts:${modelVersion}:${viewerFold.fingerprint}:${sort}:${offset}:${limit}` : null
+  const pageKey = members ? `tag-accounts:${modelVersion}:${sort}${memberKey}` : viewerKey ?? key
+  const pageStaleMs = members || viewerFold ? ACCOUNTS_VIEWER_STALE_MS : ACCOUNTS_STALE_MS
+  // Whether this build may write its rows to the shared account_directory_rows
+  // store: the shared directory and a public (system-tag) member page do; a
+  // viewer's fold and a user list's members only read it, so nothing scoped to a
+  // viewer or to a private member set reaches a shared key.
+  const rowStoreMode = directoryRowStoreMode({ viewerFold: !!viewerFold, members: !!members, rowStore })
   const build = async (blocking?: boolean): Promise<AccountsPage> => {
-    // A cold build of a shared page (nothing cached under its key: the first
-    // reader of a later page) defers the two per-row reconstructions — the
-    // full-portfolio sparkline and the exact top holdings, ~2,000 queries per
-    // page — to a background lane, serves rows with the batched wallet-only
-    // sparkline and the SQL top-asset approximation meanwhile, and rebuilds the
-    // page once the lane has filled them. Every other build (the prewarm, a
-    // stale page's background revalidation, that follow-up rebuild) waits for
-    // them as before, so a page that is persisted is always the complete one.
-    const deferRows = blocking !== true && !refresh && !viewerFold && !members && peekCached(key) === undefined
+    // A cold build (nothing cached under the page's own key: the first reader of a
+    // later page, of a tag's members, of a viewer's fold) defers the two per-row
+    // reconstructions — the full-portfolio sparkline and the exact top holdings,
+    // ~2,000 queries per 50 rows — to a background lane. Rows whose values the
+    // row store or the per-row caches hold are served exact; the rest are served
+    // at once with what is available, marked `pending` (a persisted value older
+    // than DIRECTORY_ROW_FRESH_MS, the SQL top-asset approximation, no sparkline),
+    // and the page is rebuilt once the lane has filled them. Every other build (the
+    // prewarm, a stale page's background revalidation, that follow-up rebuild)
+    // waits for them as before, so a page that is persisted or installed as
+    // complete is always the complete one.
+    const deferRows = blocking !== true && !refresh && !rankOnly && peekCached(pageKey) === undefined
     const deferred: Promise<void>[] | null = deferRows ? [] : null
     const stageAt = Date.now()
     const stages: Record<string, number> = {}
@@ -35228,10 +35260,16 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     }
     stageMark = stage('rows', stageMark)
 
+    // The rows' persisted sparklines and top holdings, one key read for the page. A
+    // failed read is an empty store: every row then takes the path it took before
+    // the store existed.
+    const rowValues = await openDirectoryRowStore(raw, foldMembersByKey, rowStoreMode === 'write')
+    stageMark = stage('rowStore', stageMark)
+
     // Overwrite the wallet-only sparkline with the full-portfolio series the detail
     // page shows (parity). Best-effort — on failure the wallet-only fallback stands.
     try {
-      await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred)
+      await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred, rowValues)
     } catch (err) {
       console.error('[accounts] sparkline parity enrichment failed:', err)
     }
@@ -35242,11 +35280,13 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     // ERC-20 via the same assembly the detail pages use. Best-effort — on failure the
     // SQL approximation from the main query stands.
     try {
-      await enrichTopAssets(raw, rows, prices, foldMembersByKey, deferred)
+      await enrichTopAssets(raw, rows, prices, foldMembersByKey, deferred, rowValues)
     } catch (err) {
       console.error('[accounts] top-asset enrichment failed:', err)
     }
     stage('topAssets', stageMark)
+    // Write through what this build composed from the surface's own functions.
+    flushDirectoryRowStore(rowValues, raw)
     // A slow build names its slow stage (no account ids): the directory's cold
     // path has regressed before without saying where.
     if (Date.now() - stageAt > 1_500) console.info('[accounts] slow page build', { sort, offset, limit, deferred: deferred?.length ?? null, ms: Date.now() - stageAt, ...stages })
@@ -35258,14 +35298,16 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     // one-directional). Every other sort ranks the whole directory and publishes none.
     const page: AccountsPage = { rows, total, ...(includeActivitySort && leaderboard ? { rankedDepth: leaderboard.rankedDepth } : {}) }
     if (deferred?.length) {
-      // Partial: never persisted, and replaced by a complete rebuild once the
-      // lane has filled what this build skipped (the fills are cached, so the
-      // rebuild finds them). A fill the full queue refused is a wait for the queue
-      // to drain (deferRowFill), so the rebuild computes it rather than the page
-      // passing for complete.
+      // Partial: marked `pending`, never persisted, and replaced under the page's
+      // OWN key (the shared page's, a member page's or a viewer's) by a complete
+      // rebuild once the lane has filled what this build skipped (the fills are
+      // cached, so the rebuild finds them). A fill the full queue refused is a wait
+      // for the queue to drain (deferRowFill), so the rebuild computes it rather
+      // than the page passing for complete.
+      page.pending = true
       const generationAtBuild = accountValueGenerationEpoch
       void Promise.allSettled(deferred).then(() =>
-        cacheRefresh(key, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, () => build(true), generationAtBuild))
+        cacheRefresh(pageKey, ACCOUNTS_FRESH_MS, pageStaleMs, () => build(true), generationAtBuild))
         .catch(err => console.error('[accounts] deferred page rebuild failed:', err))
       return page
     }
@@ -35309,11 +35351,8 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
   // balances alone, so the seconds-long whole-directory machinery above does
   // not apply. Same freshness as the directory it mirrors.
   if (rankOnly) return build(true)
-  if (members) return cachedSwr(`tag-accounts:${modelVersion}:${sort}${memberKey}`, ACCOUNTS_FRESH_MS, ACCOUNTS_VIEWER_STALE_MS, build, generation)
-  if (viewerFold) {
-    const viewerKey = `user-accounts:${modelVersion}:${viewerFold.fingerprint}:${sort}:${offset}:${limit}`
-    return cachedSwr(viewerKey, ACCOUNTS_FRESH_MS, ACCOUNTS_VIEWER_STALE_MS, build, generation)
-  }
+  if (members) return cachedSwr(pageKey, ACCOUNTS_FRESH_MS, ACCOUNTS_VIEWER_STALE_MS, build, generation)
+  if (viewerKey) return cachedSwr(viewerKey, ACCOUNTS_FRESH_MS, ACCOUNTS_VIEWER_STALE_MS, build, generation)
   if (refresh) return cacheRefresh(key, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, build, generation)
   // Nothing cached means a restarted process or an evicted key, not that no page
   // exists: adopt the last persisted one as the stale value so this request
@@ -35340,6 +35379,243 @@ function rowMemberAccounts(r: { label_id: string; sample: string; gkey?: string 
   return r.label_id !== '' ? (getTagRecord(r.label_id)?.members ?? []) : [r.sample]
 }
 
+// The account set both per-row reconstructions cover: the row's members plus their
+// EVM twins, i.e. exactly the relatedAccountIds the detail page feeds
+// getAccountHistory. Pallet/sovereign members (modl/sibl/para) are kept — see
+// enrichAccountSparklines for why.
+function directoryRowAccounts(raw: { label_id: string; sample: string; gkey?: string }[], foldMembersByKey: Map<string, string[]> | null): string[][] {
+  return raw.map(r => {
+    const members = rowMemberAccounts(r, foldMembersByKey)
+    const base = members.filter(m => ACCOUNT_RE.test(m))
+    const set = new Set<string>(base)
+    for (const m of base) { const twin = evmAccountForm(m); if (twin) set.add(twin) }
+    return [...set]
+  })
+}
+
+// A row's history scope: the same key the detail page uses, so a row's reconstruction
+// is shared with its account page and with the other sorts this row appears under.
+// A viewer-fold row carries no system label at all (it has its own uuid key instead),
+// so it gets its own namespace — still just a label: getAccountHistoryShared's actual
+// cache key also folds in a fingerprint of the account set itself, so two rows can
+// never collide on a shared key wearing two different account sets. The same scope is
+// the row's key in account_directory_rows, which a fold row (private) never reaches.
+export function directoryRowScope(r: { label_id: string; sample: string; gkey?: string }, foldMembersByKey: Map<string, string[]> | null): { scopeKey: string; storable: boolean } {
+  if (r.gkey && foldMembersByKey?.has(r.gkey)) return { scopeKey: `user-tag:${r.gkey}`, storable: false }
+  return { scopeKey: r.label_id !== '' ? `tag:${r.label_id}` : `addr:${r.sample}`, storable: true }
+}
+
+// ---- persisted directory row values (account_directory_rows) ----
+//
+// Without it a cold page build pays both per-row reconstructions (the 1Y sparkline,
+// the exact top holdings; ~20 statements a row) for every row no per-process cache
+// holds — after every restart, and on every member page and viewer fold. The store keeps each row's two values as the directory last composed
+// them, read for a whole page by one key lookup:
+//  - a row composed within DIRECTORY_ROW_FRESH_MS is served as exact;
+//  - an older one is served as it stands (a deferred build marks it `pending` and
+//    queues its refresh; a blocking build recomputes it, as it always did);
+//  - an absent one renders without the value (a deferred build) or is computed.
+// Values are written only from what the directory's own passes composed through the
+// surface's functions (getAccountHistoryShared, exactRowTopAssets) — never a second
+// computation — and only by builds whose scope is public (rowStoreMode). A row keyed
+// to another account set (a tag whose membership changed) reads as absent.
+//
+// A viewer's fold group is not stored at all: its members are private, and neither
+// value composes exactly from per-member rows — the sparkline's bucket grid spans the
+// SET's whole life (getAccountHistory buckets min..max block of the set), so per-member
+// series resample onto different grids, and the top four of a sum is not a function of
+// each member's top four. Its rows defer through the per-process caches alone.
+export const DIRECTORY_ROW_FRESH_MS = 15 * 60_000
+
+export interface StoredDirectoryRow {
+  accountsFp: string
+  sparkline: number[]          // resampled, unpinned; [] = the history had no series
+  sparkFrom: string            // the weekly grid's first Monday, YYYY-MM-DD
+  topAssets: [string, number][]
+  topMm: boolean
+  ageMs: number
+}
+
+export interface DirectoryRowStore {
+  keys: (string | null)[]      // per page row: its store key, null when never stored
+  accounts: string[][]
+  fps: string[]
+  stored: Map<string, StoredDirectoryRow>
+  write: boolean
+  priceHead: number
+  // What this build composed from the surface's own functions, by row index.
+  spark: Map<number, { series: number[]; from: string }>
+  top: Map<number, { entries: TopAssetEntry[]; mm: boolean }>
+}
+
+async function loadDirectoryRows(gkeys: string[]): Promise<Map<string, StoredDirectoryRow>> {
+  const out = new Map<string, StoredDirectoryRow>()
+  if (!gkeys.length) return out
+  const res = await client.query({
+    query: `-- explorer:directory-rows
+      SELECT gkey, accounts_fp, sparkline, toString(spark_from) AS spark_from, top_assets, top_mm,
+        greatest(0, toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(computed_at)) AS age_ms
+      FROM price_data.account_directory_rows FINAL
+      WHERE gkey IN {gkeys:Array(String)}`,
+    query_params: { gkeys },
+    format: 'JSONEachRow',
+  })
+  type Row = { gkey: string; accounts_fp: string; sparkline: (number | string)[]; spark_from: string; top_assets: [string | number, number | string][]; top_mm: number | string; age_ms: number | string }
+  for (const r of await res.json<Row>()) {
+    out.set(r.gkey, {
+      accountsFp: r.accounts_fp,
+      sparkline: r.sparkline.map(Number),
+      sparkFrom: r.spark_from,
+      topAssets: r.top_assets.map(([id, usd]) => [String(id), Number(usd)]),
+      topMm: Number(r.top_mm) === 1,
+      ageMs: Number(r.age_ms),
+    })
+  }
+  return out
+}
+
+async function openDirectoryRowStore(
+  raw: { label_id: string; sample: string; gkey?: string }[],
+  foldMembersByKey: Map<string, string[]> | null,
+  write: boolean,
+): Promise<DirectoryRowStore> {
+  const accounts = directoryRowAccounts(raw, foldMembersByKey)
+  const keys = raw.map((r, i) => {
+    const scope = directoryRowScope(r, foldMembersByKey)
+    return scope.storable && accounts[i].length ? scope.scopeKey : null
+  })
+  const [stored, priceHead] = await Promise.all([
+    loadDirectoryRows([...new Set(keys.filter((k): k is string => k != null))]).catch(error => {
+      console.warn('[accounts] directory row store read failed:', error instanceof Error ? error.message : error)
+      return new Map<string, StoredDirectoryRow>()
+    }),
+    write ? accountValuePriceState().then(s => s.head, () => 0) : Promise.resolve(0),
+  ])
+  return { keys, accounts, fps: accounts.map(accountSetFingerprint), stored, write, priceHead, spark: new Map(), top: new Map() }
+}
+
+// The stored row for page row `i`, when it covers the same account set.
+function storedDirectoryRow(store: DirectoryRowStore | null, i: number): StoredDirectoryRow | undefined {
+  const key = store?.keys[i]
+  if (!key) return undefined
+  const row = store.stored.get(key)
+  return row && row.accountsFp === store.fps[i] ? row : undefined
+}
+
+// Writes through every row this build composed both values for from the surface's own
+// functions, unless the store already holds a fresh row for the same set. One insert
+// per build, off the request's query slots; a failure only costs the next build a
+// recompute.
+function flushDirectoryRowStore(store: DirectoryRowStore, raw: { last_block: number }[]): void {
+  const values = directoryRowWrites(store, raw, new Date())
+  if (!values.length) return
+  void asBackground(() => client.insert({ table: 'price_data.account_directory_rows', values, format: 'JSONEachRow' }))
+    // Name and code only: a parse error can quote the rows.
+    .catch((error: { name?: string; code?: string }) => console.warn('[accounts] directory row persist failed', { name: error?.name, code: error?.code }))
+}
+
+// The rows flushDirectoryRowStore inserts (none for a read-only build).
+export function directoryRowWrites(store: DirectoryRowStore, raw: { last_block: number }[], at: Date): Record<string, unknown>[] {
+  if (!store.write) return []
+  const computedAt = at.toISOString().replace('T', ' ').replace('Z', '')
+  const values: Record<string, unknown>[] = []
+  for (const [i, spark] of store.spark) {
+    const top = store.top.get(i)
+    const key = store.keys[i]
+    if (!top || !key) continue
+    const held = storedDirectoryRow(store, i)
+    if (held && held.topMm === top.mm && held.ageMs <= DIRECTORY_ROW_FRESH_MS) continue
+    values.push({
+      gkey: key,
+      accounts_fp: store.fps[i],
+      sparkline: spark.series,
+      spark_from: spark.from,
+      top_assets: top.entries.map(e => [String(e.asset.assetId), e.valueUsd]),
+      top_mm: top.mm ? 1 : 0,
+      last_block: Number(raw[i]?.last_block) || 0,
+      value_gen: store.priceHead,
+      computed_at: computedAt,
+    })
+  }
+  return values
+}
+
+// What one row value does in one build, given what is at hand: the per-process cache
+// entry (exact, as the surface's function last computed it), a stored row for the same
+// account set (and its age), and whether the build defers (a cold page served at once)
+// or blocks (the prewarm, a revalidation, a deferred build's follow-up rebuild).
+//  - `cache` / `store`: serve that value as exact;
+//  - `compute`: call the surface's function now (a blocking build);
+//  - `stale` / `none` (a deferred build): serve the stored value or no value, mark the
+//    row pending and queue the fill, after which the page is rebuilt.
+export type DirectoryRowPlan = 'cache' | 'store' | 'compute' | 'stale' | 'none'
+export function directoryRowPlan(cached: boolean, stored: { ageMs: number } | undefined, deferred: boolean): DirectoryRowPlan {
+  if (cached) return 'cache'
+  if (stored && stored.ageMs <= DIRECTORY_ROW_FRESH_MS) return 'store'
+  if (!deferred) return 'compute'
+  return stored ? 'stale' : 'none'
+}
+
+// Which row-store access a build gets (see accountsPage): a viewer's fold and a user
+// list's members only ever read; the shared directory and a system tag's members write.
+export function directoryRowStoreMode(scope: { viewerFold: boolean; members: boolean; rowStore?: 'read' | 'write' }): 'read' | 'write' {
+  if (scope.viewerFold) return 'read'
+  if (scope.members) return scope.rowStore ?? 'read'
+  return 'write'
+}
+
+function markRowPending(row: TopAccountRow, value: DirectoryRowValue): void {
+  const pending = row.pending ?? (row.pending = [])
+  if (!pending.includes(value)) pending.push(value)
+}
+
+// The weekly grid's first Monday for `now`, as stored in `spark_from`.
+export function sparklineGridFrom(now: Date = new Date()): string {
+  return sparklineCalendarWindowStart(now).toISOString().slice(0, 10)
+}
+
+// A row's sparkline as the directory stores it: the full-history series resampled onto
+// the trailing-year grid, final bucket NOT yet pinned; [] when the history has no
+// series (the row then keeps enrichAccountRows' wallet-only fallback).
+export function directoryRowSeries(history: { portfolioSeries: number[]; portfolioDates: string[] }, now: Date = new Date()): { series: number[]; from: string } {
+  return {
+    series: history.portfolioSeries.length > 1 ? resampleValueSeriesToTrailingYear(history.portfolioSeries, history.portfolioDates, now) : [],
+    from: sparklineGridFrom(now),
+  }
+}
+
+// The series the row shows: the final bucket pinned to the row's authoritative current
+// value (the Value column; already nets debt) — the same rule getAddressHistory
+// applies. Null when there is no series.
+export function pinnedDirectorySparkline(series: number[], usdTotal: number): number[] | null {
+  if (!series.length) return null
+  const out = series.slice()
+  out[SPARK_WEEKS - 1] = +Number(usdTotal ?? 0).toFixed(2)
+  return out
+}
+
+// A stored series brought onto today's grid and pinned. A row stored in an earlier
+// week moves left by the weeks since, the new buckets carrying its last value forward
+// — exactly what the resampler gives the same history on today's grid, since no
+// sample can lie past the moment it was composed. Undefined when it cannot be placed
+// (not a full grid, or a grid in the future or a year or more ago): the row is then
+// treated as absent. Null means the stored history had no series.
+export function storedDirectorySparkline(series: number[], from: string, usdTotal: number, now: Date = new Date()): number[] | null | undefined {
+  if (!series.length) return null
+  if (series.length !== SPARK_WEEKS) return undefined
+  const storedFrom = Date.parse(`${from}T00:00:00Z`)
+  if (!Number.isFinite(storedFrom)) return undefined
+  const shift = Math.round((sparklineCalendarWindowStart(now).getTime() - storedFrom) / WEEK_MS)
+  if (shift < 0 || shift >= SPARK_WEEKS) return undefined
+  const moved = series.slice(shift)
+  while (moved.length < SPARK_WEEKS) moved.push(series[SPARK_WEEKS - 1])
+  return pinnedDirectorySparkline(moved, usdTotal)
+}
+
+function storedTopAssets(entries: [string, number][]): TopAccountRow['topAssets'] {
+  return entries.length ? entries.map(([id, valueUsd]) => ({ asset: asset(id), valueUsd })) : undefined
+}
+
 // Refine each row's top-holding icons to match the detail pages exactly. The main
 // query only sees wallet balances; the hover card additionally folds in supplied
 // money-market collateral (aTokens, reconstructed) and EVM-side ERC-20. This reuses
@@ -35353,16 +35629,11 @@ async function enrichTopAssets(
   prices: Map<number, PriceInfo>,
   foldMembersByKey: Map<string, string[]> | null = null,
   deferred: Promise<void>[] | null = null,
+  store: DirectoryRowStore | null = null,
 ): Promise<void> {
   // Account set per row (tag → members, else the single sample) plus each account's
   // ETH-prefixed twin, where its EVM-side wallet balances live.
-  const rowAccounts: string[][] = raw.map(r => {
-    const members = rowMemberAccounts(r, foldMembersByKey)
-    const base = members.filter(m => ACCOUNT_RE.test(m))
-    const set = new Set<string>(base)
-    for (const m of base) { const twin = evmAccountForm(m); if (twin) set.add(twin) }
-    return [...set]
-  })
+  const rowAccounts: string[][] = store?.accounts ?? directoryRowAccounts(raw, foldMembersByKey)
   // The same derivation the detail page uses: an EVM-form account id carries its
   // H160 after the 0x45544800 prefix, so truncating the id's first 20 bytes would
   // produce a holder that matches nothing and drop the row's supplied collateral.
@@ -35373,17 +35644,31 @@ async function enrichTopAssets(
   // full raw_evm_logs scan, so scanning only real MM holders keeps this ~3× faster
   // than scanning the whole page; non-MM rows keep the SQL wallet approximation.
   const hasMmRow = (i: number): boolean => rows[i].suppliedUsd != null || rows[i].borrowedUsd != null
-  // Deferred (a cold page build): rows whose exact set is cached take it, the rest
-  // keep the SQL approximation while the background lane computes them one by one
-  // (each with its own money-market reconstruction) and the page is rebuilt.
+  // A row whose exact set is cached (TOP_ASSETS_ROW_TTL_MS) or stored within
+  // DIRECTORY_ROW_FRESH_MS takes it. Otherwise a blocking build computes it below,
+  // and a deferred one (a cold page build) serves the stored set, else the SQL
+  // approximation, marked pending, while the background lane computes it (each with
+  // its own money-market reconstruction) and the page is rebuilt.
   const todo: number[] = []
   rows.forEach((_row, i) => {
     if (!rowAccounts[i].length) return
-    if (!deferred) { todo.push(i); return }
-    const key = topAssetsRowKey(rowAccounts[i], hasMmRow(i))
+    const mm = hasMmRow(i)
+    const key = topAssetsRowKey(rowAccounts[i], mm)
     const hit = peekCached<TopAssetEntry[]>(key)
-    if (hit) { rows[i].topAssets = hit.length ? hit : undefined; return }
-    const accounts = rowAccounts[i], h160s = rowH160s[i], mm = hasMmRow(i)
+    const held = storedDirectoryRow(store, i)
+    const stored = held && held.topMm === mm ? held : undefined
+    const plan = directoryRowPlan(hit != null, stored, deferred != null)
+    if (plan === 'cache' && hit) {
+      rows[i].topAssets = hit.length ? hit : undefined
+      store?.top.set(i, { entries: hit, mm })
+      return
+    }
+    // 'store' and 'stale' serve the stored set; 'none' keeps the SQL approximation.
+    if (stored && (plan === 'store' || plan === 'stale')) rows[i].topAssets = storedTopAssets(stored.topAssets)
+    if (plan === 'store') return
+    if (plan === 'compute' || !deferred) { todo.push(i); return }
+    markRowPending(rows[i], 'topAssets')
+    const accounts = rowAccounts[i], h160s = rowH160s[i]
     deferRowFill(directoryRowFills, deferred, key, () => cached(key, TOP_ASSETS_ROW_TTL_MS, async () =>
       exactRowTopAssets(accounts, h160s, prices, mm ? await mmReservesByHolder(h160s) : new Map())))
   })
@@ -35405,6 +35690,7 @@ async function enrichTopAssets(
         // Authoritative set overwrites the SQL approximation; empty clears it (no
         // holding ≥ 10% of value).
         rows[i].topAssets = top.length ? top : undefined
+        store?.top.set(i, { entries: top, mm: hasMmRow(i) })
       } catch { /* keep the SQL approximation for this row */ }
     }
   }
@@ -35869,9 +36155,10 @@ async function enrichAccountSparklines(
   rows: TopAccountRow[],
   foldMembersByKey: Map<string, string[]> | null = null,
   deferred: Promise<void>[] | null = null,
+  store: DirectoryRowStore | null = null,
 ): Promise<void> {
   // Row account set = the row's members + their EVM twins, i.e. exactly the
-  // relatedAccountIds the detail page feeds getAccountHistory.
+  // relatedAccountIds the detail page feeds getAccountHistory (directoryRowAccounts).
   //
   // Pallet/sovereign members (modl/sibl/para) are kept. enrichAccountRows drops them
   // from its raw-observation scan because the omnipool pallet alone owns ~60M balance
@@ -35882,13 +36169,9 @@ async function enrichAccountSparklines(
   // the sparkline disagree with the Value column beside it, which sums every member —
   // Treasury, Omnipool, HOLLAR Stability Module, Liquidity Mining, Parachain Sovereign,
   // Staking Pot and Pallet Pots would each show a value with no series at all.
-  const rowAccounts: string[][] = raw.map(r => {
-    const members = rowMemberAccounts(r, foldMembersByKey)
-    const base = members.filter(m => ACCOUNT_RE.test(m))
-    const set = new Set<string>(base)
-    for (const m of base) { const twin = evmAccountForm(m); if (twin) set.add(twin) }
-    return [...set]
-  })
+  const rowAccounts: string[][] = store?.accounts ?? directoryRowAccounts(raw, foldMembersByKey)
+  // One grid for the whole page, so every row resamples onto the same weeks.
+  const now = new Date()
   // Each row is an independent multi-query getAccountHistory; bound the fan-out the
   // same way enrichTopAssets does so one page can't stampede ClickHouse.
   const CONCURRENCY = 8
@@ -35899,40 +36182,39 @@ async function enrichAccountSparklines(
       const accounts = rowAccounts[i]
       if (!accounts.length) continue   // module-only/tagless → keep enrichAccountRows' fallback
       try {
-        // Same scope key the detail page uses, so a row's reconstruction is shared
-        // with its account page and with the other sorts this row appears under.
-        // A viewer-fold row carries no system label at all (it has its own uuid
-        // key instead), so it gets its own namespace — still just a label:
-        // getAccountHistoryShared's actual cache key also folds in a fingerprint
-        // of `accounts` itself, so two rows can never collide on a shared key
-        // wearing two different account sets.
-        const gkey = raw[i].gkey
-        const scopeKey = gkey && foldMembersByKey?.has(gkey)
-          ? `user-tag:${gkey}`
-          : (raw[i].label_id !== '' ? `tag:${raw[i].label_id}` : `addr:${raw[i].sample}`)
-        // Deferred (a cold page build): only a reconstruction someone already made is
-        // used; the rest is computed by the background lane and the page rebuilt.
-        let history: Awaited<ReturnType<typeof getAccountHistory>> | undefined
-        if (deferred) {
-          history = peekCached(accountHistorySharedKey(accounts, scopeKey))
-          if (!history) {
-            deferRowFill(directoryRowFills, deferred, accountHistorySharedKey(accounts, scopeKey), () => getAccountHistoryShared(accounts, scopeKey))
-            continue
-          }
-        } else {
-          history = await getAccountHistoryShared(accounts, scopeKey)
+        const { scopeKey } = directoryRowScope(raw[i], foldMembersByKey)
+        const usdTotal = Number(raw[i].usd_total ?? 0)
+        // A reconstruction someone already made is used as it stands; else a row the
+        // store composed within DIRECTORY_ROW_FRESH_MS. Past that a blocking build
+        // reconstructs, and a deferred one (a cold page build) serves the stored
+        // series or nothing — never the wallet-only stand-in — marked pending, while
+        // the background lane reconstructs it and the page is rebuilt.
+        let history: Awaited<ReturnType<typeof getAccountHistory>> | undefined = peekCached(accountHistorySharedKey(accounts, scopeKey))
+        // A stored series that cannot be placed on today's grid counts as absent.
+        const held = history ? undefined : storedDirectoryRow(store, i)
+        const fromStore = held ? storedDirectorySparkline(held.sparkline, held.sparkFrom, usdTotal, now) : undefined
+        const plan = directoryRowPlan(history != null, fromStore !== undefined ? held : undefined, deferred != null)
+        if (plan === 'store' || plan === 'stale') {
+          // A stored "no series" (null) keeps the wallet-only fallback, as a fresh
+          // reconstruction with no series would.
+          if (fromStore) rows[i].sparkline = fromStore
+          if (plan === 'store') continue
         }
-        const { portfolioSeries, portfolioDates } = history
-        if (portfolioSeries.length > 1) {
-          // Resample the full-history series onto the fixed trailing-year grid: every
-          // row's sparkline spans the same 1Y window, left-padded with 0 for younger
-          // accounts so start positions are comparable across rows.
-          const series = resampleValueSeriesToTrailingYear(portfolioSeries, portfolioDates)
-          // Pin the final bucket to the row's authoritative current value (the Value
-          // column; already nets debt) — the same rule getAddressHistory applies.
-          series[SPARK_WEEKS - 1] = +Number(raw[i].usd_total ?? 0).toFixed(2)
-          rows[i].sparkline = series
+        if ((plan === 'stale' || plan === 'none') && deferred) {
+          if (plan === 'none') delete rows[i].sparkline
+          markRowPending(rows[i], 'sparkline')
+          deferRowFill(directoryRowFills, deferred, accountHistorySharedKey(accounts, scopeKey), () => getAccountHistoryShared(accounts, scopeKey))
+          continue
         }
+        if (!history) history = await getAccountHistoryShared(accounts, scopeKey)
+        // Resample the full-history series onto the fixed trailing-year grid: every
+        // row's sparkline spans the same 1Y window, left-padded with 0 for younger
+        // accounts so start positions are comparable across rows. Then pin the final
+        // bucket to the row's authoritative current value.
+        const composed = directoryRowSeries(history, now)
+        store?.spark.set(i, composed)
+        const series = pinnedDirectorySparkline(composed.series, usdTotal)
+        if (series) rows[i].sparkline = series
       } catch { /* keep the wallet-only fallback from enrichAccountRows */ }
     }
   }

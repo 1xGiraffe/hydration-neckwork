@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 
 const fn = (name: string) => {
-  const at = explorerService.indexOf(`async function ${name}(`)
+  const at = explorerService.indexOf(`function ${name}(`)
   expect(at, name).toBeGreaterThan(-1)
   return explorerService.slice(at, explorerService.indexOf('\n}\n', at))
 }
@@ -24,7 +24,10 @@ const fn = (name: string) => {
 // value with no series at all.
 describe('sparkline account sets', () => {
   it('keeps pallet and sovereign members in the shared reconstruction', () => {
-    const body = fn('enrichAccountSparklines')
+    // The row's account set is built once (directoryRowAccounts) for the sparkline
+    // and its store alike.
+    const body = fn('directoryRowAccounts')
+    expect(fn('enrichAccountSparklines')).toContain('directoryRowAccounts(raw, foldMembersByKey)')
 
     expect(body).toContain('members.filter(m => ACCOUNT_RE.test(m))')
     expect(body).not.toContain('!isModuleAccount(m)')
@@ -41,7 +44,7 @@ describe('sparkline account sets', () => {
   })
 
   it('still contributes each member s EVM-side twin', () => {
-    const body = fn('enrichAccountSparklines')
+    const body = fn('directoryRowAccounts')
 
     expect(body).toContain('evmAccountForm(m)')
   })

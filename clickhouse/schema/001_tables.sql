@@ -9,6 +9,20 @@ CREATE TABLE IF NOT EXISTS price_data.account_asset_latest_balances (`account_id
 CREATE TABLE IF NOT EXISTS price_data.account_balance_history (`account_id` String, `asset_id` String, `asset_kind` LowCardinality(String), `block_height` UInt32, `block_timestamp` DateTime, `observation_id` String CODEC(ZSTD(6)), `total` String, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYear(block_timestamp) ORDER BY (account_id, asset_id, block_height, asset_kind, observation_id) SETTINGS index_granularity = 1024;
 CREATE TABLE IF NOT EXISTS price_data.account_balance_hourly (`account_id` String, `asset_id` String, `interval_start` DateTime, `balance_state` AggregateFunction(argMax, String, Tuple(UInt32, String, DateTime)), `block_state` AggregateFunction(argMax, UInt32, Tuple(UInt32, String, DateTime)), `first_block_state` AggregateFunction(min, UInt32), `last_block_state` AggregateFunction(max, UInt32), `first_timestamp_state` AggregateFunction(min, DateTime), `last_timestamp_state` AggregateFunction(max, DateTime)) ENGINE = AggregatingMergeTree PARTITION BY toYear(interval_start) ORDER BY (account_id, asset_id, interval_start) SETTINGS index_granularity = 4096;
 CREATE TABLE IF NOT EXISTS price_data.account_balance_weekly (`account_id` String, `asset_id` String, `week_start` Date, `balance_state` AggregateFunction(argMax, String, Tuple(UInt32, UInt32, String, DateTime)), `activity_state` AggregateFunction(uniq, Tuple(UInt32, Nullable(UInt32))), `last_block_state` AggregateFunction(max, UInt32)) ENGINE = AggregatingMergeTree PARTITION BY toYear(week_start) ORDER BY (account_id, asset_id, week_start) SETTINGS index_granularity = 8192;
+-- One accounts-directory row's two per-row reconstructions, persisted so a page build
+-- reads them with one key lookup instead of ~20 statements per row: the 1Y sparkline
+-- (getAccountHistoryShared resampled onto the weekly grid starting `spark_from`, the final
+-- bucket NOT pinned — the reader pins it to the row's live value) and the exact top
+-- holdings (exactRowTopAssets: asset id, USD at `value_gen`'s prices). Written by the
+-- directory's own enrichment passes whenever they compose a row from those functions,
+-- never computed a second way. `gkey` is the row's history scope: `addr:<account>` or
+-- `tag:<system label id>`; a viewer's fold group (`u:` keys, private) is never stored.
+-- `accounts_fp` is the account set the values cover (a changed tag membership reads as
+-- absent), `top_mm` whether the top holdings folded money-market collateral. A row older
+-- than 15 minutes is served and refreshed; an absent row renders without the value.
+-- A cache of the surface's own output, reproducible by recomputing: drop it and the
+-- directory refills it on demand.
+CREATE TABLE IF NOT EXISTS price_data.account_directory_rows (`gkey` String, `accounts_fp` String, `sparkline` Array(Float64), `spark_from` Date, `top_assets` Array(Tuple(String, Float64)), `top_mm` UInt8, `last_block` UInt32, `value_gen` UInt64, `computed_at` DateTime64(3)) ENGINE = ReplacingMergeTree(computed_at) ORDER BY gkey TTL toDateTime(computed_at) + toIntervalDay(14) SETTINGS index_granularity = 256;
 CREATE TABLE IF NOT EXISTS price_data.account_directory_snapshots (`snapshot_key` String, `payload_json` String, `computed_at` DateTime) ENGINE = ReplacingMergeTree(computed_at) ORDER BY snapshot_key SETTINGS index_granularity = 64;
 -- One activity-feed total per DIRECTORY GROUPING KEY (a system tag's id, else the
 -- account itself) — the swept per-entity model described in AGENTS.md. The value is

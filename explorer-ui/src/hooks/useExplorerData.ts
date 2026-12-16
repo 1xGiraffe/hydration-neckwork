@@ -33,6 +33,14 @@ import type { AccountSort, ContractSort, DirectoryActivityCounts, RevenueRange, 
 
 const DETAIL_POLL_MS = 15_000
 const SLOW_POLL_MS = 60_000
+// A directory page the server served before its rows' sparklines and icons were
+// ready (`pending`) is rebuilt within seconds; re-read it at this pace until it is
+// complete, then fall back to the query's own cadence.
+const PENDING_PAGE_POLL_MS = 4_000
+export function pendingPageInterval(otherwise: number | false) {
+  return (query: { state: { data?: { pending?: boolean } } }): number | false =>
+    query.state.data?.pending ? PENDING_PAGE_POLL_MS : otherwise
+}
 
 // `pushed` marks a query the SSE head channel already refreshes (a
 // LIVE_PUSH_KEYS feed): while the stream is healthy its interval polling
@@ -309,6 +317,7 @@ export function useTagMembers(tagId: string | null) {
     queryKey: ['tag-members', tagId],
     queryFn: ({ signal }) => api.tagMembers(tagId as string, signal),
     enabled: !!tagId,
+    refetchInterval: pendingPageInterval(false),
     staleTime: 60_000,
   })
 }
@@ -775,7 +784,7 @@ export function useAccounts(offset = 0, limit = 50, sort: AccountSort = 'value')
         return api.accounts(offset, limit, sort, signal)
       }
     },
-    refetchInterval: useInterval(SLOW_POLL_MS),
+    refetchInterval: pendingPageInterval(useInterval(SLOW_POLL_MS)),
     staleTime: 20_000,
     placeholderData: keepPreviousData,
   })
