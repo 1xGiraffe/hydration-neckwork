@@ -1,12 +1,12 @@
 /* eslint-disable react-refresh/only-export-components -- the page plus the pure tag-order helper its tests exercise directly */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { lazyView } from '../lazyWithReload'
 import * as Dialog from '@radix-ui/react-dialog'
 import { userApi } from '../api/explorer'
 import { AccountPicker } from '../components/AccountPicker'
 import { useSession } from '../session'
 import { requestConnect } from '../connectDialog'
-import { useList, useUserMutation } from '../hooks/useUser'
+import { useList, useTagMembersMutation, useUserMutation } from '../hooks/useUser'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { Link, navigate, paths, setQuery, useQueryValue } from '../router'
 import { AddrPill, Crumbs, DetailTabs, ProfilePageSkeleton, TagIcon, noAutofill } from '../components/ui'
@@ -143,8 +143,8 @@ function TagPanel({ listId, tag, isOwner }: { listId: string; tag: ListTagDetail
 
   const updateTagMutation = useUserMutation(userApi.updateTag)
   const deleteTagMutation = useUserMutation(userApi.deleteTag)
-  const membersMutation = useUserMutation(userApi.setTagMembers)
-  const orderMutation = useUserMutation(userApi.setMemberOrder)
+  const membersMutation = useTagMembersMutation(listId, userApi.setTagMembers)
+  const orderMutation = useTagMembersMutation(listId, userApi.setMemberOrder)
 
   // Local, optimistic display order for drag/keyboard reorder. Reset
   // whenever the server's own member list changes shape (add, remove, or a
@@ -399,6 +399,29 @@ export function orderTagPanels<T extends { tagId: string }>(tags: readonly T[], 
   ]
 }
 
+// Tag panels mount a batch at a time: each one is a full member editor, and a list
+// can hold thousands of tags. The next batch mounts as the end of the current one
+// nears the viewport; the button below it does the same by hand.
+const TAG_BATCH = 25
+
+function useTagBatches(total: number, resetKey: string): [number, () => void, (el: HTMLElement | null) => void] {
+  const [shown, setShown] = useState(TAG_BATCH)
+  const [key, setKey] = useState(resetKey)
+  if (key !== resetKey) { setKey(resetKey); setShown(TAG_BATCH) }
+  const [sentinel, setSentinel] = useState<HTMLElement | null>(null)
+  const more = () => setShown(n => n + TAG_BATCH)
+  const hasMore = shown < total
+  useEffect(() => {
+    if (!sentinel || !hasMore || typeof IntersectionObserver === 'undefined') return
+    // Re-created after every batch, so a sentinel still in view after one batch
+    // (short panels) reports again and the next batch follows.
+    const io = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) more() }, { rootMargin: '800px 0px' })
+    io.observe(sentinel)
+    return () => io.disconnect()
+  }, [sentinel, hasMore, shown])
+  return [Math.min(shown, total), more, setSentinel]
+}
+
 export function ListDetail({ listId }: { listId: string }) {
   const session = useSession()
   const { data, isLoading, isError } = useList(listId, !!session)
@@ -410,7 +433,9 @@ export function ListDetail({ listId }: { listId: string }) {
   // default 'tags' tab like any other unknown `view`, and a deep link losing its
   // tab selection is low-stakes.
   const view = useQueryValue('view', 'tags')
-  const activeView = view === 'subscribers' ? 'subscribers' : 'tags'
+  // ?tag= (the tag page's Edit) opens the Tags view on that one tag's editor.
+  const focusTagId = useQueryValue('tag', '')
+  const activeView = view === 'subscribers' && !focusTagId ? 'subscribers' : 'tags'
 
   const [editOpen, setEditOpen] = useState(false)
   const [editMounted, setEditMounted] = useState(false)
@@ -439,6 +464,9 @@ export function ListDetail({ listId }: { listId: string }) {
   const inviteMutation = useUserMutation(userApi.invite)
   const revokeMutation = useUserMutation(userApi.revokeInvite)
   const sharesLocked = inviteMutation.isPending || revokeMutation.isPending
+  const orderedTags = data ? orderTagPanels(data.tags, sessionNewTagIds) : []
+  const [shownTags, showMoreTags, tagSentinel] = useTagBatches(orderedTags.length, listId)
+  const topRef = useRef<HTMLDivElement>(null)
 
   // Private list's Subscribers tab is a token surface like a tag's member
   // editor (AccountPicker immediate-commit mode): an Enter/pick on the input
@@ -489,7 +517,7 @@ export function ListDetail({ listId }: { listId: string }) {
       {isError ? (
         <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>List not found</div>
       ) : isLoading || !data ? <ProfilePageSkeleton /> : (() => {
-        const orderedTags = orderTagPanels(data.tags, sessionNewTagIds)
+        const focusTag = focusTagId ? data.tags.find(t => t.tagId === focusTagId) ?? null : null
         return (
           <>
             <div className="acct-head">
@@ -527,7 +555,7 @@ export function ListDetail({ listId }: { listId: string }) {
               <DetailTabs
                 tabs={[{ key: 'tags', label: 'Tags', count: data.tags.length }, { key: 'subscribers', label: 'Subscribers', count: data.shares?.length ?? 0 }]}
                 active={activeView}
-                onChange={k => setQuery({ view: k === 'tags' ? null : k })}
+                onChange={k => setQuery({ view: k === 'tags' ? null : k, tag: null })}
               />
             )}
 
@@ -558,9 +586,27 @@ export function ListDetail({ listId }: { listId: string }) {
                 {/* Above the panels and right-aligned, like every other section
                     action (the account header's "Edit profile", the alerts list's
                     "+ New alert") — not trailing under the last tag panel. */}
-                <div className="ext-link-row"><button type="button" className="ext-link" style={{ cursor: 'pointer' }} onClick={() => setNewTagOpen(true)}>+ New tag</button></div>
-                {!data.tags.length && <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12, marginBottom: 16 }}>No tags yet.</div>}
-                {orderedTags.map(tag => <TagPanel key={tag.tagId} listId={listId} tag={tag} isOwner={isOwner} />)}
+                <div className="ext-link-row" ref={topRef}><button type="button" className="ext-link" style={{ cursor: 'pointer' }} onClick={() => setNewTagOpen(true)}>+ New tag</button></div>
+                {focusTagId ? (
+                  <>
+                    <div className="list-tag-focus muted">
+                      {focusTag ? 'Editing one tag' : 'That tag is no longer in this list.'}
+                      <Link to={paths.list(listId)}>Show all {data.tags.length.toLocaleString('en-US')} tags</Link>
+                    </div>
+                    {focusTag && <TagPanel key={focusTag.tagId} listId={listId} tag={focusTag} isOwner={isOwner} />}
+                  </>
+                ) : (
+                  <>
+                    {!data.tags.length && <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12, marginBottom: 16 }}>No tags yet.</div>}
+                    {orderedTags.slice(0, shownTags).map(tag => <TagPanel key={tag.tagId} listId={listId} tag={tag} isOwner={isOwner} />)}
+                    {shownTags < orderedTags.length && (
+                      <div className="list-tag-more" ref={tagSentinel}>
+                        <span className="muted">{shownTags.toLocaleString('en-US')} of {orderedTags.length.toLocaleString('en-US')} tags</span>
+                        <button type="button" className="btn sm" onClick={showMoreTags}>Show more</button>
+                      </div>
+                    )}
+                  </>
+                )}
               </>
             )}
 
@@ -585,7 +631,12 @@ export function ListDetail({ listId }: { listId: string }) {
                 open={newTagOpen}
                 onOpenChange={setNewTagOpen}
                 listId={listId}
-                onCreated={tagId => setSessionNewTagIds(ids => [...ids, tagId])}
+                onCreated={tagId => {
+                  setSessionNewTagIds(ids => [...ids, tagId])
+                  // The new tag's panel is pinned first; leave a one-tag view so it shows.
+                  if (focusTagId) setQuery({ tag: null })
+                  topRef.current?.scrollIntoView({ block: 'nearest' })
+                }}
               />
             )}
             {isOwner && !data.isPersonal && (

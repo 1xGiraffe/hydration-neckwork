@@ -63,6 +63,8 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
   // notification rule's target — needs the real id, never the sentinel. The
   // read hooks below keep taking `listId`: the sentinel IS their address.
   const realListId = listSummary?.listId ?? listId
+  // Only the list's owner edits its tags; the Edit link opens that tag's editor on the list page.
+  const isOwner = !isPublic && !!session && !!listSummary && listSummary.owner.accountId === session.accountId
   const { data, isLoading, isError } = useListTag(listId, tagId)
   // The members as directory rows, requested alongside rather than inside the
   // tag's own payload so neither waits on the other.
@@ -118,6 +120,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
               {/* The account page's bell, over a whole tag: the rule names the
                   LIST tag, so accounts added to it later are watched too. */}
               <div className="ext-link-row">
+                {isOwner && <Link to={paths.list(realListId, tagId)} className="ext-link" title="Add or remove this tag's accounts">Edit tag</Link>}
                 <NotifyButton
                   variant="link"
                   label="Get notified"

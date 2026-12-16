@@ -466,7 +466,8 @@ export const paths = {
   omnipool: () => '/omnipool',
   liquidity: () => '/liquidity',
   lists: () => '/lists',
-  list: (id: string) => `/list/${encodeURIComponent(id)}`,
+  // `tag` opens the list's Tags view on that one tag's editor (the tag page's Edit).
+  list: (id: string, tag?: string) => `/list/${encodeURIComponent(id)}${tag ? `?tag=${encodeURIComponent(tag)}` : ''}`,
   linkDevice: () => '/link-device',
   // The page's three tabs are query state (`?tab=alerts`), like every other
   // tabbed surface; the inbox is the default and carries no parameter.
