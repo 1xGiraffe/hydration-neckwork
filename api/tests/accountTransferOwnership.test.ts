@@ -8,8 +8,11 @@ import {
   twinAmountMatches,
   erc20OrdinaryLeg,
   erc20WatermarkHolders,
+  INTENT_ORDER_EVENT_NAMES,
+  isIntentOrderRow,
   isMoneyMarketActionRow,
   moneyMarketOwnsTransfer,
+  ownsTransfersInPart,
   moneyMarketOwnsTransferSql,
   suppressSubordinateActivityRows,
   type ActivityRow,
@@ -101,6 +104,73 @@ describe('a money-market action owns only part of its extrinsic', () => {
     // The shared subordination, the account page, the chain-wide feed, the asset feed
     // and the transfer-only candidate path all apply the same predicate.
     expect((explorerService.match(/&& moneyMarketOwnsTransfer\(/g) ?? []).length).toBe(5)
+  })
+})
+
+// An ICE order's placement, cancellation or expiry only reserves or releases the owner's
+// input, so beside it a pallet transfer between two ordinary accounts is a send of its
+// own: a contract wallet funded by its creator in the batch that places the wallet's
+// order (block 18,243,235: HDX and PRIME in, the PRIME's Supply leg to its aToken
+// contract dropped by counterparty, a HOLLAR borrow, the order).
+describe('an ICE order owns only part of its extrinsic', () => {
+  const VAULT = '0x45544800f246a38f2a086df648c75514b45f3c1d950075ca0000000000000000'
+  const CREATOR = '0x45544800553f022201fa7c88e6cc10d1c688b157d6fa77750000000000000000'
+  const at = { blockHeight: 18_243_235, extrinsicIndex: 4 }
+  const place = row('intent', { ...at, eventIndex: 54, who: account(VAULT), intentAction: 'Place' })
+  const supply = row('mm', { ...at, eventIndex: 64, who: account(VAULT), mmAction: 'Supply' })
+  const borrow = row('mm', { ...at, eventIndex: 73, who: account(VAULT), mmAction: 'Borrow' })
+  const hdx = row('transfer', { ...at, eventIndex: 42, who: account(CREATOR), to: account(VAULT) })
+  const prime = row('transfer', { ...at, eventIndex: 46, who: account(CREATOR), to: account(VAULT) })
+
+  it('keeps the funding sends beside a placement and its money-market legs', () => {
+    expect(suppressSubordinateActivityRows([place, supply, borrow, hdx, prime])).toEqual([place, supply, borrow, hdx, prime])
+    expect(suppressSubordinateActivityRows([place, hdx])).toEqual([place, hdx])
+  })
+
+  it('still owns a pallet-account leg and every ERC-20 log beside it', () => {
+    const fee = row('transfer', { ...at, eventIndex: 30, who: account(VAULT), to: account(TREASURY) })
+    const log = row('transfer', { ...at, eventIndex: 50, who: account(VAULT), to: account(OWNER), erc20Log: true })
+    expect(suppressSubordinateActivityRows([place, fee, log, hdx])).toEqual([place, hdx])
+  })
+
+  it('is the placement, cancellation and expiry only — a fill owns its extrinsic whole', () => {
+    for (const action of ['Place', 'Cancel', 'Expire'] as const) {
+      expect(isIntentOrderRow(row('intent', { intentAction: action })), action).toBe(true)
+      expect(ownsTransfersInPart(row('intent', { intentAction: action })), action).toBe(true)
+    }
+    for (const action of ['Fill', 'PartialFill', 'DcaTrade'] as const) {
+      const fill = row('intent', { ...at, intentAction: action })
+      expect(isIntentOrderRow(fill), action).toBe(false)
+      expect(suppressSubordinateActivityRows([fill, hdx]), action).toEqual([fill])
+    }
+    // An intent row with no action is never narrowed.
+    expect(isIntentOrderRow(row('intent'))).toBe(false)
+    expect(INTENT_ORDER_EVENT_NAMES).toEqual(['Intent.IntentSubmitted', 'Intent.IntentCanceled', 'Intent.IntentExpired'])
+  })
+
+  it('leaves full ownership to any other row in the same extrinsic', () => {
+    const trade = row('trade', { ...at, eventIndex: 44 })
+    expect(suppressSubordinateActivityRows([place, trade, hdx])).toEqual([place, trade])
+  })
+
+  // The same split on every surface: the transfer-candidate path by event name, the
+  // global, asset and account feeds by row, and the count as a key-1-only set.
+  it('is stated the same way on the candidate path, the feeds and the count', () => {
+    const candidates = body('suppressTransferCandidates')
+    expect(candidates).toContain('if (INTENT_ORDER_EVENT_NAMES.includes(event.event_name)) moneyMarketExtrinsics.add(key)')
+    expect(candidates).toContain('return !(moneyMarketExtrinsics.has(key) && moneyMarketOwnsTransfer(row.from, row.to, row.erc20Log))')
+    expect(body('suppressSubordinateActivityRows')).toContain('if (ownsTransfersInPart(row)) moneyMarketByExtrinsic.add(')
+    expect((explorerService.match(/const intentExtrinsics = activityExtrinsicSet\(intents\.filter\(r => !isIntentOrderRow\(r\)\)\)/g) ?? []).length).toBe(3)
+    expect((explorerService.match(/const intentExtrinsics = activityExtrinsicSet\(intents\)/g) ?? []).length).toBe(0)
+    expect((explorerService.match(/const mmExtrinsics = activityExtrinsicSet\(\[\.\.\.mm, \.\.\.intents\]\.filter\(ownsTransfersInPart\)\)/g) ?? []).length).toBe(2)
+    expect(explorerService).toContain('const mmExtrinsics = activityExtrinsicSet([...mmTx, ...intents.filter(isIntentOrderRow)])')
+    const plan = body('planExactActivity')
+    expect(plan).toContain('!isStrategyRow(row) && !ownsTransfersInPart(row)')
+    expect(plan).toContain('row.extrinsicIndex != null && ownsTransfersInPart(row)')
+    expect(plan).toContain('partialExtrinsics: keep(partialExtrinsics),')
+    const arm = body('accountTransferArm')
+    expect(arm).toContain('evmList || args.partialExtrinsics.length ?')
+    expect(arm).toContain('toUInt8(1) AS mm_key\n           FROM (SELECT arrayJoin(${sortedBlockPairsSql(args.partialExtrinsics)}) AS pair)')
   })
 })
 
