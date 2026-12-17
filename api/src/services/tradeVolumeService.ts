@@ -116,8 +116,9 @@ export interface TradeVolumeDetails {
    * the candles aggregate (USD) and which carry the native amounts the candles do
    * not. It is POOL volume; the per-account figures above are what each account
    * traded. The two differ by design (src/blocks/icePotSettlement.ts): volume no
-   * account is booked for — an ICE solution's route hop through an asset no owner
-   * traded, the fee processor's conversions — is in the candle and in no account,
+   * account is booked for — a hop of an ICE route that could not be attributed to
+   * one intent (one that mixed several owners' funds, say), the fee processor's conversions — is in the candle
+   * and in no account,
    * and the part of an ICE intent matched peer-to-peer against another, never
    * touching a pool, is in its owner's figures and in no candle. Readers state the
    * difference (candle minus the accounts' principal sum) rather than hide it.

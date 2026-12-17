@@ -24,10 +24,14 @@ import {
   ICE_SETTLEMENT_TRANSFER_EVENTS,
   ICE_SOLUTION_CALL,
   bookIceSettlements,
+  ICE_FILL_EVENTS,
+  iceStatedFillOf,
   iceSettlementExtrinsics,
   icePotLegOf,
   isUnattributableVolumePot,
   type IceBookingAccess,
+  type IceFillAssets,
+  type IceStatedFill,
   type IcePotLeg,
 } from './icePotSettlement.js';
 import { aggregateTradeVolumeRows, sumBigIntStrings, sumDecimal128Strings, sumVolumeFields } from './volumeMath.js';
@@ -87,6 +91,12 @@ interface DecodedTrade {
    * executed it are already the candle's volume, so it adds none of its own.
    */
   iceFill?: boolean;
+  /**
+   * A route leg of a several-owner ICE solution booked to the owner of the one
+   * intent that paid for it: its per-account rows leave out these two assets,
+   * which the intent's fill books (see icePotSettlement.ts).
+   */
+  iceFillAssets?: IceFillAssets;
 }
 
 export type AssetCanonicalizer = (assetId: number) => number;
@@ -243,6 +253,37 @@ function icePotTransferLegs(
   return byExtrinsic;
 }
 
+const ICE_FILL_EVENT_SET = new Set<string>(ICE_FILL_EVENTS);
+
+/**
+ * The Intent fill events of the given settlement extrinsics, by extrinsic: what
+ * each solution actually settled per intent (see ICE_FILL_EVENTS).
+ */
+function iceStatedFills(
+  events: Array<EventLike>,
+  extrinsics: Set<number>,
+): Map<number, IceStatedFill[]> {
+  const byExtrinsic = new Map<number, IceStatedFill[]>();
+  if (extrinsics.size === 0) return byExtrinsic;
+  for (const event of events) {
+    const extrinsicIndex = event.extrinsicIndex;
+    if (extrinsicIndex == null || !extrinsics.has(extrinsicIndex) || !ICE_FILL_EVENT_SET.has(event.name)) continue;
+    const runtime = event.block?._runtime;
+    if (typeof runtime?.decodeJsonEventRecordArguments !== 'function') continue;
+    let fill: IceStatedFill | null;
+    try {
+      fill = iceStatedFillOf(runtime.decodeJsonEventRecordArguments(event));
+    } catch {
+      continue;
+    }
+    if (!fill) continue;
+    const list = byExtrinsic.get(extrinsicIndex);
+    if (list) list.push(fill);
+    else byExtrinsic.set(extrinsicIndex, [fill]);
+  }
+  return byExtrinsic;
+}
+
 /** The block's top-level `ICE.submit_solution` calls, by extrinsic. */
 function iceSolutionCalls(calls: ReadonlyArray<CallLike> | undefined): Map<number, unknown> {
   const out = new Map<number, unknown>();
@@ -257,6 +298,7 @@ function iceSolutionCalls(calls: ReadonlyArray<CallLike> | undefined): Map<numbe
 const ICE_BOOKING: IceBookingAccess<DecodedTrade> = {
   traderOf: trade => trade.trader,
   withTrader: (trade, owner) => ({ ...trade, trader: owner }),
+  withFillRoute: (trade, owner, assets) => ({ ...trade, trader: owner, iceFillAssets: assets }),
   bookedAsFills: trade => ({ ...trade, bookedAsIceFills: true }),
   fillTrade: fill => ({
     trader: fill.owner,
@@ -788,8 +830,9 @@ function decodeBlockTrades(
   }
 
   const solutions = iceSolutionCalls(options.calls);
-  const settlementLegs = icePotTransferLegs(events, iceSettlementExtrinsics(slots, solutions, ICE_BOOKING.traderOf));
-  const iceFills = bookIceSettlements(slots, settlementLegs, solutions, ICE_BOOKING);
+  const settlements = iceSettlementExtrinsics(slots, solutions, ICE_BOOKING.traderOf);
+  const settlementLegs = icePotTransferLegs(events, settlements);
+  const iceFills = bookIceSettlements(slots, settlementLegs, solutions, ICE_BOOKING, iceStatedFills(events, settlements));
 
   const routedExtrinsics = routedUniswapV3Extrinsics(
     slots.filter(slot => !slot.fromPoolLog).map(slot => ({ filler: slot.trade.filler, extrinsicIndex: slot.extrinsicIndex })),
@@ -888,10 +931,17 @@ function accountSideVolumeRows(
     );
   };
 
+  // An ICE route leg booked beside its intent's fill leaves the fill's own two
+  // assets to the fill, in the same canonical terms the rows are kept in.
+  const fillAssets = trade.iceFillAssets && !mirrored
+    ? new Set([canonicalizeAssetId(trade.iceFillAssets.assetIn), canonicalizeAssetId(trade.iceFillAssets.assetOut)])
+    : null;
+
   for (const input of inputs) {
     if (isCanonicalSelfConversion(input, outputOriginalsByCanonical)) {
       continue;
     }
+    if (fillAssets?.has(input.canonicalAssetId)) continue;
 
     const row = rowForAsset(input.canonicalAssetId);
     (mirrored ? addBuy : addSell)(row, input);
@@ -901,6 +951,7 @@ function accountSideVolumeRows(
     if (isCanonicalSelfConversion(output, inputOriginalsByCanonical)) {
       continue;
     }
+    if (fillAssets?.has(output.canonicalAssetId)) continue;
 
     const row = rowForAsset(output.canonicalAssetId);
     (mirrored ? addSell : addBuy)(row, output);

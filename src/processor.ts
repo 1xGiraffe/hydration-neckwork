@@ -59,6 +59,14 @@ export const processor = new SubstrateBatchProcessor()
       // events/day, against 21,565 for Broadcast.Swapped3 and 15,732 for
       // Tokens.Transfer, both already subscribed.
       'Currencies.Transferred',
+      // Also not swaps: what an ICE solution actually settled per intent. The
+      // solution call states only the solver's floor, and the pot's payout to an
+      // owner matches these events' amounts, not the call's, whenever the route
+      // delivered more (src/blocks/icePotSettlement.ts, ICE_FILL_EVENTS). A few
+      // hundred a day.
+      'Intent.IntentResolved',
+      'Intent.IntentResovedPartially',
+      'Intent.DcaTradeExecuted',
       // Native HDX moves as `Balances.Transfer` alone, and HDX is an Omnipool and
       // XYK reserve: the indexer's price-irrelevance skip (POOL_TRANSFER_EVENTS in
       // indexer.ts) must see a direct HDX transfer into or out of a pool account,

@@ -1677,7 +1677,7 @@ export default function Chart({
                         </div>
                         <div className="omniwatch-flow-note">
                           {unattributed
-                            ? 'Pool volume no account is booked for: ICE solver routing through this asset, fee conversions.'
+                            ? 'Pool volume no account is booked for: ICE routes that could not be attributed to one intent, fee conversions.'
                             : 'Accounts traded more than the pool volume: ICE matched their intents against each other, off the pools.'}
                         </div>
                       </div>

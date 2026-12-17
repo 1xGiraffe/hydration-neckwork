@@ -56,6 +56,56 @@ describe('volume repair helpers', () => {
   // The repair books an ICE solution exactly as the live extractor does: a
   // solution serving several owners is booked to each owner's fill from its call,
   // its route legs keep their candle volume and lose their account row.
+  it('books a several-owner solution\'s route that one intent paid for alone to its owner, as live does', () => {
+    const pot = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000'
+    const a = '0x' + 'a'.repeat(64)
+    const b = '0x' + 'b'.repeat(64)
+    const route = (event_index: number, input: [number, string], output: [number, string]) => ({
+      block_height: 100, extrinsic_index: 2, event_index, event_name: 'Broadcast.Swapped3',
+      args_json: JSON.stringify({
+        swapper: pot, fillerType: { __kind: 'Stableswap' }, operation: { __kind: 'ExactIn' },
+        inputs: [{ asset: input[0], amount: input[1] }], outputs: [{ asset: output[0], amount: output[1] }],
+      }),
+    })
+    const payout = (event_index: number, to: string, currencyId: number, amount: string) => ({
+      block_height: 100, extrinsic_index: 2, event_index, event_name: 'Currencies.Transferred',
+      args_json: JSON.stringify({ from: pot, to, currencyId, amount }),
+    })
+    const rows = [
+      route(1, [1114, '4738'], [222, '4755']), route(2, [222, '4755'], [23, '4740']),
+      route(3, [1115, '4'], [23, '4']),
+      payout(4, a, 23, '4741'), payout(5, b, 23, '4'),
+    ]
+    const hop = (assetIn: number, assetOut: number) => ({ pool: { __kind: 'Stableswap' }, assetIn, assetOut })
+    const call = {
+      block_height: 100, extrinsic_index: 2,
+      call_args_json: JSON.stringify({ solution: {
+        resolvedIntents: [
+          { id: '1', data: { __kind: 'Swap', value: { assetIn: 1114, assetOut: 23, amountIn: '4740', amountOut: '4741' } } },
+          { id: '2', data: { __kind: 'Swap', value: { assetIn: 1115, assetOut: 23, amountIn: '4', amountOut: '4' } } },
+        ],
+        trades: [
+          { direction: { __kind: 'ExactIn' }, amountIn: '4738', amountOut: '4740', route: [hop(1114, 222), hop(222, 23)] },
+          { direction: { __kind: 'ExactIn' }, amountIn: '4', amountOut: '4', route: [hop(1115, 23)] },
+        ],
+      } }),
+    }
+    const trades = decodeBlockTrades(rows, new Map(), [call]).map(t => t.trade)
+    // A's two route legs and B's one go to their owners beside the two exact fills.
+    expect(trades.map(t => [t.account, !!t.bookedAsIceFills, !!t.iceFill])).toEqual([
+      [a, false, false], [a, false, false], [b, false, false], [a, false, true], [b, false, true],
+    ])
+    const aliases: AliasState = { atokenToBase: new Map(), lpToDisplay: new Map(), decimals: new Map([[1114, 0], [1115, 0], [222, 0], [23, 0]]) }
+    const prices = new Map([1114, 1115, 222, 23].map(id => [`100:${id}`, '1.000000000000']))
+    const accountRows = aggregateTradeRows(trades.flatMap(t => rowsForTrade(t, 100, aliases, prices).tradeRows))
+      .map(r => [r.account === a ? 'a' : 'b', r.asset_id, r.native_volume_sell, r.native_volume_buy])
+      .sort((x, y) => String(x).localeCompare(String(y)))
+    expect(accountRows).toEqual([
+      ['a', 1114, '4740', '0'], ['a', 222, '4755', '4755'], ['a', 23, '0', '4741'],
+      ['b', 1115, '4', '0'], ['b', 23, '0', '4'],
+    ])
+  })
+
   it('books a several-owner ICE solution to each owner\'s fill, from the solution call', () => {
     const pot = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000'
     const a = '0x' + 'a'.repeat(64)
@@ -104,6 +154,115 @@ describe('volume repair helpers', () => {
   // the per-account rows must be identical — two owners booked their fills, a
   // second solution in the block with one owner keeps its routes on that owner,
   // and a zero-route solution in a third extrinsic books its owners too.
+  // The route attribution, both extractors over the same solution: A's route runs
+  // through an aToken (114, an alias of A's own 1114), HOLLAR and an Omnipool hop;
+  // B's is a one-hop route. The rows must be identical, and A's alias of its own
+  // input asset must be left to the fill like the asset itself.
+  // Block ~17.7M on: the payouts exceed the call's floors, and only the Intent
+  // events state them. Both extractors read the events and book the same fills.
+  it('books fills from the Intent events\' amounts, as the live extractor does', () => {
+    const pot = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000'
+    const [a, b] = ['a1', 'b2'].map(byte => '0x' + byte.repeat(32))
+    const runtimeFor = (name: string) => ({
+      events: { checkType: (eventName: string) => eventName === name },
+      decodeJsonEventRecordArguments: (event: { args: unknown }) => event.args,
+    })
+    const event = (name: string, args: Record<string, unknown>) => ({ name, extrinsicIndex: 2, block: { _runtime: runtimeFor(name) }, args })
+    const liveEvents = [
+      event('Broadcast.Swapped3', { fillerType: { __kind: 'Stableswap' }, operation: { __kind: 'ExactIn' }, fees: [], swapper: pot, filler: 'pool', operationStack: [],
+        inputs: [{ asset: 10, amount: 1000n }], outputs: [{ asset: 1115, amount: 999052n }] }),
+      event('Broadcast.Swapped3', { fillerType: { __kind: 'Stableswap' }, operation: { __kind: 'ExactIn' }, fees: [], swapper: pot, filler: 'pool', operationStack: [],
+        inputs: [{ asset: 34, amount: 40n }], outputs: [{ asset: 1115, amount: 596141n }] }),
+      event('Currencies.Transferred', { from: pot, to: a, currencyId: 1115, amount: 999052n }),
+      // The live runtime decodes a U128 id as a bigint; the call states it as a decimal string.
+      event('Intent.IntentResolved', { id: 33140872386953638669946191887486n, amountIn: 1000n, amountOut: 999052n }),
+      event('Currencies.Transferred', { from: pot, to: b, currencyId: 1115, amount: 596141n }),
+      // A partial fill: less in than the call's figure, more out than its floor.
+      event('Intent.IntentResovedPartially', { id: 33140858773256512272297099279478n, amountIn: 40n, amountOut: 596141n }),
+    ]
+    const args = { solution: { resolvedIntents: [
+      { id: '33140872386953638669946191887486', data: { __kind: 'Swap', value: { assetIn: 10, assetOut: 1115, amountIn: '1000', amountOut: '999050' } } },
+      { id: '33140858773256512272297099279478', data: { __kind: 'Swap', value: { assetIn: 34, assetOut: 1115, amountIn: '42', amountOut: '596079' } } },
+    ], trades: [] } }
+    const rawRows = liveEvents.map((e, i) => ({
+      block_height: 100, extrinsic_index: 2, event_index: i, event_name: e.name,
+      args_json: JSON.stringify(e.args, (_, v) => typeof v === 'bigint' ? v.toString() : v),
+    }))
+    const assets = [10, 34, 1115]
+    const decimals = new Map(assets.map(id => [id, 0]))
+    const live = extractTradeVolumeFromSwaps(liveEvents, 100, 443, new Map(assets.map(id => [id, '1.000000000000'])), decimals, undefined,
+      { calls: [{ name: 'ICE.submit_solution', extrinsicIndex: 2, address: [], args }] })
+    const aliases: AliasState = { atokenToBase: new Map(), lpToDisplay: new Map(), decimals }
+    const trades = decodeBlockTrades(rawRows, new Map(), [{ block_height: 100, extrinsic_index: 2, call_args_json: JSON.stringify(args) }])
+    const repaired = aggregateTradeRows(trades.flatMap(t => rowsForTrade(t.trade, 100, aliases, new Map(assets.map(id => [`100:${id}`, '1.000000000000']))).tradeRows))
+    const key = (row: { account: string; asset_id: number }) => `${row.account}:${row.asset_id}`
+    const sorted = <T extends { account: string; asset_id: number }>(rows: T[]) => [...rows].sort((x, y) => key(x).localeCompare(key(y)))
+    expect(sorted(repaired)).toEqual(sorted(live))
+    expect(sorted(live).map(r => [r.account === a ? 'a' : r.account === b ? 'b' : r.account, r.asset_id, r.native_volume_sell, r.native_volume_buy])).toEqual([
+      ['a', 10, '1000', '0'], ['a', 1115, '0', '999052'], ['b', 1115, '0', '596141'], ['b', 34, '40', '0'],
+    ])
+  })
+
+  it('books a route one intent paid for alone exactly as the live extractor does, aliases included', () => {
+    const pot = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000'
+    const [a, b] = ['a1', 'b2'].map(byte => '0x' + byte.repeat(32))
+    type Leg = { filler: string; input: [number, bigint]; output: [number, bigint] }
+    const legs: Leg[] = [
+      { filler: 'AAVE', input: [1114, 4738n], output: [114, 4738n] },
+      { filler: 'Stableswap', input: [114, 4738n], output: [222, 4755n] },
+      { filler: 'Omnipool', input: [222, 4755n], output: [1, 90n] },
+      { filler: 'Omnipool', input: [1, 90n], output: [23, 4740n] },
+      { filler: 'Stableswap', input: [1115, 4n], output: [23, 4n] },
+    ]
+    const payouts: Array<[string, number, bigint]> = [[a, 23, 4741n], [b, 23, 4n]]
+    const hop = (pool: string, assetIn: number, assetOut: number) => ({ pool: { __kind: pool }, assetIn, assetOut })
+    const args = { solution: {
+      resolvedIntents: [
+        { id: '1', data: { __kind: 'Swap', value: { assetIn: 1114, assetOut: 23, amountIn: '4740', amountOut: '4741' } } },
+        { id: '2', data: { __kind: 'Swap', value: { assetIn: 1115, assetOut: 23, amountIn: '4', amountOut: '4' } } },
+      ],
+      trades: [
+        { direction: { __kind: 'ExactIn' }, amountIn: '4738', amountOut: '4740', route: [hop('Aave', 1114, 114), hop('Stableswap', 114, 222), hop('Omnipool', 222, 23)] },
+        { direction: { __kind: 'ExactIn' }, amountIn: '4', amountOut: '4', route: [hop('Stableswap', 1115, 23)] },
+      ],
+    } }
+    const runtimeFor = (name: string) => ({
+      events: { checkType: (eventName: string) => eventName === name },
+      decodeJsonEventRecordArguments: (event: { args: unknown }) => event.args,
+    })
+    const liveEvents = [
+      ...legs.map(leg => ({
+        name: 'Broadcast.Swapped3', extrinsicIndex: 2, block: { _runtime: runtimeFor('Broadcast.Swapped3') },
+        args: { fillerType: { __kind: leg.filler }, operation: { __kind: 'ExactIn' }, fees: [], swapper: pot, filler: 'pool', operationStack: [],
+          inputs: [{ asset: leg.input[0], amount: leg.input[1] }], outputs: [{ asset: leg.output[0], amount: leg.output[1] }] },
+      })),
+      ...payouts.map(([to, currencyId, amount]) => ({
+        name: 'Currencies.Transferred', extrinsicIndex: 2, block: { _runtime: runtimeFor('Currencies.Transferred') },
+        args: { from: pot, to, currencyId, amount },
+      })),
+    ]
+    const rawRows = liveEvents.map((event, i) => ({
+      block_height: 100, extrinsic_index: 2, event_index: i, event_name: event.name,
+      args_json: JSON.stringify(event.args, (_, v) => typeof v === 'bigint' ? v.toString() : v),
+    }))
+    const assets = [1, 23, 114, 222, 1114, 1115]
+    const decimals = new Map(assets.map(id => [id, 0]))
+    const live = extractTradeVolumeFromSwaps(liveEvents, 100, 443, new Map(assets.map(id => [id, '1.000000000000'])), decimals,
+      id => (id === 114 ? 1114 : id), { calls: [{ name: 'ICE.submit_solution', extrinsicIndex: 2, address: [], args }] })
+    const aliases: AliasState = { atokenToBase: new Map([[114, 1114]]), lpToDisplay: new Map(), decimals }
+    const trades = decodeBlockTrades(rawRows, new Map(), [{ block_height: 100, extrinsic_index: 2, call_args_json: JSON.stringify(args) }])
+    const repaired = aggregateTradeRows(trades.flatMap(t => rowsForTrade(t.trade, 100, aliases, new Map(assets.map(id => [`100:${id}`, '1.000000000000']))).tradeRows))
+
+    const key = (row: { account: string; asset_id: number }) => `${row.account}:${row.asset_id}`
+    const sorted = <T extends { account: string; asset_id: number }>(rows: T[]) => [...rows].sort((x, y) => key(x).localeCompare(key(y)))
+    expect(sorted(repaired)).toEqual(sorted(live))
+    expect(sorted(live).map(r => [r.account === a ? 'a' : 'b', r.asset_id, r.native_volume_sell, r.native_volume_buy])).toEqual([
+      // A: its fill in 1114 (the aToken 114 is 1114 canonically: left to the fill) and 23; HOLLAR is the hop it gains.
+      ['a', 1114, '4740', '0'], ['a', 222, '4755', '4755'], ['a', 23, '0', '4741'],
+      ['b', 1115, '4', '0'], ['b', 23, '0', '4'],
+    ])
+  })
+
   it('books ICE solutions exactly as the live extractor does', () => {
     const pot = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000'
     const [a, b, c, d] = ['a1', 'b2', 'c3', 'd4'].map(byte => '0x' + byte.repeat(32))

@@ -11,10 +11,13 @@ import {
   ICE_SETTLEMENT_TRANSFER_EVENTS,
   ICE_SOLUTION_CALL,
   bookIceSettlements,
+  ICE_FILL_EVENTS,
+  iceStatedFillOf,
   icePotLegOf,
   isUnattributableVolumePot,
   type IceBookingAccess,
   type IcePotLeg,
+  type IceStatedFill,
 } from '../blocks/icePotSettlement.js'
 import { EVM_LOG_EVENT_NAME, resolveEvmTokenAssetId, routedUniswapV3Extrinsics, type UniswapV3PoolIndex, type UniswapV3PoolTokens } from '../price/uniswapV3.js'
 import { aggregateTradeVolumeRows, decimalToScaledBigInt, formatDecimal128, sumBigIntStrings, sumDecimal128Strings, sumVolumeFields } from '../blocks/volumeMath.js'
@@ -303,6 +306,7 @@ export function decodeTrade(row: RawEventRow): DecodedTrade | null {
  */
 const OTC_FILL_EVENT_SET = new Set<string>(OTC_FILL_EVENT_NAMES)
 const ICE_TRANSFER_EVENT_SET = new Set<string>(ICE_SETTLEMENT_TRANSFER_EVENTS)
+const ICE_FILL_EVENT_SET = new Set<string>(ICE_FILL_EVENTS)
 
 /**
  * The taker named by the OTC pallet's fill event sitting immediately before
@@ -325,6 +329,7 @@ function otcTakerBefore(row: RawEventRow, previous: RawEventRow | undefined): st
 const ICE_BOOKING: IceBookingAccess<DecodedTrade> = {
   traderOf: trade => trade.account,
   withTrader: (trade, owner) => ({ ...trade, account: owner }),
+  withFillRoute: (trade, owner, assets) => ({ ...trade, account: owner, iceFillAssets: assets }),
   bookedAsFills: trade => ({ ...trade, bookedAsIceFills: true }),
   fillTrade: fill => ({
     account: fill.owner,
@@ -362,9 +367,12 @@ export function decodeBlockTrades(
   // The pot's transfer legs of the block being read, per extrinsic — what names
   // the intent owners of an ICE settlement (see icePotSettlement.ts).
   let icePotLegs = new Map<number, IcePotLeg[]>()
+  // The Intent fill events of the block, per extrinsic: what each solution
+  // actually settled per intent, replacing the call's floors (icePotSettlement.ts).
+  let iceStated = new Map<number, IceStatedFill[]>()
   const flush = () => {
     if (block == null) return
-    const fills = bookIceSettlements(slots, icePotLegs, solutionArgs.get(block) ?? new Map(), ICE_BOOKING)
+    const fills = bookIceSettlements(slots, icePotLegs, solutionArgs.get(block) ?? new Map(), ICE_BOOKING, iceStated)
     const routed = routedUniswapV3Extrinsics(slots.filter(slot => !slot.fromPoolLog).map(slot => ({ filler: slot.trade.filler, extrinsicIndex: slot.extrinsicIndex })))
     const trades = slots
       .filter(slot => !slot.fromPoolLog || slot.extrinsicIndex == null || !routed.has(slot.extrinsicIndex))
@@ -372,6 +380,7 @@ export function decodeBlockTrades(
     for (const trade of [...foldOmnipoolHubHops(trades, t => t.account), ...fills]) out.push({ blockHeight: block, trade })
     slots = []
     icePotLegs = new Map()
+    iceStated = new Map()
   }
   // The row before the one being read. The rows arrive ordered by (block,
   // event_index) and an OTC Broadcast fill's pallet event sits immediately ahead
@@ -396,6 +405,19 @@ export function decodeBlockTrades(
         }
       } catch {
         // A leg we cannot read simply does not name an owner.
+      }
+      continue
+    }
+    if (ICE_FILL_EVENT_SET.has(row.event_name)) {
+      try {
+        const fill = row.extrinsic_index != null ? iceStatedFillOf(JSON.parse(row.args_json)) : null
+        if (fill) {
+          const list = iceStated.get(row.extrinsic_index as number)
+          if (list) list.push(fill)
+          else iceStated.set(row.extrinsic_index as number, [fill])
+        }
+      } catch {
+        // An unreadable event states nothing; the call's amounts stand.
       }
       continue
     }
@@ -615,8 +637,14 @@ export function rowsForTrade(
   // (icePotSettlement.ts) — the price rows below still carry the volume.
   // An ICE solution booked to its owners' fills gives its route legs no account
   // row either; the fills carry the per-account side (icePotSettlement.ts).
+  // An ICE route leg booked beside its intent's fill leaves the fill's two assets
+  // to the fill, compared canonically as the rows are kept (icePotSettlement.ts).
+  const fillAssets = trade.iceFillAssets
+    ? new Set([canonicalAssetId(trade.iceFillAssets.assetIn, aliases), canonicalAssetId(trade.iceFillAssets.assetOut, aliases)])
+    : null
   const tradeRowForAsset = (assetId: number): TradeVolumeRow | null =>
-    trade.account && !trade.bookedAsIceFills && !isUnattributableVolumePot(trade.account) ? rowIn(tradeRowsByAsset, trade.account, assetId, false) : null
+    trade.account && !trade.bookedAsIceFills && !isUnattributableVolumePot(trade.account) && !fillAssets?.has(assetId)
+      ? rowIn(tradeRowsByAsset, trade.account, assetId, false) : null
   // The passive side of an OTC fill, booked with the legs mirrored (otcCounterparty.ts).
   const counterpartyAccount = trade.counterparty && trade.counterparty !== trade.account
     && !isUnattributableVolumePot(trade.counterparty) ? trade.counterparty : null
@@ -905,6 +933,9 @@ async function queryRawEvents(
           -- extrinsic (see icePotSettlement.ts). Bounded to the pot's own legs and
           -- to blocks at or above ICE's first event, so a repair below that range
           -- reads nothing extra.
+          -- What each solution actually settled per intent: the Intent fill events,
+          -- whose amounts replace the call's floors (icePotSettlement.ts).
+          OR (block_height >= {ice_from:UInt32} AND event_name IN ({ice_fill_names:Array(String)}))
           OR (block_height >= {ice_from:UInt32} AND event_name IN ({ice_transfer_names:Array(String)})
               AND (JSONExtractString(args_json, 'from') = {ice_pot:String}
                 OR JSONExtractString(args_json, 'to') = {ice_pot:String}))
@@ -921,6 +952,7 @@ async function queryRawEvents(
       otc_fill_names: OTC_FILL_EVENT_NAMES,
       ice_from: ICE_FIRST_BLOCK,
       ice_transfer_names: ICE_SETTLEMENT_TRANSFER_EVENTS,
+      ice_fill_names: ICE_FILL_EVENTS,
       ice_pot: ICE_POT_ACCOUNT,
       evm_log: EVM_LOG_EVENT_NAME,
       pools: [...uniswapV3PoolAddresses],

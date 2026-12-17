@@ -6,9 +6,9 @@ import type { OmniwatchVolumeDetails } from '../types'
  * A candle's volume is POOL volume; the accounts are what each account traded
  * (the api's volume-details, `candle*` fields; the rule is src/blocks/
  * icePotSettlement.ts). Two things separate them, in opposite directions:
- * - volume no account is booked for — an ICE solution's route hop through an
- *   asset none of its intent owners traded, the fee processor's conversions — is
- *   in the candle and in no account: UNATTRIBUTED;
+ * - volume no account is booked for — a hop of an ICE route that could not be
+ *   attributed to one intent (one that mixed several owners' funds, say), the fee processor's conversions —
+ *   is in the candle and in no account: UNATTRIBUTED;
  * - the part of an ICE intent matched peer-to-peer against another intent never
  *   touches a pool, so it is in its owner's figures and in no candle: MATCHED.
  * The figure is the candle's total minus the accounts' principal total, so the

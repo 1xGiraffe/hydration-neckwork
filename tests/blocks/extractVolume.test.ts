@@ -13,7 +13,7 @@ import { sts, type RuntimeCtx } from '../../src/types/support.ts';
 import { broadcast } from '../../src/types/events.ts';
 import { readFile } from 'node:fs/promises'
 import { OTC_FILL_EVENT_NAMES } from '../../src/blocks/otcCounterparty.js'
-import { ICE_SETTLEMENT_TRANSFER_EVENTS, ICE_SOLUTION_CALL, iceResolvedIntents, iceSolutionFills } from '../../src/blocks/icePotSettlement.js'
+import { ICE_SETTLEMENT_TRANSFER_EVENTS, ICE_SOLUTION_CALL, iceResolvedIntents, iceRouteIntents, iceRouteLegs, iceSolutionFills, iceSolutionRoutes, withStatedAmounts, ICE_FILL_EVENTS } from '../../src/blocks/icePotSettlement.js'
 import { foldOmnipoolHubHops } from '../../src/blocks/hubHops.js'
 
 function createMockEvent(name: string, args: unknown) {
@@ -1257,9 +1257,10 @@ describe('an ICE solution serving several owners books each owner\'s fill', () =
   });
 
   it('keeps the pot when a resolved intent has no payout to name its owner', () => {
+    // B's intent buys an asset (10) the pot paid nobody.
     const unpaid = [solution([
       [222, '333000000000000000000', 5, '36361000000000'],
-      [22, '300000000', 222, '999'],
+      [22, '300000000', 10, '999'],
     ])];
     const rows = extractTradeVolumeFromSwaps(events, 100, 443, prices, decimals, undefined, { calls: unpaid });
     expect([...new Set(rows.map(row => row.account))]).toEqual([ICE_POT]);
@@ -1304,6 +1305,193 @@ describe('an ICE solution serving several owners books each owner\'s fill', () =
   });
 });
 
+// The on-chain shape the rule was written for (a solution of 2026-12-17): A sold
+// HUSDC (1114) for USDT (23) through HOLLAR (222), B sold a few HUSDT (1115) for
+// USDT on its own route. A's route spent only A's input and ends in A's asset, so
+// its HOLLAR hop is A's trade even though the solution served two owners.
+describe('a several-owner ICE solution books a route one intent paid for alone to its owner', () => {
+  const ICE_POT = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000';
+  const A = '0x' + 'a1'.repeat(32);
+  const B = '0x' + 'b2'.repeat(32);
+  const prices: PriceMap = new Map([[1114, '1.000000000000'], [114, '1.000000000000'], [222, '1.000000000000'], [1023, '1.000000000000'], [23, '1.000000000000'], [1115, '1.000000000000'], [115, '1.000000000000']]);
+  const decimals: AssetDecimals = new Map([[1114, 0], [114, 0], [222, 0], [1023, 0], [23, 0], [1115, 0], [115, 0]]);
+
+  const at = <T extends object>(item: T, extrinsicIndex = 2) => ({ ...item, extrinsicIndex });
+  const leg = (filler: string, assetIn: number, amountIn: bigint, assetOut: number, amountOut: bigint) => at(createMockEvent('Broadcast.Swapped3', {
+    fillerType: { __kind: filler }, operation: { __kind: 'ExactIn' },
+    inputs: [{ asset: assetIn, amount: amountIn }], outputs: [{ asset: assetOut, amount: amountOut }],
+    fees: [], swapper: ICE_POT, filler: 'pool', operationStack: [],
+  }));
+  const payout = (to: string, currencyId: number, amount: bigint) =>
+    at(createMockEvent('Currencies.Transferred', { from: ICE_POT, to, currencyId, amount }));
+  const hop = (pool: string, assetIn: number, assetOut: number) => ({ pool: { __kind: pool }, assetIn, assetOut });
+  const call = (trades: unknown[], intents: Array<[number, string, number, string]> = [[1114, '4740', 23, '4741'], [1115, '4', 23, '4']]) => [{
+    name: 'ICE.submit_solution', extrinsicIndex: 2, address: [],
+    args: { solution: {
+      resolvedIntents: intents.map(([assetIn, amountIn, assetOut, amountOut], i) => ({
+        id: String(i), data: { __kind: 'Swap', value: { assetIn, assetOut, amountIn, amountOut, partial: { __kind: 'No' } } },
+      })),
+      trades, score: '0',
+    } },
+  }];
+  const routeA = { direction: { __kind: 'ExactIn' }, amountIn: '4738', amountOut: '4740', route: [hop('Aave', 1114, 114), hop('Stableswap', 114, 222), hop('Stableswap', 222, 1023), hop('Aave', 1023, 23)] };
+  const routeB = { direction: { __kind: 'ExactIn' }, amountIn: '4', amountOut: '4', route: [hop('Aave', 1115, 115), hop('Stableswap', 115, 1023), hop('Aave', 1023, 23)] };
+  const events = [
+    leg('AAVE', 1114, 4738n, 114, 4738n),
+    leg('Stableswap', 114, 4738n, 222, 4755n),
+    leg('Stableswap', 222, 4755n, 1023, 4740n),
+    leg('AAVE', 1023, 4740n, 23, 4740n),
+    leg('AAVE', 1115, 4n, 115, 4n),
+    leg('Stableswap', 115, 4n, 1023, 4n),
+    leg('AAVE', 1023, 4n, 23, 4n),
+    payout(A, 23, 4741n),
+    payout(B, 23, 4n),
+  ];
+  const byAccount = (rows: ReturnType<typeof extractTradeVolumeFromSwaps>) =>
+    Object.fromEntries(rows.map(row => [`${row.account === A ? 'A' : row.account === B ? 'B' : row.account}:${row.asset_id}`, [row.native_volume_sell, row.native_volume_buy]]));
+
+  it('books each route\'s intermediate hops to its owner beside the owner\'s exact fill', () => {
+    const rows = extractTradeVolumeFromSwaps(events, 100, 443, prices, decimals, undefined, { calls: call([routeA, routeB]) });
+    expect(byAccount(rows)).toEqual({
+      // The two assets of each intent are its fill's (4,740 in, 4,741 out), never the route's.
+      'A:1114': ['4740', '0'],
+      'A:114': ['4738', '4738'],
+      'A:222': ['4755', '4755'],
+      'A:1023': ['4740', '4740'],
+      'A:23': ['0', '4741'],
+      'B:1115': ['4', '0'],
+      'B:115': ['4', '4'],
+      'B:1023': ['4', '4'],
+      'B:23': ['0', '4'],
+    });
+  });
+
+  it('leaves the candle volume as the routes traded it', () => {
+    expect(extractVolumeFromSwaps(events, 100, 443, prices, decimals, undefined, { calls: call([routeA, routeB]) }))
+      .toEqual(extractVolumeFromSwaps(events, 100, 443, prices, decimals));
+  });
+
+  it('falls back to the fills alone when the legs do not walk the stated routes', () => {
+    const rows = extractTradeVolumeFromSwaps(events, 100, 443, prices, decimals, undefined, { calls: call([routeB, routeA]) });
+    expect(Object.keys(byAccount(rows)).sort()).toEqual(['A:1114', 'A:23', 'B:1115', 'B:23']);
+  });
+
+  // The fill-only booking per account and asset, with each row's trade count.
+  it('keeps every row of the owners\' fills exactly as the fill-only booking had them', () => {
+    const counts = (rows: ReturnType<typeof extractTradeVolumeFromSwaps>) => rows
+      .filter(row => [1114, 1115, 23].includes(row.asset_id))
+      .map(row => [row.account, row.asset_id, row.native_volume_sell, row.native_volume_buy, row.trade_count]);
+    expect(counts(extractTradeVolumeFromSwaps(events, 100, 443, prices, decimals, undefined, { calls: call([routeA, routeB]) })))
+      .toEqual(counts(extractTradeVolumeFromSwaps(events, 100, 443, prices, decimals, undefined, { calls: call([]) })));
+  });
+
+  it('leaves a route unattributed when another intent bought its input', () => {
+    // B now sells USDT for HUSDC: HUSDC may have entered the pot by matching, so
+    // A's route could be spending B's funds.
+    const rows = extractTradeVolumeFromSwaps(
+      [...events.slice(0, 4), payout(A, 23, 4741n), payout(B, 1114, 3n)], 100, 443, prices, decimals, undefined,
+      { calls: call([routeA], [[1114, '4740', 23, '4741'], [23, '3', 1114, '3']]) },
+    );
+    expect(Object.keys(byAccount(rows)).sort()).toEqual(['A:1114', 'A:23', 'B:1114', 'B:23']);
+  });
+
+  // Another account's Omnipool hop between the solution's own legs: booking the
+  // pot's legs to A would let the hub fold pair one of them with it.
+  it('keeps the routes unattributed when another account\'s Omnipool leg sits between them', () => {
+    const omni = { direction: { __kind: 'ExactIn' }, amountIn: '4738', amountOut: '4740', route: [hop('Omnipool', 1114, 23)] };
+    const stranger = at(createMockEvent('Broadcast.Swapped3', {
+      fillerType: { __kind: 'Omnipool' }, operation: { __kind: 'ExactIn' },
+      inputs: [{ asset: 1, amount: 50n }], outputs: [{ asset: 9, amount: 7n }],
+      fees: [], swapper: A, filler: 'pool', operationStack: [],
+    }), 3);
+    const interleaved = [leg('Omnipool', 1114, 4738n, 1, 50n), stranger, leg('Omnipool', 1, 50n, 23, 4740n), ...events.slice(4)];
+    const opts = { calls: call([omni, routeB]) };
+    expect(extractVolumeFromSwaps(interleaved, 100, 443, prices, decimals, undefined, opts))
+      .toEqual(extractVolumeFromSwaps(interleaved, 100, 443, prices, decimals));
+    const rows = extractTradeVolumeFromSwaps(interleaved, 100, 443, prices, decimals, undefined, opts);
+    expect(rows.filter(row => row.account === B).map(row => row.asset_id).sort((x, y) => x - y)).toEqual([23, 1115]);
+  });
+
+  it('keeps the routes unattributed when any trade splits an Omnipool hop\'s two legs', () => {
+    const omni = { direction: { __kind: 'ExactIn' }, amountIn: '4738', amountOut: '4740', route: [hop('Omnipool', 1114, 23)] };
+    const xyk = at(createMockEvent('Broadcast.Swapped3', {
+      fillerType: { __kind: 'XYK' }, operation: { __kind: 'ExactIn' },
+      inputs: [{ asset: 5, amount: 50n }], outputs: [{ asset: 9, amount: 7n }],
+      fees: [], swapper: A, filler: 'pool', operationStack: [],
+    }), 3);
+    const split = [leg('Omnipool', 1114, 4738n, 1, 50n), xyk, leg('Omnipool', 1, 50n, 23, 4740n), ...events.slice(4)];
+    const rows = extractTradeVolumeFromSwaps(split, 100, 443, prices, decimals, undefined, { calls: call([omni, routeB]) });
+    expect(rows.some(row => row.asset_id === 1)).toBe(false);
+    expect(rows.filter(row => row.account === B).map(row => row.asset_id).sort((x, y) => x - y)).toEqual([23, 1115]);
+  });
+
+  it('reads an Omnipool hop as its two hub legs', () => {
+    const omni = { direction: { __kind: 'ExactIn' }, amountIn: '4738', amountOut: '4740', route: [hop('Omnipool', 1114, 23)] };
+    const rows = extractTradeVolumeFromSwaps(
+      [leg('Omnipool', 1114, 4738n, 1, 50n), leg('Omnipool', 1, 50n, 23, 4740n), ...events.slice(4)], 100, 443, prices, decimals, undefined,
+      { calls: call([omni, routeB]) },
+    );
+    // Folded into one trade in A's two own assets: the fill books both, the hop adds nothing.
+    expect(byAccount(rows)).toMatchObject({ 'A:1114': ['4740', '0'], 'A:23': ['0', '4741'] });
+    expect(Object.keys(byAccount(rows))).not.toContain('A:1');
+  });
+});
+
+describe('ICE route attribution helpers', () => {
+  const intent = (assetIn: number, amountIn: bigint, assetOut: number, amountOut: bigint) => ({ assetIn, amountIn, assetOut, amountOut });
+  const route = (amountIn: bigint, amountOut: bigint, ...assets: number[]) => ({
+    amountIn, amountOut, hops: assets.slice(1).map((assetOut, i) => ({ pool: 'Stableswap', assetIn: assets[i], assetOut })),
+  });
+
+  it('gives a route only to the one intent that alone sold its input and buys its output', () => {
+    const intents = [intent(1114, 10n, 23, 10n), intent(1115, 4n, 23, 4n), intent(222, 5n, 21, 5n)];
+    expect(iceRouteIntents(intents, [
+      route(10n, 10n, 1114, 222, 23), // A's
+      route(4n, 4n, 1115, 23), // B's
+      route(2n, 2n, 222, 23), // C sold 222 but buys 21: mixed
+    ])).toEqual([0, 1, null]);
+    // Two intents selling the same asset: whose input it was is not stated.
+    expect(iceRouteIntents([intent(5, 1n, 0, 1n), intent(5, 1n, 0, 1n)], [route(2n, 2n, 5, 0)])).toEqual([null]);
+    // Routes selling more than the intent put in are not its alone.
+    expect(iceRouteIntents([intent(5, 1n, 0, 1n)], [route(1n, 1n, 5, 0), route(1n, 1n, 5, 0)])).toEqual([null, null]);
+  });
+
+  it('walks the legs through the routes in order, and nothing else', () => {
+    const legs = (...pairs: Array<[number, number]>) => pairs.map(([i, o]) => ({ inputs: [{ assetId: i }], outputs: [{ assetId: o }] }));
+    const routes = [route(1n, 1n, 5, 222, 0), route(1n, 1n, 10, 0)];
+    const stable = (...pairs: Array<[number, number]>) => legs(...pairs).map(leg => ({ ...leg, filler: 'Stableswap' }));
+    expect(iceRouteLegs(stable([5, 222], [222, 0], [10, 0]), routes)).toEqual([0, 0, 1]);
+    expect(iceRouteLegs(legs([5, 222], [222, 0]), routes)).toBeNull();
+    expect(iceRouteLegs(legs([5, 222], [222, 0], [10, 0], [0, 5]), routes)).toBeNull();
+    // A leg on another venue than the hop states.
+    expect(iceRouteLegs(legs([5, 222], [222, 0], [10, 0]).map((leg, i) => ({ ...leg, filler: i === 2 ? 'XYK' : 'Stableswap' })), routes)).toBeNull();
+    // A route starting or ending in the hub asset could change what the hub-hop fold pairs.
+    const omni = (...assets: number[]) => ({ ...route(1n, 1n, ...assets), hops: route(1n, 1n, ...assets).hops.map(h => ({ ...h, pool: 'Omnipool' })) });
+    const omniLegs = (...pairs: Array<[number, number]>) => legs(...pairs).map(leg => ({ ...leg, filler: 'Omnipool' }));
+    expect(iceRouteLegs(omniLegs([5, 1], [1, 0]), [omni(5, 0)])).toEqual([0, 0]);
+    expect(iceRouteLegs(omniLegs([5, 1]), [omni(5, 1)])).toBeNull();
+    expect(iceRouteLegs(omniLegs([1, 0]), [omni(1, 0)])).toBeNull();
+  });
+
+  it('refuses a route when another route refilled its input or spent it elsewhere', () => {
+    // A sells 5 for 0, B sells 10 for 20. The solver turns A's 5 into B's 20,
+    // refills 5 from B's 10 and routes that to A's 0: the last route spent B's money.
+    const intents = [intent(5, 100n, 0, 100n), intent(10, 100n, 20, 100n)];
+    expect(iceRouteIntents(intents, [route(100n, 100n, 5, 20), route(100n, 100n, 10, 5), route(100n, 100n, 5, 7, 0)]))
+      .toEqual([null, null, null]);
+    // A's input also spent on a route to another asset: none of A's routes is A's alone.
+    expect(iceRouteIntents([intent(5, 100n, 0, 100n), intent(10, 1n, 20, 1n)], [route(50n, 50n, 5, 0), route(50n, 50n, 5, 20)]))
+      .toEqual([null, null]);
+  });
+
+  it('reads the call\'s routes and refuses a direction it does not know', () => {
+    const trade = { direction: { __kind: 'ExactIn' }, amountIn: '4', amountOut: '3', route: [{ pool: { __kind: 'Omnipool' }, assetIn: 5, assetOut: 0 }] };
+    expect(iceSolutionRoutes({ solution: { trades: [trade] } })).toEqual([{ amountIn: 4n, amountOut: 3n, hops: [{ pool: 'Omnipool', assetIn: 5, assetOut: 0 }] }]);
+    expect(iceSolutionRoutes({ solution: { trades: [{ ...trade, direction: { __kind: 'ExactOut' } }] } })).toBeNull();
+    expect(iceSolutionRoutes({ solution: {} })).toBeNull();
+  });
+});
+
 describe('foldOmnipoolHubHops', () => {
   it('carries a trade\'s own flags through the fold', () => {
     const hop = (assetIn: number, assetOut: number) => ({
@@ -1320,6 +1508,7 @@ describe('iceSolutionFills', () => {
   const ICE_POT = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000';
   const A = '0x' + 'a'.repeat(64);
   const B = '0x' + 'b'.repeat(64);
+  const C = '0x' + 'c'.repeat(64);
   const payout = (to: string, assetId: number, amount: bigint) => ({ event: 'Currencies.Transferred', from: ICE_POT, to, assetId, amount });
   const intent = (assetIn: number, amountIn: bigint, assetOut: number, amountOut: bigint) => ({ assetIn, amountIn, assetOut, amountOut });
 
@@ -1350,9 +1539,54 @@ describe('iceSolutionFills', () => {
     expect(iceSolutionFills([intent(44, 10n, 222, 7n)], [{ ...payout(A, 222, 7n), from: A, to: ICE_POT }])).toBeNull();
   });
 
+  // Since block ~17.7M the pot pays what the route delivered, above the call's
+  // floor: the Intent event states it, and a DcaCompleted states nothing.
+  it('matches a payout by the Intent event\'s amounts, not the call\'s floor', () => {
+    const floors = [{ id: 'a', ...intent(10, 1000n, 1115, 999050n) }, { id: 'b', ...intent(34, 42n, 1000766, 596079n) }];
+    const stated = withStatedAmounts(floors, [{ id: 'a', amountIn: 1000n, amountOut: 999052n }, { id: 'b', amountIn: 42n, amountOut: 596141n }]);
+    const fills = iceSolutionFills(stated, [payout(A, 1115, 999052n), payout(B, 1000766, 596141n)]);
+    expect(fills?.map(fill => [fill.owner, fill.amountOut])).toEqual([[A, 999052n], [B, 596141n]]);
+    // The call's floors alone match neither payout exactly.
+    expect(iceSolutionFills(floors, [payout(A, 1115, 999052n), payout(A, 1115, 1n), payout(B, 1000766, 596141n)])).toBeNull();
+  });
+
+  it('gives an intent no event states the one payout left in its asset at or above its floor', () => {
+    const intents = withStatedAmounts(
+      [{ id: 'dca', ...intent(222, 555n, 420, 375355n) }, { id: 'r', ...intent(1003, 75n, 1110, 7359n) }],
+      [{ id: 'r', amountIn: 75n, amountOut: 7360n }],
+    );
+    const fills = iceSolutionFills(intents, [payout(A, 420, 375395n), payout(B, 1110, 7360n)]);
+    expect(fills?.map(fill => [fill.owner, fill.amountIn, fill.amountOut])).toEqual([[A, 555n, 375395n], [B, 75n, 7360n]]);
+    expect(fills?.some(fill => 'floor' in fill)).toBe(false);
+    // Below the floor, or two candidates: not stated, so refused.
+    expect(iceSolutionFills(intents, [payout(A, 420, 375000n), payout(B, 1110, 7360n)])).toBeNull();
+    expect(iceSolutionFills(intents, [payout(A, 420, 375395n), payout(C, 420, 375400n), payout(B, 1110, 7360n)])).toBeNull();
+  });
+
+  it('never lets a floor read take a payout another intent owns', () => {
+    // Two floor intents in one asset: A's floor 100 paid 110, B's floor 110 paid
+    // 120. B's floor equals A's payout, so "at least" cannot tell them apart.
+    const two = withStatedAmounts([{ id: 'a', ...intent(5, 1n, 9, 100n) }, { id: 'b', ...intent(6, 1n, 9, 110n) }], []);
+    expect(iceSolutionFills(two, [payout(A, 9, 110n), payout(B, 9, 120n)])).toBeNull();
+    // Exact matches for both floors, but a third payout in the asset could be either's.
+    const exact = withStatedAmounts([{ id: 'a', ...intent(5, 1n, 9, 100n) }, { id: 'b', ...intent(6, 1n, 9, 110n) }], []);
+    expect(iceSolutionFills(exact, [payout(A, 9, 120n), payout(B, 9, 110n), payout(C, 9, 100n)])).toBeNull();
+    expect(iceSolutionFills(exact, [payout(B, 9, 110n), payout(C, 9, 100n)])?.map(fill => fill.owner)).toEqual([C, B]);
+    // One floor intent, but an unrelated payout in its asset is also at least the floor.
+    const one = withStatedAmounts([{ id: 'a', ...intent(5, 1n, 9, 100n) }], []);
+    expect(iceSolutionFills(one, [payout(A, 9, 120n), payout(B, 9, 100n)])).toBeNull();
+    // A stated intent claims its own payout first, even when it equals the floor.
+    const mixed = withStatedAmounts(
+      [{ id: 's', ...intent(5, 1n, 9, 90n) }, { id: 'f', ...intent(6, 1n, 9, 110n) }],
+      [{ id: 's', amountIn: 1n, amountOut: 110n }],
+    );
+    expect(iceSolutionFills(mixed, [payout(A, 9, 110n), payout(B, 9, 130n)])?.map(fill => [fill.owner, fill.amountOut]))
+      .toEqual([[A, 110n], [B, 130n]]);
+  });
+
   it('reads the call\'s JSON form and refuses an intent kind it does not know', () => {
     const swap = { id: '1', data: { __kind: 'Swap', value: { assetIn: 44, assetOut: 222, amountIn: '10', amountOut: '7' } } };
-    expect(iceResolvedIntents({ solution: { resolvedIntents: [swap] } })).toEqual([intent(44, 10n, 222, 7n)]);
+    expect(iceResolvedIntents({ solution: { resolvedIntents: [swap] } })).toEqual([{ id: '1', ...intent(44, 10n, 222, 7n) }]);
     expect(iceResolvedIntents({ solution: { resolvedIntents: [swap, { id: '2', data: { __kind: 'Other', value: {} } }] } })).toBeNull();
     expect(iceResolvedIntents({ solution: { resolvedIntents: [] } })).toBeNull();
   });
@@ -1364,6 +1598,8 @@ describe('the ICE settlement rule needs its source events subscribed', () => {
     // processor never asked for is silently a no-op on the live path.
     const source = await readFile(new URL('../../src/processor.ts', import.meta.url), 'utf8')
     for (const name of ICE_SETTLEMENT_TRANSFER_EVENTS) expect(source).toContain(`'${name}'`)
+    // And the Intent events that state what each intent actually settled.
+    for (const name of ICE_FILL_EVENTS) expect(source).toContain(`'${name}'`)
   })
 
   it('the processor fetches the solution call that books a several-owner solution', async () => {

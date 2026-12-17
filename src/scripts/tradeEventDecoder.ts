@@ -1,3 +1,4 @@
+import type { IceFillAssets } from '../blocks/icePotSettlement.js'
 import { EVM_LOG_EVENT_NAME, decodeUniswapV3Log, evmLogOf, uniswapV3SwapTrade, type UniswapV3PoolIndex } from '../price/uniswapV3.js'
 import { OTC_FILLER_KIND, otcSides } from '../blocks/otcCounterparty.js'
 import {
@@ -49,6 +50,8 @@ export interface DecodedRawTrade {
   bookedAsIceFills?: boolean
   /** An intent owner's ICE fill: a per-account booking only, never candle volume. */
   iceFill?: boolean
+  /** A route leg booked beside its intent's fill: its account rows leave these two assets to the fill (see icePotSettlement.ts). */
+  iceFillAssets?: IceFillAssets
 }
 
 /**
