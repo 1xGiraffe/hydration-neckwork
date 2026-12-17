@@ -58,6 +58,8 @@ import {
   tagUrl,
 } from '../format/refs.ts'
 import { bullets, escapeCell, h3, joinBlocks, kv, note, section, table } from '../format/md.ts'
+import { contractFactoryRows, contractProxyLine } from '../format/contract.ts'
+import type { ContractInfo } from './shared.ts'
 import {
   addressNotFound, compactAsset, failure, fit, HUB_SYMBOL, output, PRICE_BEARING_TTL_MS,
   parseInput, portfolioValue, tagIcon, valueReconciliation,
@@ -265,7 +267,9 @@ function contractBlock(d: AddressDetail): string {
     ['Transactions', typeof c.txCount === 'number' ? formatCount(c.txCount) : null],
     ['Logs', typeof c.logCount === 'number' ? formatCount(c.logCount) : null],
     ['Deployed by', deployer ? accountLabel(deployer, { withAddress: true }) : null],
-    ['Deployed at', typeof creation?.timestamp === 'string' ? `${formatTime(creation.timestamp)}${typeof creation.blockHeight === 'number' ? ` (block ${formatCount(creation.blockHeight)})` : ''}` : null],
+    ...contractFactoryRows(c as unknown as ContractInfo),
+    [creation?.attribution === 'first-log' ? 'First seen' : 'Deployed at', typeof creation?.timestamp === 'string' ? `${formatTime(creation.timestamp)}${typeof creation.blockHeight === 'number' ? ` (block ${formatCount(creation.blockHeight)})` : ''}` : null],
+    ['Proxy', contractProxyLine(c as unknown as ContractInfo)],
     ['Destroyed', c.destroyed === true ? 'yes — this contract has been self-destructed' : null],
   ]))
 }

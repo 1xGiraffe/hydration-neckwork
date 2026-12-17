@@ -478,11 +478,18 @@ export interface ContractInfo {
   creation?: {
     method?: string
     deployer?: AccountRef | null
+    /** A factory child: the contract whose call created it, and who called it (`attribution: 'new-account'`). */
+    factory?: AccountRef | null
+    caller?: AccountRef | null
+    /** `new-account`: the creating extrinsic is known; `first-log`: first seen, not created. */
+    attribution?: string
     blockHeight?: number
     extrinsicIndex?: number | null
     timestamp?: string
     txHash?: string | null
   } | null
+  /** A proxy: `erc1967` (upgradeable) or `eip1167` (a clone, fixed by its code). */
+  proxy?: { kind?: string; implementation?: AccountRef | null; implementationName?: string | null } | null
   codeHash?: string | null
   codeSize?: number | null
   destroyed?: boolean

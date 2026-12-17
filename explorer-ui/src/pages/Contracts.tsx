@@ -47,7 +47,9 @@ function ContractRow({ c, now }: { c: ContractInfo; now: number }) {
           contract. The Created cell reads "first seen" for exactly these rows. */}
       <td data-label="Deployer"
         className={emptyIf(creation.method === 'unknown') ? 'cell-empty' : undefined}
-        title={creation.method === 'factory' && creation.factory ? 'Deployed internally by this contract (first-log attribution)' : undefined}>
+        title={creation.method === 'factory' && creation.factory
+          ? creation.attribution === 'new-account' ? 'Created inside a call to this contract' : 'Deployed internally by this contract (first-log attribution)'
+          : undefined}>
         <span className="cell-inline">
           {creation.method === 'create' && creation.deployer ? <AddrPill account={creation.deployer} noCopy />
             : creation.method === 'factory' && creation.factory ? <><AddrPill account={creation.factory} noTag noCopy /><span className="muted mono factory-note" style={{ fontSize: 11 }}>factory</span></>
@@ -68,7 +70,9 @@ function ContractRow({ c, now }: { c: ContractInfo; now: number }) {
       <td data-label="Created" className={`r${emptyIf(creation.method === 'unknown')}`}>
         {creation.method === 'create' && creation.timestamp ? <Ago ts={creation.timestamp} now={now} />
           : creation.method === 'factory' && creation.timestamp
-            ? <span title="Creation not directly observable for factory children — this is its first on-chain log"><span className="muted mono" style={{ fontSize: 11 }}>first seen </span><Ago ts={creation.timestamp} now={now} /></span>
+            ? creation.attribution === 'new-account'
+              ? <Ago ts={creation.timestamp} now={now} />
+              : <span title="Creation not directly observable for this factory child — this is its first on-chain log"><span className="muted mono" style={{ fontSize: 11 }}>first seen </span><Ago ts={creation.timestamp} now={now} /></span>
             : <Dash />}
       </td>
       <td data-label="Last active" className={`r${emptyIf(!c.lastActivity)}`}>{c.lastActivity ? <Ago ts={c.lastActivity} now={now} /> : <Dash />}</td>

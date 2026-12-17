@@ -55,7 +55,7 @@ import { accountIcon, emojisMatchingName, emojiNameFor, parseSuffixEmojiQuery } 
 import { encodeAddress, base58Encode } from '@polkadot/util-crypto'
 import { hexToU8a } from '@polkadot/util'
 import { proxyInfoFor, multisigCompositionFor, multisigMembershipsFor, pendingMultisigOps, threshold1OpsFor, type ProxyRelation, type PendingMultisigOp } from './proxyMultisigService.ts'
-import { isContractAccount, contractByH160, allContracts, contractsPage, proxyOf, proxiesOfImplementation, type ContractRegistryEntry, type ContractCreation, type ContractSort } from './contractRegistryService.ts'
+import { isContractAccount, contractByH160, allContracts, contractsPage, proxyOf, proxiesOfImplementation, contractRevision, type ContractRegistryEntry, type ContractCreation, type ContractSort } from './contractRegistryService.ts'
 import { verifiedContractInfo, verificationDisplay, searchVerifiedNames, allVerifiedContracts, type VerificationDisplay } from './contractVerificationService.ts'
 import { decodeEvmCallSites, attachEvmLogDecodes, decodeEvmLogArgs, decodeEventLog, getContractAbiIndexes, type DecodedEvmCall, type EvmLogDecode } from './contractAbiDecode.ts'
 import {
@@ -4788,7 +4788,10 @@ export interface ContractCreationDisplay {
   deployer?: AccountRef | null
   deployerWhitelisted?: boolean       // in the advisory ContractDeployer whitelist (provenance only)
   factory?: AccountRef
-  attribution?: 'first-log'
+  // The extrinsic's effective signer — who called the factory (`new-account` frames only).
+  caller?: AccountRef | null
+  // `new-account`: the creating extrinsic itself; `first-log`: first seen.
+  attribution?: 'new-account' | 'first-log'
   blockHeight?: number
   extrinsicIndex?: number
   timestamp?: string
@@ -4814,15 +4817,18 @@ export interface ContractDisplay extends ContractMetrics {
   // `implementation` (for a beacon proxy, the one `beacon` announced). The proxy's own source and ABI
   // stay its own (`verified`, `verification`); the implementation is a link, never
   // presented as this address's bytecode. `history` is every recorded upgrade.
+  // `kind: 'eip1167'` is a minimal-proxy clone: the link is fixed by its code.
   proxy: {
+    kind: 'erc1967' | 'eip1167'
     implementation: AccountRef | null
     implementationName: string | null
     beacon: AccountRef | null
     history: { kind: 'implementation' | 'beacon'; target: AccountRef; blockHeight: number; timestamp: string }[]
   } | null
   // This contract is the implementation behind these proxies now, and was behind
-  // `former` until an upgrade moved them on.
-  implementationOf: { current: AccountRef[]; former: AccountRef[] }
+  // `former` until an upgrade moved them on. A clone implementation can serve
+  // thousands, so the lists stop at IMPLEMENTATION_OF_LIMIT; the counts are whole.
+  implementationOf: { current: AccountRef[]; former: AccountRef[]; currentCount: number; formerCount: number }
   verified: { status: string; name: string; matchType: string } | null
   verification: VerificationDisplay
   creation: ContractCreationDisplay
@@ -4835,6 +4841,7 @@ export interface ContractDisplay extends ContractMetrics {
   lastActivity: string | null
 }
 
+const IMPLEMENTATION_OF_LIMIT = 50
 function contractDisplay(e: ContractRegistryEntry): ContractDisplay {
   const c: ContractCreation = e.creation
   const creation: ContractCreationDisplay =
@@ -4846,8 +4853,9 @@ function contractDisplay(e: ContractRegistryEntry): ContractDisplay {
     } : c.method === 'factory' ? {
       method: 'factory',
       factory: accountRef(evmAccountIdFromAddress(c.factory) ?? c.factory),
-      attribution: 'first-log',
-      blockHeight: c.blockHeight, timestamp: c.timestamp, txHash: c.txHash,
+      caller: c.caller ? accountRef(c.caller) : null,
+      attribution: c.attribution,
+      blockHeight: c.blockHeight, ...(c.extrinsicIndex != null ? { extrinsicIndex: c.extrinsicIndex } : {}), timestamp: c.timestamp, txHash: c.txHash,
     } : { method: 'unknown' }
   const verification = verificationDisplay(verifiedContractInfo(e.address), e.codeHash)
   const refOf = (h160: string) => accountRef(evmAccountIdFromAddress(h160) ?? h160)
@@ -4858,12 +4866,16 @@ function contractDisplay(e: ContractRegistryEntry): ContractDisplay {
     address: e.address,
     account: refOf(e.address),
     proxy: p ? {
+      kind: p.kind,
       implementation: p.implementation ? refOf(p.implementation) : null,
       implementationName: p.implementation ? verifiedContractInfo(p.implementation)?.name ?? null : null,
       beacon: p.beacon ? refOf(p.beacon) : null,
       history: p.history.map(u => ({ kind: u.kind, target: refOf(u.target), blockHeight: u.blockHeight, timestamp: u.timestamp })),
     } : null,
-    implementationOf: { current: served.current.map(refOf), former: served.former.map(refOf) },
+    implementationOf: {
+      current: served.current.slice(0, IMPLEMENTATION_OF_LIMIT).map(refOf), former: served.former.slice(0, IMPLEMENTATION_OF_LIMIT).map(refOf),
+      currentCount: served.current.length, formerCount: served.former.length,
+    },
     verified: verification.status === 'verified'
       ? { status: 'verified', name: verification.name ?? '', matchType: verification.matchType ?? '' }
       : null,
@@ -5548,7 +5560,7 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
       multisigMemberships,
       contract,
     }
-  }, addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark)))
+  }, addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark, resolved.norm.evmAddress ? contractRevision(resolved.norm.evmAddress) : 0)))
 }
 
 // Freshness budget: an account payload may be served up to about a minute behind

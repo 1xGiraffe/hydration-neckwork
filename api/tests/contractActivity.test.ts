@@ -126,6 +126,8 @@ function fakeClient(): ClickHouseClient {
           // family in a query parameter and asks the head for its settled floor.
           if (q.includes('max(block_height)')) return [{ h: 1_000 }]
           if (q.includes('AS who')) return []
+          // Creation frames of factory children: none in this fixture.
+          if (q.includes("event_name = 'System.NewAccount'")) return []
           throw new Error(`unexpected query: ${q}`)
         },
       }

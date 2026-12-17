@@ -276,6 +276,43 @@ describe('ContractSection verification chip', () => {
   })
 })
 
+describe('ContractSection provenance', () => {
+  const ref = (h160: string) => ({ accountId: '0x45544800' + h160.slice(2) + '0000000000000000', address: h160, emoji: '🦊', tag: null, isContract: true })
+  const FACTORY = '0x' + 'fa'.repeat(20)
+  const CALLER = { accountId: '0x' + '5e'.repeat(32), address: '15caller', emoji: '🦖', tag: null }
+  const IMPL = '0x' + 'dd'.repeat(20)
+
+  it('names the factory, its caller and the creation moment when the creating extrinsic is known', () => {
+    const out = renderToStaticMarkup(<ContractSection now={Date.now()} contract={contractInfo({
+      creation: { method: 'factory', factory: ref(FACTORY), caller: CALLER, attribution: 'new-account', blockHeight: 500, extrinsicIndex: 4, timestamp: '2024-02-01 00:00:00', txHash: '0xabc' },
+    })} />)
+    expect(out).toContain('Created by')
+    expect(out).toContain('Called by')
+    expect(out).toContain('15caller')
+    expect(out).not.toContain('First seen')
+  })
+
+  it('keeps first-log attribution as "first seen"', () => {
+    const out = renderToStaticMarkup(<ContractSection now={Date.now()} contract={contractInfo({
+      creation: { method: 'factory', factory: ref(FACTORY), attribution: 'first-log', blockHeight: 500, timestamp: '2024-02-01 00:00:00', txHash: '0xabc' },
+    })} />)
+    expect(out).toContain('First seen')
+    expect(out).not.toContain('Called by')
+  })
+
+  it('labels an EIP-1167 clone and counts an implementation\'s clones past the shown few', () => {
+    const clone = renderToStaticMarkup(<ContractSection now={Date.now()} contract={contractInfo({
+      proxy: { kind: 'eip1167', implementation: ref(IMPL), implementationName: null, beacon: null, history: [] },
+    })} />)
+    expect(clone).toContain('EIP-1167 clone')
+    const many = Array.from({ length: 20 }, (_, i) => ref('0x' + (i + 16).toString(16).repeat(20)))
+    const impl = renderToStaticMarkup(<ContractSection now={Date.now()} contract={contractInfo({
+      implementationOf: { current: many, former: [], currentCount: 75, formerCount: 0 },
+    })} />)
+    expect(impl).toContain('+63 more')
+  })
+})
+
 describe('profileTabs', () => {
   it('adds the Contract tab only for contract accounts', () => {
     expect(profileTabs(1, { orders: 0, liquidity: 0, borrow: 0 }, undefined, undefined, true).some(t => t.key === 'contract')).toBe(true)

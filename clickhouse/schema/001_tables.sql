@@ -217,6 +217,9 @@ ALTER TABLE price_data.evm_contract_code_snapshot ADD COLUMN IF NOT EXISTS `snap
 -- implementation whether or not either side is source-verified.
 ALTER TABLE price_data.evm_contract_code_snapshot ADD COLUMN IF NOT EXISTS `implementation` String DEFAULT '';
 ALTER TABLE price_data.evm_contract_code_snapshot ADD COLUMN IF NOT EXISTS `beacon` String DEFAULT '';
+-- EIP-1167 clone: the implementation its code delegates to ('' when the code is
+-- not a minimal proxy). Read from the code, so it never changes for an address.
+ALTER TABLE price_data.evm_contract_code_snapshot ADD COLUMN IF NOT EXISTS `clone_of` String DEFAULT '';
 -- Per-contract log stats. Exact under replay: identities live in a roaring
 -- bitmap ((event_index<<32)|block_height packing), so re-inserted raw ranges
 -- OR into the same bits instead of double-counting. One row per contract.

@@ -15,9 +15,14 @@ import { blake2128Concat } from './chainPrimitives.ts'
 //    read can never mass-flag destruction; addresses absent from a FULLY
 //    successful enumeration are tombstoned with destroyed=1 (rows are never
 //    deleted — history stays addressable, a CREATE2 redeploy flips them back).
+//    discoverContracts() is its fast lane: the same enumeration every base tick,
+//    reading code and slots only for addresses the snapshot does not hold yet, so
+//    a new contract is a contract within about a minute of its block being
+//    indexed rather than at the next full pass.
 //  - loadContractRegistry(): merges the snapshot with the MV-fed projections
-//    (evm_create_transactions ⋈ evm_executed for top-level creations, first-log
-//    evidence for factory children, uniqExact/bitmap counts) into an in-memory
+//    (evm_create_transactions ⋈ evm_executed for top-level creations, the
+//    creation frame for factory children — see creationFrames — with first-log
+//    evidence as the fallback, uniqExact/bitmap counts) into an in-memory
 //    registry serving the directory, AddressDetail.contract and the O(1)
 //    isContractAccount flag behind every account pill's `</>` glyph.
 
@@ -76,9 +81,16 @@ export function decodeScaleVecU8(hex: string): Uint8Array | null {
   return v.slice(off)
 }
 
+// A factory child's creation is evidence-labelled. 'new-account': the
+// System.NewAccount the runtime emits when it stores the contract's code (every
+// contract has one, and for every top-level CREATE it falls in the creating
+// extrinsic), so the block and extrinsic are the creation's own; the factory is
+// the contract whose EVM call frame enclosed that event and the caller is the
+// extrinsic's effective signer. 'first-log': no such frame, so the contract
+// whose call the child's first log ran under — first seen, not created.
 export type ContractCreation =
   | { method: 'create'; deployer: string | null; deployerWhitelisted: boolean; blockHeight: number; extrinsicIndex: number; timestamp: string; txHash: string }
-  | { method: 'factory'; factory: string; attribution: 'first-log'; blockHeight: number; timestamp: string; txHash: string }
+  | { method: 'factory'; factory: string; caller: string | null; attribution: 'new-account' | 'first-log'; blockHeight: number; extrinsicIndex: number | null; timestamp: string; txHash: string }
   | { method: 'unknown' }
 
 export interface ContractRegistryEntry {
@@ -93,12 +105,88 @@ export interface ContractRegistryEntry {
   lastActivity: string | null
 }
 
-interface SnapshotRow { address: string; kind: string; code_hash: string; code_size: number; destroyed: number; implementation?: string; beacon?: string; snapshot_block?: number }
+interface SnapshotRow { address: string; kind: string; code_hash: string; code_size: number; destroyed: number; implementation?: string; beacon?: string; clone_of?: string; snapshot_block?: number }
 interface CreateTxRow { block_height: number; extrinsic_index: number; block_timestamp: string; deployer: string; success: number }
 interface CreateExecutedRow { to_address: string; block_height: number; extrinsic_index: number | null; tx_hash: string; exit_kind: string; block_timestamp: string }
 interface ActivityStatsRow { address: string; c: number | string; first_ts: string; last_ts: string }
 interface LogStatsRow extends ActivityStatsRow { first_block: number }
 interface FirstLogExecutedRow { address: string; to_address: string; tx_hash: string; block_height: number; block_timestamp: string }
+
+// ── Creation frames ─────────────────────────────────────────────────────────
+//
+// An internal CREATE emits no event of its own, but the runtime emits
+// System.NewAccount for the contract's account when it stores the code. The
+// extrinsic holding it is the creating one, and its EVM frames name the creator:
+// a batch of pallet-evm calls (EVM.call extrinsics, the dispatch precompile's
+// batches) closes each call with EVM.Executed / EVM.ExecutedFailed naming the
+// called contract, so the first one AFTER the NewAccount is the frame it ran in;
+// without inner frames the Ethereum transaction's own target is. The direct
+// creator below a router is not observable without call traces (the node serves
+// none), so `factory` is the contract the creating call entered.
+export interface NewAccountRow { address: string; block_height: number; extrinsic_index: number | null; event_index: number; ts: string }
+export interface InnerExecutedRow { block_height: number; extrinsic_index: number; event_index: number; address: string }
+export interface EthExecutedRow { block_height: number; extrinsic_index: number; to_address: string; tx_hash: string }
+export interface ExtrinsicSignerRow { block_height: number; extrinsic_index: number; signer: string }
+export interface CreationFrameRow { address: string; factory: string; caller: string | null; block_height: number; extrinsic_index: number; block_timestamp: string; tx_hash: string }
+
+export function creationFrames(
+  newAccounts: readonly NewAccountRow[],
+  inner: readonly InnerExecutedRow[],
+  eth: readonly EthExecutedRow[],
+  signers: readonly ExtrinsicSignerRow[],
+): CreationFrameRow[] {
+  const key = (b: number, e: number) => `${b}:${e}`
+  const innerBy = new Map<string, InnerExecutedRow[]>()
+  for (const r of inner) {
+    const k = key(numeric(r.block_height), numeric(r.extrinsic_index))
+    ;(innerBy.get(k) ?? innerBy.set(k, []).get(k)!).push(r)
+  }
+  const ethBy = new Map(eth.map(r => [key(numeric(r.block_height), numeric(r.extrinsic_index)), r]))
+  const signerBy = new Map(signers.map(r => [key(numeric(r.block_height), numeric(r.extrinsic_index)), r.signer]))
+  const out: CreationFrameRow[] = []
+  for (const n of newAccounts) {
+    if (n.extrinsic_index == null) continue
+    const k = key(numeric(n.block_height), numeric(n.extrinsic_index))
+    const address = n.address.toLowerCase()
+    const frame = (innerBy.get(k) ?? [])
+      .filter(r => numeric(r.event_index) > numeric(n.event_index))
+      .sort((a, b) => numeric(a.event_index) - numeric(b.event_index))[0]
+    const ethRow = ethBy.get(k)
+    const factory = (frame?.address ?? ethRow?.to_address ?? '').toLowerCase()
+    // No EVM frame (the account existed before its code, e.g. funded ahead of a
+    // CREATE2), the contract itself, or a runtime address: no frame evidence.
+    if (!EVM_RE.test(factory) || factory === address || classifyEvmAddress(factory) !== 'contract') continue
+    const signer = (signerBy.get(k) ?? '').toLowerCase()
+    out.push({
+      address, factory,
+      caller: ACCOUNT_RE.test(signer) ? signer : normalizeDeployer(signer),
+      block_height: numeric(n.block_height), extrinsic_index: numeric(n.extrinsic_index),
+      block_timestamp: n.ts, tx_hash: ethRow?.tx_hash ?? '',
+    })
+  }
+  return out
+}
+
+// ── EIP-1167 minimal proxies ────────────────────────────────────────────────
+//
+// A clone's whole runtime code is a fixed delegatecall stub around one address,
+// so the link is read from the code itself and never changes. Both published
+// forms: the EIP's 45-byte stub and the 44-byte variant (`3d3d3d3d363d3d37363d73`).
+const EIP1167_FORMS: [prefix: string, suffix: string][] = [
+  ['363d3d373d3d3d363d73', '5af43d82803e903d91602b57fd5bf3'],
+  ['3d3d3d3d363d3d37363d73', '5af43d3d93803e602a57fd5bf3'],
+]
+export const EIP1167_CODE_SIZES = new Set(EIP1167_FORMS.map(([p, s]) => (p.length + 40 + s.length) / 2))
+/** The implementation an EIP-1167 clone delegates to, or null when the code is not one. */
+export function minimalProxyTarget(code: Uint8Array): string | null {
+  const hex = u8aToHex(code).slice(2).toLowerCase()
+  for (const [prefix, suffix] of EIP1167_FORMS) {
+    if (hex.length !== prefix.length + 40 + suffix.length || !hex.startsWith(prefix) || !hex.endsWith(suffix)) continue
+    const target = hex.slice(prefix.length, prefix.length + 40)
+    return /^0+$/.test(target) ? null : '0x' + target
+  }
+  return null
+}
 
 // ── ERC-1967 proxies ─────────────────────────────────────────────────────────
 //
@@ -126,6 +214,8 @@ export function addressFromWord(word: string | null | undefined): string | null 
 
 export interface ProxyUpgrade { kind: 'implementation' | 'beacon'; target: string; blockHeight: number; timestamp: string }
 export interface ProxyInfo {
+  /** `erc1967`: upgradeable, linked through its storage slots; `eip1167`: a clone whose code fixes the link. */
+  kind: 'erc1967' | 'eip1167'
   /** The logic the proxy runs now — for a beacon proxy, the beacon's implementation (null while unknown). */
   implementation: string | null
   beacon: string | null
@@ -142,7 +232,7 @@ export interface ProxyLinks {
 export interface UpgradeEventRow { proxy: string; block_height: number; event_index: number; topic0: string; target_word: string; ts: string }
 
 export function buildProxyLinks(
-  snapshot: readonly Pick<SnapshotRow, 'address' | 'implementation' | 'beacon' | 'snapshot_block'>[],
+  snapshot: readonly Pick<SnapshotRow, 'address' | 'implementation' | 'beacon' | 'clone_of' | 'snapshot_block'>[],
   events: readonly UpgradeEventRow[],
 ): ProxyLinks {
   const proxies = new Map<string, ProxyInfo>()
@@ -182,10 +272,18 @@ export function buildProxyLinks(
   for (const [proxy, d] of direct) {
     if (beacons.has(proxy) && !slots.get(proxy)?.implementation) continue
     proxies.set(proxy, {
+      kind: 'erc1967',
       implementation: d.implementation ?? (d.beacon ? beaconImpl(d.beacon) : null),
       beacon: d.beacon,
       history: history.get(proxy) ?? [],
     })
+  }
+  // EIP-1167 clones: the link is the code itself (`clone_of`), so it has no
+  // history and an ERC-1967 reading of the same address, were there one, wins.
+  for (const [address, s] of slots) {
+    const target = (s.clone_of ?? '').toLowerCase()
+    if (!EVM_RE.test(target) || proxies.has(address)) continue
+    proxies.set(address, { kind: 'eip1167', implementation: target, beacon: null, history: [] })
   }
   const currentOf = new Map<string, string[]>()
   const formerOf = new Map<string, string[]>()
@@ -208,6 +306,8 @@ export interface ContractRegistryInputs {
   palletCallStats: ActivityStatsRow[]
   logStats: LogStatsRow[]
   firstLogExecuted: FirstLogExecutedRow[]
+  /** Creation frames of contracts no top-level CREATE explains (creationFrames). */
+  creationFrames?: CreationFrameRow[]
   deployerWhitelist: Set<string>
 }
 
@@ -257,6 +357,7 @@ export function buildContractRegistry(inputs: ContractRegistryInputs): { entries
   const palletCallStats = lastByKey(inputs.palletCallStats, r => r.address.toLowerCase())
   const logStats = lastByKey(inputs.logStats, r => r.address.toLowerCase())
   const firstLogExecuted = lastByKey(inputs.firstLogExecuted, r => r.address.toLowerCase())
+  const frames = lastByKey(inputs.creationFrames ?? [], r => r.address.toLowerCase())
 
   const entries = new Map<string, ContractRegistryEntry>()
   for (const [address, row] of snapshot) {
@@ -300,18 +401,36 @@ export function buildContractRegistry(inputs: ContractRegistryInputs): { entries
     }
   }
 
-  // Factory attribution, evidence-labelled: the first log's extrinsic carries an
-  // Ethereum.Executed row targeting another contract. to == self means the
-  // contract already existed when it first logged — explicitly unknown.
+  // Factory attribution, evidence-labelled: the creation frame when the
+  // contract's NewAccount sits in an EVM execution (creationFrames), else the
+  // first log's extrinsic carrying an Ethereum.Executed row targeting another
+  // contract. to == self means the contract already existed when it first
+  // logged — explicitly unknown.
   for (const [address, entry] of entries) {
     if (entry.creation.method !== 'unknown') continue
+    const frame = frames.get(address)
+    if (frame) {
+      entry.creation = {
+        method: 'factory',
+        factory: frame.factory.toLowerCase(),
+        caller: frame.caller,
+        attribution: 'new-account',
+        blockHeight: numeric(frame.block_height),
+        extrinsicIndex: numeric(frame.extrinsic_index),
+        timestamp: frame.block_timestamp,
+        txHash: frame.tx_hash,
+      }
+      continue
+    }
     const first = firstLogExecuted.get(address)
     if (!first || first.to_address.toLowerCase() === address) continue
     entry.creation = {
       method: 'factory',
       factory: first.to_address.toLowerCase(),
+      caller: null,
       attribution: 'first-log',
       blockHeight: first.block_height,
+      extrinsicIndex: null,
       timestamp: first.block_timestamp,
       txHash: first.tx_hash,
     }
@@ -414,7 +533,7 @@ async function loadRegistryUncached(): Promise<void> {
   const [snapshot, creates, createExecuted, whitelistEvents, upgradeEvents] = await Promise.all([
     rows<SnapshotRow>(`
       SELECT address, kind, code_hash, toUInt32(code_size) AS code_size, toUInt8(destroyed) AS destroyed,
-             implementation, beacon, toUInt32(snapshot_block) AS snapshot_block
+             implementation, beacon, clone_of, toUInt32(snapshot_block) AS snapshot_block
       FROM price_data.evm_contract_code_snapshot FINAL
       WHERE kind = 'contract'`),
     rows<CreateTxRow>(`
@@ -506,9 +625,11 @@ async function loadRegistryUncached(): Promise<void> {
     }
   }
 
+  const frames = await loadCreationFrames(addrs.filter(a => !attached.has(a)))
   const built = buildContractRegistry({
     snapshot, creates, createExecuted,
     executedStats, palletCallStats, logStats, firstLogExecuted,
+    creationFrames: frames,
     deployerWhitelist: deployerWhitelistFromEvents(whitelistEvents),
   })
   for (const w of built.warnings) console.warn(`[contracts] ${w}`)
@@ -527,6 +648,62 @@ async function loadRegistryUncached(): Promise<void> {
     live,
     upgradeEvents.filter(e => typeof e.proxy === 'string' && typeof e.target_word === 'string' && liveAddrs.has(e.proxy.toLowerCase())),
   )
+}
+
+// A creation frame is a fact of one past extrinsic and never changes, so each
+// contract's is read once per process (a contract with none is asked again,
+// since its NewAccount may not have been indexed yet). The reads are key-bounded:
+// account_activity_v3 by account, then raw_events / evm_executed / raw_extrinsics
+// by (block, extrinsic).
+const frameMemo = new Map<string, CreationFrameRow>()
+async function loadCreationFrames(children: string[]): Promise<CreationFrameRow[]> {
+  const missing = children.filter(a => !frameMemo.has(a))
+  if (missing.length) {
+    const newAccounts = await rows<NewAccountRow>(`
+      SELECT concat('0x', substring(account, 11, 40)) AS address, block_height, extrinsic_index, event_index,
+             toString(block_timestamp) AS ts
+      FROM price_data.account_activity_v3
+      WHERE account IN {accounts:Array(String)} AND event_name = 'System.NewAccount'
+      ORDER BY block_height, event_index
+      LIMIT 1 BY account`, { accounts: missing.map(truncatedAccountId) })
+    const pairs = [...new Set(newAccounts.filter(n => n.extrinsic_index != null)
+      .map(n => `(${numeric(n.block_height)}, ${numeric(n.extrinsic_index!)})`))]
+    if (pairs.length) {
+      const list = pairs.join(',')
+      const [inner, eth, signers] = await Promise.all([
+        rows<InnerExecutedRow>(`
+          SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, event_index,
+                 lower(JSONExtractString(args_json, 'address')) AS address
+          FROM price_data.raw_events
+          WHERE (block_height, extrinsic_index) IN (${list})
+            AND event_name IN ('EVM.Executed', 'EVM.ExecutedFailed')`),
+        rows<EthExecutedRow>(`
+          SELECT DISTINCT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, lower(to_address) AS to_address, tx_hash
+          FROM price_data.evm_executed
+          WHERE extrinsic_index IS NOT NULL AND (block_height, assumeNotNull(extrinsic_index)) IN (${list})`),
+        rows<ExtrinsicSignerRow>(`
+          SELECT block_height, extrinsic_index, lower(ifNull(effective_signer, '')) AS signer
+          FROM price_data.raw_extrinsics
+          WHERE (block_height, extrinsic_index) IN (${list})
+          LIMIT 1 BY block_height, extrinsic_index`),
+      ])
+      for (const f of creationFrames(newAccounts, inner, eth, signers)) frameMemo.set(f.address, f)
+    }
+  }
+  return children.flatMap(a => frameMemo.get(a) ?? [])
+}
+
+/** A number that moves when anything the contract card shows of this address moves (not its counters). */
+export function contractRevision(h160: string): number {
+  const a = h160.toLowerCase()
+  const e = entries.get(a)
+  if (!e) return 0
+  const p = proxyLinks.proxies.get(a)
+  const text = JSON.stringify([e.codeHash, e.destroyed, e.creation, p?.kind, p?.implementation, p?.beacon, p?.history.length,
+    proxyLinks.currentOf.get(a)?.length, proxyLinks.formerOf.get(a)?.length])
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0 }
+  return h || 1
 }
 
 let loadInflight: Promise<void> | null = null
@@ -580,7 +757,12 @@ function isPlantedSnapshotRow(row: SnapshotRow): boolean {
   return numeric(row.code_size) === 0 || (numeric(row.code_size) === 1 && row.code_hash === KECCAK_PLANTED)
 }
 
-async function refreshCodeUncached(): Promise<void> {
+// `full` (every 15th tick): the whole snapshot — ERC-1967 slots of every
+// contract, destruction tombstones, clone links of rows written before they were
+// read. `discover` (every tick): the same enumeration, but code and slots only for
+// addresses the snapshot does not hold live, and nothing else; a tick that finds
+// nothing new writes nothing and reloads nothing.
+async function refreshCodeUncached(mode: 'full' | 'discover'): Promise<void> {
   // The enumeration and every code read are pinned to ONE block (pinnedBlock.ts:
   // min(indexed head, finalized head)), and each row is stamped with it
   // (snapshot_block), so a contract created or destroyed mid-cycle cannot be half
@@ -598,12 +780,21 @@ async function refreshCodeUncached(): Promise<void> {
 
   const prev = new Map((await rows<SnapshotRow>(`
     SELECT address, kind, code_hash, toUInt32(code_size) AS code_size, toUInt8(destroyed) AS destroyed,
-           implementation, beacon
+           implementation, beacon, clone_of
     FROM price_data.evm_contract_code_snapshot FINAL`)).map(r => [r.address.toLowerCase(), r]))
 
   // Fetch code only for addresses new to the snapshot (or returning after a
-  // destroyed tombstone — a CREATE2 redeploy needs its new hash).
-  const toFetch = [...keyByAddress.keys()].filter(a => { const p = prev.get(a); return !p || !!p.destroyed })
+  // destroyed tombstone — a CREATE2 redeploy needs its new hash), and on a full
+  // pass for live contracts of a clone's size whose link was never read (rows
+  // written before clones were recognized; a non-clone of that size is re-read,
+  // a handful of 45-byte reads).
+  const isNew = (a: string) => { const p = prev.get(a); return !p || !!p.destroyed }
+  const cloneUnread = (a: string) => {
+    const p = prev.get(a)
+    return mode === 'full' && !!p && !p.destroyed && p.kind === 'contract' && !p.clone_of && EIP1167_CODE_SIZES.has(numeric(p.code_size))
+  }
+  const toFetch = [...keyByAddress.keys()].filter(a => isNew(a) || cloneUnread(a))
+  if (mode === 'discover' && !toFetch.length) return
   const codeByAddress = new Map<string, Uint8Array>()
   if (toFetch.length) {
     const values = await substrateStorageBatch(toFetch.map(a => keyByAddress.get(a)!), pin.blockHash)
@@ -619,11 +810,12 @@ async function refreshCodeUncached(): Promise<void> {
     })
   }
 
-  // ERC-1967 slots of every user contract, at the same pinned block (~2 reads per
-  // contract, 80 per RPC batch: ~1k reads every 15 minutes). A contract whose read
-  // went unanswered gets no row this pass — its previous row, slots and the block
-  // they were read at, stays — rather than a cleared link stamped as current.
-  const slotTargets = [...keyByAddress.keys()].filter(a => classifyEvmAddress(a) === 'contract')
+  // ERC-1967 slots of every user contract (a discovery pass: of the new ones), at
+  // the same pinned block (~2 reads per contract, 80 per RPC batch: ~1k reads
+  // every 15 minutes). A contract whose read went unanswered gets no row this pass
+  // — its previous row, slots and the block they were read at, stays — rather than
+  // a cleared link stamped as current.
+  const slotTargets = [...keyByAddress.keys()].filter(a => classifyEvmAddress(a) === 'contract' && (mode === 'full' || isNew(a)))
   const slots = new Map<string, { implementation: string; beacon: string } | null>()
   {
     const keys = slotTargets.flatMap(a => [proxySlotKey(a, ERC1967_IMPLEMENTATION_SLOT), proxySlotKey(a, ERC1967_BEACON_SLOT)])
@@ -638,46 +830,61 @@ async function refreshCodeUncached(): Promise<void> {
   }
   // Non-contract kinds (precompiles, planted markers) are never read: no slots.
   const slotsFor = (address: string) => slots.has(address) ? slots.get(address) ?? null : { implementation: '', beacon: '' }
+  // A clone's link is its code, read once: from this pass's bytes, else as stored.
+  const cloneOf = (address: string) => {
+    const code = codeByAddress.get(address)
+    return code ? minimalProxyTarget(code) ?? '' : prev.get(address)?.clone_of ?? ''
+  }
 
   const out: Record<string, unknown>[] = []
+  let discovered = false
   for (const address of keyByAddress.keys()) {
     const p = prev.get(address)
     if (p && !p.destroyed) {
+      if (mode === 'discover') continue
       // Known live address: re-run the pattern classifier (so a classifier fix
       // reclassifies on the next pass) but keep the stored code identity.
       const patternKind = classifyEvmAddress(address)
       const kind = patternKind !== 'contract' ? patternKind : isPlantedSnapshotRow(p) ? 'planted-unknown' : 'contract'
       const sl = slotsFor(address)
       if (!sl) continue
-      out.push({ address, kind, code_hash: p.code_hash, code_size: numeric(p.code_size), destroyed: 0, snapshot_block: pin.block, ...sl })
+      out.push({ address, kind, code_hash: p.code_hash, code_size: numeric(p.code_size), destroyed: 0, snapshot_block: pin.block, ...sl, clone_of: kind === 'contract' ? cloneOf(address) : '' })
     } else if (codeByAddress.has(address)) {
       const code = codeByAddress.get(address)!
       const sl = slotsFor(address)
       if (!sl) continue
-      out.push({ address, kind: classifyEvmAddress(address, code), code_hash: keccakAsHex(code), code_size: code.length, destroyed: 0, snapshot_block: pin.block, ...sl })
+      const kind = classifyEvmAddress(address, code)
+      if (kind === 'contract') discovered = true
+      out.push({ address, kind, code_hash: keccakAsHex(code), code_size: code.length, destroyed: 0, snapshot_block: pin.block, ...sl, clone_of: kind === 'contract' ? minimalProxyTarget(code) ?? '' : '' })
     }
     // else: new (or redeployed) address whose value read failed — no row this pass.
   }
   // Absent from a fully successful enumeration ⇒ destroyed (identity preserved).
-  for (const [address, p] of prev) {
-    if (!p.destroyed && !keyByAddress.has(address)) {
-      out.push({ address, kind: p.kind, code_hash: p.code_hash, code_size: numeric(p.code_size), destroyed: 1, snapshot_block: pin.block, implementation: p.implementation ?? '', beacon: p.beacon ?? '' })
+  // Tombstones are the full pass's alone.
+  if (mode === 'full') {
+    for (const [address, p] of prev) {
+      if (!p.destroyed && !keyByAddress.has(address)) {
+        out.push({ address, kind: p.kind, code_hash: p.code_hash, code_size: numeric(p.code_size), destroyed: 1, snapshot_block: pin.block, implementation: p.implementation ?? '', beacon: p.beacon ?? '', clone_of: p.clone_of ?? '' })
+      }
     }
   }
   if (!out.length) return
   await client.insert({ table: 'price_data.evm_contract_code_snapshot', values: out, format: 'JSONEachRow' })
-  await loadContractRegistry()
+  if (mode === 'full' || discovered) await loadContractRegistry()
 }
 
 let refreshInflight: Promise<void> | null = null
 
 // Cadence is owned by the coordinated background scheduler
-// (backgroundRefresh.ts); this keeps only the single-flight guard.
-export function refreshContractCode(): Promise<void> {
+// (backgroundRefresh.ts); this keeps only the single-flight guard, shared by both
+// modes (they write the same table).
+function runCodeRefresh(mode: 'full' | 'discover'): Promise<void> {
   if (refreshInflight) return refreshInflight
-  const request = refreshCodeUncached()
-    .catch(err => console.error('[contracts] code snapshot refresh failed', err))
+  const request = refreshCodeUncached(mode)
+    .catch(err => console.error(`[contracts] code snapshot ${mode === 'full' ? 'refresh' : 'discovery'} failed`, err))
     .finally(() => { if (refreshInflight === request) refreshInflight = null })
   refreshInflight = request
   return request
 }
+export function refreshContractCode(): Promise<void> { return runCodeRefresh('full') }
+export function discoverContracts(): Promise<void> { return runCodeRefresh('discover') }

@@ -281,6 +281,8 @@ describe('the address payload generation', () => {
 
   it('serves the address payload through cachedSwr keyed without the generation', () => {
     expect(explorerService).toContain("cachedSwr(`explorer:address:${norm.accountId}${summary ? ':summary' : ''}`, ADDRESS_FRESH_MS, ADDRESS_STALE_MS")
-    expect(explorerService).toContain('}, addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark)))')
+    // The contract card's revision is a part too, so an address turning out to be a
+    // contract (or its creation/proxy facts landing) rebuilds the payload at once.
+    expect(explorerService).toContain('}, addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark, resolved.norm.evmAddress ? contractRevision(resolved.norm.evmAddress) : 0)))')
   })
 })

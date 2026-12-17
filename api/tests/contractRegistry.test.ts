@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import {
   buildContractRegistry, pageContracts, deployerWhitelistFromEvents,
-  initContractRegistryService, loadContractRegistry,
+  initContractRegistryService, loadContractRegistry, creationFrames,
   contractByH160, isContractAccount, allContracts, proxyOf, proxiesOfImplementation, UPGRADED_TOPIC,
   type ContractRegistryInputs, type ContractRegistryEntry,
+  type NewAccountRow, type InnerExecutedRow, type EthExecutedRow, type ExtrinsicSignerRow,
 } from '../src/services/contractRegistryService.ts'
 import { accountRef, getContracts, sortContractsByMetric, sortContractsByName, dueContractActivityCounts, type ContractMetrics, type ContractActivityEntry } from '../src/services/explorerService.ts'
 import { initContractVerificationService, loadVerifiedContracts } from '../src/services/contractVerificationService.ts'
@@ -90,8 +91,21 @@ describe('buildContractRegistry', () => {
       firstLogExecuted: [{ address: ATOKEN, to_address: FACTORY, tx_hash: '0xdef', block_height: 500, block_timestamp: '2024-02-01 00:00:00' }],
     }))
     expect(entries.get(ATOKEN)!.creation).toEqual({
-      method: 'factory', factory: FACTORY, attribution: 'first-log',
-      blockHeight: 500, timestamp: '2024-02-01 00:00:00', txHash: '0xdef',
+      method: 'factory', factory: FACTORY, caller: null, attribution: 'first-log',
+      blockHeight: 500, extrinsicIndex: null, timestamp: '2024-02-01 00:00:00', txHash: '0xdef',
+    })
+  })
+
+  it('prefers the creation frame over first-log evidence, naming the factory, its caller and the creating extrinsic', () => {
+    const CALLER = '0x45544800' + '5e'.repeat(20) + '0'.repeat(16)
+    const { entries } = buildContractRegistry(inputs({
+      snapshot: [snap(ATOKEN)],
+      firstLogExecuted: [{ address: ATOKEN, to_address: HOLLAR, tx_hash: '0xdef', block_height: 900, block_timestamp: '2024-03-01 00:00:00' }],
+      creationFrames: [{ address: ATOKEN, factory: FACTORY, caller: CALLER, block_height: 500, extrinsic_index: 4, block_timestamp: '2024-02-01 00:00:00', tx_hash: '0xabc' }],
+    }))
+    expect(entries.get(ATOKEN)!.creation).toEqual({
+      method: 'factory', factory: FACTORY, caller: CALLER, attribution: 'new-account',
+      blockHeight: 500, extrinsicIndex: 4, timestamp: '2024-02-01 00:00:00', txHash: '0xabc',
     })
   })
 
@@ -156,6 +170,48 @@ describe('deployerWhitelistFromEvents', () => {
   })
 })
 
+// The creating extrinsic of a factory child as the chain records it: an Ethereum
+// transaction to the dispatch precompile running three pallet-evm calls (two
+// approvals, then the factory). The child's NewAccount (event 39) sits inside the
+// third call, which EVM.Executed closes at event 76.
+describe('creationFrames', () => {
+  const CHILD = '0x' + 'c1'.repeat(20)
+  const FACTORY_C = '0x' + 'fa'.repeat(20)
+  const SIGNER = '0x45544800' + '5e'.repeat(20) + '0'.repeat(16)
+  const B = 18_000_000
+  const na = (over: Partial<NewAccountRow> = {}): NewAccountRow => ({ address: CHILD, block_height: B, extrinsic_index: 4, event_index: 39, ts: '2026-01-01 00:00:00', ...over })
+  const inner: InnerExecutedRow[] = [
+    { block_height: B, extrinsic_index: 4, event_index: 29, address: '0x000000000000000000000000000000010000002b' },
+    { block_height: B, extrinsic_index: 4, event_index: 36, address: '0x0000000000000000000000000000000100000000' },
+    { block_height: B, extrinsic_index: 4, event_index: 76, address: FACTORY_C },
+  ]
+  const eth: EthExecutedRow[] = [{ block_height: B, extrinsic_index: 4, to_address: '0x0000000000000000000000000000000000000401', tx_hash: '0x6f31' }]
+  const signers: ExtrinsicSignerRow[] = [{ block_height: B, extrinsic_index: 4, signer: SIGNER }]
+
+  it('names the call frame enclosing the NewAccount, not the dispatch precompile the transaction entered', () => {
+    expect(creationFrames([na()], inner, eth, signers)).toEqual([{
+      address: CHILD, factory: FACTORY_C, caller: SIGNER, block_height: B, extrinsic_index: 4, block_timestamp: '2026-01-01 00:00:00', tx_hash: '0x6f31',
+    }])
+  })
+
+  it('falls back to the Ethereum transaction target when the extrinsic has no inner frames', () => {
+    const direct = [{ ...eth[0], to_address: FACTORY_C }]
+    expect(creationFrames([na()], [], direct, signers)[0]).toMatchObject({ factory: FACTORY_C, caller: SIGNER })
+  })
+
+  it('states no frame for a hook, a runtime target, the contract itself or an extrinsic without EVM execution', () => {
+    expect(creationFrames([na({ extrinsic_index: null })], inner, eth, signers)).toEqual([])
+    expect(creationFrames([na()], [], eth, signers)).toEqual([])                       // precompile only
+    expect(creationFrames([na()], [{ ...inner[2], address: CHILD }], [], signers)).toEqual([])
+    expect(creationFrames([na()], [], [], signers)).toEqual([])                        // funded by a plain transfer
+  })
+
+  it('reads an H160-form signer as its truncated account', () => {
+    const h160Signer = [{ ...signers[0], signer: '0x' + '5e'.repeat(20) }]
+    expect(creationFrames([na()], inner, eth, h160Signer)[0].caller).toBe(SIGNER)
+  })
+})
+
 describe('pageContracts', () => {
   const entry = (address: string, over: Partial<ContractRegistryEntry> = {}): ContractRegistryEntry => ({
     address, codeHash: '0x00', codeSize: 1, destroyed: false,
@@ -163,7 +219,7 @@ describe('pageContracts', () => {
     ...over,
   })
   const a = entry('0x' + 'aa'.repeat(20), { txCount: 5, logCount: 1, lastActivity: '2024-01-01 00:00:00', creation: { method: 'create', deployer: null, deployerWhitelisted: false, blockHeight: 10, extrinsicIndex: 0, timestamp: '2023-01-01 00:00:00', txHash: '0x1' } })
-  const b = entry('0x' + 'bb'.repeat(20), { txCount: 5, logCount: 9, lastActivity: '2024-06-01 00:00:00', creation: { method: 'factory', factory: '0x' + 'cc'.repeat(20), attribution: 'first-log', blockHeight: 20, timestamp: '2023-06-01 00:00:00', txHash: '0x2' } })
+  const b = entry('0x' + 'bb'.repeat(20), { txCount: 5, logCount: 9, lastActivity: '2024-06-01 00:00:00', creation: { method: 'factory', factory: '0x' + 'cc'.repeat(20), caller: null, attribution: 'first-log', blockHeight: 20, extrinsicIndex: null, timestamp: '2023-06-01 00:00:00', txHash: '0x2' } })
   const c = entry('0x' + 'cc'.repeat(20), { txCount: 2, logCount: 3 })
 
   it('sorts by tx count with a deterministic address-asc tiebreak', () => {

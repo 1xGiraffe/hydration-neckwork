@@ -1,7 +1,7 @@
 import { refreshHdxHistory, refreshHdxSnapshot } from './hdxService.ts'
 import { refreshProxyMultisig } from './proxyMultisigService.ts'
 import { refreshErc20Wallets } from './erc20WalletService.ts'
-import { refreshContractCode } from './contractRegistryService.ts'
+import { discoverContracts, refreshContractCode } from './contractRegistryService.ts'
 import { refreshSecurityChainState } from './securityService.ts'
 import { refreshWithdrawLimitLedger } from './withdrawLimitBreakdown.ts'
 import { refreshWormholeBacking } from './wormholeNttService.ts'
@@ -140,8 +140,11 @@ const TASKS: RefreshTask[] = [
   { name: 'hdx-history', everyTicks: 1, run: refreshHdxHistory },
   { name: 'proxy-multisig', everyTicks: 1, run: refreshProxyMultisig },
   { name: 'erc20-wallets', everyTicks: 3, run: refreshErc20Wallets },
-  // EVM.AccountCodes enumeration (~1k keys); contracts appear rarely, so a
-  // slow cadence keeps the archive-node duty cycle where it was.
+  // EVM.AccountCodes enumeration (~1k keys, one or two paged reads). Every tick
+  // it only discovers: code and slots of addresses the snapshot does not hold, so
+  // a new contract reads as one within about a minute; the ~1.4k ERC-1967 slot
+  // reads and the destruction tombstones stay on the slow full pass.
+  { name: 'contract-discovery', everyTicks: 1, run: discoverContracts },
   { name: 'contract-code', everyTicks: 15, run: refreshContractCode },
   // Circuit-breaker state: a handful of small map enumerations plus the total
   // issuance of the ~60 rate-limited assets (~140 reads, 2 batches). The deposit

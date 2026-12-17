@@ -961,9 +961,17 @@ function ProxyRelationRow({ rel, blockSec }: { rel: ProxyRelation; blockSec?: nu
   )
 }
 
+// A clone implementation can serve thousands of proxies: the card names the first
+// few and counts the rest.
+const IMPLEMENTATION_OF_SHOWN = 12
+function MoreCount({ total }: { total: number }) {
+  return total > IMPLEMENTATION_OF_SHOWN ? <span className="muted mono" style={{ fontSize: 11 }}>+{F.int(total - IMPLEMENTATION_OF_SHOWN)} more</span> : null
+}
+
 // Deployed-contract card for the Overview tab: creation provenance with honest
-// labels (a factory child is "first seen", never "created"; missing evidence
-// stays "Unknown"), verification status, and the on-chain code identity.
+// labels (a factory child is "created" only when its creating extrinsic is known,
+// otherwise "first seen"; missing evidence stays "Unknown"), verification status,
+// and the on-chain code identity.
 export function ContractSection({ contract, now }: { contract?: ContractInfo | null; now: number }) {
   if (!contract) return null
   const c = contract.creation
@@ -991,7 +999,25 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
             )}
           </>
         )}
-        {c.method === 'factory' && c.factory && (
+        {c.method === 'factory' && c.factory && c.attribution === 'new-account' && (
+          <>
+            <div className="dt" title="Created inside a call to this contract — the call frame that stored this contract's code">Created by</div>
+            <div className="dd proxy-dd"><AddrPill account={c.factory} /><span className="pill-badge" style={neutralBadge}>factory</span></div>
+            {c.caller && (
+              <>
+                <div className="dt" title="The account that signed the transaction calling the factory">Called by</div>
+                <div className="dd proxy-dd"><AddrPill account={c.caller} /></div>
+              </>
+            )}
+            {c.timestamp && c.blockHeight != null && (
+              <>
+                <div className="dt">Created</div>
+                <div className="dd proxy-dd"><span className="mono"><MomentLink at={{ blockHeight: c.blockHeight, extrinsicIndex: c.extrinsicIndex ?? null, timestamp: c.timestamp }} now={now} /></span></div>
+              </>
+            )}
+          </>
+        )}
+        {c.method === 'factory' && c.factory && c.attribution !== 'new-account' && (
           <>
             <div className="dt" title="Internal creations emit no event — attributed from the transaction behind this contract's first log">Deployed by</div>
             <div className="dd proxy-dd"><AddrPill account={c.factory} /><span className="pill-badge" style={neutralBadge}>factory</span></div>
@@ -1006,14 +1032,16 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         {c.method === 'unknown' && (
           <>
             <div className="dt">Created</div>
-            <div className="dd"><span className="muted" title="Neither a top-level CREATE nor first-log factory evidence exists for this address">Unknown</span></div>
+            <div className="dd"><span className="muted" title="Neither a top-level CREATE nor factory evidence exists for this address">Unknown</span></div>
           </>
         )}
         {contract.proxy && (
           <>
-            <div className="dt" title="ERC-1967: this address is the one to call; it delegates its logic to the implementation">Proxy</div>
+            <div className="dt" title={contract.proxy.kind === 'eip1167'
+              ? 'EIP-1167: a minimal clone — its code forwards every call to the implementation, and the link can never change'
+              : 'ERC-1967: this address is the one to call; it delegates its logic to the implementation'}>Proxy</div>
             <div className="dd proxy-dd">
-              <span className="pill-badge" style={neutralBadge}>ERC-1967 proxy</span>
+              <span className="pill-badge" style={neutralBadge}>{contract.proxy.kind === 'eip1167' ? 'EIP-1167 clone' : 'ERC-1967 proxy'}</span>
               {contract.proxy.beacon && <><span className="muted">via beacon</span><AddrPill account={contract.proxy.beacon} /></>}
               {contract.proxy.implementation
                 ? <><span className="muted">delegates to</span><AddrPill account={contract.proxy.implementation} /></>
@@ -1037,17 +1065,21 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         )}
         {(contract.implementationOf?.current.length ?? 0) > 0 && (
           <>
-            <div className="dt" title="ERC-1967 proxies that delegate to this contract now — call them, not this address">Implementation of</div>
+            <div className="dt" title="Proxies and clones that delegate to this contract now — call them, not this address">Implementation of</div>
             <div className="dd proxy-dd">
               <span className="pill-badge" style={neutralBadge}>implementation</span>
-              {contract.implementationOf!.current.map(p => <AddrPill key={p.accountId} account={p} />)}
+              {contract.implementationOf!.current.slice(0, IMPLEMENTATION_OF_SHOWN).map(p => <AddrPill key={p.accountId} account={p} />)}
+              <MoreCount total={contract.implementationOf!.currentCount ?? contract.implementationOf!.current.length} />
             </div>
           </>
         )}
         {(contract.implementationOf?.former.length ?? 0) > 0 && (
           <>
             <div className="dt" title="Proxies that delegated to this contract until an upgrade moved them to another implementation">Formerly behind</div>
-            <div className="dd proxy-dd">{contract.implementationOf!.former.map(p => <AddrPill key={p.accountId} account={p} />)}</div>
+            <div className="dd proxy-dd">
+              {contract.implementationOf!.former.slice(0, IMPLEMENTATION_OF_SHOWN).map(p => <AddrPill key={p.accountId} account={p} />)}
+              <MoreCount total={contract.implementationOf!.formerCount ?? contract.implementationOf!.former.length} />
+            </div>
           </>
         )}
         <div className="dt">Verification</div>

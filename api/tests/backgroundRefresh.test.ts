@@ -10,7 +10,8 @@ const wormhole = vi.fn(async () => {})
 vi.mock('../src/services/hdxService.ts', () => ({ refreshHdxSnapshot: () => hdx(), refreshHdxHistory: async () => {} }))
 vi.mock('../src/services/proxyMultisigService.ts', () => ({ refreshProxyMultisig: () => proxy() }))
 vi.mock('../src/services/erc20WalletService.ts', () => ({ refreshErc20Wallets: () => erc20() }))
-vi.mock('../src/services/contractRegistryService.ts', () => ({ refreshContractCode: () => contractCode() }))
+const contractDiscovery = vi.fn(async () => {})
+vi.mock('../src/services/contractRegistryService.ts', () => ({ refreshContractCode: () => contractCode(), discoverContracts: () => contractDiscovery() }))
 vi.mock('../src/services/wormholeNttService.ts', () => ({ refreshWormholeBacking: () => wormhole() }))
 const lmRewards = vi.fn(async () => {})
 vi.mock('../src/services/lmRewardService.ts', () => ({ refreshLmRewards: () => lmRewards() }))
@@ -31,7 +32,8 @@ describe('dueTasks cadence', () => {
     expect(dueTasks(6, tasks).map(t => t.name)).toEqual(['a', 'b'])
   })
 
-  it('schedules the contract-code snapshot on every 15th tick (~15 min)', () => {
+  it('discovers new contracts every tick and runs the full contract-code snapshot every 15th (~15 min)', () => {
+    for (const tick of [1, 2, 14, 15]) expect(dueTasks(tick).map(t => t.name)).toContain('contract-discovery')
     expect(dueTasks(14).map(t => t.name)).not.toContain('contract-code')
     expect(dueTasks(15).map(t => t.name)).toContain('contract-code')
     expect(dueTasks(30).map(t => t.name)).toContain('contract-code')

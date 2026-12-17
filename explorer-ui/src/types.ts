@@ -155,7 +155,9 @@ export interface AccountsPage {
 
 // A registry contract, as the /contracts directory and AddressDetail.contract
 // carry it. Creation is evidence-labelled: `create` came from a top-level
-// Ethereum.transact, `factory` from first-log attribution ("first seen", never
+// Ethereum.transact, `factory` either from the creating extrinsic itself
+// (`new-account`: the factory whose call frame stored the code, and the caller who
+// signed it) or from first-log attribution (`first-log`: "first seen", never
 // "created"), `unknown` states honest incompleteness. `verified` is the compact
 // directory chip; `verification` the full card, with an explicit `unverified`
 // status rather than a null when no verification exists.
@@ -164,7 +166,8 @@ export interface ContractCreation {
   deployer?: AccountRef | null
   deployerWhitelisted?: boolean       // advisory ContractDeployer whitelist (provenance only)
   factory?: AccountRef
-  attribution?: 'first-log'
+  caller?: AccountRef | null          // who called the factory (`new-account` only)
+  attribution?: 'new-account' | 'first-log'
   blockHeight?: number
   extrinsicIndex?: number
   timestamp?: string
@@ -184,15 +187,17 @@ export interface ContractVerification {
 export interface ContractInfo {
   address: string
   account: AccountRef
-  // ERC-1967 proxy facts (additive: absent from an api that predates them). A proxy
-  // is the address to call; its implementation is a link, never its own code.
+  // Proxy facts (additive: absent from an api that predates them). A proxy is the
+  // address to call; its implementation is a link, never its own code. `kind`:
+  // ERC-1967 (upgradeable, slots) or an EIP-1167 clone (fixed by its code).
   proxy?: {
+    kind?: 'erc1967' | 'eip1167'
     implementation: AccountRef | null
     implementationName: string | null
     beacon: AccountRef | null
     history: { kind: 'implementation' | 'beacon'; target: AccountRef; blockHeight: number; timestamp: string }[]
   } | null
-  implementationOf?: { current: AccountRef[]; former: AccountRef[] }
+  implementationOf?: { current: AccountRef[]; former: AccountRef[]; currentCount?: number; formerCount?: number }
   verified: { status: string; name: string; matchType: string } | null
   verification: ContractVerification | null
   creation: ContractCreation

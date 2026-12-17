@@ -27,6 +27,7 @@ import {
   referendumUrl, shortAddress, shortHash, tagUrl, tradeUrl, dcaScheduleUrl, dcaExecutionUrl,
   v3PoolUrl, xcDestinationUrl,
 } from '../format/refs.ts'
+import { contractFactoryRows, contractProxyLine } from '../format/contract.ts'
 import {
   DASH, formatAmount, formatBase1e8, formatCount, formatDecimalString, formatHealthFactor, formatNumber,
   formatPercent, formatPercentChange, formatUsd, formatUserRevenue,
@@ -632,7 +633,9 @@ function contractBlock(info: ContractInfo | null | undefined): string | null {
       ? `verified as ${userLine(verification.name, 64) || 'unnamed'}${verification.compilerVersion ? ` · ${verification.compilerVersion}` : ''}${verification.matchType ? ` · ${verification.matchType}` : ''}`
       : (verification?.status ?? 'not verified')],
     ['Deployed by', info.creation?.deployer ? accountLabel(info.creation.deployer, { withAddress: true }) : null],
-    ['Deployed at', info.creation?.blockHeight != null ? `block ${formatCount(info.creation.blockHeight)} · ${formatTime(info.creation.timestamp)}` : null],
+    ...contractFactoryRows(info),
+    [info.creation?.attribution === 'first-log' ? 'First seen' : 'Deployed at', info.creation?.blockHeight != null ? `block ${formatCount(info.creation.blockHeight)} · ${formatTime(info.creation.timestamp)}` : null],
+    ['Proxy', contractProxyLine(info)],
     ['Code', info.codeSize != null ? `${formatCount(info.codeSize)} bytes${info.codeHash ? ` · ${shortHash(info.codeHash)}` : ''}` : null],
     ['Transactions', info.txCount != null ? formatCount(info.txCount) : null],
     ['Logs', info.logCount != null ? formatCount(info.logCount) : null],

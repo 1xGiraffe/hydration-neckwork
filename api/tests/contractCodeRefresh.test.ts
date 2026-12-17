@@ -19,7 +19,7 @@ vi.mock('../src/services/substrateRpc.ts', () => ({
 const PIN = { block: 15_600_000, blockHash: '0x' + 'ab'.repeat(32), indexedHead: 15_600_002, finalizedHead: 15_600_000 }
 vi.mock('../src/services/pinnedBlock.ts', () => ({ loadPinnedSubstrateBlock: async () => PIN }))
 
-const { refreshContractCode, initContractRegistryService } = await import('../src/services/contractRegistryService.ts')
+const { refreshContractCode, discoverContracts, initContractRegistryService } = await import('../src/services/contractRegistryService.ts')
 
 const HOLLAR = '0x531a654d1696ed52e7275a8cede955e82620f99a'
 const ATOKEN = '0x02639ec01313c8775fae74f2dad1118c8a8a86da'
@@ -28,7 +28,7 @@ const PLANTED = '0x1234567890abcdef1234567890abcdef12345678'
 
 const storageKey = (h160: string) => '0x' + 'f'.repeat(96) + h160.slice(2)
 
-type SnapRow = { address: string; kind: string; code_hash: string; code_size: number; destroyed: number }
+type SnapRow = { address: string; kind: string; code_hash: string; code_size: number; destroyed: number; clone_of?: string }
 
 function fakeClient(prevSnapshot: SnapRow[]) {
   const inserts: { table: string; values: Record<string, unknown>[] }[] = []
@@ -168,5 +168,58 @@ describe('refreshContractCode', () => {
       address: ATOKEN, kind: 'contract', code_size: 3,
       code_hash: keccakAsHex(new Uint8Array([0x60, 0x00, 0x80])), destroyed: 0,
     })
+  })
+})
+
+// An EIP-1167 clone's AccountCodes value: SCALE compact length 45 (0xb4), then the stub.
+const CLONE = '0x' + 'c1'.repeat(20)
+const IMPL = '0xfddb5acb121a6abab4919cfc1672250697163bed'
+const cloneCode = '0xb4' + '363d3d373d3d3d363d73' + IMPL.slice(2) + '5af43d82803e903d91602b57fd5bf3'
+
+describe('discoverContracts', () => {
+  it('writes only addresses new to the snapshot — code, their slots and clone link — and never tombstones', async () => {
+    const client = fakeClient([
+      { address: HOLLAR, kind: 'contract', code_hash: '0xaa', code_size: 3, destroyed: 0 },
+      { address: ATOKEN, kind: 'contract', code_hash: '0xbb', code_size: 9, destroyed: 0 },
+    ])
+    initContractRegistryService(client)
+    // ATOKEN is missing from this enumeration: only a full pass may call it destroyed.
+    allKeys.mockResolvedValueOnce([storageKey(HOLLAR), storageKey(CLONE)])
+    storageBatch.mockImplementationOnce(async keys => { expect(keys).toEqual([storageKey(CLONE)]); return [cloneCode] })
+    storageBatch.mockImplementationOnce(async keys => { expect(keys).toHaveLength(2); return [null, null] }) // CLONE's slots only
+    await discoverContracts()
+    const rows = snapshotRows(client)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ address: CLONE, kind: 'contract', code_size: 45, clone_of: IMPL, implementation: '', beacon: '', destroyed: 0, snapshot_block: PIN.block })
+  })
+
+  it('reads nothing past the enumeration and writes nothing when no address is new', async () => {
+    const client = fakeClient([{ address: HOLLAR, kind: 'contract', code_hash: '0xaa', code_size: 3, destroyed: 0 }])
+    initContractRegistryService(client)
+    allKeys.mockResolvedValueOnce([storageKey(HOLLAR)])
+    await discoverContracts()
+    expect(storageBatch).not.toHaveBeenCalled()
+    expect(snapshotRows(client)).toEqual([])
+  })
+})
+
+describe('refreshContractCode clone links', () => {
+  it('reads the code of a clone-sized contract snapshotted before its link was read, keeping its stored identity', async () => {
+    const client = fakeClient([{ address: CLONE, kind: 'contract', code_hash: '0xcc', code_size: 45, destroyed: 0 }])
+    initContractRegistryService(client)
+    allKeys.mockResolvedValueOnce([storageKey(CLONE)])
+    storageBatch.mockResolvedValueOnce([cloneCode])   // its code
+    storageBatch.mockResolvedValueOnce([null, null])  // its ERC-1967 slots
+    await refreshContractCode()
+    expect(snapshotRows(client)[0]).toMatchObject({ address: CLONE, code_hash: '0xcc', code_size: 45, clone_of: IMPL })
+  })
+
+  it('carries a stored clone link without reading the code again', async () => {
+    const client = fakeClient([{ address: CLONE, kind: 'contract', code_hash: '0xcc', code_size: 45, destroyed: 0, clone_of: IMPL }])
+    initContractRegistryService(client)
+    allKeys.mockResolvedValueOnce([storageKey(CLONE)])
+    storageBatch.mockImplementationOnce(async keys => { expect(keys).toHaveLength(2); return [null, null] }) // slots only
+    await refreshContractCode()
+    expect(snapshotRows(client)[0]).toMatchObject({ address: CLONE, clone_of: IMPL })
   })
 })

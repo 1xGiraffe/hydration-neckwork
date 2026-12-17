@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { addressFromWord, buildProxyLinks, BEACON_UPGRADED_TOPIC, UPGRADED_TOPIC, type UpgradeEventRow } from '../src/services/contractRegistryService.ts'
+import { addressFromWord, buildProxyLinks, minimalProxyTarget, EIP1167_CODE_SIZES, BEACON_UPGRADED_TOPIC, UPGRADED_TOPIC, type UpgradeEventRow } from '../src/services/contractRegistryService.ts'
+import { hexToU8a } from '@polkadot/util'
 
 // The issue's example: governance dispatcher proxy → GovernanceDispatcher implementation.
 const PROXY = '0x00302167f9597b9d90bd342311c5c4be39bf0fa0'
@@ -22,7 +23,7 @@ describe('addressFromWord', () => {
 describe('buildProxyLinks', () => {
   it('links a proxy to the implementation its slot names, with no event and no verification', () => {
     const l = buildProxyLinks([slot(PROXY, IMPL), slot(IMPL)], [])
-    expect(l.proxies.get(PROXY)).toEqual({ implementation: IMPL, beacon: null, history: [] })
+    expect(l.proxies.get(PROXY)).toEqual({ kind: 'erc1967', implementation: IMPL, beacon: null, history: [] })
     expect(l.proxies.has(IMPL)).toBe(false)
     expect(l.currentOf.get(IMPL)).toEqual([PROXY])
   })
@@ -82,5 +83,32 @@ describe('buildProxyLinks', () => {
 
   it('is not a proxy with empty slots and no upgrade', () => {
     expect(buildProxyLinks([slot(PROXY)], []).proxies.size).toBe(0)
+  })
+})
+
+describe('EIP-1167 clones', () => {
+  const CLONE = '0x' + 'c1'.repeat(20)
+  const stub = (impl: string) => hexToU8a('0x363d3d373d3d3d363d73' + impl.slice(2) + '5af43d82803e903d91602b57fd5bf3')
+
+  it('reads the implementation out of both published stub forms, and nothing else', () => {
+    expect(minimalProxyTarget(stub(IMPL))).toBe(IMPL)
+    expect(minimalProxyTarget(hexToU8a('0x3d3d3d3d363d3d37363d73' + IMPL.slice(2) + '5af43d3d93803e602a57fd5bf3'))).toBe(IMPL)
+    expect(minimalProxyTarget(stub('0x' + '0'.repeat(40)))).toBeNull()
+    expect(minimalProxyTarget(hexToU8a('0x6080604052'))).toBeNull()
+    const almost = stub(IMPL); almost[44] = 0x00
+    expect(minimalProxyTarget(almost)).toBeNull()
+    expect([...EIP1167_CODE_SIZES].sort()).toEqual([44, 45])
+  })
+
+  it('links a clone to its implementation with no history, and lists it among the implementation\'s proxies', () => {
+    const l = buildProxyLinks([{ ...slot(CLONE), clone_of: IMPL }, slot(IMPL)], [])
+    expect(l.proxies.get(CLONE)).toEqual({ kind: 'eip1167', implementation: IMPL, beacon: null, history: [] })
+    expect(l.currentOf.get(IMPL)).toEqual([CLONE])
+  })
+
+  it('lets an ERC-1967 reading of the same address win', () => {
+    const l = buildProxyLinks([{ ...slot(PROXY, IMPL), clone_of: OLD }], [])
+    expect(l.proxies.get(PROXY)?.kind).toBe('erc1967')
+    expect(l.proxies.get(PROXY)?.implementation).toBe(IMPL)
   })
 })
