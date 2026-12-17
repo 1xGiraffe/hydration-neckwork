@@ -364,12 +364,31 @@ describe('volume repair helpers', () => {
           { assetId: 69, symbol: 'GDOT', decimals: 18 },
           { assetId: 690, symbol: '2-Pool-GDOT', decimals: 18 },
         ],
-        atoken_equivalences: [],
-        lp_equivalences: [],
       },
     }))
 
     expect(canonicalAssetId(690, aliases)).toBe(69)
+  })
+
+  // Live books with the snapshot's lists and nothing else: 2-Pool-HUSDT (115) is
+  // no alias of HUSDT (1111) there, and its candle volume stays under 115.
+  it('takes the snapshot\'s explicit equivalences as the whole alias state, guessing nothing', () => {
+    const aliases = aliasStateFromSnapshot(JSON.stringify({
+      assets: {
+        items: [
+          { assetId: 115, symbol: '2-Pool-HUSDT', decimals: 18 },
+          { assetId: 1111, symbol: 'HUSDT', decimals: 18 },
+          { assetId: 1115, symbol: 'HUSDT', decimals: 18 },
+          { assetId: 5, symbol: 'DOT', decimals: 10 },
+          { assetId: 1001, symbol: 'aDOT', decimals: 10 },
+        ],
+        atoken_equivalences: [[5, 1001]],
+        lp_equivalences: [],
+      },
+    }))
+
+    expect(canonicalAssetId(115, aliases)).toBe(115)
+    expect(canonicalAssetId(1001, aliases)).toBe(5)
   })
 
   it('skips wrapper self-conversions before account and price aggregation', () => {

@@ -524,10 +524,19 @@ export function aliasStateFromSnapshot(payloadJson: string): AliasState {
     }
   }
 
-  const inferred = aliasStateFromAssetRows((payload.assets?.items ?? []).flatMap(item => {
-    if (typeof item.symbol !== 'string') return []
-    return [{ asset_id: item.assetId, symbol: item.symbol, decimals: item.decimals }]
-  }))
+  // The live indexer canonicalizes with exactly the equivalence lists its tracker
+  // held, which the snapshot records. Where it records them, they are the whole
+  // alias state: guessing more from symbols books a share under a wrapper live
+  // never used (2-Pool-HUSDT 115 under HUSDT 1111, a symbol two assets carry,
+  // while the candle keeps 115 — the share/wrapper rule refuses an ambiguous
+  // symbol, see lpAliasesFor). Only a snapshot without the lists is guessed.
+  const explicit = Array.isArray(payload.assets?.atoken_equivalences) && Array.isArray(payload.assets?.lp_equivalences)
+  const inferred = explicit
+    ? { atokenToBase: new Map<number, number>(), lpToDisplay: new Map<number, number>() }
+    : aliasStateFromAssetRows((payload.assets?.items ?? []).flatMap(item => {
+      if (typeof item.symbol !== 'string') return []
+      return [{ asset_id: item.assetId, symbol: item.symbol, decimals: item.decimals }]
+    }))
   const atokenToBase = new Map(inferred.atokenToBase)
   for (const [baseId, aTokenId] of parseEquivalenceList(payload.assets?.atoken_equivalences)) {
     atokenToBase.set(aTokenId, baseId)
