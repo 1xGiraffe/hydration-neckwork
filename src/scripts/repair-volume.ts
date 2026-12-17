@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import type { ClickHouseSettings } from '@clickhouse/client'
 import { createClickHouseClient, type ClickHouseClient } from '../db/client.js'
@@ -37,6 +38,8 @@ interface Args {
   lastHours?: number
   lastDays?: number
   allHistory: boolean
+  /** A file of block heights to repair one by one instead of a range (`--block-list`). */
+  blockList?: string
   targets: Set<RepairTarget>
   assetIds?: Set<number>
   chunkSize: number
@@ -160,6 +163,8 @@ export function parseArgs(argv = process.argv.slice(2)): Args {
       args.apply = true
     } else if (arg === '--all-history') {
       args.allHistory = true
+    } else if (arg.startsWith('--block-list=')) {
+      args.blockList = arg.slice('--block-list='.length)
     } else if (arg.startsWith('--from-block=')) {
       args.fromBlock = parsePositiveInt(arg.split('=')[1])
     } else if (arg.startsWith('--to-block=')) {
@@ -191,6 +196,12 @@ export function parseArgs(argv = process.argv.slice(2)): Args {
   // end up with old+new volume and corrupted open/close extremes. An OHLC rebuild for the repaired
   // range is therefore mandatory whenever prices are touched, regardless of --skip-ohlc or a custom
   // --targets= list that omits 'ohlc'.
+  // A block list rewrites single blocks' per-account rows, for a booking change that
+  // moves no candle volume (an ICE attribution rule, say). Prices and candles are
+  // range repairs; a list must not touch them.
+  if (args.blockList != null && (args.targets.size !== 1 || !args.targets.has('trade-volume'))) {
+    throw new Error('--block-list repairs trade volume only: pass --targets=trade-volume')
+  }
   if (args.targets.has('prices') && !args.targets.has('ohlc')) {
     args.targets.add('ohlc')
     console.log('[volume-repair] prices repair rewrites rows feeding the OHLC materialized views; forcing OHLC rebuild for the repaired range (--skip-ohlc ignored)')
@@ -212,6 +223,9 @@ Ranges, choose one:
   --last-hours=N                      Repair the latest N hours, capped by the safety lag.
   --last-days=N                       Repair the latest N days, capped by the safety lag.
   --all-history                       Repair all raw swap history, capped by the safety lag.
+  --block-list=FILE                   Repair the block heights in FILE (whitespace or comma
+                                      separated, deduplicated) one block at a time, each
+                                      within the safety lag. Requires --targets=trade-volume.
 
 Options:
   --targets=all|trade-volume,prices,ohlc
@@ -871,6 +885,17 @@ async function blockRangeForTimeRange(client: ClickHouseClient, fromTime: string
   return { from: Number(rows[0]?.min_block) || 0, to: Number(rows[0]?.max_block) || 0 }
 }
 
+/** The heights a `--block-list` file names, deduplicated and ascending. */
+export function parseBlockList(text: string): number[] {
+  const heights = new Set<number>()
+  for (const token of text.split(/[\s,]+/)) {
+    if (token.length === 0) continue
+    if (!/^\d+$/.test(token)) throw new Error(`--block-list: not a block height: ${token}`)
+    heights.add(Number(token))
+  }
+  return [...heights].sort((a, b) => a - b)
+}
+
 export async function resolveRange(client: ClickHouseClient, args: Args): Promise<{ from: number; to: number; safeTip: number }> {
   const safeTip = await getSafeTip(client, args.safetyLagBlocks)
   let range: { from: number; to: number }
@@ -1224,11 +1249,18 @@ async function insertPriceRows(client: ClickHouseClient, rows: PriceRow[]): Prom
   })
 }
 
-async function repairChunk(
+export async function repairChunk(
   client: ClickHouseClient,
   options: {
     from: number
     to: number
+    /**
+     * Refuse, before deleting anything, a chunk that decodes to no trade at all.
+     * A block list names blocks KNOWN to hold trades, so an empty reconstruction
+     * there means the source rows were not read, and deleting the stored rows
+     * would replace them with nothing.
+     */
+    refuseEmpty?: boolean
     unifiedSwapFromBlock: number
     targets: Set<RepairTarget>
     targetAssetIds?: Set<number>
@@ -1241,6 +1273,9 @@ async function repairChunk(
     queryIceSolutionCalls(client, options.from, options.to),
   ])
   const trades = decodeBlockTrades(events, options.uniswapV3Pools, iceSolutions)
+  if (options.refuseEmpty && trades.length === 0) {
+    throw new Error(`[volume-repair] ${options.from}..${options.to} decoded no trade; refusing to delete its stored rows`)
+  }
   const eventBlocks = [...new Set(trades.map(row => row.blockHeight))]
   const snapshots = await querySnapshots(client, eventBlocks)
   const missingSnapshots = eventBlocks.filter(blockHeight => !snapshots.has(blockHeight))
@@ -1287,6 +1322,10 @@ async function repairChunk(
     repairedPriceRows = buildRepairedPriceRows(existingRows, correctedPriceRows)
   }
 
+  if (options.refuseEmpty && tradeRows.length === 0) {
+    throw new Error(`[volume-repair] ${options.from}..${options.to} rebuilt no account row; refusing to delete its stored rows`)
+  }
+
   if (options.apply) {
     if (options.targets.has('trade-volume')) {
       await client.command({
@@ -1326,6 +1365,28 @@ async function blockTimeBounds(client: ClickHouseClient, from: number, to: numbe
   return { startTime: rows[0]?.start_time, endTime: rows[0]?.end_time }
 }
 
+/** `--block-list`: each listed block's per-account rows rewritten, one block per chunk. */
+async function repairBlockList(client: ClickHouseClient, args: Args): Promise<void> {
+  const blocks = parseBlockList(await readFile(args.blockList as string, 'utf8'))
+  const safeTip = await getSafeTip(client, args.safetyLagBlocks)
+  const beyond = blocks.filter(block => block > safeTip)
+  if (beyond.length > 0) throw new Error(`--block-list: ${beyond.length} blocks above the safe tip ${safeTip}, first ${beyond[0]}`)
+  const unifiedSwapFromBlock = await getUnifiedSwapFromBlock(client)
+  const uniswapV3Pools = await loadUniswapV3PoolIndex(client)
+  console.log(`[volume-repair] ${args.apply ? 'APPLY' : 'DRY RUN'} ${blocks.length} listed blocks (trade-volume), safe_tip=${safeTip}`)
+  if (!args.apply) console.log('[volume-repair] Pass --apply to mutate ClickHouse.')
+  let totalRows = 0
+  for (const block of blocks) {
+    const result = await repairChunk(client, {
+      from: block, to: block, unifiedSwapFromBlock, targets: args.targets,
+      targetAssetIds: args.assetIds, apply: args.apply, uniswapV3Pools, refuseEmpty: true,
+    })
+    totalRows += result.tradeRows
+    console.log(`[volume-repair] ${block}: ${result.events} events -> ${result.tradeRows} account rows`)
+  }
+  console.log(`[volume-repair] Done: ${blocks.length} blocks -> ${totalRows} account rows`)
+}
+
 async function main(): Promise<void> {
   const args = parseArgs()
   if (args.help) {
@@ -1335,6 +1396,10 @@ async function main(): Promise<void> {
 
   const client = createClickHouseClient()
   try {
+    if (args.blockList != null) {
+      await repairBlockList(client, args)
+      return
+    }
     const { from, to, safeTip } = await resolveRange(client, args)
     if (from > to) {
       throw new Error(`Repair range is fully inside the safety lag. Safe tip is ${safeTip}.`)

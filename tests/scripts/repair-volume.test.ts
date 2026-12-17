@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { extractTradeVolumeFromSwaps } from '../../src/blocks/extractVolume.ts'
 import {
   aggregateTradeRows,
+  parseBlockList,
+  repairChunk,
   aliasStateFromSnapshot,
   buildRepairedPriceRows,
   canonicalAssetId,
@@ -643,5 +645,52 @@ describe('volume repair: Uniswap v3 pool swaps', () => {
 
   it('ignores EVM.Log rows without a pool index', () => {
     expect(decodeBlockTrades([swapRow(14395782, 4)])).toEqual([])
+  })
+})
+
+describe('--block-list', () => {
+  it('reads heights deduplicated and ascending, and refuses anything else', () => {
+    expect(parseBlockList('18236378\n18236372, 18236378\n\n')).toEqual([18236372, 18236378])
+    expect(() => parseBlockList('18236378 x')).toThrow(/not a block height/)
+  })
+
+  it('repairs trade volume only', () => {
+    expect(() => parseArgs(['--block-list=f'])).toThrow(/--targets=trade-volume/)
+    expect(parseArgs(['--block-list=f', '--targets=trade-volume'])).toMatchObject({ blockList: 'f' })
+  })
+
+  it('refuses a listed block whose trades rebuild no account row, before deleting anything', async () => {
+    const commands: string[] = []
+    const feeProcessor = '0x6d6f646c66656570726f632f0000000000000000000000000000000000000000'
+    const client = {
+      query: async ({ query }: { query: string }) => ({
+        json: async () => query.includes('raw_events') ? [{
+          block_height: 18236378, extrinsic_index: 1, event_index: 0, event_name: 'Broadcast.Swapped3',
+          args_json: JSON.stringify({ swapper: feeProcessor, fillerType: { __kind: 'Omnipool' }, operation: { __kind: 'ExactIn' },
+            inputs: [{ asset: 5, amount: '10' }], outputs: [{ asset: 0, amount: '20' }] }),
+        }] : query.includes('raw_block_snapshots') ? [{ block_height: 18236378, payload_json: '{}' }] : [],
+      }),
+      command: async ({ query }: { query: string }) => { commands.push(query) },
+      insert: async () => { commands.push('insert') },
+    } as unknown as ClickHouseClient
+    await expect(repairChunk(client, {
+      from: 18236378, to: 18236378, unifiedSwapFromBlock: 0, targets: new Set(['trade-volume']),
+      apply: true, uniswapV3Pools: new Map(), refuseEmpty: true,
+    })).rejects.toThrow(/rebuilt no account row/)
+    expect(commands).toEqual([])
+  })
+
+  it('refuses a listed block that decodes to no trade, before deleting anything', async () => {
+    const commands: string[] = []
+    const client = {
+      query: async () => ({ json: async () => [] }),
+      command: async ({ query }: { query: string }) => { commands.push(query) },
+      insert: async () => { commands.push('insert') },
+    } as unknown as ClickHouseClient
+    await expect(repairChunk(client, {
+      from: 18236378, to: 18236378, unifiedSwapFromBlock: 0, targets: new Set(['trade-volume']),
+      apply: true, uniswapV3Pools: new Map(), refuseEmpty: true,
+    })).rejects.toThrow(/decoded no trade/)
+    expect(commands).toEqual([])
   })
 })
