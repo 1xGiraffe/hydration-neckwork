@@ -5,6 +5,7 @@ import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { chunkByParamBytes, inChunkedSql, mapParamChunks } from '../db/queryParams.ts'
 import { rayMul, settledAmount } from './aaveMath.ts'
 import { onBehalfActorsFor } from './onBehalfActors.ts'
+import { liquidationContexts, liquidationEventKey, type LiquidationContextEvent } from './mmLiquidationContext.ts'
 import { usdOfRaw } from './assetValue.ts'
 import { blockClock, heightAtOrBeforeExact, timeUpperBoundOfHeight, type BlockClock } from './blockClock.ts'
 import { chDateTime, chTimestamp } from './clickhouseTime.ts'
@@ -13105,6 +13106,18 @@ export interface ActivityRow {
   mmAction?: string          // money-market: Supply/Borrow/Repay/Withdraw/LiquidationCall
   mmMarketKey?: string       // absent for legacy/unknown pools; `core` is primary
   mmMarket?: string          // display label; UI only calls out supplemental markets
+  // A LiquidationCall's other leg, from the event's own args (withLiquidationDetails;
+  // `asset`/`amount` stay the collateral seized): the debt asset repaid, the raw amount
+  // repaid (`debtToCover`), its value at event time by the row's own valuation path, and
+  // the liquidator — absent on a GIGAHDX liquidation, which the protocol always executes
+  // from the Treasury, so naming it says nothing.
+  mmDebtAsset?: AssetRef | null
+  mmDebtAmount?: string | null
+  mmDebtValueUsd?: number | null
+  mmLiquidator?: AccountRef | null
+  // A GIGAHDX liquidation's seized stake, unwrapped into HDX (raw HDX), from the
+  // extrinsic's Liquidation.GigaHdxLiquidated.
+  mmHdxSeized?: string | null
   stakingAction?: string
   // Bonds pallet: Issue mints bond tokens against the underlying parked in the pot,
   // Redeem burns them for the underlying 1:1 after maturity. `asset`/`amount` are the
@@ -18306,42 +18319,132 @@ async function getRecentBonds(limit: number, from?: string, to?: string, account
     .slice(offset, offset + limit)
 }
 
-// The activity surfaces, each marking the trades that were a bond's LBP purchase or sell
-// back (withBondSaleTrades) on the way out — one place, so the global, block, extrinsic,
-// pool, asset, account and tag feeds and every consumer of them (the MCP, notifications)
-// name the same row the same way. The `bond` family's own feed lists them through
-// getRecentBonds (bondSaleTradeRows), which marks them with the same rule.
+// The events withLiquidationDetails reads for a page: every LiquidationCall of the page's
+// blocks, each with its extrinsic (the EVM.Log at the same event index carries it), and
+// those blocks' GigaHdxLiquidated events. One
+// statement, block-key bounded on both tables; a replayed row is collapsed by key.
+async function liquidationContextEvents(blocks: number[]): Promise<LiquidationContextEvent[]> {
+  if (!blocks.length) return []
+  return cached(`explorer:mm-liquidation-context:${blocks.join(',')}`, 60_000, async () => {
+    const liqBlocks = `(SELECT block_height FROM price_data.raw_money_market_events
+                        WHERE block_height IN (${blocks.join(',')}) AND event_name = 'LiquidationCall')`
+    const res = await client.query({
+      query: `SELECT toString(m.event_name) AS kind, m.block_height AS block_height, m.event_index AS event_index, m.args AS args, e.xi AS extrinsic_index
+              FROM (
+                SELECT block_height, event_index, event_name, argMax(decoded_args_json, ingested_at) AS args
+                FROM price_data.raw_money_market_events
+                WHERE block_height IN ${liqBlocks} AND event_name = 'LiquidationCall'
+                GROUP BY block_height, event_index, event_name
+              ) AS m
+              LEFT JOIN (
+                SELECT block_height, event_index, any(extrinsic_index) AS xi
+                FROM price_data.raw_events
+                WHERE block_height IN ${liqBlocks} AND event_name = 'EVM.Log'
+                GROUP BY block_height, event_index
+              ) AS e ON e.block_height = m.block_height AND e.event_index = m.event_index
+              UNION ALL
+              SELECT 'GigaHdxLiquidated' AS kind, block_height, event_index, argMax(args_json, ingested_at) AS args, any(extrinsic_index) AS extrinsic_index
+              FROM price_data.raw_events
+              WHERE block_height IN ${liqBlocks} AND event_name = 'Liquidation.GigaHdxLiquidated'
+              GROUP BY block_height, event_index`,
+      format: 'JSONEachRow',
+    })
+    const rows = await res.json<{ kind: string; block_height: number; event_index: number; args: string; extrinsic_index: number | null }>()
+    return rows.flatMap((r): LiquidationContextEvent[] => {
+      if (r.kind !== 'LiquidationCall' && r.kind !== 'GigaHdxLiquidated') return []
+      const args = safeJson(r.args)
+      if (!args || typeof args !== 'object') return []
+      return [{
+        kind: r.kind, blockHeight: Number(r.block_height), eventIndex: Number(r.event_index),
+        extrinsicIndex: r.extrinsic_index == null ? null : Number(r.extrinsic_index),
+        args: args as Record<string, unknown>,
+      }]
+    })
+  })
+}
+
+/**
+ * Completes every money-market liquidation row on a page from its LiquidationCall's own
+ * args (mmLiquidationContext.ts): the debt asset and raw amount repaid, that amount's
+ * event-time value (applyHistoricalUsd, the path the row's own `valueUsd` takes), the
+ * liquidator (not on a GIGAHDX row: always the protocol's Treasury), and a GIGAHDX
+ * liquidation's HDX seized. In place, the rows returned: no row is added, removed or
+ * reordered. One read per page, only when it holds a LiquidationCall; a failed read leaves
+ * the rows as they were built.
+ */
+export async function withLiquidationDetails<T extends ActivityRow>(rows: T[]): Promise<T[]> {
+  const candidates = rows.filter(r => r.type === 'mm' && r.eventIndex != null && r.blockHeight > 0
+    && r.mmAction === 'LiquidationCall')
+  if (!candidates.length) return rows
+  let contexts: ReturnType<typeof liquidationContexts>
+  try {
+    contexts = liquidationContexts(await liquidationContextEvents([...new Set(candidates.map(r => r.blockHeight))].sort((a, b) => a - b)))
+  } catch (error) {
+    console.warn('[explorer] liquidation details unavailable', (error as Error).message)
+    return rows
+  }
+  const debtValues: Array<{ row: T; debt: AssetRef; raw: string; valueUsd: number | null }> = []
+  for (const r of candidates) {
+    const ctx = contexts.get(liquidationEventKey(r.blockHeight, r.eventIndex!))
+    if (!ctx) continue
+    const debtId = ctx.debtAsset ? assetIdFromMmAddress(ctx.debtAsset) : null
+    const debt = debtId != null ? asset(debtId) : null
+    r.mmDebtAsset = debt
+    r.mmDebtAmount = ctx.debtToCover
+    r.mmDebtValueUsd = null
+    if (r.mmMarketKey !== 'gigahdx') r.mmLiquidator = ctx.liquidator ? accountRef(h160AccountId(ctx.liquidator)) : null
+    if (ctx.hdxSeized != null) r.mmHdxSeized = ctx.hdxSeized
+    if (debt && ctx.debtToCover != null) debtValues.push({ row: r, debt, raw: ctx.debtToCover, valueUsd: null })
+  }
+  if (debtValues.length) {
+    try {
+      await applyHistoricalUsd(debtValues, v => histLeg(v.debt, v.raw, v.row.timestamp))
+      for (const v of debtValues) v.row.mmDebtValueUsd = v.valueUsd
+    } catch (error) {
+      console.warn('[explorer] liquidation debt values unavailable', (error as Error).message)
+    }
+  }
+  return rows
+}
+
+// The activity surfaces, each marking on the way out the trades that were a bond's LBP
+// purchase or sell back (withBondSaleTrades) and completing every money-market
+// liquidation and its funding borrow (withLiquidationDetails) — one place, so the
+// global, block, extrinsic, pool, asset, account and tag feeds and every consumer of
+// them (the activity detail page, the MCP, notifications) name the same row the same
+// way. The `bond` family's own feed lists them through getRecentBonds
+// (bondSaleTradeRows), which marks them with the same rule.
 export async function getRecentActivity(...args: Parameters<typeof getRecentActivityUnmarked>): Promise<Awaited<ReturnType<typeof getRecentActivityUnmarked>>> {
   const rows = await getRecentActivityUnmarked(...args)
-  return rows ? withBondSaleTrades(rows) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
 }
 export async function getExtrinsicActivity(...args: Parameters<typeof getExtrinsicActivityUnmarked>): Promise<Awaited<ReturnType<typeof getExtrinsicActivityUnmarked>>> {
   const rows = await getExtrinsicActivityUnmarked(...args)
-  return rows ? withBondSaleTrades(rows) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
 }
 export async function getBlockActivity(...args: Parameters<typeof getBlockActivityUnmarked>): Promise<Awaited<ReturnType<typeof getBlockActivityUnmarked>>> {
   const rows = await getBlockActivityUnmarked(...args)
-  return rows ? withBondSaleTrades(rows) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
 }
 export async function getPoolSwaps(...args: Parameters<typeof getPoolSwapsUnmarked>): Promise<Awaited<ReturnType<typeof getPoolSwapsUnmarked>>> {
   const rows = await getPoolSwapsUnmarked(...args)
-  return rows ? withBondSaleTrades(rows) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
 }
 export async function getAssetActivity(...args: Parameters<typeof getAssetActivityUnmarked>): Promise<Awaited<ReturnType<typeof getAssetActivityUnmarked>>> {
   const rows = await getAssetActivityUnmarked(...args)
-  return rows ? withBondSaleTrades(rows) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
 }
 export async function getAddressActivity(...args: Parameters<typeof getAddressActivityUnmarked>): Promise<Awaited<ReturnType<typeof getAddressActivityUnmarked>>> {
   const rows = await getAddressActivityUnmarked(...args)
-  return rows ? withBondSaleTrades(rows) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
 }
 export async function getTagActivity(...args: Parameters<typeof getTagActivityUnmarked>): Promise<Awaited<ReturnType<typeof getTagActivityUnmarked>>> {
   const rows = await getTagActivityUnmarked(...args)
-  return rows ? withBondSaleTrades(rows) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
 }
 export async function getListTagActivity(...args: Parameters<typeof getListTagActivityUnmarked>): Promise<Awaited<ReturnType<typeof getListTagActivityUnmarked>>> {
   const rows = await getListTagActivityUnmarked(...args)
-  return rows ? withBondSaleTrades(rows) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
 }
 /** An account set's LBP purchases and sells back in a window, as the `bond` feed lists them, inside `blocks` when given. */
 async function accountBondSaleTradeRows(accounts: string[], from: string | undefined, to: string | undefined, action: string | undefined, filters: ValueListFilters, blocks?: number[]): Promise<ActivityRow[]> {

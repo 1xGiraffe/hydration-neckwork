@@ -2,7 +2,7 @@
 import { useMemo } from 'react'
 import { Link, paths } from '../router'
 import type { ActivitySlug } from '../router'
-import { F, Amt, Usd, AddrPill, AssetChip, AssetAmount, AssetIcon, rowNav, Ago, Waiting, AccountEmoji, ShortAddr, TagIcon, tagMemberSuffix, VoteSideBadge, TableSkeleton, Dash, EmptyRow, ErrorRow, pendingRows, LiveAnchor, ContractGlyph } from './ui'
+import { F, Amt, Usd, AddrPill, AssetChip, AssetAmount, AssetIcon, rowNav, Ago, Waiting, AccountEmoji, ShortAddr, TagIcon, tagMemberSuffix, VoteSideBadge, TableSkeleton, Dash, EmptyRow, ErrorRow, pendingRows, LiveAnchor, ContractGlyph, NATIVE_ASSET } from './ui'
 import { useNewRows } from '../hooks/useNewRows'
 import { LIQ_LABELS, MM_LABELS, OTC_LABELS, activityBadge, BOND_LABELS, JUICER_LABELS, BIL_LABELS, intentLabel } from './activityColors'
 import { parseUtcTimestamp } from '../utils/time'
@@ -422,6 +422,21 @@ function BilFlow({ r, headed }: { r: ActivityRow; headed?: boolean }) {
   return <span className="asset-flow">{amount}{req}</span>
 }
 
+// A liquidation's phrase: the collateral seized, the debt repaid for it and who repaid
+// it (a GIGAHDX liquidation names no liquidator: the protocol always executes it, and
+// instead states the HDX the seized stake was unwrapped into). Headed, the liquidator
+// and the HDX have rows of their own on the detail page.
+function LiquidationFlow({ r, asset, headed }: { r: ActivityRow; asset: NonNullable<ActivityRow['asset']>; headed?: boolean }) {
+  return (
+    <span className="asset-flow">
+      <AssetAmount asset={asset} raw={r.amount} />
+      {r.mmDebtAsset && r.mmDebtAmount != null && <><span className="muted">· repaid</span><AssetAmount asset={r.mmDebtAsset} raw={r.mmDebtAmount} /></>}
+      {!headed && r.mmLiquidator && <><span className="muted">· by</span><AddrPill account={r.mmLiquidator} noCopy /></>}
+      {!headed && r.mmHdxSeized != null && <span className="muted">· <Amt raw={r.mmHdxSeized} dec={NATIVE_ASSET.decimals} /> HDX seized</span>}
+    </span>
+  )
+}
+
 // One row's activity, as a phrase. `headed` marks a surface whose page HEADER
 // already states the row's context — the detail pages do, a list row has no header
 // above it — so there the phrase drops the facts the header repeats and keeps only
@@ -578,6 +593,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
   }
   if (r.type === 'juicer') return <JuicerFlow r={r} headed={headed} />
   if (r.type === 'bil') return <BilFlow r={r} headed={headed} />
+  if (r.type === 'mm' && r.mmAction === 'LiquidationCall' && r.asset) return <LiquidationFlow r={r} asset={r.asset} headed={headed} />
   if ((r.type === 'mm' || r.type === 'liquidity' || r.type === 'staking' || r.type === 'bond') && r.asset) {
     return <span className="asset-flow">{pool}<AssetAmount asset={r.asset} raw={r.amount} /></span>
   }

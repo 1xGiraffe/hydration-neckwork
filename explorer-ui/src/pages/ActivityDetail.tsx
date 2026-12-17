@@ -9,7 +9,7 @@ import { bondFamilyUi } from '../bondFamilies'
 import { bondDate } from '../components/positions/bondStatus'
 import { RevenueRow } from '../components/RevenueRow'
 import { bilRequestHref } from '../components/positions/bilStatus'
-import { PoolBadge, Usd, Amt, ExactAmt, Crumbs, F, AddrPill, AssetChip, FeeAmount, hasTip, hasGas, StatusBadge, FinalizedBadge, CallPill, MomentLink, SkeletonRows, VoteSideBadge, AwaitingBlockCard } from '../components/ui'
+import { PoolBadge, Usd, Amt, ExactAmt, Crumbs, F, AddrPill, AssetChip, FeeAmount, hasTip, hasGas, StatusBadge, FinalizedBadge, CallPill, MomentLink, SkeletonRows, VoteSideBadge, AwaitingBlockCard, NATIVE_ASSET } from '../components/ui'
 import { useAwaitingBlock } from '../hooks/useAwaitingBlock'
 import { convictionLabel, voteSideLabel, voteSubjectLabel } from '../utils/voteRows'
 import type { ActivityRow } from '../types'
@@ -173,6 +173,7 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
             {/* Both read the badge's own label maps, so this page cannot name an
                 action differently from the row that led here. */}
             {row.type === 'mm' && <><div className="dt">Action</div><div className="dd">{MM_LABELS[row.mmAction ?? ''] ?? row.mmAction ?? '—'}</div></>}
+            {row.type === 'mm' && row.mmAction === 'LiquidationCall' && <LiquidationRows row={row} />}
             {row.type === 'liquidity' && <><div className="dt">Action</div><div className="dd">{LIQ_LABELS[row.liqAction ?? ''] ?? LIQ_LABELS.Add}</div></>}
             {/* A concentrated-liquidity act names its pool (a named one leads the Activity
                 phrase above, so only an unnamed one gets a row), and the position NFT or
@@ -305,6 +306,25 @@ function TrappedRows({ row }: { row: ActivityRow }) {
     </>}
     <div className="dt">Recovery</div>
     <div className="dd muted">Only {from} can claim it, with an XCM program sent from its own origin (ClaimAsset), paying Hydration's fee in an accepted asset.</div>
+  </>
+}
+
+// A liquidation's other side: the debt repaid (and its value at the time), who repaid
+// it, and for a GIGAHDX liquidation the HDX the seized stake was unwrapped into.
+export function LiquidationRows({ row }: { row: ActivityRow }) {
+  return <>
+    {row.mmDebtAsset && row.mmDebtAmount != null && <>
+      <div className="dt">Debt repaid</div>
+      <div className="dd mono"><ExactAmt raw={row.mmDebtAmount} dec={row.mmDebtAsset.decimals} /> <AssetChip asset={row.mmDebtAsset} />{row.mmDebtValueUsd != null && <span className="muted"> · <Usd v={row.mmDebtValueUsd} /></span>}</div>
+    </>}
+    {row.mmLiquidator && <>
+      <div className="dt">Liquidator</div>
+      <div className="dd"><AddrPill account={row.mmLiquidator} /></div>
+    </>}
+    {row.mmHdxSeized != null && <>
+      <div className="dt">HDX seized</div>
+      <div className="dd mono"><ExactAmt raw={row.mmHdxSeized} dec={NATIVE_ASSET.decimals} /> <AssetChip asset={NATIVE_ASSET} /></div>
+    </>}
   </>
 }
 

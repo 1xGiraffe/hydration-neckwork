@@ -449,7 +449,7 @@ export function AssetAmount({ asset, raw, formatted, link = true }: { asset: Ass
 
 // The native asset, for the surfaces that render an amount the chain denominates
 // in HDX without naming an asset alongside it (a transaction fee, a tip).
-const NATIVE_ASSET: AssetRef = { assetId: 0, iconAssetId: 0, symbol: 'HDX', name: 'Hydration', decimals: 12, parachainId: null }
+export const NATIVE_ASSET: AssetRef = { assetId: 0, iconAssetId: 0, symbol: 'HDX', name: 'Hydration', decimals: 12, parachainId: null }
 
 // A transaction fee, in the asset it was actually charged in.
 //

@@ -1093,6 +1093,15 @@ export interface ActivityRow {
   mmAction?: string
   mmMarketKey?: string
   mmMarket?: string
+  // A liquidation's other leg (`asset`/`amount` are the collateral seized): the debt
+  // asset, the raw amount repaid, its value at the time, and the liquidator (absent on a
+  // GIGAHDX liquidation, which the protocol always executes).
+  mmDebtAsset?: AssetRef | null
+  mmDebtAmount?: string | null
+  mmDebtValueUsd?: number | null
+  mmLiquidator?: AccountRef | null
+  // A GIGAHDX liquidation's seized stake, unwrapped into HDX (raw HDX).
+  mmHdxSeized?: string | null
   stakingAction?: string
   // Bonds pallet: Issue mints bond tokens against the underlying parked in the pot,
   // Redeem burns them for the underlying 1:1 after maturity. `asset`/`amount` are
