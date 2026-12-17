@@ -329,6 +329,57 @@ describe('volume repair helpers', () => {
     expect(live.some(row => row.account === pot)).toBe(false)
   })
 
+  // A route leg that fills an OTC order: the fills take the pot's side and the
+  // maker keeps its mirrored one, in live and in repair alike.
+  it('keeps the OTC maker of a fill-booked ICE route leg, exactly as the live extractor does', () => {
+    const pot = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000'
+    const [a, b, maker] = ['a1', 'b2', 'c3'].map(byte => '0x' + byte.repeat(32))
+    const swap = (fillerType: unknown, swapper: string, filler: string, input: [number, bigint], output: [number, bigint]) => ({
+      name: 'Broadcast.Swapped3',
+      args: { fillerType, operation: { __kind: 'ExactIn' }, fees: [], swapper, filler, operationStack: [],
+        inputs: [{ asset: input[0], amount: input[1] }], outputs: [{ asset: output[0], amount: output[1] }] },
+    })
+    const items = [
+      { name: 'OTC.PartiallyFilled', args: { orderId: 7, who: pot, amountIn: 12n, amountOut: 13n, fee: 0n } },
+      swap({ __kind: 'OTC', value: 7 }, maker, pot, [222, 12n], [5, 13n]),
+      swap({ __kind: 'Stableswap' }, pot, 'pool', [10, 300n], [5, 350n]),
+      { name: 'Currencies.Transferred', args: { from: pot, to: a, currencyId: 5, amount: 363n } },
+      { name: 'Currencies.Transferred', args: { from: pot, to: b, currencyId: 222, amount: 320n } },
+    ]
+    const call = { solution: { resolvedIntents: [
+      { id: '0', data: { __kind: 'Swap', value: { assetIn: 222, assetOut: 5, amountIn: '333', amountOut: '363' } } },
+      { id: '1', data: { __kind: 'Swap', value: { assetIn: 10, assetOut: 222, amountIn: '300', amountOut: '320' } } },
+    ], trades: [] } }
+
+    const liveEvents = items.map(item => ({
+      ...item, extrinsicIndex: 2,
+      block: { _runtime: {
+        events: { checkType: (eventName: string) => eventName === item.name },
+        decodeJsonEventRecordArguments: (event: { args: unknown }) => event.args,
+      } },
+    }))
+    const assets = [5, 10, 222]
+    const decimals = new Map(assets.map(id => [id, 0]))
+    const live = extractTradeVolumeFromSwaps(liveEvents, 100, 443, new Map(assets.map(id => [id, '1.000000000000'])), decimals, undefined, {
+      calls: [{ name: 'ICE.submit_solution', extrinsicIndex: 2, address: [], args: call }],
+    })
+    const rawRows = items.map((item, i) => ({
+      block_height: 100, extrinsic_index: 2, event_index: i, event_name: item.name,
+      args_json: JSON.stringify(item.args, (_, v) => typeof v === 'bigint' ? v.toString() : v),
+    }))
+    const trades = decodeBlockTrades(rawRows, new Map(), [{ block_height: 100, extrinsic_index: 2, call_args_json: JSON.stringify(call) }])
+    const aliases: AliasState = { atokenToBase: new Map(), lpToDisplay: new Map(), decimals }
+    const repaired = aggregateTradeRows(trades.flatMap(t =>
+      rowsForTrade(t.trade, 100, aliases, new Map(assets.map(id => [`100:${id}`, '1.000000000000']))).tradeRows))
+
+    const key = (row: { account: string; asset_id: number }) => `${row.account}:${row.asset_id}`
+    const sorted = <T extends { account: string; asset_id: number }>(rows: T[]) => [...rows].sort((x, y) => key(x).localeCompare(key(y)))
+    expect(sorted(repaired)).toEqual(sorted(live))
+    expect(sorted(live.filter(row => row.account === maker)).map(row => [row.asset_id, row.native_volume_sell, row.native_volume_buy, row.counterparty]))
+      .toEqual([[222, '0', '12', 1], [5, '13', '0', 1]])
+    expect(live.some(row => row.account === pot)).toBe(false)
+  })
+
   // A chunk's block list rides to ClickHouse as an HTTP query parameter, which
   // the server caps at 128 KiB: a busy 20,000-block chunk names more blocks than
   // fit. Key lists are therefore sent in slices.

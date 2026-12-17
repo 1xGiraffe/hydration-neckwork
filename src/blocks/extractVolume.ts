@@ -973,11 +973,15 @@ function tradeToAccountVolumeRows(
   // converting collected fees) gets no per-account row: it is not a trader, and
   // there is no account its volume could be handed to. The candle's own volume
   // still counts the swap — only the per-account breakdown drops it.
-  if (account && !isUnattributableVolumePot(account)) {
+  // An ICE route leg of a solution booked to its owners' fills gives its trader
+  // side no row either: the fills carry it (icePotSettlement.ts).
+  if (account && !trade.bookedAsIceFills && !isUnattributableVolumePot(account)) {
     rows.push(...accountSideVolumeRows(trade, account, false, blockHeight, prices, decimals, canonicalizeAssetId));
   }
   // The passive side of a peer-to-peer fill traded too, so it is booked with the
   // legs mirrored. Only OTC sets this; a pool venue has no account to credit.
+  // The maker of an OTC order an ICE route filled traded too, so its side stays
+  // even when the route itself is booked to the owners' fills.
   const counterparty = normalizeAccount(trade.counterparty);
   if (counterparty && counterparty !== account && !isUnattributableVolumePot(counterparty)) {
     rows.push(...accountSideVolumeRows(trade, counterparty, true, blockHeight, prices, decimals, canonicalizeAssetId));
@@ -1003,7 +1007,6 @@ export function extractTradeVolumeFromSwaps(
   const tradeRows: TradeVolumeRow[] = [];
 
   for (const trade of decodeBlockTrades(events, blockHeight, specVersion, options)) {
-    if (trade.bookedAsIceFills) continue;
     tradeRows.push(...tradeToAccountVolumeRows(trade, blockHeight, prices, decimals, canonicalizeAssetId));
   }
 

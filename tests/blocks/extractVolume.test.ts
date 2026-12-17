@@ -1303,6 +1303,33 @@ describe('an ICE solution serving several owners books each owner\'s fill', () =
     const rows = extractTradeVolumeFromSwaps(hubRoute, 100, 443, prices, decimals, undefined, { calls });
     expect([...new Set(rows.map(row => row.account))].sort()).toEqual([B, A].sort());
   });
+
+  // A route leg that fills an OTC order traded with its maker, who is no pool:
+  // the fills take the pot's side, the maker keeps its own, as repair books it.
+  it('keeps the OTC maker\'s side of a route leg the fills booked', () => {
+    const MAKER = '0x' + 'c3'.repeat(32);
+    const otcLeg = [
+      at(createMockEvent('OTC.PartiallyFilled', {
+        orderId: 7, who: ICE_POT, amountIn: 12_000000000000000000n, amountOut: 1310_0000000000n, fee: 0n,
+      })),
+      at(createMockEvent('Broadcast.Swapped3', {
+        fillerType: { __kind: 'OTC', value: 7 }, operation: { __kind: 'ExactIn' },
+        inputs: [{ asset: 222, amount: 12_000000000000000000n }], outputs: [{ asset: 5, amount: 1310_0000000000n }],
+        fees: [], swapper: MAKER, filler: ICE_POT, operationStack: [],
+      })),
+    ];
+    const rows = extractTradeVolumeFromSwaps([...otcLeg, ...events.slice(1)], 100, 443, prices, decimals, undefined, { calls });
+
+    expect(byAccount(rows)).toEqual({
+      [`${A}:222`]: ['333000000000000000000', '0'],
+      [`${A}:5`]: ['0', '36361000000000'],
+      [`${B}:22`]: ['300000000', '0'],
+      [`${B}:222`]: ['0', '320000000000000000000'],
+      [`${MAKER}:5`]: ['13100000000000', '0'],
+      [`${MAKER}:222`]: ['0', '12000000000000000000'],
+    });
+    expect(rows.filter(row => row.account === MAKER).map(row => row.counterparty)).toEqual([1, 1]);
+  });
 });
 
 // The on-chain shape the rule was written for (a solution of 2026-12-17): A sold
