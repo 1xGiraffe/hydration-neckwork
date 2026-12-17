@@ -4,7 +4,7 @@ import { routePage, SUBJECT_ROUTES } from './routePages.ts'
 import { pageApiReads } from './pageReads.ts'
 import { chunkPreloadLink } from './routePreloads.ts'
 import { iconPreconnectLinks } from './pagePreconnects.ts'
-import { accountRef, knownIndexedRawHead, peekAssetsDirectory, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
+import { accountRef, directoryKnowsAccount, knownIndexedRawHead, peekAssetsDirectory, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress } from '../services/addressIdentity.ts'
 import { BOND_SALES, BOND_SALE_TRADES, BOND_SALE_TRADES_BY_EXTRINSIC, bondSaleTradeKey, displayDescriptor, knownExplorerAsset, allExplorerAssets, isStableswapShareToken } from '../services/explorerAssets.ts'
 import { getTag as getSystemTag, allTags } from '../services/tagService.ts'
@@ -251,6 +251,20 @@ export interface PageMeta {
   // discussion is a DiscussionForumPosting, a referendum an Article. Plain data,
   // JSON-escaped where it is written.
   entity?: Record<string, unknown>
+  // A page with no content of its own, kept out of the index with `noindex` (its
+  // links are still followed) and never listed in the sitemap. Two kinds:
+  // - an archive governance record with no text (isThinArchivePost);
+  // - a well-formed address the chain has never shown: no name, no tag, and no row
+  // in the account directory, which holds every account ever seen whether it
+  // holds anything now or not. Any string of the right shape is a URL, so the
+  // account pages are an unbounded space, and the page for an address nobody
+  // ever used is empty — thin content a crawler should not spend on, and Google
+  // judges a site by. Kept out of the index with `noindex` (its links are still
+  // followed); an account that is someone, or that the directory knows, stays
+  // indexable — a pasted address is how most readers search for one. Set only
+  // where the ranking is in hand (directoryKnowsAccount): a cold cache says
+  // nothing about the account.
+  thin?: boolean
   // A session-only surface that IS reachable logged out — the notification
   // centre and the API-token page, which a crawler only ever sees as the
   // logged-out teaser. Kept out of the index with a robots meta tag rather than
@@ -338,7 +352,18 @@ function postingEntity(post: ForumPostMeta, path: string, headline: string): Rec
   }
 }
 
-function forumPageMeta(postId: string, fallbackTitle: string, about: string, crumbs: [string, string][], posting = false): PageMeta {
+/**
+ * A record of the pre-OpenGov governance archive (a motion, a tip, a proposal…)
+ * that carries no text of its own: its body is empty and its title is the
+ * placeholder the archive gave it ("Tech. Comm. motion 462") or a tip's bare
+ * reason ("Discussion #153", a link). Its page is the template and nothing else,
+ * so it is kept out of the index and out of the sitemap (PageMeta.thin).
+ */
+export function isThinArchivePost(post: ForumPostMeta): boolean {
+  return !post.bodyText?.trim()
+}
+
+function forumPageMeta(postId: string, fallbackTitle: string, about: string, crumbs: [string, string][], posting = false, archive = false): PageMeta {
   if (!forumReady()) return unknownYet(crumbs)
   const post = forumPost(postId)
   if (!post) return missing(crumbs)
@@ -346,6 +371,7 @@ function forumPageMeta(postId: string, fallbackTitle: string, about: string, cru
   if (post.hidden || post.deleted) return { title: fallbackTitle, description: `${fallbackTitle} — hidden by moderation.`, notFound: true, crumbs }
   const title = post.title.trim() || fallbackTitle
   return {
+    ...(archive && isThinArchivePost(post) ? { thin: true } : {}),
     title: postTitle(post.title, fallbackTitle),
     ...(post.bodyText ? { bodyText: post.bodyText } : {}),
     description: clamp(post.excerpt.trim() ? `${title} — ${post.excerpt}` : `${title} — ${about}`),
@@ -725,7 +751,9 @@ export function pageMeta(path: string): PageMeta {
     // A deployed contract's page is its source, ABI and calls before it is a
     // wallet's, so its copy says what it is rather than listing a wallet's tabs.
     const contract = ref.isContract === true
+    const thin = !name && !contract && !ref.tag && !ref.displayName && directoryKnowsAccount(ref.accountId) === false
     return {
+      ...(thin ? { thin: true } : {}),
       title: accountTitle(name, shown),
       description: contract
         ? `${name ?? 'EVM contract'} on Hydration (${shown}) — a deployed contract: its verified source, calls, events, balances and history.`
@@ -849,7 +877,7 @@ export function pageMeta(path: string): PageMeta {
     if (subject && id) {
       const crumbs: [string, string][] = [CRUMB_HOME, CRUMB_GOVERNANCE]
       if (!subject.idRe.test(id)) return missing(crumbs)
-      return forumPageMeta(`${subject.prefix}:${id}`, `${subject.label} ${id.length > 20 ? `${id.slice(0, 10)}…` : `#${id}`}`, `a ${subject.label.toLowerCase()} from Hydration's governance archive and its discussion.`, crumbs)
+      return forumPageMeta(`${subject.prefix}:${id}`, `${subject.label} ${id.length > 20 ? `${id.slice(0, 10)}…` : `#${id}`}`, `a ${subject.label.toLowerCase()} from Hydration's governance archive and its discussion.`, crumbs, false, true)
     }
   }
 
@@ -1021,7 +1049,8 @@ export function renderHead(meta: PageMeta, path: string): string {
     // reach a crawler at all, so they carry no robots tag (see PageMeta).
     // And for a session-only page a crawler can reach but only ever sees as
     // the logged-out teaser (see PageMeta.sessionOnly).
-    ...(meta.notFound || meta.sessionOnly ? ['<meta name="robots" content="noindex" />'] : []),
+    // And for an address the chain has never shown (see PageMeta.thin).
+    ...(meta.notFound || meta.sessionOnly || meta.thin ? ['<meta name="robots" content="noindex" />'] : []),
     `<meta property="og:title" content="${esc(title)}" />`,
     `<meta property="og:description" content="${esc(meta.description)}" />`,
     `<meta property="og:url" content="${esc(canonical)}" />`,

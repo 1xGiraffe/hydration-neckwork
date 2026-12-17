@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { cacheInstall, resetCacheForTests } from '../src/services/cache.ts'
+import { accountDirectoryRankKey } from '../src/services/explorerService.ts'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../src/services/explorerAssets.ts'
 import { setForumSnapshotForTest, type ForumPostMeta } from '../src/services/forumStore.ts'
@@ -327,6 +328,27 @@ describe('the canonical origin survives an unset environment', () => {
 // SS58, the Hydration SS58, the 32-byte account id, an H160 where there is one.
 // Only the first ever appeared anywhere, so pasting either of the others into a
 // search engine matched nothing.
+// Any well-formed address is a URL, so the account pages are an unbounded space.
+// An address the chain never showed is an empty page and is kept out of the
+// index; one the directory knows, or that is someone, stays in it.
+describe('an address the chain has never shown is not indexed', () => {
+  const KNOWN = '0xa32d0f5749bd74dcddfed48e959f42529f8365c5bf321378d7d5209342f1eca1'
+  const NEVER = `0x${'12'.repeat(32)}`
+  afterEach(() => resetCacheForTests())
+
+  it('noindexes an unknown address only once the directory ranking is in hand', () => {
+    // No ranking cached: nothing is known, so nothing is marked.
+    expect(pageMeta(`/account/${NEVER}`).thin).toBeUndefined()
+    cacheInstall(accountDirectoryRankKey('value'), [KNOWN], 60_000)
+    const never = pageMeta(`/account/${NEVER}`)
+    expect(never.thin).toBe(true)
+    expect(renderHead(never, `/account/${NEVER}`)).toContain('<meta name="robots" content="noindex" />')
+    const known = pageMeta(`/account/${KNOWN}`)
+    expect(known.thin).toBeUndefined()
+    expect(renderHead(known, `/account/${KNOWN}`)).not.toContain('name="robots"')
+  })
+})
+
 describe('every form of an address is stated, not just the one the page shows', () => {
   // A real substrate account: 32-byte id, and the two SS58 encodings of it.
   const ACCOUNT_ID = '0xa32d0f5749bd74dcddfed48e959f42529f8365c5bf321378d7d5209342f1eca1'
@@ -522,6 +544,22 @@ describe('governance forum pages', () => {
     expect(pageMeta(`/governance/motion/tc/0x${'a'.repeat(64)}@1839287`).notFound).toBe(true)
     expect(pageMeta('/governance/motion/tc/12x').crumbs).toEqual([['Home', '/'], ['Governance', '/governance']])
     expect(pageMeta('/governance/motion/council/x').notFound).toBe(true)
+  })
+
+  // An archive record with no text of its own is the page template alone (its
+  // title the archive's placeholder): noindexed. One with text is a real page.
+  it('keeps an archive record with no text out of the index, and one with text in it', () => {
+    setForumSnapshotForTest({ posts: new Map([
+      ['tc:462', meta({ postId: 'tc:462', kind: 'tc', title: 'Tech. Comm. motion 462', bodyLength: 0 })],
+      ['tc:12', meta({ postId: 'tc:12', kind: 'tc', title: 'Fast-track the fix', bodyText: 'Fast-tracks referendum 9.' })],
+      ['s9', meta({ postId: 's9', title: 'A discussion' })],
+    ]) })
+    const empty = pageMeta('/governance/motion/tc/462')
+    expect(empty.thin).toBe(true)
+    expect(renderHead(empty, '/governance/motion/tc/462')).toContain('<meta name="robots" content="noindex" />')
+    expect(pageMeta('/governance/motion/tc/12').thin).toBeUndefined()
+    // Only the archive is judged so: a discussion's page is its thread.
+    expect(pageMeta('/discussions/s9').thin).toBeUndefined()
   })
 
   it('routes a TC motion by its index and keeps `$` patterns in a title literal', () => {

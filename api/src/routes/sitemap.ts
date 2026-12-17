@@ -4,7 +4,7 @@ import { allExplorerAssets } from '../services/explorerAssets.ts'
 import { allTags } from '../services/tagService.ts'
 import { publicLists, publicListTags } from '../services/userListService.ts'
 import { referendumTitles } from '../services/referendumTitleService.ts'
-import { forumReady } from '../services/forumStore.ts'
+import { forumPost, forumReady } from '../services/forumStore.ts'
 import { listDiscussions } from '../services/forumRead.ts'
 import { getAccounts, getAssets, XC_DESTINATIONS } from '../services/explorerService.ts'
 import { getReferenda } from '../services/governanceService.ts'
@@ -12,7 +12,7 @@ import { getPoolsIndex } from '../services/poolService.ts'
 import { getOraclesOverview } from '../services/oracleService.ts'
 import { LISTED_POST_KINDS } from '../services/forumRead.ts'
 import { SUBJECT_ROUTES } from './routePages.ts'
-import { PUBLIC_URL, SECURITY_SECTIONS, UNBOUNDED_PREFIXES } from './seo.ts'
+import { PUBLIC_URL, SECURITY_SECTIONS, UNBOUNDED_PREFIXES, isThinArchivePost } from './seo.ts'
 
 // What the explorer offers a search engine, as a sitemap index plus one file per
 // kind of thing. A sitemap is a discovery hint, not an inventory: the chain has
@@ -199,8 +199,9 @@ async function collect(): Promise<Record<Section, SitemapUrl[]>> {
   })
   // Every visible discussion (a hidden one renders as a stub and is no page to
   // list), dated by its last activity — and every visible record of the
-  // pre-OpenGov archive (a council motion, a tip, a treasury proposal…), each a
-  // page under /governance/<route>/<id>.
+  // pre-OpenGov archive (a council motion, a tip, a treasury proposal…) that has
+  // text of its own, each a page under /governance/<route>/<id>. A record with
+  // none is the page template alone and is noindexed (isThinArchivePost).
   if (forumReady()) {
     governance.push(...listDiscussions({ offset: 0, limit: Number.MAX_SAFE_INTEGER }).rows.map(r => at(`/discussions/${r.postId}`, r.lastActivityAt)))
     const routeOfKind = new Map(Object.entries(SUBJECT_ROUTES).map(([route, s]) => [s.kind, { route, ...s }]))
@@ -209,6 +210,8 @@ async function collect(): Promise<Record<Section, SitemapUrl[]>> {
       if (!subject) continue
       for (const r of listDiscussions({ kind, offset: 0, limit: Number.MAX_SAFE_INTEGER }).rows) {
         const id = r.postId.slice(subject.prefix.length + 1)
+        const post = forumPost(r.postId)
+        if (post && isThinArchivePost(post)) continue
         if (r.postId.startsWith(`${subject.prefix}:`) && subject.idRe.test(id)) governance.push(at(`/governance/${subject.route}/${id}`, r.lastActivityAt))
       }
     }

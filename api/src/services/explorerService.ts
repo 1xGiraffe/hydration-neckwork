@@ -34450,10 +34450,31 @@ const directoryActivityLane = createActivityCountLane({
 const directoryKnownKeySets = new WeakMap<string[], Set<string>>()
 async function directoryKnownKeys(): Promise<Set<string>> {
   await accountsPage(0, 0, 'value', false, undefined, undefined, { rankOnly: true })
-  const ranked = peekCached<string[]>(`accounts-rank:${accountDirectoryModelVersion()}:value`) ?? []
+  const ranked = peekCached<string[]>(accountDirectoryRankKey('value')) ?? []
   let set = directoryKnownKeySets.get(ranked)
   if (!set) directoryKnownKeySets.set(ranked, set = new Set(ranked))
   return set
+}
+
+// The cache key of the shared directory's ranking by `sort` (see accountsPage).
+export function accountDirectoryRankKey(sort: string): string {
+  return `accounts-rank:${accountDirectoryModelVersion()}:${sort}`
+}
+
+/**
+ * Whether the shared directory's ranking holds `accountId` as a row of its own —
+ * every account the chain has ever shown, whether it holds anything now or not.
+ * A peek at the ranking the prewarm keeps cached (startAccountsPrewarm), so it
+ * reads nothing: null when the ranking is not cached, since an absent ranking is
+ * no evidence that an account is absent. A member of a system tag is that tag's
+ * row in the ranking, not its own: callers treat a tagged account as known.
+ */
+export function directoryKnowsAccount(accountId: string): boolean | null {
+  const ranked = peekCached<string[]>(accountDirectoryRankKey('value'))
+  if (!ranked) return null
+  let set = directoryKnownKeySets.get(ranked)
+  if (!set) directoryKnownKeySets.set(ranked, set = new Set(ranked))
+  return set.has(accountId.toLowerCase())
 }
 
 // How long a directory ask waits for counts still running before answering them as
