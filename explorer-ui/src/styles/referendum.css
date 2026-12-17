@@ -214,7 +214,7 @@
 
 /* A focused control scrolled into view lands below the sticky topbar (and below the
    referendum's section nav where there is one), never under them. */
-html:has(.gov-section-nav) { scroll-padding-top: calc(var(--safe-top) + 120px); }
+html:has(.gov-section-nav) :where(#view *) { scroll-margin-top: calc(var(--safe-top) + 120px); }
 /* A referendum's title and sub-line while the detail loads. */
 .gov-ref-title-sk { display: block; width: min(100%, 640px); height: 36px; border-radius: 8px; }
 .gov-ref-sub-sk { min-height: 24px; }

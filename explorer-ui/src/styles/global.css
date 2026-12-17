@@ -3361,8 +3361,12 @@ a.gov-moment:hover { border-bottom-color: currentColor; }
 #view:focus { outline: none; }
 
 /* A focused control scrolled into view lands below the sticky topbar (and below the
-   referendum's section nav where there is one), never under them. */
-html { scroll-padding-top: calc(var(--safe-top) + 72px); }
+   referendum's section nav where there is one), never under them. Stated as each page
+   element's scroll margin, never as the root's scroll padding: padding marks the top of
+   the viewport as covered for EVERY element, the topbar's own search field included, so
+   Chrome would "reveal" that field — always in the covered band — by scrolling on focus
+   and on every keystroke. Zero specificity, so an element's own scroll margin wins. */
+:where(#view *) { scroll-margin-top: calc(var(--safe-top) + 72px); }
 
 /* Fields whose focus was only a border tint get a visible ring. */
 .search:focus-within { box-shadow: 0 0 0 2px var(--sky); }
