@@ -1,4 +1,4 @@
-import { ICE_POT_ACCOUNT, iceSettlementOwners, iceTraderOf } from '../../services/iceSettlement.ts'
+import { ICE_POT_ACCOUNT, iceRouteOwners, iceSettlementOwners, iceTraderOf } from '../../services/iceSettlement.ts'
 import type { ClickHouseClient } from '../../db/client.ts'
 import { cached } from '../../services/cache.ts'
 import { iso } from '../schemas/common.ts'
@@ -597,8 +597,10 @@ async function decorate(client: ClickHouseClient, rows: RawTradeRow[], scopedTo:
  * `trader`: an ICE solution's route swap names the solver's pot as its swapper,
  * which is the account the router traded for and stays `swapper`. The trade is
  * the intent owner's when the solution served one owner (`iceSettlementOwners`,
- * the explorer's attribution); a solution serving several keeps the pot, whose
- * routes no single owner's are. Only a page holding a pot row reads anything.
+ * the explorer's attribution). In a solution serving several, a route one intent
+ * alone paid for is that intent owner's (`iceRouteOwners`, the rule the indexer
+ * books its volume by); any other route keeps the pot, being no single owner's.
+ * Only a page holding a pot row reads anything.
  */
 async function withIceTraders(client: ClickHouseClient, rows: TradeRow[]): Promise<TradeRow[]> {
   const refs = rows
@@ -606,5 +608,6 @@ async function withIceTraders(client: ClickHouseClient, rows: TradeRow[]): Promi
     .map(row => ({ blockHeight: row.blockHeight, extrinsicIndex: row.extrinsicIndex! }))
   if (!refs.length) return rows
   const owners = await iceSettlementOwners(client, refs)
-  return rows.map(row => ({ ...row, trader: iceTraderOf(row.swapper, row, owners) }))
+  const routes = await iceRouteOwners(client, refs, owners)
+  return rows.map(row => ({ ...row, trader: iceTraderOf(row.swapper, row, owners, routes) }))
 }

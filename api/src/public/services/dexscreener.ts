@@ -1,4 +1,4 @@
-import { ICE_POT_ACCOUNT, iceSettlementOwners, iceTraderOf } from '../../services/iceSettlement.ts'
+import { ICE_POT_ACCOUNT, iceRouteOwners, iceSettlementOwners, iceTraderOf, type IceRouteSegment } from '../../services/iceSettlement.ts'
 import type { ClickHouseClient } from '../../db/client.ts'
 import { cached } from '../../services/cache.ts'
 import { allExplorerAssets } from '../../services/explorerAssets.ts'
@@ -1046,6 +1046,7 @@ function toEvent(
   forms: PairIdForms,
   reserves: { asset0: string; asset1: string } | undefined,
   iceOwners: ReadonlyMap<string, string>,
+  iceRoutes: ReadonlyMap<string, readonly IceRouteSegment[]>,
 ): DexScreenerSwapEvent {
   const blockHeight = Number(row.block_height)
   const eventIndex = Number(row.event_index)
@@ -1065,8 +1066,9 @@ function toEvent(
     txnIndex: 0,
     eventIndex,
     // An ICE solution's route swaps all name the solver's pot; the trade is the
-    // intent owner's when the solution served one (see dexScreenerEvents).
-    maker: iceTraderOf(row.swapper, { blockHeight, extrinsicIndex }, iceOwners) ?? row.swapper,
+    // intent owner's when the solution served one, or its route one intent alone
+    // paid for (see dexScreenerEvents).
+    maker: iceTraderOf(row.swapper, { blockHeight, extrinsicIndex, eventIndex }, iceOwners, iceRoutes) ?? row.swapper,
     pairId: pairId(forms, venue, row.pool_key, asset0, asset1),
     ...(inIsAsset0
       ? { asset0In: formatUnits(amount0Raw, decimals0), asset1Out: formatUnits(amount1Raw, decimals1) }
@@ -1226,16 +1228,19 @@ export async function dexScreenerEvents(client: ClickHouseClient, fromBlock: num
   // solver's pot, so every one of its swaps would name the pot and fold every
   // intent owner into one maker; a solution serving ONE owner is that owner's
   // (iceSettlementOwners: the indexed intent orders, the explorer's attribution).
-  // One serving several keeps the pot: its routes are no single owner's. Read only
-  // when the window holds a pot swap.
-  const iceOwners = await iceSettlementOwners(client, [...omnipool, ...stableswap, ...xyk, ...uniswapV3]
+  // In one serving several, a swap on a route one intent alone paid for is that
+  // owner's (iceRouteOwners, placed by event index); the rest keep the pot, being
+  // no single owner's. Read only when the window holds a pot swap.
+  const iceRefs = [...omnipool, ...stableswap, ...xyk, ...uniswapV3]
     .filter(row => row.swapper?.toLowerCase() === ICE_POT_ACCOUNT && row.extrinsic_index != null)
-    .map(row => ({ blockHeight: Number(row.block_height), extrinsicIndex: Number(row.extrinsic_index) })))
+    .map(row => ({ blockHeight: Number(row.block_height), extrinsicIndex: Number(row.extrinsic_index) }))
+  const iceOwners = await iceSettlementOwners(client, iceRefs)
+  const iceRoutes = await iceRouteOwners(client, iceRefs, iceOwners)
   const events = [
-    ...omnipool.filter(servable).map(row => toEvent(row, 'omnipool', forms, omnipoolReserves(row, forms), iceOwners)),
-    ...stableswap.filter(servable).map(row => toEvent(row, 'stableswap', forms, stableswapReserves(row, forms), iceOwners)),
-    ...xyk.filter(servable).map(row => toEvent(row, 'xyk', forms, xykReserves(row, forms), iceOwners)),
-    ...uniswapV3.filter(servable).map(row => toEvent(row, 'uniswapv3', forms, undefined, iceOwners)),
+    ...omnipool.filter(servable).map(row => toEvent(row, 'omnipool', forms, omnipoolReserves(row, forms), iceOwners, iceRoutes)),
+    ...stableswap.filter(servable).map(row => toEvent(row, 'stableswap', forms, stableswapReserves(row, forms), iceOwners, iceRoutes)),
+    ...xyk.filter(servable).map(row => toEvent(row, 'xyk', forms, xykReserves(row, forms), iceOwners, iceRoutes)),
+    ...uniswapV3.filter(servable).map(row => toEvent(row, 'uniswapv3', forms, undefined, iceOwners, iceRoutes)),
   ]
   if (skipped.size) warnSkipped(skipped)
   if (events.length > MAX_EVENTS) {

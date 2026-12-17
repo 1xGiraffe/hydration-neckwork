@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../src/services/explorerAssets.ts'
 import {
-  ICE_POT_ACCOUNT, dcaFinalTradeIn, iceSettlementAmounts, readIceSettlements, repatriationLeg,
+  ICE_POT_ACCOUNT, dcaFinalTradeIn, iceRouteSegments, iceSettlementAmounts, iceSolutionRouteIntents, iceTraderOf,
+  readIceSettlements, repatriationLeg,
   type IceSettlementFill, type IceSettlementLeg, type IceSettlementOrder,
 } from '../src/services/iceSettlement.ts'
 
@@ -287,5 +288,58 @@ describe('public API and Data API of the completed DCA intent', () => {
     expect(detail).toMatchObject({ status: 'completed', filledAmountIn: '1500000000', filledAmountOut: '211909677759530098' })
     const events = await intentEvents(client as never, ID, 15555436, { limit: 20, order: 'desc', cursor: null })
     expect(events.items[0]).toMatchObject({ kind: 'dca_completed', amountIn: '500000000', amountOut: '70532082825007989' })
+  })
+})
+
+// A several-owner solution's route belongs to the one intent that alone paid for
+// it, by the rule the indexer books the route's volume with (icePotSettlement.ts).
+describe('ICE route owners', () => {
+  const swap = (assetIn: number, assetOut: number) => ({ pool: { __kind: 'Stableswap' }, assetIn, assetOut })
+  const intent = (id: string, assetIn: number, assetOut: number, amountIn: string) =>
+    ({ id, data: { __kind: 'Swap', value: { assetIn, assetOut, amountIn, amountOut: '1' } } })
+  const route = (amountIn: string, ...hops: Array<[number, number]>) =>
+    ({ direction: { __kind: 'ExactIn' }, amountIn, amountOut: '1', route: hops.map(([a, b]) => swap(a, b)) })
+
+  it('gives a route only to the one intent that alone sold its input and buys its output', () => {
+    const routes = iceSolutionRouteIntents({ solution: {
+      resolvedIntents: [intent('1', 1114, 23, '100'), intent('2', 1115, 23, '4'), intent('3', 10, 222, '50')],
+      trades: [route('100', [1114, 222], [222, 23]), route('4', [1115, 23]), route('50', [10, 5]), route('9', [5, 222])],
+    } })
+    expect(routes?.map(r => r.intentId)).toEqual(['1', '2', null, null])
+  })
+
+  it('refuses a route that sold more than its intent put in, or whose input another intent bought', () => {
+    const over = iceSolutionRouteIntents({ solution: { resolvedIntents: [intent('1', 1114, 23, '99')], trades: [route('100', [1114, 23])] } })
+    expect(over?.map(r => r.intentId)).toEqual([null])
+    const bought = iceSolutionRouteIntents({ solution: {
+      resolvedIntents: [intent('1', 1114, 23, '100'), intent('2', 23, 1114, '5')], trades: [route('100', [1114, 23])],
+    } })
+    expect(bought?.map(r => r.intentId)).toEqual([null])
+  })
+
+  it('reads nothing from a call with an intent or a route it does not know', () => {
+    expect(iceSolutionRouteIntents({ solution: { resolvedIntents: [{ id: '1', data: { __kind: 'Dca' } }], trades: [] } })).toBeNull()
+    expect(iceSolutionRouteIntents({ solution: { resolvedIntents: [intent('1', 1, 2, '3')], trades: [{ ...route('3', [1, 2]), direction: { __kind: 'ExactOut' } }] } })).toBeNull()
+  })
+
+  it('lays the routes on their Router net events only when every one matches in order', () => {
+    const routes = [{ assetIn: 1114, assetOut: 23, amountIn: 100n, intentId: '1' }, { assetIn: 1115, assetOut: 23, amountIn: 4n, intentId: null }]
+    const owners = new Map([['1', '0xa']])
+    expect(iceRouteSegments(routes, [
+      { eventIndex: 90, assetIn: 1115, assetOut: 23, amountIn: 4n }, { eventIndex: 55, assetIn: 1114, assetOut: 23, amountIn: 100n },
+    ], owners)).toEqual([{ endEventIndex: 55, owner: '0xa' }, { endEventIndex: 90, owner: null }])
+    expect(iceRouteSegments(routes, [{ eventIndex: 55, assetIn: 1114, assetOut: 23, amountIn: 100n }], owners)).toBeNull()
+    expect(iceRouteSegments(routes, [
+      { eventIndex: 55, assetIn: 1114, assetOut: 23, amountIn: 99n }, { eventIndex: 90, assetIn: 1115, assetOut: 23, amountIn: 4n },
+    ], owners)).toBeNull()
+  })
+
+  it('names a pot swap by the route it sits on, its own net event included', () => {
+    const routes = new Map([['7:2', [{ endEventIndex: 55, owner: '0xa' }, { endEventIndex: 90, owner: null }]]])
+    const at = (eventIndex: number) => iceTraderOf(ICE_POT_ACCOUNT, { blockHeight: 7, extrinsicIndex: 2, eventIndex }, new Map(), routes)
+    expect([at(25), at(55), at(68), at(90), at(95)]).toEqual(['0xa', '0xa', ICE_POT_ACCOUNT, ICE_POT_ACCOUNT, ICE_POT_ACCOUNT])
+    // A one-owner settlement is its owner's whatever the routes say; another swapper is itself.
+    expect(iceTraderOf(ICE_POT_ACCOUNT, { blockHeight: 7, extrinsicIndex: 2, eventIndex: 25 }, new Map([['7:2', '0xb']]), routes)).toBe('0xb')
+    expect(iceTraderOf('0xc', { blockHeight: 7, extrinsicIndex: 2, eventIndex: 25 }, new Map(), routes)).toBe('0xc')
   })
 })

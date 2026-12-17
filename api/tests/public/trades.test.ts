@@ -59,7 +59,7 @@ function assetsMatch(row: Row, assets: number[]): boolean {
   return !assets.length || assets.includes(Number(row.asset_in)) || assets.includes(Number(row.asset_out))
 }
 
-function fakeClient(overrides: { global?: Row[]; account?: Row[]; aliases?: Row[]; actors?: Row[]; iceOwners?: Row[] } = {}) {
+function fakeClient(overrides: { global?: Row[]; account?: Row[]; aliases?: Row[]; actors?: Row[]; iceOwners?: Row[]; iceCalls?: Row[]; iceNets?: Row[]; iceOrders?: Row[] } = {}) {
   const seen: Seen[] = []
   const client = {
     seen,
@@ -98,6 +98,9 @@ function fakeClient(overrides: { global?: Row[]; account?: Row[]; aliases?: Row[
       if (query.includes('FROM price_data.swap_activity')) return page(overrides.global ?? GLOBAL_ROWS)
       if (query.includes('FROM price_data.dca_events')) return queryResult(DCA_EXEC_ROWS)
       if (query.includes('-- ice:settlement-owners')) return queryResult(overrides.iceOwners ?? [])
+      if (query.includes('-- ice:route-owners-calls')) return queryResult(overrides.iceCalls ?? [])
+      if (query.includes('-- ice:route-owners-net-events')) return queryResult(overrides.iceNets ?? [])
+      if (query.includes('-- ice:settlement-orders')) return queryResult(overrides.iceOrders ?? [])
       if (query.includes('FROM price_data.raw_events')) return queryResult(overrides.actors ?? SWAP_ACTOR_ROWS)
       if (query.includes('FROM price_data.raw_extrinsics')) return queryResult(EXTRINSIC_ROWS)
       if (query.includes('FROM price_data.account_alias_directory')) {
@@ -196,6 +199,52 @@ describe('GET /v1/trades', () => {
       ])
       const owners = probe.seen.find(s => s.query.includes('-- ice:settlement-owners'))!
       expect(owners.params.blocks).toEqual([1200, 1201])
+    } finally {
+      await app2.close()
+    }
+  })
+
+  // A solution serving two owners: each route one intent alone paid for is that
+  // owner's (the indexer's volume rule); a route mixing two intents' assets stays the pot's.
+  it('resolves trader per route of a several-owner ICE settlement', async () => {
+    const pot = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000'
+    const net = (event_index: number, asset_in: number, asset_out: number, amount_in: string): Row => ({
+      block_height: 1300, event_index, extrinsic_index: 2, ts: '2026-06-24 03:00:00', event_name: 'Router.Executed', who: '',
+      asset_in, asset_out, amount_in, amount_out: '1',
+    })
+    const rows: Row[] = [net(90, 1115, 23, '4'), net(55, 1114, 23, '4738')]
+    const swap = (assetIn: number, assetOut: number) => ({ pool: { __kind: 'Stableswap' }, assetIn, assetOut })
+    const call = { solution: {
+      resolvedIntents: [
+        { id: '11', data: { __kind: 'Swap', value: { assetIn: 1114, assetOut: 23, amountIn: '4740', amountOut: '4741' } } },
+        { id: '12', data: { __kind: 'Swap', value: { assetIn: 1115, assetOut: 23, amountIn: '4', amountOut: '4' } } },
+      ],
+      trades: [
+        { direction: { __kind: 'ExactIn' }, amountIn: '4738', amountOut: '4740', route: [swap(1114, 222), swap(222, 23)] },
+        { direction: { __kind: 'ExactIn' }, amountIn: '4', amountOut: '4', route: [swap(1115, 23)] },
+      ],
+    } }
+    const probe = fakeClient({
+      global: rows,
+      actors: [{ block_height: 1300, event_index: 55, swapper: pot }, { block_height: 1300, event_index: 90, swapper: pot }],
+      iceCalls: [{ block_height: 1300, extrinsic_index: 2, call_args_json: JSON.stringify(call) }],
+      iceNets: [
+        { block_height: 1300, extrinsic_index: 2, event_index: 55, args_json: JSON.stringify({ assetIn: 1114, assetOut: 23, amountIn: '4738', amountOut: '4740' }) },
+        { block_height: 1300, extrinsic_index: 2, event_index: 90, args_json: JSON.stringify({ assetIn: 1115, assetOut: 23, amountIn: '4', amountOut: '4' }) },
+      ],
+      iceOrders: [
+        { intent_id: '11', owner: ACCOUNT_D, asset_in: 1114, asset_out: 23, amount_in: '4740', budget: '', block_height: 1 },
+        { intent_id: '12', owner: BOUND_ACCOUNT, asset_in: 1115, asset_out: 23, amount_in: '4', budget: '', block_height: 1 },
+      ],
+    })
+    const app2 = await freshApp(probe)
+    try {
+      const res = await app2.inject('/v1/trades?limit=6')
+      expect(res.statusCode).toBe(200)
+      expect(res.json().items.map((r: Row) => [r.eventIndex, r.swapper, r.trader])).toEqual([
+        [90, pot, BOUND_ACCOUNT],
+        [55, pot, ACCOUNT_D],
+      ])
     } finally {
       await app2.close()
     }

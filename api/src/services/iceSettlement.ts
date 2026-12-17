@@ -323,8 +323,8 @@ export interface IceSettlementRef { blockHeight: number; extrinsicIndex: number 
  * The ONE intent owner of each ICE settlement among `refs`, keyed
  * `${blockHeight}:${extrinsicIndex}`: the owner of every fill the solution
  * settled, from its orders — the explorer's own attribution of an intent's trade.
- * A solution that served several owners has none (its routes cannot be divided
- * between them — src/blocks/icePotSettlement.ts), and neither has one with a fill
+ * A solution that served several owners has none (its routes are named one by
+ * one where an intent alone paid for them — iceRouteOwners), and neither has one with a fill
  * whose order is not indexed yet (a backward backfill), rather than an owner read
  * off part of it. Primary-key reads over the refs' own blocks only.
  */
@@ -365,12 +365,189 @@ export async function iceSettlementOwners(client: ClickHouseClient, refs: readon
   return out
 }
 
+// ---------------------------------------------------------------------------
+// The route a several-owner solution ran for one intent alone. The indexer books
+// such a route's hops to that intent's owner (src/blocks/icePotSettlement.ts,
+// iceRouteIntents); the feeds name the same owner as the route's trader. The rule
+// is restated here because this module stays a leaf (see the header).
+//
+// The runtime executes the call's routes (`solution.trades[]`) in order, each one
+// closed by its own `Router.Executed` net event stating the route's assets and
+// amount in — on every several-owner solution in ICE's history. A route's swaps
+// therefore sit after the previous route's net event and up to its own: a feed
+// row is placed on its route by event index alone.
+// ---------------------------------------------------------------------------
+
+const ICE_SOLUTION_CALL = 'ICE.submit_solution'
+const ROUTER_NET_EVENTS = ['Router.Executed', 'Router.RouteExecuted']
+
+/** A route of a solution call, or its Router net event, by what both state. */
+export interface IceCallRoute { assetIn: number; assetOut: number; amountIn: bigint }
+/** One route of a settlement in execution order: its net event and the owner it ran for (null: none alone). */
+export interface IceRouteSegment { endEventIndex: number; owner: string | null }
+
+const assetIdOf = (v: unknown): number | null => {
+  const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : null
+}
+const amountOf = (v: unknown): bigint | null =>
+  typeof v === 'string' && /^\d+$/.test(v) ? BigInt(v) : typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? BigInt(v) : null
+
+/**
+ * Pure: each route of an `ICE.submit_solution` call (JSON-form args) with the id
+ * of the one intent it ran for, or null. A route from X to Y is intent I's when I
+ * is the only intent selling X, no intent buys X, no route delivers X, every route
+ * selling X ends in I's asset out, and those routes together sold no more X than I
+ * put in — exactly the indexer's iceRouteIntents. Null for the whole call when it
+ * holds an intent or a route this rule does not know (a non-Swap intent, a
+ * non-ExactIn route), as the indexer refuses it.
+ */
+export function iceSolutionRouteIntents(args: unknown): Array<IceCallRoute & { intentId: string | null }> | null {
+  const solution = (args as { solution?: { resolvedIntents?: unknown; trades?: unknown } } | null | undefined)?.solution
+  if (!Array.isArray(solution?.resolvedIntents) || !Array.isArray(solution?.trades)) return null
+  const intents: Array<{ id: string; assetIn: number; assetOut: number; amountIn: bigint }> = []
+  for (const entry of solution.resolvedIntents) {
+    const intent = entry as { id?: unknown; data?: { __kind?: unknown; value?: Record<string, unknown> } } | null
+    const id = typeof intent?.id === 'string' || typeof intent?.id === 'number' ? String(intent.id) : null
+    const value = intent?.data?.__kind === 'Swap' ? intent.data.value : null
+    const assetIn = assetIdOf(value?.assetIn), assetOut = assetIdOf(value?.assetOut), amountIn = amountOf(value?.amountIn)
+    if (id == null || assetIn == null || assetOut == null || amountIn == null) return null
+    intents.push({ id, assetIn, assetOut, amountIn })
+  }
+  const routes: IceCallRoute[] = []
+  for (const entry of solution.trades) {
+    const trade = entry as { direction?: { __kind?: unknown }; amountIn?: unknown; route?: unknown } | null
+    if (trade?.direction?.__kind !== 'ExactIn' || !Array.isArray(trade.route) || trade.route.length === 0) return null
+    const hops = trade.route as Array<{ assetIn?: unknown; assetOut?: unknown } | null>
+    const assetIn = assetIdOf(hops[0]?.assetIn), assetOut = assetIdOf(hops[hops.length - 1]?.assetOut), amountIn = amountOf(trade.amountIn)
+    if (assetIn == null || assetOut == null || amountIn == null) return null
+    routes.push({ assetIn, assetOut, amountIn })
+  }
+  return routes.map(route => {
+    const sellers = intents.filter(intent => intent.assetIn === route.assetIn)
+    if (sellers.length !== 1) return { ...route, intentId: null }
+    const intent = sellers[0]
+    if (intents.some(other => other.assetOut === route.assetIn)) return { ...route, intentId: null }
+    if (routes.some(other => other.assetOut === route.assetIn)) return { ...route, intentId: null }
+    const spending = routes.filter(other => other.assetIn === route.assetIn)
+    if (spending.some(other => other.assetOut !== intent.assetOut)) return { ...route, intentId: null }
+    const sold = spending.reduce((sum, other) => sum + other.amountIn, 0n)
+    return { ...route, intentId: sold <= intent.amountIn ? intent.id : null }
+  })
+}
+
+/**
+ * Pure: the call's routes laid on the settlement's Router net events, in order.
+ * Null unless the events are exactly the routes — same count, and each states its
+ * route's assets and amount in — since a row could otherwise land on the wrong
+ * route. `owners` maps intent id → owner; an intent with no indexed order leaves
+ * its routes with none.
+ */
+export function iceRouteSegments(
+  routes: ReadonlyArray<IceCallRoute & { intentId: string | null }>,
+  netEvents: ReadonlyArray<IceCallRoute & { eventIndex: number }>,
+  owners: ReadonlyMap<string, string>,
+): IceRouteSegment[] | null {
+  if (routes.length === 0 || routes.length !== netEvents.length) return null
+  const events = [...netEvents].sort((a, b) => a.eventIndex - b.eventIndex)
+  const out: IceRouteSegment[] = []
+  for (const [i, route] of routes.entries()) {
+    const event = events[i]
+    if (event.assetIn !== route.assetIn || event.assetOut !== route.assetOut || event.amountIn !== route.amountIn) return null
+    out.push({ endEventIndex: event.eventIndex, owner: route.intentId == null ? null : owners.get(route.intentId) ?? null })
+  }
+  return out
+}
+
+/**
+ * The routes of each several-owner ICE settlement among `refs`, keyed
+ * `${blockHeight}:${extrinsicIndex}` (see iceRouteSegments). A settlement already
+ * named by `single` (iceSettlementOwners) is skipped: all of its routes are that
+ * owner's. Primary-key reads over the refs' own blocks only.
+ */
+export async function iceRouteOwners(
+  client: ClickHouseClient,
+  refs: readonly IceSettlementRef[],
+  single: ReadonlyMap<string, string> = new Map(),
+): Promise<Map<string, IceRouteSegment[]>> {
+  const out = new Map<string, IceRouteSegment[]>()
+  const wanted = new Set(refs.map(r => `${r.blockHeight}:${r.extrinsicIndex}`).filter(key => !single.has(key)))
+  const blocks = [...new Set([...wanted].map(key => Number(key.split(':')[0])))].sort((a, b) => a - b)
+  if (!blocks.length) return out
+  type CallRow = { block_height: number; extrinsic_index: number; call_args_json: string }
+  type NetRow = { block_height: number; extrinsic_index: number; event_index: number; args_json: string }
+  const parts = await allChunks(blocks, async part => {
+    const read = async <T>(q: { query: string; query_params: Record<string, unknown> }): Promise<T[]> =>
+      (await client.query({ ...q, format: 'JSONEachRow' })).json<T>()
+    const [calls, nets] = await Promise.all([
+      read<CallRow>({
+        query: `-- ice:route-owners-calls
+            SELECT block_height, extrinsic_index, call_args_json
+            FROM price_data.raw_extrinsics FINAL
+            PREWHERE block_height IN ({blocks:Array(UInt32)}) AND call_name = {call:String} AND success = 1`,
+        query_params: { blocks: part, call: ICE_SOLUTION_CALL },
+      }),
+      read<NetRow>({
+        query: `-- ice:route-owners-net-events
+            SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, event_index, args_json
+            FROM price_data.raw_events FINAL
+            PREWHERE block_height IN ({blocks:Array(UInt32)}) AND event_name IN {names:Array(String)} AND extrinsic_index IS NOT NULL`,
+        query_params: { blocks: part, names: ROUTER_NET_EVENTS },
+      }),
+    ])
+    return { calls, nets }
+  })
+  const keyOf = (row: { block_height: number; extrinsic_index: number }) => `${Number(row.block_height)}:${Number(row.extrinsic_index)}`
+  const routesByKey = new Map<string, Array<IceCallRoute & { intentId: string | null }>>()
+  for (const call of parts.flatMap(part => part.calls)) {
+    const key = keyOf(call)
+    if (!wanted.has(key)) continue
+    let args: unknown
+    try { args = JSON.parse(call.call_args_json) } catch { continue }
+    const routes = iceSolutionRouteIntents(args)
+    if (routes?.some(route => route.intentId != null)) routesByKey.set(key, routes)
+  }
+  if (!routesByKey.size) return out
+  const netsByKey = new Map<string, Array<IceCallRoute & { eventIndex: number }>>()
+  for (const row of parts.flatMap(part => part.nets)) {
+    const key = keyOf(row)
+    if (!routesByKey.has(key)) continue
+    let args: Record<string, unknown>
+    try { args = JSON.parse(row.args_json) as Record<string, unknown> } catch { continue }
+    const assetIn = assetIdOf(args.assetIn), assetOut = assetIdOf(args.assetOut), amountIn = amountOf(args.amountIn)
+    // An unreadable net event is still a route: kept as one no route matches.
+    const list = netsByKey.get(key) ?? []
+    list.push({ eventIndex: Number(row.event_index), assetIn: assetIn ?? -1, assetOut: assetOut ?? -1, amountIn: amountIn ?? -1n })
+    netsByKey.set(key, list)
+  }
+  const ids = [...routesByKey.values()].flatMap(routes => routes.flatMap(route => (route.intentId == null ? [] : [route.intentId])))
+  const orders = await loadSettlementOrders(client, ids)
+  const owners = new Map([...orders].flatMap(([id, order]) => (order.owner ? [[id, order.owner.toLowerCase()] as const] : [])))
+  for (const [key, routes] of routesByKey) {
+    const segments = iceRouteSegments(routes, netsByKey.get(key) ?? [], owners)
+    if (segments) out.set(key, segments)
+  }
+  return out
+}
+
 /**
  * The trader an ICE route swap belongs to: `swapper` itself unless it is the
  * pot, then the settlement's one owner when it has one (`owners`, from
- * `iceSettlementOwners`), else still the pot.
+ * `iceSettlementOwners`); else, for a settlement serving several, the owner of
+ * the route the row sits on when one intent alone paid for it (`routes`, from
+ * `iceRouteOwners`, placed by the row's event index); else still the pot.
  */
-export function iceTraderOf(swapper: string | null, ref: { blockHeight: number; extrinsicIndex: number | null }, owners: ReadonlyMap<string, string>): string | null {
+export function iceTraderOf(
+  swapper: string | null,
+  ref: { blockHeight: number; extrinsicIndex: number | null; eventIndex?: number },
+  owners: ReadonlyMap<string, string>,
+  routes: ReadonlyMap<string, readonly IceRouteSegment[]> = new Map(),
+): string | null {
   if (swapper == null || swapper.toLowerCase() !== ICE_POT_ACCOUNT || ref.extrinsicIndex == null) return swapper
-  return owners.get(`${ref.blockHeight}:${ref.extrinsicIndex}`) ?? swapper
+  const key = `${ref.blockHeight}:${ref.extrinsicIndex}`
+  const owner = owners.get(key)
+  if (owner) return owner
+  if (ref.eventIndex == null) return swapper
+  const route = routes.get(key)?.find(segment => segment.endEventIndex >= ref.eventIndex!)
+  return route?.owner ?? swapper
 }

@@ -459,12 +459,51 @@ describe('GET /dexscreener/events', () => {
     const client = fakeClient({
       'pub:ds:events:omnipool': potRows,
       '-- ice:settlement-owners': [{ block_height: 8000000, x: 3, owner }],
+      '-- ice:route-owners-calls': [],
+      '-- ice:route-owners-net-events': [],
     })
     await withApp(client, async app => {
       const { events } = (await app.inject('/dexscreener/events?fromBlock=8000000&toBlock=8000010')).json()
       expect(events.map((e: Row) => e.maker)).toEqual([owner, pot])
     })
     expect(client.seen.filter(s => s.query.includes('-- ice:settlement-owners'))).toHaveLength(1)
+  })
+
+  // In a solution serving several owners, a swap sits on the route whose Router
+  // net event follows it; a route one intent alone paid for is that owner's.
+  it('names the owner of the route a several-owner ICE solution\'s swap sits on', async () => {
+    const pot = '0x6d6f646c6963655f696365230000000000000000000000000000000000000000'
+    const owner = `0x${'5e'.repeat(32)}`
+    const potRows = [
+      { ...OMNIPOOL_EVENT_ROWS[0], swapper: pot, event_index: 22 },
+      { ...OMNIPOOL_EVENT_ROWS[0], swapper: pot, event_index: 40 },
+    ]
+    const call = { solution: {
+      resolvedIntents: [
+        { id: '11', data: { __kind: 'Swap', value: { assetIn: 5, assetOut: 1, amountIn: '200000000000', amountOut: '1' } } },
+        { id: '12', data: { __kind: 'Swap', value: { assetIn: 1, assetOut: 10, amountIn: '9', amountOut: '1' } } },
+      ],
+      trades: [
+        { direction: { __kind: 'ExactIn' }, amountIn: '200000000000', amountOut: '1', route: [{ pool: { __kind: 'Omnipool' }, assetIn: 5, assetOut: 1 }] },
+        { direction: { __kind: 'ExactIn' }, amountIn: '9', amountOut: '1', route: [{ pool: { __kind: 'Omnipool' }, assetIn: 1, assetOut: 10 }] },
+      ],
+    } }
+    const client = fakeClient({
+      'pub:ds:events:omnipool': potRows,
+      '-- ice:settlement-owners': [],
+      '-- ice:route-owners-calls': [{ block_height: 8000000, extrinsic_index: 3, call_args_json: JSON.stringify(call) }],
+      '-- ice:route-owners-net-events': [
+        { block_height: 8000000, extrinsic_index: 3, event_index: 23, args_json: JSON.stringify({ assetIn: 5, assetOut: 1, amountIn: '200000000000' }) },
+        { block_height: 8000000, extrinsic_index: 3, event_index: 41, args_json: JSON.stringify({ assetIn: 1, assetOut: 10, amountIn: '9' }) },
+      ],
+      '-- ice:settlement-orders': [{ intent_id: '11', owner, asset_in: 5, asset_out: 1, amount_in: '200000000000', budget: '', block_height: 1 }],
+    })
+    await withApp(client, async app => {
+      const { events } = (await app.inject('/dexscreener/events?fromBlock=8000000&toBlock=8000010')).json()
+      // The first route sold the input intent 11 alone put in; the second sold
+      // H2O, which intent 11 bought, so no single intent paid for it.
+      expect(events.map((e: Row) => [e.eventIndex, e.maker])).toEqual([[22, owner], [40, pot]])
+    })
   })
 
   it('reads no ICE settlement for a window without a pot swap', async () => {
