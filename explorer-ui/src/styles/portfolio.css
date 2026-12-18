@@ -413,8 +413,13 @@
 @media (max-width: 720px) {
   .bw-head-end { margin-left: 0; width: 100%; justify-content: space-between; }
   .bw-body.mm-card { padding: 10px 12px 4px; }
-  .bw-kpis.mm-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
-  .bw-kpis .bw-kpi-inc { grid-column: 1 / -1; }
+  /* minmax(0, …) and min-width: 0 let a tile shrink below its unwrapped text; the
+     multi-part values (programme stages, claimed / unclaimed) take the full row and
+     wrap, or the grid outgrows the screen. */
+  .bw-kpis.mm-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+  .bw-kpis .mm-stat { min-width: 0; }
+  .bw-kpis .bw-kpi-programme, .bw-kpis .bw-kpi-inc { grid-column: 1 / -1; }
+  .bw-kpis .mm-stat .v, .bw-inc { flex-wrap: wrap; row-gap: 2px; }
   .bw-tbl-wrap { margin: 0; overflow: visible; }
   .bw-tbl tbody tr { padding: 6px 0; }
   .bw-tbl tbody td { padding: 3px 2px; white-space: normal; }
