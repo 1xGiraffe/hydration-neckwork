@@ -41,6 +41,9 @@ async function mockApi(page: Page, priceSource: 'route' | 'usd-ratio' | null) {
 async function searchPicker(page: Page, query: string) {
   await page.getByRole('button', { name: /select trading pair/i }).click()
   const dialog = page.getByRole('dialog', { name: 'Select trading pair' })
+  // The picker seeds its field from the type-to-search buffer just after it
+  // opens and focuses it then; typing before that would be overwritten.
+  await expect(dialog.getByRole('combobox')).toBeFocused()
   await dialog.getByRole('combobox').fill(query)
   return dialog
 }
