@@ -195,6 +195,9 @@
 
 /* A risk figure leads with the money; the position count follows, small and quiet,
    because it answers "how many" only after "how much". */
+/* A "none" with dust bad debt behind it (Security.tsx, BAD_DEBT_DUST_USD): a quiet
+   dotted underline says there is a hover, without reading as a warning. */
+.sec-dust { text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; cursor: help; }
 .sec-amt { display: inline-flex; align-items: baseline; gap: 7px; white-space: nowrap; }
 .sec-amt-n { font-size: 11px; color: var(--text-low); }
 .sec-amt-n::after { content: ' pos'; }

@@ -400,6 +400,30 @@ describe('Security page overview', () => {
     const html = render(data)
     expect(html).toContain('every position covers its debt')
   })
+
+  // Under $5 a market's bad debt is dust: it reads as none, its positions leave
+  // the counts, and the figure stays one hover away. From $5 it shows in full.
+  it('shows bad debt below the dust threshold as none, with the figure on hover', () => {
+    const data = mockData()
+    data.risk = {
+      ...data.risk,
+      markets: data.risk.markets.map(m => m.key === 'core' ? { ...m, underwaterCount: 90, badDebtCount: 67, badDebtUsd: 1.57, liquidatableCount: 23 } : m),
+    }
+    const overview = render(data)
+    expect(overview).toContain('every position covers its debt')
+    expect(overview).toContain('$1.57 short across 67 positions — dust below $5, not counted as bad debt')
+    expect(overview).not.toContain('unrecoverable')
+
+    const mm = render(data, 'money-market')
+    expect(mm).toContain('23 positions</span> in the primary market are under water')
+    expect(mm).toContain('no bad debt')
+    expect(mm).not.toContain('90 positions')
+    expect(mm).not.toContain('written off')
+
+    data.risk.markets[0] = { ...data.risk.markets[0], badDebtUsd: 5 }
+    expect(render(data)).toContain('unrecoverable, on 67 of the 90 positions under water')
+    expect(render(data, 'money-market')).toContain('written off')
+  })
 })
 
 describe('security formatting', () => {

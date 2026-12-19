@@ -191,9 +191,9 @@ function Overview({ d, now, nominalSec }: { d: SecurityDashboard; now: number; n
             ? `${F.int(primary.nearLiquidationCount)} positions near liquidation, excluding e-mode and isolated loops`
             : 'needs chain state to tell a loop from a directional borrow'} />
         <OverviewCard section="money-market" label="Bad debt"
-          value={primary ? (primary.badDebtUsd > 0 ? <Usd v={primary.badDebtUsd} /> : 'none') : <Dash />}
-          tone={primary && primary.badDebtUsd > 0 ? 'var(--red)' : 'var(--green)'}
-          sub={primary && primary.badDebtCount > 0
+          value={primary ? (hasBadDebt(primary) ? <Usd v={primary.badDebtUsd} /> : <NoBadDebt m={primary}>none</NoBadDebt>) : <Dash />}
+          tone={primary && hasBadDebt(primary) ? 'var(--red)' : 'var(--green)'}
+          sub={primary && hasBadDebt(primary)
             ? `unrecoverable, on ${F.int(primary.badDebtCount)} of the ${F.int(primary.underwaterCount)} positions under water`
             : 'every position covers its debt'} />
         <OverviewCard section="money-market" label="Liquidations"
@@ -726,6 +726,32 @@ function FreezeSection({ d, now }: { d: SecurityDashboard; now: number }) {
 // isolated, so blending their health factors would invent a number neither has.
 const RISK_EXPLAINER = 'A position goes under water when its collateral stops covering its debt at the market\'s liquidation threshold, and it lands in exactly one of the two columns. Liquidatable means the collateral is still worth more than the debt, so anyone can repay it, take the collateral and profit — those clear within blocks. Bad debt means the collateral is worth less than the debt, and the amount shown is the shortfall: what no liquidation can recover. It persists because there is nothing left worth seizing, and the market carries it as a loss. A position close to its threshold is not in trouble by itself, so the near-threshold figure leaves out the two configurations that sit there by design: e-mode, where collateral and debt are correlated assets, and isolation mode, where a single capped asset backs an approved stablecoin borrow. Each market is counted on its own, so an isolated market\'s debt never lands in another\'s figures.'
 
+type RiskMarket = SecurityDashboard['risk']['markets'][number]
+
+// Bad debt is shown only from BAD_DEBT_DUST_USD per market. Below it the shortfall
+// is rounding dust (positions repaid down to a few cents of interest, collateral a
+// price tick short), so the market reads as having none: the amount and its
+// positions leave the bad-debt and under-water figures and stay one hover away.
+// The api reports a market's total, not each position's, so the threshold applies
+// to the total: a market at or above it shows every position it counts.
+const BAD_DEBT_DUST_USD = 5
+function hasBadDebt(m: RiskMarket): boolean {
+  return m.badDebtCount > 0 && m.badDebtUsd >= BAD_DEBT_DUST_USD
+}
+function dustCount(m: RiskMarket): number {
+  return m.badDebtCount > 0 && !hasBadDebt(m) ? m.badDebtCount : 0
+}
+// "None", with any dust behind it on hover.
+function NoBadDebt({ m, children }: { m: RiskMarket; children: ReactNode }) {
+  const dust = dustCount(m)
+  if (!dust) return <>{children}</>
+  return (
+    <span className="sec-dust" title={`${F.usd(m.badDebtUsd)} short across ${F.int(dust)} position${dust === 1 ? '' : 's'} — dust below $${BAD_DEBT_DUST_USD}, not counted as bad debt`}>
+      {children}
+    </span>
+  )
+}
+
 // A risk figure leads with the money and carries its position count behind, because
 // the count alone says nothing about the size of what is at stake.
 function RiskAmount({ usd, count, tone }: { usd: number | null; count: number | null; tone?: string }) {
@@ -772,9 +798,11 @@ function SolvencyTable({ d }: { d: SecurityDashboard }) {
               </td>
               {/* Disjoint from the column beside it: these positions are short of
                   collateral, and the amount is the shortfall, not the debt. */}
-              <td data-label="Bad debt" className={`r mono${m.badDebtCount ? '' : ' cell-empty'}`}
-                  title={m.badDebtCount ? 'Collateral no longer covers the debt — the shortfall shown is the part no liquidation can recover.' : undefined}>
-                <RiskAmount usd={m.badDebtUsd} count={m.badDebtCount} tone="var(--red)" />
+              <td data-label="Bad debt" className={`r mono${hasBadDebt(m) ? '' : ' cell-empty'}`}
+                  title={hasBadDebt(m) ? 'Collateral no longer covers the debt — the shortfall shown is the part no liquidation can recover.' : undefined}>
+                {hasBadDebt(m)
+                  ? <RiskAmount usd={m.badDebtUsd} count={m.badDebtCount} tone="var(--red)" />
+                  : <NoBadDebt m={m}><Dash /></NoBadDebt>}
               </td>
             </tr>
           ))}
@@ -792,12 +820,21 @@ function MoneyMarketSection({ d, now }: { d: SecurityDashboard; now: number }) {
       <SecTitle title="Solvency" subtitle="per market · isolated" />
       <SolvencyTable d={d} />
       <div className="hdx-note" style={{ margin: '12px 0 8px' }}>{RISK_EXPLAINER}</div>
-      {primary && primary.underwaterCount > 0 && (
+      {primary && hasBadDebt(primary) && (
         <div className="hdx-note">
           {F.int(primary.underwaterCount)} positions in the primary market are under water:
           {' '}{F.int(primary.liquidatableCount)} still cover their debt and are waiting for a liquidator,
           {' '}{F.int(primary.badDebtCount)} do not and are short <Usd v={primary.badDebtUsd} /> between them —
           {' '}{primary.debtUsd > 0 ? fmtPct((primary.badDebtUsd / primary.debtUsd) * 100) : '—'} of everything borrowed, written off.
+        </div>
+      )}
+      {/* Dust positions are left out of the count; what remains under water is
+          only the liquidatable kind. */}
+      {primary && !hasBadDebt(primary) && primary.liquidatableCount > 0 && (
+        <div className="hdx-note">
+          <NoBadDebt m={primary}>{F.int(primary.liquidatableCount)} {primary.liquidatableCount === 1 ? 'position' : 'positions'}</NoBadDebt>
+          {' '}in the primary market {primary.liquidatableCount === 1 ? 'is' : 'are'} under water, and
+          {' '}{primary.liquidatableCount === 1 ? 'it still covers its debt and is' : 'all still cover their debt and are'} waiting for a liquidator — no bad debt.
         </div>
       )}
 
