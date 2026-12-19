@@ -182,6 +182,6 @@ describe('lazily loaded components', () => {
       .filter(({ text }) => /import\s*\{[^}]*\blazy\b[^}]*\}\s*from 'react'|React\.lazy\(|\blazyWithReload\(/.test(text))
       .map(({ file }) => file)
     expect(suspending).toEqual([])
-    expect(files.filter(({ text }) => /=\s*lazyView\(/.test(text)).map(({ file }) => file)).toEqual(['App.tsx'])
+    expect(files.filter(({ text }) => /=\s*lazyView\(/.test(text)).map(({ file }) => file).sort()).toEqual(['App.tsx', 'seasonal/SeasonalSlot.tsx'])
   })
 })

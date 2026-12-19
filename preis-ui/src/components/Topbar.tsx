@@ -7,6 +7,7 @@ import type { Theme } from '../hooks/useTheme'
 import { pairDisplay as formatPairDisplay } from '../utils/pairs'
 import FavoriteStar from './FavoriteStar'
 import { CameraIcon, DownloadIcon, HydrationLogo, MoonIcon, SunIcon } from './icons'
+import { SeasonalSlot } from '../seasonal/SeasonalSlot'
 
 interface TopbarProps {
   pairDisplay: string
@@ -267,6 +268,7 @@ export default function Topbar({
         </div>
 
         <div className="topbar-right">
+          <SeasonalSlot />
           <button
             type="button"
             className="icon-btn topbar-export-btn"
