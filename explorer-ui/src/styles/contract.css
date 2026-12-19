@@ -120,10 +120,6 @@
 .fn-head .fn-caret { margin-left: auto; flex-shrink: 0; }
 .fn-body { border-top: 1px solid var(--separator); padding: 15px 18px; display: flex; flex-direction: column; gap: 13px; }
 .fn-hint { color: var(--text-medium); font-size: 13px; }
-/* The Write gate must LOOK gated: a reverting estimate disables the button,
-   and the same dimming covers a busy Query on the Read tab. Same values as
-   the pager's disabled buttons. */
-.fn-body .btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .fn-nested { display: flex; flex-direction: column; gap: 2px; }
 .fn-nested-row { overflow-wrap: anywhere; }
 /* Write sub-tab: the wallet summary bar ("you are writing to X as Y") wraps

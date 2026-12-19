@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { flushSync } from 'react-dom'
 
 type Theme = 'dark' | 'light'
 
@@ -36,10 +37,19 @@ export function useTheme() {
     return () => mq.removeEventListener('change', onChange)
   }, [])
   // Only an explicit toggle is persisted; without one, index.html follows the OS.
-  const toggle = useCallback(() => setTheme(t => {
-    const next = t === 'dark' ? 'light' : 'dark'
+  // The switch cross-fades the page through a view transition where the browser
+  // has one and motion is welcome; the attribute and state change inside its
+  // callback (flushSync), so the new snapshot already wears the new theme.
+  const toggle = useCallback(() => {
+    const next: Theme = currentTheme() === 'dark' ? 'light' : 'dark'
     try { localStorage.setItem(STORAGE_KEY, next) } catch { /* ignore */ }
-    return next
-  }), [])
+    const apply = () => {
+      document.documentElement.setAttribute('data-theme', next)
+      flushSync(() => setTheme(next))
+    }
+    if (typeof document.startViewTransition === 'function' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      document.startViewTransition(apply)
+    } else apply()
+  }, [])
   return { theme, toggle }
 }
