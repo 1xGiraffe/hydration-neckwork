@@ -202,85 +202,94 @@ export default function AssetPickerDialog({
 
   return (
     <Dialog.Root open={isOpen} onOpenChange={(open) => { if (!open) onClose() }}>
+      {/* Outside the portal: the portal drops its children the moment the
+          dialog closes, while the overlay and panel still need these rules to
+          play their exit. */}
+      <style>{`
+        .picker-overlay { position: fixed; inset: 0; z-index: 100; background: rgba(13, 4, 26, 0.74); backdrop-filter: blur(8px) saturate(140%); -webkit-backdrop-filter: blur(8px) saturate(140%); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; animation: preis-dialog-overlay-in var(--dur-fast) ease-out; }
+        .picker-overlay[data-state="closed"] { animation: preis-dialog-overlay-out var(--dur-fast) ease-in both; }
+        [data-theme="light"] .picker-overlay { background: rgba(36, 14, 50, 0.34); }
+        .picker-modal { width: 880px; max-width: calc(100vw - 32px); max-height: 78vh; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 24px; box-shadow: var(--shadow-modal); overflow: hidden; display: flex; flex-direction: column; outline: none; animation: preis-dialog-panel-in var(--dur-slow) var(--ease-out-soft); }
+        .picker-modal[data-state="closed"] { animation: preis-dialog-panel-out var(--dur-fast) var(--ease-standard) both; }
+        /* height:100% (not 100svh) — a fixed, top:0 dialog fills the real
+           viewport; iOS standalone under-reports svh, which would leave a strip
+           at the bottom. padding-top keeps the header clear of the status bar. */
+        .picker-modal-mobile { width: 100vw; max-width: 100vw; height: 100%; max-height: 100%; border-radius: 0; animation-name: preis-dialog-panel-mobile-in; padding-top: var(--safe-top); }
+        .picker-modal-mobile[data-state="closed"] { animation-name: preis-dialog-panel-mobile-out; }
+        .picker-head { padding: 12px 12px 0 12px; background: var(--bg-elev); }
+        .picker-head-inner {
+          display: flex; align-items: center; gap: 12px;
+          padding: 14px 18px; border-radius: 12px;
+          background: var(--panel); border: 1px solid var(--border);
+          transition: border-color var(--dur-fast), background var(--dur-fast);
+        }
+        /* The input draws no ring of its own; the field it sits in shows focus. */
+        .picker-head-inner:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: var(--bg-elev); }
+        .picker-head-inner .search-icon { color: var(--text-medium); flex-shrink: 0; transition: color var(--dur-fast); }
+        .picker-head-inner:focus-within .search-icon { color: var(--accent); }
+        .picker-head-inner input { all: unset; flex: 1; min-width: 0; font-family: 'Geist', sans-serif; font-size: 16px; font-weight: 500; color: var(--text-high); }
+        .picker-head-inner input:focus-visible { outline: none; }
+        .picker-head-inner input::placeholder { color: var(--text-low); }
+        .picker-head-inner .esc { font-family: 'GeistMono', monospace; font-size: 10px; color: var(--text-low); text-transform: uppercase; letter-spacing: 0.1em; white-space: nowrap; }
+        .picker-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+        .picker-divider { height: 1px; background: var(--separator); margin: 12px 0 0; }
+        @media (max-width: 768px) {
+          .picker-head { padding: 10px 10px 0 10px; }
+          .picker-head-inner { padding: 12px 14px; gap: 10px; }
+          .picker-head-inner .esc { display: none; }
+        }
+
+        .picker-table-head { display: grid; grid-template-columns: 1fr 100px 70px 70px 70px 110px; gap: 16px; padding: 10px 22px; font-family: 'GeistMono', monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-low); border-bottom: 1px solid var(--separator); }
+        .picker-table-head > div:not(:first-child) { text-align: right; }
+        .picker-table-head > div.center { text-align: center; }
+
+        .picker-table { overflow-y: auto; flex: 1; }
+        .picker-row { display: grid; grid-template-columns: 1fr 100px 70px 70px 70px 110px; gap: 16px; align-items: center; padding: 11px 22px; border-bottom: 1px solid var(--separator); cursor: pointer; border-left: 3px solid transparent; transition: background var(--dur-fast) ease, border-color var(--dur-fast); animation: preis-list-row-in var(--dur) var(--ease-out-soft) both; animation-delay: var(--row-delay, 0ms); }
+        .picker-row:hover { background: var(--panel-hover); }
+        .picker-row.active { background: var(--panel-hover); border-left-color: var(--text-medium); }
+        /* The tint and accent edge already mark the current pair — the symbol
+           keeps the full-contrast text color so it stays the most readable row. */
+        .picker-row.current { background: var(--accent-soft); border-left-color: var(--accent); }
+        .picker-asset { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .picker-sym { display: block; font-size: 14px; font-weight: 600; color: var(--text-high); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .picker-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; overflow: hidden; }
+        .picker-hint { font-family: 'GeistMono', monospace; font-size: 11px; color: var(--text-low); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .picker-num { font-family: 'GeistMono', monospace; font-size: 13px; font-weight: 500; color: var(--text-high); text-align: right; }
+        .picker-chg { font-family: 'GeistMono', monospace; font-size: 12px; text-align: right; color: var(--text-low); }
+        .picker-chg.up { color: var(--green); }
+        .picker-chg.down { color: var(--red); }
+        .picker-spark { display: flex; align-items: center; justify-content: center; }
+        .picker-foot { display: flex; align-items: center; justify-content: space-between; padding: 12px 22px; border-top: 1px solid var(--separator); background: var(--bg); font-family: 'GeistMono', monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-low); }
+        .picker-foot .hints { display: flex; gap: 16px; flex-wrap: wrap; }
+        .picker-foot .hint { display: inline-flex; gap: 6px; align-items: center; }
+
+        .picker-close-btn {
+          display: none; width: 32px; height: 32px; border-radius: 9999px;
+          align-items: center; justify-content: center;
+          color: var(--text-medium); background: transparent; border: none;
+          flex-shrink: 0;
+          transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
+        }
+        .picker-close-btn:hover { color: var(--text-high); background: var(--panel-hover); }
+        .picker-close-btn:active { transform: scale(0.94); }
+        @media (max-width: 768px) {
+          .picker-close-btn { display: inline-flex; }
+          .picker-foot .hints { display: none; }
+        }
+
+        @media (max-width: 768px) {
+          .picker-table-head { grid-template-columns: minmax(0, 1fr) 80px 58px 80px; gap: 8px; padding: 10px 14px; }
+          .picker-table-head .col-1h, .picker-table-head .col-7d { display: none; }
+          .picker-row { grid-template-columns: minmax(0, 1fr) 80px 58px 80px; gap: 8px; padding: 11px 14px; }
+          .picker-row .col-1h, .picker-row .col-7d { display: none; }
+          .picker-foot { flex-direction: column; align-items: flex-start; gap: 6px; }
+        }
+        @media (max-width: 340px) {
+          .picker-table-head { grid-template-columns: minmax(0, 1fr) 70px 52px 80px; gap: 8px; padding: 10px 12px; }
+          .picker-row { grid-template-columns: minmax(0, 1fr) 70px 52px 80px; gap: 8px; padding: 11px 12px; }
+        }
+      `}</style>
       <Dialog.Portal>
-        <style>{`
-          .picker-overlay { position: fixed; inset: 0; z-index: 100; background: rgba(13, 4, 26, 0.74); backdrop-filter: blur(8px) saturate(140%); -webkit-backdrop-filter: blur(8px) saturate(140%); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; animation: preis-dialog-overlay-in 160ms ease-out; }
-          [data-theme="light"] .picker-overlay { background: rgba(36, 14, 50, 0.34); }
-          .picker-modal { width: 880px; max-width: calc(100vw - 32px); max-height: 78vh; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 24px; box-shadow: 0 24px 72px rgba(0,0,0,0.5); overflow: hidden; display: flex; flex-direction: column; outline: none; animation: preis-dialog-panel-in 190ms var(--ease-out-soft); }
-          [data-theme="light"] .picker-modal { box-shadow: 0 24px 72px rgba(36, 14, 50, 0.22); }
-          /* height:100% (not 100svh) — a fixed, top:0 dialog fills the real
-             viewport; iOS standalone under-reports svh, which would leave a strip
-             at the bottom. padding-top keeps the header clear of the status bar. */
-          .picker-modal-mobile { width: 100vw; max-width: 100vw; height: 100%; max-height: 100%; border-radius: 0; animation-name: preis-dialog-panel-mobile-in; padding-top: var(--safe-top); }
-          .picker-head { padding: 12px 12px 0 12px; background: var(--bg-elev); }
-          .picker-head-inner {
-            display: flex; align-items: center; gap: 12px;
-            padding: 14px 18px; border-radius: 12px;
-            background: var(--panel); border: 1px solid var(--border);
-          }
-          .picker-head-inner .search-icon { color: var(--text-medium); flex-shrink: 0; }
-          .picker-head-inner input { all: unset; flex: 1; min-width: 0; font-family: 'Geist', sans-serif; font-size: 16px; font-weight: 500; color: var(--text-high); }
-          .picker-head-inner input:focus-visible { outline: none; }
-          .picker-head-inner input::placeholder { color: var(--text-low); }
-          .picker-head-inner .esc { font-family: 'GeistMono', monospace; font-size: 10px; color: var(--text-low); text-transform: uppercase; letter-spacing: 0.1em; white-space: nowrap; }
-          .picker-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-          .picker-divider { height: 1px; background: var(--separator); margin: 12px 0 0; }
-          @media (max-width: 768px) {
-            .picker-head { padding: 10px 10px 0 10px; }
-            .picker-head-inner { padding: 12px 14px; gap: 10px; }
-            .picker-head-inner .esc { display: none; }
-          }
-
-          .picker-table-head { display: grid; grid-template-columns: 1fr 100px 70px 70px 70px 110px; gap: 16px; padding: 10px 22px; font-family: 'GeistMono', monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-low); border-bottom: 1px solid var(--separator); }
-          .picker-table-head > div:not(:first-child) { text-align: right; }
-          .picker-table-head > div.center { text-align: center; }
-
-          .picker-table { overflow-y: auto; flex: 1; }
-          .picker-row { display: grid; grid-template-columns: 1fr 100px 70px 70px 70px 110px; gap: 16px; align-items: center; padding: 11px 22px; border-bottom: 1px solid var(--separator); cursor: pointer; border-left: 3px solid transparent; transition: background 140ms ease, transform 140ms var(--ease-out-soft); animation: preis-list-row-in 180ms var(--ease-out-soft) both; animation-delay: var(--row-delay, 0ms); }
-          .picker-row:hover { background: var(--panel-hover); transform: translateX(2px); }
-          .picker-row.active { background: var(--panel-hover); border-left-color: var(--text-medium); }
-          /* The tint and accent edge already mark the current pair — the symbol
-             keeps the full-contrast text color so it stays the most readable row. */
-          .picker-row.current { background: var(--accent-soft); border-left-color: var(--accent); }
-          .picker-asset { display: flex; align-items: center; gap: 12px; min-width: 0; }
-          .picker-sym { display: block; font-size: 14px; font-weight: 600; color: var(--text-high); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .picker-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; overflow: hidden; }
-          .picker-hint { font-family: 'GeistMono', monospace; font-size: 11px; color: var(--text-low); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .picker-num { font-family: 'GeistMono', monospace; font-size: 13px; font-weight: 500; color: var(--text-high); text-align: right; }
-          .picker-chg { font-family: 'GeistMono', monospace; font-size: 12px; text-align: right; color: var(--text-low); }
-          .picker-chg.up { color: var(--green); }
-          .picker-chg.down { color: var(--red); }
-          .picker-spark { display: flex; align-items: center; justify-content: center; }
-          .picker-foot { display: flex; align-items: center; justify-content: space-between; padding: 12px 22px; border-top: 1px solid var(--separator); background: var(--bg); font-family: 'GeistMono', monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-low); }
-          .picker-foot .hints { display: flex; gap: 16px; flex-wrap: wrap; }
-          .picker-foot .hint { display: inline-flex; gap: 6px; align-items: center; }
-
-          .picker-close-btn {
-            display: none; width: 32px; height: 32px; border-radius: 9999px;
-            align-items: center; justify-content: center;
-            color: var(--text-medium); background: transparent; border: none;
-            flex-shrink: 0;
-            transition: color 140ms, background 140ms, transform 140ms var(--ease-out-soft);
-          }
-          .picker-close-btn:hover { color: var(--text-high); background: var(--panel-hover); }
-          .picker-close-btn:active { transform: scale(0.94); }
-          @media (max-width: 768px) {
-            .picker-close-btn { display: inline-flex; }
-            .picker-foot .hints { display: none; }
-          }
-
-          @media (max-width: 768px) {
-            .picker-table-head { grid-template-columns: minmax(0, 1fr) 80px 58px 80px; gap: 8px; padding: 10px 14px; }
-            .picker-table-head .col-1h, .picker-table-head .col-7d { display: none; }
-            .picker-row { grid-template-columns: minmax(0, 1fr) 80px 58px 80px; gap: 8px; padding: 11px 14px; }
-            .picker-row .col-1h, .picker-row .col-7d { display: none; }
-            .picker-foot { flex-direction: column; align-items: flex-start; gap: 6px; }
-          }
-          @media (max-width: 340px) {
-            .picker-table-head { grid-template-columns: minmax(0, 1fr) 70px 52px 80px; gap: 8px; padding: 10px 12px; }
-            .picker-row { grid-template-columns: minmax(0, 1fr) 70px 52px 80px; gap: 8px; padding: 11px 12px; }
-          }
-        `}</style>
         <Dialog.Overlay className="picker-overlay" />
         <Dialog.Content
           onKeyDown={handleKeyDown}

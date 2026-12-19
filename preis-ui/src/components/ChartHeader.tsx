@@ -98,13 +98,13 @@ export default function ChartHeader({ baseAsset, quoteAsset, candles, interval, 
           width: 36px; height: 36px; border-radius: 9999px;
           display: inline-flex; align-items: center; justify-content: center;
           color: var(--text-medium); flex-shrink: 0;
-          transition: color 140ms, background 140ms, transform 140ms var(--ease-out-soft);
+          transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
         .chart-head-fav:active { transform: scale(0.94); }
         .chart-head-fav:hover { color: var(--amber); background: var(--panel-hover); }
         .chart-head-fav.on { color: var(--amber); }
-        .chart-head-fav svg { width: 18px; height: 18px; transition: transform 160ms var(--ease-out-soft); }
-        .chart-head-fav.on svg { animation: preis-favorite-pop 220ms var(--ease-out-soft); }
+        .chart-head-fav svg { width: 18px; height: 18px; transition: transform var(--dur-fast) var(--ease-out-soft); }
+        .chart-head-fav.on svg { animation: preis-favorite-pop var(--dur-slow) var(--ease-out-soft); }
         .chart-head-pair-wrap { display: flex; align-items: center; gap: 14px; min-width: 0; }
         .chart-head-pair { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
         .chart-head-pair .label { font-family: 'GeistMono', monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--text-low); }
@@ -118,7 +118,7 @@ export default function ChartHeader({ baseAsset, quoteAsset, candles, interval, 
         .value-flash.flash-up { animation: preis-value-up 650ms ease-out; }
         .value-flash.flash-down { animation: preis-value-down 650ms ease-out; }
         .value-flash.flash-flat { animation: preis-value-flat 650ms ease-out; }
-        .change-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 9999px; font-family: 'GeistMono', monospace; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; user-select: none; transition: filter 140ms, transform 140ms var(--ease-out-soft); border: 1px solid transparent; }
+        .change-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 9999px; font-family: 'GeistMono', monospace; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; user-select: none; transition: filter var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft); border: 1px solid transparent; }
         .change-chip:hover { filter: brightness(1.1); transform: translateY(-1px); }
         .change-chip:active { transform: translateY(0) scale(0.98); }
         .change-chip.flash-up { animation: preis-value-up 650ms ease-out; }

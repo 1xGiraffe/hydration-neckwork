@@ -227,6 +227,11 @@ function OmniwatchIcon({ trader }: { trader: OmniwatchTrader }) {
   )
 }
 
+// Axis and crosshair labels share the legend's face and the drawing tools'
+// label size, so every figure on and around the chart reads in one type.
+const CHART_FONT = "'GeistMono', monospace"
+const CHART_FONT_SIZE = 11
+
 function timeToSeconds(time: Time | undefined): number | null {
   return typeof time === 'number' ? time : null
 }
@@ -834,6 +839,8 @@ export default function Chart({
       layout: {
         background: { type: ColorType.Solid, color: bg },
         textColor: txtMed,
+        fontFamily: CHART_FONT,
+        fontSize: CHART_FONT_SIZE,
         panes: { separatorColor: sep },
       },
       grid: { vertLines: { visible: false }, horzLines: { visible: false } },
@@ -841,8 +848,9 @@ export default function Chart({
       timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: window.innerWidth < 768 ? 70 : 30 },
       crosshair: {
         mode: 0,
-        vertLine: { color: txtLow, width: 2, style: 1, labelBackgroundColor: txtLow },
-        horzLine: { color: txtLow, width: 2, style: 1, labelBackgroundColor: txtLow },
+        // Hairline dashes: the crosshair is a guide, not a mark on the data.
+        vertLine: { color: txtLow, width: 1, style: 3, labelBackgroundColor: txtLow },
+        horzLine: { color: txtLow, width: 1, style: 3, labelBackgroundColor: txtLow },
       },
       width: container.clientWidth,
       height: container.clientHeight,
@@ -880,6 +888,12 @@ export default function Chart({
     const initialVolumePaneHeight = Math.floor(container.clientHeight * 0.15)
     volumePaneTopRef.current = container.clientHeight - initialVolumePaneHeight
     chart.panes()[1].setHeight(initialVolumePaneHeight)
+
+    // The canvas cannot request a web font itself, and labels drawn before
+    // GeistMono arrives keep the fallback face until something redraws them.
+    document.fonts?.load(`${CHART_FONT_SIZE}px GeistMono`).then(() => {
+      if (chartRef.current === chart) chart.applyOptions({ layout: { fontFamily: CHART_FONT } })
+    }, () => {})
 
     chartRef.current = chart
     candleSeriesRef.current = candleSeries
@@ -1331,10 +1345,15 @@ export default function Chart({
           display: inline-flex; align-items: center; gap: 4px;
           height: 28px; padding: 0 9px 0 6px; border-radius: 9999px;
           border: 1px solid var(--border); background: var(--bg-elev);
-          box-shadow: 0 6px 18px rgba(0,0,0,0.22);
+          box-shadow: var(--shadow-float);
           font-family: 'GeistMono', monospace; font-size: 12px; font-weight: 700; line-height: 1;
           cursor: pointer; color: var(--text-high);
+          /* left/top follow the chart on every pan, so only the hover and
+             press feedback is eased — never the position. */
+          transition: box-shadow var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
+        .omniwatch-marker:hover { box-shadow: var(--shadow-pop); transform: translate(-50%, -1px); }
+        .omniwatch-marker:active { transform: translate(-50%, 0) scale(0.96); }
         .omniwatch-marker.net-buy { background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 55%, transparent); }
         .omniwatch-marker.net-sell { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 55%, transparent); }
         .omniwatch-marker .emoji { font-size: 18px; line-height: 1; }
@@ -1349,13 +1368,15 @@ export default function Chart({
           position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center;
           padding: 8vh 16px 24px; background: rgba(3, 8, 22, 0.78);
           backdrop-filter: blur(8px) saturate(140%); -webkit-backdrop-filter: blur(8px) saturate(140%);
+          animation: preis-dialog-overlay-in var(--dur-fast) ease-out;
         }
         [data-theme="light"] .omniwatch-scrim { background: rgba(36, 14, 50, 0.34); }
         .omniwatch-modal {
           width: min(860px, calc(100vw - 32px)); max-height: min(820px, calc(100vh - 64px));
           background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px;
-          box-shadow: 0 24px 72px rgba(0,0,0,0.42); overflow: hidden;
+          box-shadow: var(--shadow-modal); overflow: hidden;
           display: flex; flex-direction: column;
+          animation: preis-dialog-panel-mobile-in var(--dur-slow) var(--ease-out-soft);
         }
         .omniwatch-modal-head {
           display: flex; align-items: flex-start; gap: 18px; padding: 22px 28px 18px;
@@ -1369,7 +1390,9 @@ export default function Chart({
         .omniwatch-close {
           margin-left: auto; width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center;
           border-radius: 9999px; color: var(--text-medium); font-size: 24px; line-height: 1;
+          transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
+        .omniwatch-close:active { transform: scale(0.94); }
         .omniwatch-close:hover { background: var(--panel-hover); color: var(--text-high); }
         .omniwatch-stats {
           display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px; background: var(--separator);
@@ -1416,6 +1439,7 @@ export default function Chart({
           border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
           font-family: 'GeistMono', monospace; font-size: 13px; font-weight: 700; color: var(--text-high);
           text-decoration: none;
+          transition: color var(--dur-fast), border-color var(--dur-fast);
         }
         .omniwatch-pill:hover { border-color: var(--accent); color: var(--accent); }
         .omniwatch-pill .emoji { font-size: 22px; line-height: 1; }

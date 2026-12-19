@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
 
 export type Theme = 'dark' | 'light'
 
@@ -66,12 +67,20 @@ export function useTheme() {
   }, [])
 
   // Flips against the document, not a captured value, so the callback needs no
-  // dependency on the current theme and cannot act on a stale one.
+  // dependency on the current theme and cannot act on a stale one. The switch
+  // cross-fades the page through a view transition where the browser has one and
+  // motion is welcome; the attribute and state change inside its callback
+  // (flushSync), so the new snapshot already wears the new theme, chart included.
   const toggle = useCallback(() => {
     const next: Theme = readTheme() === 'dark' ? 'light' : 'dark'
-    applyTheme(next)
     persistTheme(next)
-    setTheme(next)
+    const swap = () => {
+      applyTheme(next)
+      flushSync(() => setTheme(next))
+    }
+    if (typeof document.startViewTransition === 'function' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      document.startViewTransition(swap)
+    } else swap()
   }, [])
 
   return { theme, toggle }

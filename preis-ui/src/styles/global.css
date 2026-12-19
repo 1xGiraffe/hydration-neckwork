@@ -31,6 +31,7 @@
 
 /* ============== TOKENS ============== */
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #030816;
   --bg-elev: #0d1525;
   --panel: rgba(255, 255, 255, 0.03);
@@ -56,8 +57,15 @@
   --amber: #F7BF06;
 
   --kbd-bg: rgba(255, 255, 255, 0.06);
+
+  /* Elevation, by how far a surface floats: chrome resting on the chart,
+     menus and toasts, then modal sheets. */
+  --shadow-float: 0 6px 18px rgba(0, 0, 0, 0.22);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.4);
+  --shadow-modal: 0 24px 72px rgba(0, 0, 0, 0.5);
 }
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg: #EFEDEA;
   --bg-elev: #ffffff;
   --panel: rgba(36, 14, 50, 0.04);
@@ -83,6 +91,10 @@
   --amber: #b58800;
 
   --kbd-bg: rgba(36, 14, 50, 0.06);
+
+  --shadow-float: 0 4px 14px rgba(36, 14, 50, 0.10);
+  --shadow-pop: 0 12px 32px rgba(36, 14, 50, 0.16);
+  --shadow-modal: 0 24px 72px rgba(36, 14, 50, 0.22);
 }
 
 /* ============== RESET ============== */
@@ -106,6 +118,11 @@ svg { display: block; }
 :root {
   --ease-out-soft: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  /* One duration scale for every state change: hover and press feedback,
+     selection moves and enters, and sheets opening. */
+  --dur-fast: 140ms;
+  --dur: 180ms;
+  --dur-slow: 220ms;
   /* iOS home-screen PWA safe-area inset (0 everywhere else, incl. Android).
      Top-anchored surfaces pad by this so content clears the status bar when
      the app runs full-bleed under a black-translucent bar. */
@@ -128,7 +145,9 @@ svg { display: block; }
 
 /* Focus rings */
 button:focus-visible,
+a:focus-visible,
 input:focus-visible,
+[role="button"]:focus-visible,
 [role="option"]:focus-visible,
 [role="dialog"] :focus-visible {
   outline: 2px solid var(--accent);
@@ -184,6 +203,18 @@ input:focus-visible,
 @keyframes preis-dialog-panel-mobile-in {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
+}
+/* Exits run quicker than enters and travel less, so closing never holds up
+   what comes next. Radix keeps the dialog mounted until they finish. */
+@keyframes preis-dialog-overlay-out {
+  to { opacity: 0; }
+}
+@keyframes preis-dialog-panel-out {
+  from { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  to { opacity: 0; transform: translate(-50%, 4px) scale(0.985); }
+}
+@keyframes preis-dialog-panel-mobile-out {
+  to { opacity: 0; transform: translateY(6px); }
 }
 @keyframes preis-list-row-in {
   from { opacity: 0; transform: translateY(3px); }

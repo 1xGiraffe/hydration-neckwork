@@ -182,7 +182,7 @@ export default function Sidebar({
         .sb-section.sb-indexer .sb-head { margin-bottom: 0; }
         .sb-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
         .sb-title { font-family: 'GeistMono', monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--text-medium); }
-        button.sb-title { cursor: pointer; transition: color 140ms, transform 140ms var(--ease-out-soft); }
+        button.sb-title { cursor: pointer; transition: color var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft); }
         button.sb-title:hover { color: var(--text-high); transform: translateY(-1px); }
         button.sb-title:active { transform: translateY(0); }
         button.sb-title .period-tag { color: var(--accent); }
@@ -191,11 +191,13 @@ export default function Sidebar({
         .market-row {
           display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 10px;
           padding: 7px 8px; margin: 0 -8px; border-radius: 10px; cursor: pointer;
-          transition: background 140ms ease, transform 140ms var(--ease-out-soft);
+          transition: background var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out-soft);
         }
-        .market-row:hover { background: var(--panel-hover); transform: translateX(2px); }
+        /* Rows hold figures, so they answer hover with a tint only: nothing
+           shifts sideways while a price is being read. */
+        .market-row:hover { background: var(--panel-hover); }
         .market-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-        .market-row:active { transform: translateX(1px) scale(0.995); }
+        .market-row:active { transform: scale(0.99); }
         /* The tinted row already marks the selection — the symbol keeps the
            full-contrast text color so it stays the most readable row. */
         .market-row.active { background: var(--accent-soft); }

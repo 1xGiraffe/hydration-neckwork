@@ -92,7 +92,7 @@ export default function Topbar({
           border-radius: 9999px;
           background: var(--panel); border: 1px solid var(--border);
           color: var(--text-high);
-          transition: background 160ms, border-color 160ms, transform 140ms var(--ease-out-soft);
+          transition: background var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
           flex-shrink: 0;
         }
         .pair-pill:hover { background: var(--panel-hover); border-color: var(--accent); transform: translateY(-1px); }
@@ -107,13 +107,13 @@ export default function Topbar({
           width: 36px; height: 36px; border-radius: 9999px;
           align-items: center; justify-content: center;
           color: var(--text-medium); flex-shrink: 0;
-          transition: color 140ms, background 140ms, transform 140ms var(--ease-out-soft);
+          transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
         .fav-btn-mobile:active { transform: scale(0.94); }
         .fav-btn-mobile:hover { color: var(--amber); background: var(--panel-hover); }
         .fav-btn-mobile.on { color: var(--amber); }
-        .fav-btn-mobile svg { width: 18px; height: 18px; transition: transform 160ms var(--ease-out-soft); }
-        .fav-btn-mobile.on svg { animation: preis-favorite-pop 220ms var(--ease-out-soft); }
+        .fav-btn-mobile svg { width: 18px; height: 18px; transition: transform var(--dur-fast) var(--ease-out-soft); }
+        .fav-btn-mobile.on svg { animation: preis-favorite-pop var(--dur-slow) var(--ease-out-soft); }
 
 
         .topbar-right { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
@@ -121,7 +121,7 @@ export default function Topbar({
           width: 36px; height: 36px; border-radius: 9999px;
           display: inline-flex; align-items: center; justify-content: center;
           color: var(--text-medium);
-          transition: color 160ms, background 160ms, transform 140ms var(--ease-out-soft);
+          transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
         .icon-btn:hover { color: var(--text-high); background: var(--panel-hover); transform: translateY(-1px); }
         .icon-btn:active { transform: translateY(0) scale(0.94); }
@@ -131,11 +131,11 @@ export default function Topbar({
           width: 36px; height: 36px; border-radius: 9999px;
           display: inline-flex; align-items: center; justify-content: center;
           color: var(--text-medium); margin-left: 2px;
-          transition: color 140ms, background 140ms, transform 140ms var(--ease-out-soft);
+          transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
         .theme-toggle:hover { color: var(--text-high); background: var(--panel-hover); transform: translateY(-1px); }
         .theme-toggle:active { transform: translateY(0) scale(0.94); }
-        .theme-toggle svg { width: 16px; height: 16px; transition: transform 180ms var(--ease-out-soft); }
+        .theme-toggle svg { width: 16px; height: 16px; transition: transform var(--dur) var(--ease-out-soft); }
         .theme-toggle:hover svg { transform: rotate(8deg); }
 
         .interval-mobile { display: none; position: relative; }
@@ -146,22 +146,25 @@ export default function Topbar({
           background: var(--panel); color: var(--text-high); border: 1px solid var(--border);
           border-radius: 9999px;
           display: inline-flex; align-items: center; gap: 6px;
-          transition: background 140ms, transform 140ms var(--ease-out-soft);
+          transition: background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
         .interval-mobile-trigger:hover { background: var(--panel-hover); transform: translateY(-1px); }
         .interval-mobile-trigger:active { transform: translateY(0) scale(0.98); }
         .interval-mobile-menu {
           position: absolute; right: 0; top: 36px; z-index: 50;
           background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px;
-          min-width: 160px; box-shadow: 0 12px 32px rgba(0,0,0,0.4); overflow: hidden;
-          animation: preis-list-row-in 160ms var(--ease-out-soft);
+          min-width: 160px; box-shadow: var(--shadow-pop); overflow: hidden;
+          animation: preis-list-row-in var(--dur-fast) var(--ease-out-soft);
         }
         .interval-mobile-menu button {
           display: block; width: 100%; padding: 12px 16px;
           font-family: 'Geist', sans-serif; font-size: 14px;
           color: var(--text-high); background: transparent; text-align: left;
+          transition: background var(--dur-fast);
         }
         .interval-mobile-menu button:hover { background: var(--panel-hover); }
+        /* The menu clips its corners, so the ring is drawn inside the item. */
+        .interval-mobile-menu button:focus-visible { outline-offset: -2px; }
         .interval-mobile-menu button.active { color: var(--accent); }
 
         @media (max-width: 880px) {

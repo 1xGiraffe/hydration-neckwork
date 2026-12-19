@@ -94,6 +94,15 @@ export default function App() {
   const [interval, setInterval] = useState<OHLCVInterval>(() => readInitialRoute().interval)
   const [inspectionTime, setInspectionTime] = useState<number | null>(() => readInspectionTime())
   const [modalOpen, setModalOpen] = useState(false)
+  // Each opening mounts a fresh picker (empty search, nothing highlighted),
+  // and a closed one stays mounted until the next opening so its exit can
+  // play. The picker chunk still loads on the first opening only.
+  const [pickerKey, setPickerKey] = useState(0)
+  const [pickerWasOpen, setPickerWasOpen] = useState(false)
+  if (modalOpen !== pickerWasOpen) {
+    setPickerWasOpen(modalOpen)
+    if (modalOpen) setPickerKey(k => k + 1)
+  }
   const [chartData, setChartData] = useState<import('./types').ApiCandle[]>([])
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [desktopSidebarOpen, setDesktopSidebarOpen] = usePersistedState(
@@ -383,7 +392,7 @@ export default function App() {
         /* overflow:hidden + min-width:0 at every level keeps the chart canvas
            contained when the window shrinks. Without it the lightweight-charts canvas
            hangs onto its previous width for a frame and visually overlaps the sidebar. */
-        .main { display: grid; grid-template-columns: 1fr 320px; overflow: hidden; min-height: 0; min-width: 0; transition: grid-template-columns 180ms var(--ease-standard); }
+        .main { display: grid; grid-template-columns: 1fr 320px; overflow: hidden; min-height: 0; min-width: 0; transition: grid-template-columns var(--dur) var(--ease-standard); }
         .main.sidebar-collapsed { grid-template-columns: 1fr; }
         .chart-col { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; overflow: hidden; }
         .chart-wrap { position: relative; min-height: 0; min-width: 0; overflow: hidden; }
@@ -395,8 +404,9 @@ export default function App() {
         .chart-boot {
           position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
           color: var(--text-low); font-size: 13px; pointer-events: none;
+          animation: preis-pulse 1.6s ease-in-out infinite;
         }
-        .sidebar-host { min-width: 0; overflow: hidden; animation: preis-list-row-in 180ms var(--ease-out-soft); }
+        .sidebar-host { min-width: 0; overflow: hidden; animation: preis-list-row-in var(--dur) var(--ease-out-soft); }
         /* Visible on its own, with the animation only easing it in and out —
            its own 2s timer is what removes it. The global reduced-motion rule
            clamps every animation to 1ms, which on an animation-only toast would
@@ -410,7 +420,7 @@ export default function App() {
           padding: 8px 16px; border-radius: 999px; font-size: 13px;
           z-index: 200; border: 1px solid var(--border);
           font-family: 'GeistMono', monospace;
-          box-shadow: 0 12px 32px rgba(0,0,0,0.28);
+          box-shadow: var(--shadow-pop);
           opacity: 1;
           animation: preis-toast-life 2000ms var(--ease-out-soft) both;
         }
@@ -499,15 +509,15 @@ export default function App() {
       {mobileDrawerOpen && (
         <div className="mobile-drawer-scrim" onClick={() => setDrawerOpen(false)}>
           <style>{`
-            .mobile-drawer-scrim { position: fixed; inset: 0; z-index: 110; background: rgba(0,0,0,0.6); backdrop-filter: blur(2px); display: flex; justify-content: flex-end; animation: preis-drawer-scrim-in 160ms ease-out; }
-            .mobile-drawer-panel { width: min(360px, 92vw); height: 100%; background: var(--bg); border-left: 1px solid var(--separator); display: flex; flex-direction: column; overflow: hidden; box-shadow: -12px 0 32px rgba(0,0,0,0.4); animation: preis-drawer-panel-in 190ms var(--ease-out-soft); padding-top: var(--safe-top); }
-            .mobile-drawer-close { align-self: flex-end; margin: 8px; width: 36px; height: 36px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-medium); transition: color 140ms, background 140ms, transform 140ms var(--ease-out-soft); }
+            .mobile-drawer-scrim { position: fixed; inset: 0; z-index: 110; background: rgba(0,0,0,0.6); backdrop-filter: blur(2px); display: flex; justify-content: flex-end; animation: preis-drawer-scrim-in var(--dur-fast) ease-out; }
+            .mobile-drawer-panel { width: min(360px, 92vw); height: 100%; background: var(--bg); border-left: 1px solid var(--separator); display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--shadow-pop); animation: preis-drawer-panel-in var(--dur-slow) var(--ease-out-soft); padding-top: var(--safe-top); }
+            .mobile-drawer-close { align-self: flex-end; margin: 8px; width: 36px; height: 36px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-medium); transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft); }
             .mobile-drawer-close:hover { background: var(--panel-hover); color: var(--text-high); }
             .mobile-drawer-close:active { transform: scale(0.94); }
             .mobile-drawer-actions { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--separator); padding: 8px 12px; gap: 2px; background: var(--bg); }
-            .mobile-drawer-actions button { display: flex; align-items: center; gap: 10px; padding: 14px 12px; border-radius: 8px; font-family: 'Geist', sans-serif; font-size: 14px; color: var(--text-high); background: transparent; text-align: left; white-space: nowrap; transition: background 140ms, transform 140ms var(--ease-out-soft); }
-            .mobile-drawer-actions button:hover { background: var(--panel-hover); transform: translateX(2px); }
-            .mobile-drawer-actions button:active { transform: translateX(1px) scale(0.995); }
+            .mobile-drawer-actions button { display: flex; align-items: center; gap: 10px; padding: 14px 12px; border-radius: 8px; font-family: 'Geist', sans-serif; font-size: 14px; color: var(--text-high); background: transparent; text-align: left; white-space: nowrap; transition: background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft); }
+            .mobile-drawer-actions button:hover { background: var(--panel-hover); }
+            .mobile-drawer-actions button:active { transform: scale(0.98); }
             .mobile-drawer-actions button:disabled { color: var(--text-lowest); cursor: not-allowed; }
             .mobile-drawer-actions svg { width: 16px; height: 16px; color: var(--text-medium); flex-shrink: 0; }
             .mobile-drawer-indexer { display: flex; align-items: center; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--separator); font-family: 'GeistMono', monospace; font-size: 11px; color: var(--text-medium); }
@@ -585,8 +595,9 @@ export default function App() {
           </div>
         </div>
       )}
-      {modalOpen && <AssetPickerDialog
-        isOpen
+      {pickerKey > 0 && <AssetPickerDialog
+        key={pickerKey}
+        isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         onSelect={handleSelect}
         assets={assets}

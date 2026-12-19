@@ -25,7 +25,7 @@ export default function IntervalSelector({ value, onChange }: IntervalSelectorPr
           width: var(--interval-width); border-radius: 9999px;
           background: var(--accent);
           transform: translateX(calc(var(--active-index) * (var(--interval-width) + var(--interval-gap))));
-          transition: transform 180ms var(--ease-out-soft), background 160ms;
+          transition: transform var(--dur) var(--ease-out-soft), background var(--dur-fast);
           pointer-events: none;
         }
         .intervals button {
@@ -35,9 +35,12 @@ export default function IntervalSelector({ value, onChange }: IntervalSelectorPr
           text-transform: uppercase; letter-spacing: 0.04em;
           color: var(--text-medium); border-radius: 9999px;
           text-align: center;
-          transition: color 160ms, transform 140ms var(--ease-out-soft);
+          transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
-        .intervals button:hover { color: var(--text-high); transform: translateY(-1px); }
+        /* An idle cell answers hover in place — it does not lift, so its label
+           stays level with the one under the travelling indicator. */
+        .intervals button:not(.active):hover { color: var(--text-high); background: var(--panel-hover); }
+        .intervals button:not(.active):active { transform: scale(0.94); }
         .intervals button.active { color: var(--accent-on); }
       `}</style>
       <div
