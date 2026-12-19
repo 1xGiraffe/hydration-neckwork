@@ -20,6 +20,10 @@ import { exportFilename, exportVisibleCSV } from './utils/export'
 import { drawBrandWatermark } from './utils/brandWatermark'
 import { usePersistedState } from './hooks/usePersistedState'
 import { CameraIcon, CloseIcon, DownloadIcon, MoonIcon, SunIcon, TrendlineIcon } from './components/icons'
+import type { ToolState } from './chart-tools/ToolController'
+import type { ChartToolsHandle } from './components/Chart'
+import ChartControls, { type ChartControlsProps } from './components/ChartControls'
+import { useToolsShortcut } from './hooks/useToolsShortcut'
 
 const DEFAULT_BASE_ID = 0   // HDX
 const DEFAULT_QUOTE_ID = 10  // USDT
@@ -31,12 +35,16 @@ const DESKTOP_SIDEBAR_STORAGE_KEY = 'preis-desktop-sidebar-open'
 const decodePeriod = (raw: string | null): Period =>
   raw != null && (PERIODS as readonly string[]).includes(raw) ? (raw as Period) : '24h'
 const encodePeriod = (period: Period) => period
-const decodeToolsEnabled = (raw: string | null) => raw !== 'off'
+// Whether the chart controls are expanded (the drawing tools out). A first
+// visit starts with them tucked away; the toggle's choice is remembered.
+const decodeToolsEnabled = (raw: string | null) => raw === 'on'
 const encodeToolsEnabled = (enabled: boolean) => (enabled ? 'on' : 'off')
 const decodeLogScale = (raw: string | null) => raw === 'log'
 const encodeLogScale = (logarithmic: boolean) => (logarithmic ? 'log' : 'linear')
 const decodeSidebarOpen = (raw: string | null) => raw !== 'false'
 const encodeSidebarOpen = (open: boolean) => (open ? 'true' : 'false')
+
+const IDLE_TOOLS: ToolState = { tool: 'cursor', hasSelection: false }
 
 const AssetPickerDialog = lazyView(() => import('./components/AssetPickerDialog'), null)
 
@@ -112,6 +120,26 @@ export default function App() {
   // Price-scale mode is one preference for every pair, so switching pairs keeps
   // the chosen scale. Linear stays the default.
   const [logScale, setLogScale] = usePersistedState('preis-scale', decodeLogScale, encodeLogScale)
+  const toggleTools = useCallback(() => setToolsEnabled(enabled => !enabled), [setToolsEnabled])
+  useToolsShortcut(toggleTools)
+  // The chart owns the drawing tools; it reports their state here and hands
+  // over the actions, so the controls can sit outside it, in the chart header.
+  const [toolState, setToolState] = useState<ToolState>(IDLE_TOOLS)
+  const chartToolsRef = useRef<ChartToolsHandle | null>(null)
+  const handleToolsReady = useCallback((tools: ChartToolsHandle | null) => {
+    chartToolsRef.current = tools
+    if (!tools) setToolState(IDLE_TOOLS)
+  }, [])
+  const controls: ChartControlsProps = {
+    tool: toolState.tool,
+    hasSelection: toolState.hasSelection,
+    onTool: tool => chartToolsRef.current?.setTool(tool),
+    onDelete: () => chartToolsRef.current?.deleteSelection(),
+    logScale,
+    onToggleScale: () => setLogScale(log => !log),
+    expanded: toolsEnabled,
+    onToggleExpanded: toggleTools,
+  }
   const cyclePeriod = () => setPeriod(p => PERIODS[(PERIODS.indexOf(p) + 1) % PERIODS.length])
 
   const assetsQuery = useAssets()
@@ -468,6 +496,7 @@ export default function App() {
             onCyclePeriod={cyclePeriod}
             isFavorite={favorites.isFavorite(currentPair)}
             onToggleFavorite={() => favorites.toggle(currentPair)}
+            controls={<ChartControls {...controls} />}
           />
           <div ref={chartContainerRef} className="chart-wrap">
             <Chart
@@ -486,7 +515,8 @@ export default function App() {
               theme={theme}
               toolsEnabled={toolsEnabled}
               logScale={logScale}
-              onLogScaleChange={setLogScale}
+              onToolStateChange={setToolState}
+              onToolsReady={handleToolsReady}
             />
           </div>
         </div>
@@ -570,7 +600,7 @@ export default function App() {
               <button
                 type="button"
                 aria-pressed={toolsEnabled}
-                onClick={() => { setToolsEnabled(enabled => !enabled); setDrawerOpen(false) }}
+                onClick={() => { toggleTools(); setDrawerOpen(false) }}
               >
                 <TrendlineIcon />
                 {toolsEnabled ? 'Hide toolbar' : 'Show toolbar'}

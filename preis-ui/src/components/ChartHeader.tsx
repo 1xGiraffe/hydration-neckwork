@@ -16,6 +16,9 @@ interface ChartHeaderProps {
   onCyclePeriod: () => void
   isFavorite: boolean
   onToggleFavorite: () => void
+  // The chart controls (drawing tools and scale switch); they render as the
+  // header grid's last items and set its columns themselves.
+  controls?: React.ReactNode
 }
 
 function useValueFlash(value: number | null): string {
@@ -60,7 +63,7 @@ function useValueFlash(value: number | null): string {
   return flash
 }
 
-export default function ChartHeader({ baseAsset, quoteAsset, candles, interval, marketStats, period, onCyclePeriod, isFavorite, onToggleFavorite }: ChartHeaderProps) {
+export default function ChartHeader({ baseAsset, quoteAsset, candles, interval, marketStats, period, onCyclePeriod, isFavorite, onToggleFavorite, controls }: ChartHeaderProps) {
   const fromCandles = useMemo(() => deriveFromCandles(candles, interval), [candles, interval])
 
   const baseStats = marketStats?.find(s => s.assetId === baseAsset?.assetId)
@@ -175,6 +178,7 @@ export default function ChartHeader({ baseAsset, quoteAsset, candles, interval, 
             {formatChange(changeForPeriod)} / {period.toUpperCase()}
           </button>
         </div>
+        {controls}
       </div>
     </>
   )

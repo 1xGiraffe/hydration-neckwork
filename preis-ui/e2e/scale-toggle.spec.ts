@@ -1,11 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// The price scale is set from one place: the switch docked into the chart's
-// bottom-right corner. What is worth pinning: either label toggles, the
-// highlight travels between them, the choice survives a reload and a pair
-// change, and the switch fits its corner exactly. The scale itself is drawn
-// inside the canvas, so the mode is lightweight-charts' concern, not this
-// suite's.
+// The price scale is set from one place: the switch in the chart controls
+// (where those sit is chart-controls.spec.ts's concern). What is worth pinning:
+// either label toggles, the highlight travels between them and covers exactly
+// the active label, and the choice survives a reload and a pair change. The
+// scale itself is drawn inside the canvas, so the mode is lightweight-charts'
+// concern, not this suite's.
 const assets = [
   { assetId: 0, symbol: 'HDX', name: 'Hydration', decimals: 12, isStablecoin: false, parachainId: null },
   { assetId: 10, symbol: 'USDT', name: 'Tether', decimals: 6, isStablecoin: true, parachainId: 1000 },
@@ -40,9 +40,13 @@ async function openChart(page: Page) {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
   })
   await page.goto('/0-10/1h')
+  // The switch lives in the chart controls, which a first visit has tucked away.
+  // Measurements wait for the controls' slide-in to settle.
+  await page.getByRole('button', { name: 'Chart tools' }).click()
   await expect(page.locator(SWITCH)).toBeVisible()
+  await page.locator('.hc-group').evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)))
   // The chart measures and publishes its price-axis width once the series has
-  // laid out; the switch's corner is defined relative to it.
+  // laid out — the sign that the chart is ready.
   await expect
     .poll(() => page.locator('.chart-area').evaluate(el => el.style.getPropertyValue('--price-axis-w')))
     .toMatch(/^[1-9]\d*px$/)
@@ -94,51 +98,17 @@ test('the chosen scale survives a reload and a pair change', async ({ page }) =>
   await expect(page.locator(SWITCH)).toHaveAttribute('aria-checked', 'true')
 })
 
-test('the switch is flush into the corner at the height its neighbour sets', async ({ page }, testInfo) => {
+test('the highlight covers exactly the active label', async ({ page }) => {
   await openChart(page)
 
-  const area = (await page.locator('.chart-area').boundingBox())!
-  const box = (await page.locator(SWITCH).boundingBox())!
-  const axisWidth = await page
-    .locator('.chart-area')
-    .evaluate(el => Number.parseFloat(el.style.getPropertyValue('--price-axis-w')))
-  // With a sidebar the switch matches the app's bottom strip so it lines up with
-  // the indexer footer; without one it matches the time-axis row it sits in.
-  const expectedHeight = testInfo.project.name === 'desktop'
-    ? await page.evaluate(() =>
-      Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--status-strip-h')))
-    : await page.locator('.chart-area')
-      .evaluate(el => Number.parseFloat(el.style.getPropertyValue('--time-axis-h')))
-
-  // Flush: no gap on the two edges it is fitted to.
-  expect(box.x + box.width).toBeCloseTo(area.x + area.width, 0)
-  expect(box.y + box.height).toBeCloseTo(area.y + area.height, 0)
-  expect(box.height).toBeCloseTo(expectedHeight, 0)
-  // Inside the price-axis column, which the chart leaves empty — past it the
-  // switch would start covering time-axis labels.
-  expect(box.x).toBeGreaterThanOrEqual(area.x + area.width - axisWidth)
-
-  // Rounded on the top-left only; the other three meet the chart's own edges.
-  const radii = await page.locator(SWITCH).evaluate(el => {
-    const s = getComputedStyle(el)
-    return {
-      topLeft: s.borderTopLeftRadius,
-      topRight: s.borderTopRightRadius,
-      bottomRight: s.borderBottomRightRadius,
-      bottomLeft: s.borderBottomLeftRadius,
-    }
-  })
-  expect(radii).toEqual({ topLeft: '8px', topRight: '0px', bottomRight: '0px', bottomLeft: '0px' })
-})
-
-test('the switch and the sidebar indexer footer line up across the seam', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop', 'the sidebar is a drawer on mobile')
-  await openChart(page)
-
-  const box = (await page.locator(SWITCH).boundingBox())!
-  const indexer = (await page.locator('.sb-indexer').boundingBox())!
-
-  // They are neighbours along the bottom edge: same top edge, same bottom edge.
-  expect(box.y).toBeCloseTo(indexer.y, 0)
-  expect(box.y + box.height).toBeCloseTo(indexer.y + indexer.height, 0)
+  for (const [index, cell] of [[0, page.locator('.sc-cell').first()], [1, page.locator('.sc-cell').last()]] as const) {
+    if (index === 1) await page.locator(SWITCH).click()
+    await page.waitForTimeout(SLIDE_MS)
+    const highlight = (await page.locator(INDICATOR).boundingBox())!
+    const label = (await cell.boundingBox())!
+    expect(highlight.x).toBeCloseTo(label.x, 0)
+    expect(highlight.y).toBeCloseTo(label.y, 0)
+    expect(highlight.width).toBeCloseTo(label.width, 0)
+    expect(highlight.height).toBeCloseTo(label.height, 0)
+  }
 })

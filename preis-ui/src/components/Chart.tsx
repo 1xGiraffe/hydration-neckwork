@@ -40,8 +40,7 @@ import { headStreamHealthy, subscribeHead } from '../live'
 import { useModalShell } from '../hooks/useModalShell'
 import { ToolController } from '../chart-tools/ToolController'
 import type { ToolState } from '../chart-tools/ToolController'
-import ChartToolbar from './ChartToolbar'
-import ScaleControl from './ScaleControl'
+import type { ToolId } from '../chart-tools/types'
 
 // Account pills link into the sibling explorer app (mirrors the explorer's
 // VITE_PREIS_URL wiring). Build-time env; falls back to the local docker UI.
@@ -76,9 +75,20 @@ interface ChartProps {
   inspectionTime?: number | null
   onInspectionTimeChange?: (time: number | null) => void
   theme: 'dark' | 'light'
+  // False while the toolbar is collapsed: the tools are out of reach, so the
+  // chart returns to the cursor.
   toolsEnabled?: boolean
   logScale?: boolean
-  onLogScaleChange?: (logarithmic: boolean) => void
+  // The toolbar lives outside the chart (App places it), so the chart reports
+  // the drawing tools' state and hands over the actions that drive them; the
+  // handle is null while no chart is mounted.
+  onToolStateChange?: (state: ToolState) => void
+  onToolsReady?: (tools: ChartToolsHandle | null) => void
+}
+
+export interface ChartToolsHandle {
+  setTool: (tool: ToolId) => void
+  deleteSelection: () => void
 }
 
 interface Legend {
@@ -323,7 +333,7 @@ export default function Chart({
   baseId, quoteId, quoteAsset = false, interval, base, baseDecimals = null, showVolumeSource = false,
   onVisibleRangeReady, onDataChange,
   inspectionTime = null, onInspectionTimeChange, theme, toolsEnabled = true,
-  logScale = false, onLogScaleChange,
+  logScale = false, onToolStateChange, onToolsReady,
 }: ChartProps) {
   // An asset pair (a token quote, or a stablecoin read as the token): its bars
   // are the pair's own volume. A dollar pair keeps the base asset's.
@@ -341,7 +351,7 @@ export default function Chart({
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null)
   const volumePaneTopRef = useRef(0)
   const markerFrameRef = useRef<number | null>(null)
-  const writtenAxisMetricsRef = useRef({ priceAxisWidth: -1, timeAxisHeight: -1 })
+  const writtenAxisMetricsRef = useRef({ priceAxisWidth: -1 })
   const openVolumeModalRef = useRef<(candle: ApiCandle) => void>(() => undefined)
   const volumeRowsRef = useRef<HTMLDivElement>(null)
   const volumeModalRef = useRef<HTMLDivElement>(null)
@@ -368,8 +378,14 @@ export default function Chart({
   const pairKey = pairKeyString({ baseId, quoteId, quoteAsset })
   const pairKeyRef = useRef(pairKey)
   useEffect(() => { pairKeyRef.current = pairKey }, [pairKey])
-  const [toolState, setToolState] = useState<ToolState>({ tool: 'cursor', hasSelection: false })
-  // Hiding the toolbar (menu toggle) must never strand a drawing tool.
+  // Mirrored into refs so the chart-creation effect keeps its create-once deps.
+  const onToolStateChangeRef = useRef(onToolStateChange)
+  const onToolsReadyRef = useRef(onToolsReady)
+  useEffect(() => {
+    onToolStateChangeRef.current = onToolStateChange
+    onToolsReadyRef.current = onToolsReady
+  }, [onToolStateChange, onToolsReady])
+  // Collapsing the toolbar must never strand a drawing tool.
   useEffect(() => {
     if (!toolsEnabled) toolsRef.current?.setTool('cursor')
   }, [toolsEnabled])
@@ -443,31 +459,22 @@ export default function Chart({
     return fetchCandles({ baseId, quoteId, interval, from, to, quoteAsset }, signal)
   }, [baseId, quoteId, quoteAsset, interval])
 
-  // Both axes are canvas-drawn inside the chart, so only the chart can measure
-  // them; mirror the two measurements DOM overlays need into CSS variables.
-  // Width: the price axis follows its label text (an 8-decimal price needs far
-  // more room than "$1,961"), and the legend reserves it as a right gutter so it
-  // never runs underneath the labels. Height: below 980px, where the sidebar and
-  // its indexer footer are gone, the scale switch takes the time-axis row
-  // instead of the app's bottom strip.
+  // The price axis is canvas-drawn inside the chart, so only the chart can
+  // measure it; mirror its width into a CSS variable for the DOM overlays. It
+  // follows its label text (an 8-decimal price needs far more room than
+  // "$1,961"), and the legend reserves it as a right gutter so it never runs
+  // underneath the labels.
   const syncAxisMetrics = useCallback(() => {
     const chart = chartRef.current
     const area = chartAreaRef.current
     if (!chart || !area) return
-    // Both properties feed layout-affecting rules, so re-writing an unchanged
-    // value is a wasted style invalidation — and most frames change neither.
+    // The property feeds layout-affecting rules, so re-writing an unchanged
+    // value is a wasted style invalidation — and most frames change nothing.
     const written = writtenAxisMetricsRef.current
     const priceAxisWidth = Math.round(chart.priceScale('right').width())
     if (priceAxisWidth !== written.priceAxisWidth) {
       written.priceAxisWidth = priceAxisWidth
       area.style.setProperty('--price-axis-w', `${priceAxisWidth}px`)
-    }
-    // Reads 0 until the chart lays out. Publishing that zero would beat the CSS
-    // fallback rather than defer to it, and a 0px-tall switch is invisible.
-    const timeAxisHeight = Math.round(chart.timeScale().height())
-    if (timeAxisHeight > 0 && timeAxisHeight !== written.timeAxisHeight) {
-      written.timeAxisHeight = timeAxisHeight
-      area.style.setProperty('--time-axis-h', `${timeAxisHeight}px`)
     }
   }, [])
 
@@ -903,8 +910,15 @@ export default function Chart({
       chart,
       series: candleSeries,
       pairKey: pairKeyRef.current,
-      onStateChange: setToolState,
+      onStateChange: state => onToolStateChangeRef.current?.(state),
     })
+    {
+      const tools = toolsRef.current
+      onToolsReadyRef.current?.({
+        setTool: tool => tools.setTool(tool),
+        deleteSelection: () => tools.deleteSelection(),
+      })
+    }
 
     if (onVisibleRangeReady) {
       onVisibleRangeReady(() => {
@@ -977,6 +991,7 @@ export default function Chart({
       if (onVisibleRangeReady) onVisibleRangeReady(() => null)
       toolsRef.current?.dispose()
       toolsRef.current = null
+      onToolsReadyRef.current?.(null)
       chartRef.current = null
       candleSeriesRef.current = null
       volumeSeriesRef.current = null
@@ -1267,77 +1282,14 @@ export default function Chart({
           font-family: 'GeistMono', monospace; font-size: 11px; color: var(--text-medium);
         }
         .chart-legend > span { white-space: nowrap; }
-        /* ---- Price-scale switch --------------------------------------------
-           Docked flush into the chart's bottom-right corner: the corner cell
-           below the price axis, which the chart leaves empty, so no tick label
-           is covered. One rounded corner; the other two edges are the chart's
-           own. Its height matches the sidebar's indexer footer, its neighbour
-           along the bottom edge, so the two top edges line up across the seam —
-           below 980px that neighbour is gone and it takes the time-axis row
-           instead (see the media query below). */
-        .sc-segmented {
-          position: absolute; bottom: 0; right: 0; z-index: 6;
-          filter: drop-shadow(-4px -4px 10px rgba(0, 0, 0, 0.20));
-        }
-        .sc-segmented button {
-          --sc-cell-w: 34px;
-          position: relative;
-          display: grid; grid-template-columns: repeat(2, var(--sc-cell-w));
-          height: var(--status-strip-h);
-          background: var(--bg-elev);
-          border: 1px solid var(--border); border-right: 0; border-bottom: 0;
-          border-radius: 8px 0 0 0;
-          /* Clips the sliding highlight into the rounded corner, so the
-             highlight needs no radius of its own at either stop. */
-          overflow: hidden;
-          /* The chart area clips its children, so the default outward focus
-             ring would be cut off on the flush edges. */
-          outline-offset: -2px;
-          transition: border-color 160ms;
-        }
-        /* Same moving highlight as the interval picker: one indicator that
-           travels, rather than two backgrounds crossfading. */
-        .sc-indicator {
-          position: absolute; top: 0; bottom: 0; left: 0; width: var(--sc-cell-w);
-          background: var(--accent);
-          transform: translateX(calc(var(--active-index) * var(--sc-cell-w)));
-          transition: transform 180ms var(--ease-out-soft), background 160ms;
-          pointer-events: none;
-        }
-        .sc-cell {
-          position: relative; z-index: 1;
-          display: inline-flex; align-items: center; justify-content: center;
-          font-family: 'GeistMono', monospace; font-size: 9.5px; font-weight: 500;
-          letter-spacing: 0.08em;
-          color: var(--text-medium);
-          transition: color 180ms;
-        }
-        .sc-cell.on { color: var(--accent-on); }
-        /* Hover brightens the idle label only. The frame stays neutral: the
-           travelling highlight already reports the state, and an accent border
-           on top of it read as a stuck focus ring. */
-        .sc-segmented button:hover .sc-cell:not(.on) { color: var(--text-high); }
-        /* No transform on press — it would lift the switch off the edges it is
-           fitted to. */
-        .sc-segmented button:active { filter: brightness(0.94); }
-
-        /* No sidebar below 980px, so there is no indexer footer to line up with.
-           The switch drops to the height of the time-axis row — the strip
-           carrying the month and hour labels — and sits within it exactly. */
-        @media (max-width: 980px) {
-          .sc-segmented button { height: var(--time-axis-h, 28px); }
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-          .sc-indicator { transition-duration: 0ms; }
-        }
         /* The O/H/L/C/V keys sit right against their value, dimmed so the row
            scans as numbers first. */
         .chart-legend .k { color: var(--text-low); }
         .chart-loading {
           position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
           color: var(--text-low); font-size: 13px; pointer-events: none; z-index: 6;
-          opacity: 1; transition: opacity 180ms ease;
+          opacity: 1; transition: opacity var(--dur) ease;
+          animation: preis-pulse 1.6s ease-in-out infinite;
         }
         .chart-loading.out { opacity: 0; }
         .omniwatch-marker {
@@ -1577,19 +1529,6 @@ export default function Chart({
       `}</style>
       <div ref={chartAreaRef} className="chart-area">
         <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
-
-        {toolsEnabled && (
-          <ChartToolbar
-            tool={toolState.tool}
-            onTool={t => toolsRef.current?.setTool(t)}
-            hasSelection={toolState.hasSelection}
-            onDelete={() => toolsRef.current?.deleteSelection()}
-          />
-        )}
-
-        {onLogScaleChange && (
-          <ScaleControl logarithmic={logScale} onToggle={() => onLogScaleChange(!logScale)} />
-        )}
 
         {omniwatchMarkers.map(marker => {
           const summary = marker.candle.omniwatch
