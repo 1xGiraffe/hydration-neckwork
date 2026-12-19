@@ -12,6 +12,7 @@ import { AccountEmoji, ShortAddr, showIconFallback } from './ui'
 import { NotificationBell } from './NotificationBell'
 import { DRAWER_GROUPS, DRAWER_LINKS, NAV_ENTRIES, type NavItem } from './navConfig'
 import type { AccountRef } from '../types'
+import { SeasonalSlot } from '../seasonal/SeasonalSlot'
 
 // Radix + the dialog itself are only needed once a visitor actually tries to
 // sign in, so it's a route-chunk-style lazy import (like every page in App.tsx)
@@ -317,6 +318,7 @@ export function Topbar({ route }: { route: Route }) {
         </div>
 
         <div className="topbar-right">
+          <SeasonalSlot placement="topbar" />
           {!session && <ThemeToggle onClick={toggleTheme} />}
           <NotificationBell unread={unread} />
           <AccountMenuButton session={session} account={account} invites={invites} apiAdmin={apiAdmin} theme={theme} onToggleTheme={toggleTheme} onConnect={openConnect} onDevices={openDevices} />
@@ -355,6 +357,7 @@ export function Topbar({ route }: { route: Route }) {
             ))}
             <div className="drawer-sec drawer-controls">
               <ThemeToggle onClick={toggleTheme} />
+              <SeasonalSlot placement="drawer" />
             </div>
           </nav>
         </div>
