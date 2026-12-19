@@ -3729,3 +3729,39 @@ textarea.pp-area.mono { font-size: 13px; word-break: break-all; }
   .pp-deposits dd { text-align: left; }
   .pp-step { font-size: 13px; padding-right: 6px; }
 }
+
+/* Styled selects (filter bars, action filters, form fields, mobile sort) open the
+   same elevated list as the filter combos (.combo-pop / .combo-opt) wherever the
+   browser can style a select's picker (customizable select); other browsers keep
+   their native list, coloured by the option rules above. The closed control keeps
+   its own look: no picker icon (a form field draws its chevron as a background).
+   `:root` lifts these over the `all: unset` and `appearance: none` the controls'
+   own rules set. The list opens below like a combo's, flips up only when it does
+   not fit (the default would take whichever side is taller) and grows leftwards
+   from a control near the right edge. One row is lit at a time: the hovered one,
+   else the focused one. */
+@supports (appearance: base-select) {
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select),
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select)::picker(select) { appearance: base-select; }
+  :root :is(.filters select, select.activity-action, .mobile-sort select) { display: inline-flex; align-items: center; }
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select)::picker-icon { display: none; }
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select)::picker(select) {
+    box-sizing: border-box; min-width: anchor-size(width); max-height: 280px; overflow-y: auto; margin: 6px 0;
+    position-area: block-end span-inline-end; position-try-order: normal; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 6px;
+    box-shadow: var(--shadow-pop); color: var(--text-high);
+  }
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select):open::picker(select) { animation: dropIn 140ms ease-out; }
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select) option {
+    padding: 8px 10px; border-radius: 8px; background: transparent; color: var(--text-high);
+    font-family: 'GeistMono', ui-monospace, monospace; font-size: 12px; line-height: 1.5; letter-spacing: 0;
+    white-space: nowrap; cursor: pointer;
+  }
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select) option::checkmark { display: none; }
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select) option:is(:hover, :focus) { background: var(--panel-hover); outline: none; }
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select):has(option:hover) option:not(:hover) { background: transparent; }
+  :root :is(.filters select, select.activity-action, .field select, .mobile-sort select) option:disabled { color: var(--text-low); background: transparent; cursor: default; }
+  @media (prefers-reduced-motion: reduce) {
+    :root :is(.filters select, select.activity-action, .field select, .mobile-sort select):open::picker(select) { animation: none; }
+  }
+}
