@@ -113,6 +113,16 @@ describe('images and containment', () => {
     expect(listeners).toContain('<postgresql_port remove="1"/>')
   })
 
+  it('reaches ClickHouse as `default` over its loopback only', () => {
+    // Schema bootstrap is the one service that connects as `default`; it shares
+    // ClickHouse's network namespace, so `default` needs no network beyond loopback.
+    const bootstrap = code(service('schema-bootstrap'))
+    expect(bootstrap).toContain('network_mode: "service:clickhouse"')
+    expect(bootstrap).toContain('- CLICKHOUSE_HOST=http://127.0.0.1:8123')
+    expect(bootstrap).not.toMatch(/CLICKHOUSE_USER=/)
+    expect(code(read('ops/deploy-api.sh'))).toContain('docker compose run --rm --no-deps -T schema-bootstrap')
+  })
+
   it('keeps credentials and deployment files out of the root build context', () => {
     const ignore = read('.dockerignore').split('\n')
     for (const entry of ['.env', '.env.*', 'secrets', 'docker-compose.override.yml']) expect(ignore).toContain(entry)

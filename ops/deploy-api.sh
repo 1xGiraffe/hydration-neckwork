@@ -24,7 +24,8 @@
 #      missing module, a missing export or a top-level throw fails the deploy
 #      before any live container is touched.
 #   5. Schema: the new image's `schema-bootstrap --apply` runs against the live
-#      ClickHouse — every schema file (idempotent CREATE … IF NOT EXISTS), the
+#      ClickHouse, as `default` over ClickHouse's own loopback (the compose
+#      service shares its network namespace) — every schema file (idempotent CREATE … IF NOT EXISTS), the
 #      MV_UPGRADES view swaps and the bounded DATA_UPGRADES backfills (see
 #      api/src/db/schemaBootstrap.ts) — and then VALIDATES: every declared table
 #      and view exists, every declared table column exists with its declared type

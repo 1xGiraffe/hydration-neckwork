@@ -8,7 +8,7 @@ x-service: &service
   restart: unless-stopped
   networks:
     - neckwork
-  logging:
+  logging: &logging
     driver: json-file
     options:
       max-size: "50m"
@@ -129,7 +129,9 @@ services:
   # downstream gates on `service_completed_successfully` so nothing races an
   # empty/partial schema.
   schema-bootstrap:
-    <<: [*service, *hardened]
+    # The shared service settings minus its network (see network_mode below).
+    <<: *hardened
+    logging: *logging
     build:
       context: ./api
       dockerfile: Dockerfile
@@ -139,11 +141,15 @@ services:
     container_name: hydration-neckwork-schema-bootstrap
     restart: "no"
     command: ["./node_modules/.bin/tsx", "src/db/schemaBootstrap.ts", "--apply"]
+    # It applies DDL as `default`. It joins ClickHouse's network namespace and
+    # connects to 127.0.0.1, so `default` need accept loopback connections only
+    # (clickhouse/users.d/user-networks.xml) and no second admin account exists.
+    network_mode: "service:clickhouse"
     volumes:
       - ./clickhouse/schema:/schema:ro
     environment:
       - SCHEMA_DIR=/schema
-      - CLICKHOUSE_HOST=http://clickhouse:8123
+      - CLICKHOUSE_HOST=http://127.0.0.1:8123
       - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
     depends_on:
       clickhouse:
