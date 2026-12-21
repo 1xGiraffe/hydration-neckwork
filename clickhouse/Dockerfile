@@ -7,11 +7,15 @@ COPY config.d/ /etc/clickhouse-server/config.d/
 COPY users.d/ /etc/clickhouse-server/users.d/
 # The upstream image leaves its config directories world-writable and owned by
 # the server's own user. Configuration is read, never written, by the server
-# (the entrypoint writes users.d/default-user.xml as root before dropping to
-# that user), so it is root-owned and writable by root alone: neither the
-# server process nor a file it is made to write can change who may log in or
-# what the server loads.
+# (the entrypoints write config.d/query-log-ttl.xml and users.d/default-user.xml
+# as root before dropping to that user), so it is root-owned and writable by
+# root alone: neither the server process nor a file it is made to write can
+# change who may log in or what the server loads.
 RUN chown -R root:root /etc/clickhouse-server && chmod -R go-w /etc/clickhouse-server
+# Renders the deployment-dependent config (query_log's TTL), then runs the
+# upstream /entrypoint.sh. The base image sets no CMD, so none is lost.
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/neckwork-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/neckwork-entrypoint.sh"]
 # The schema is deliberately NOT baked in. `schema-bootstrap` is its single
 # applier, and every service that touches price_data gates on that job; a copy
 # under docker-entrypoint-initdb.d would race it on a fresh volume, and would

@@ -110,6 +110,8 @@ services:
       - CLICKHOUSE_DB=price_data
       - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
       - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
+      # Names the services' account in query_log's TTL (clickhouse/docker-entrypoint.sh).
+      - CLICKHOUSE_APP_USER=${CLICKHOUSE_APP_USER:-}
     healthcheck:
       # No --password on the command line (the host's process list shows it):
       # clickhouse-client reads CLICKHOUSE_PASSWORD from the container's environment.

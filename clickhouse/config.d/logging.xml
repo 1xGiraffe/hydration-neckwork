@@ -63,21 +63,19 @@
          diagnosis comes back for days later (exceptions, DDL, ALTER, DROP,
          RENAME, SYSTEM, the other users' queries, anything >= 1 s).
 
-         So the routine rows — QueryFinish, under 1 s, by `default` or by
-         nobody (an AsyncInsertFlush row carries user ''), of kind Select,
-         Insert or AsyncInsertFlush — keep 2 days, enough for a profiling
-         window. Everything else keeps 30 days: failures sort as
-         ExceptionBeforeStart / ExceptionWhileProcessing and DDL is not one of
-         the three kinds, so neither ever matches the first rule.
+         So the routine rows — QueryFinish, under 1 s, by `default`, by the
+         account the services connect as (CLICKHOUSE_APP_USER, see
+         docker-compose.yml) or by nobody (an AsyncInsertFlush row carries
+         user ''), of kind Select, Insert or AsyncInsertFlush — keep 2 days,
+         enough for a profiling window. Everything else keeps 30 days:
+         failures sort as ExceptionBeforeStart / ExceptionWhileProcessing and
+         DDL is not one of the three kinds, so neither ever matches the first
+         rule; other accounts' queries are not routine rows either.
 
-         This string must stay byte-for-byte what ALTER TABLE system.query_log
-         MODIFY TTL was given on the live table: at startup ClickHouse compares
-         the stored definition with the one generated from here and, if they
-         differ, renames the old table to query_log_N and starts an empty one.
-         Change it with the ALTER first, then here, then recreate. -->
-    <query_log>
-        <ttl>event_date + INTERVAL 2 DAY DELETE WHERE type = 'QueryFinish' AND query_duration_ms &lt; 1000 AND user IN ('default', '') AND query_kind IN ('Select', 'Insert', 'AsyncInsertFlush'), event_date + INTERVAL 30 DAY DELETE</ttl>
-    </query_log>
+         The account's name is the deployment's own, so this TTL is not set
+         here: docker-entrypoint.sh renders it into config.d/query-log-ttl.xml
+         at every start, and documents the rule that keeps it in step with the
+         live table. -->
     <!-- 3 days: 3.9 GiB at 14 days (measured 2026-12-05), read by nobody
          between investigations; log_query_views stays on so a view's cost is
          still there for a recent window. Same TTL-string rule as query_log. -->
