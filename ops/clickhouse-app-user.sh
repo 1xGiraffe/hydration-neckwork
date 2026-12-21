@@ -27,7 +27,9 @@ if ! [[ "$CLICKHOUSE_APP_PASSWORD" =~ ^[A-Za-z0-9]{24,128}$ ]]; then
 fi
 
 u="$CLICKHOUSE_APP_USER"
-# The networks match the `default` account's (clickhouse/users.d/user-networks.xml).
+# Loopback plus the docker networks the services connect from. `default` is
+# loopback-only (clickhouse/users.d/user-networks.xml), so it can't be used from the
+# docker networks.
 hosts="HOST IP '::1', IP '127.0.0.1', IP '172.16.0.0/12', IP '192.168.0.0/16'"
 private_logs=""
 for t in query_log query_thread_log query_views_log session_log text_log processors_profile_log \

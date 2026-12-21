@@ -22,8 +22,6 @@
             <networks replace="replace">
                 <ip>::1</ip>
                 <ip>127.0.0.1</ip>
-                <ip>172.16.0.0/12</ip>
-                <ip>192.168.0.0/16</ip>
             </networks>
         </default>
     </users>

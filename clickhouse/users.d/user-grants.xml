@@ -57,6 +57,7 @@
                 <query>REVOKE NAMED COLLECTION ADMIN ON *</query>
                 <query>REVOKE SYSTEM ON *.*</query>
                 <query>GRANT SYSTEM RELOAD, SYSTEM FLUSH ON *.* WITH GRANT OPTION</query>
+                <query>REVOKE GRANT OPTION FOR CREATE USER, ALTER USER, DROP USER, CREATE ROLE, ALTER ROLE, DROP ROLE, IMPERSONATE ON *.*</query>
             </grants>
         </default>
     </users>
