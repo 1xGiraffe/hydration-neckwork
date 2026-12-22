@@ -72,7 +72,12 @@ export default function Topbar({
   return (
     <>
       <style>{`
+        /* Layered above the chart (lightweight-charts puts its pane-resize
+           handle at z 50) so the mobile interval menu can hang over it, also
+           while the seasonal layer makes the bar its own stacking context.
+           Dialogs and the drawer (z 100+) still cover the bar. */
         .topbar {
+          position: relative; z-index: 60;
           display: flex; align-items: center; gap: 12px;
           padding: 0 16px;
           height: 56px;
@@ -154,7 +159,10 @@ export default function Topbar({
         .interval-mobile-menu {
           position: absolute; right: 0; top: 36px; z-index: 50;
           background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px;
-          min-width: 160px; box-shadow: var(--shadow-pop); overflow: hidden;
+          min-width: 160px; box-shadow: var(--shadow-pop);
+          /* A phone held sideways is shorter than the list: it scrolls. */
+          max-height: calc(100vh - 56px); max-height: calc(100dvh - 56px);
+          overflow-y: auto; overscroll-behavior: contain;
           animation: preis-list-row-in var(--dur-fast) var(--ease-out-soft);
         }
         .interval-mobile-menu button {
