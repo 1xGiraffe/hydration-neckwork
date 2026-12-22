@@ -277,6 +277,10 @@ export function createStatementFor(statements: readonly string[], name: string):
  *   observation blocks the churn chart dates exits by (017_narrow_event_tables.sql).
  *   juicer_logs — the Juicer strategy contracts' logs the activity feed and the
  *   /juicer page read (018_juicer.sql); the first is at block 16,630,305.
+ *   xcm_nested_call_destinations — the destination of each PolkadotXcm call made inside
+ *   another call (030_xcm_nested_calls.sql).
+ *   xcswap_intent_orders / xcswap_intent_fills — the two logs of a cross-chain swap an
+ *   ICE intent placed (029_xcswap_v2.sql); the first is at block 17,187,994.
  *   bil_logs — the BIL vault's, its deposit zap's and the Decentral pool's logs and the
  *   pool's non-vault HOLLAR transfers the activity feed and the /bil page read
  *   (019_bil.sql); the Decentral pool was created at block 11,507,379.
@@ -430,7 +434,7 @@ const HOUR_BOUNDS_TABLE = ['minMerge(first_block_state)', 'maxMerge(last_block_s
 export interface DataUpgrade {
   table: string
   /** The raw table the MV reads; all are ordered by block_height first. */
-  source: 'raw_events' | 'raw_evm_logs' | 'raw_balance_observations' | 'raw_extrinsics' | 'raw_account_state_observations' | 'raw_money_market_reserves'
+  source: 'raw_events' | 'raw_evm_logs' | 'raw_balance_observations' | 'raw_extrinsics' | 'raw_calls' | 'raw_account_state_observations' | 'raw_money_market_reserves'
   /** Coverage identity, when the table does not carry the raw row's (block_height, event_index). */
   key?: DataUpgradeKey
   /** The MV's WHERE over the source, verbatim (columns qualified by the source's name). */
@@ -454,6 +458,32 @@ export interface DataUpgrade {
   replayBlocks?: number
 }
 export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
+  {
+    table: 'price_data.xcm_nested_call_destinations',
+    source: 'raw_calls',
+    key: {
+      raw: 'block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, call_address',
+      columns: 'block_height, extrinsic_index, call_address',
+      tableWhere: 'block_height >= {lo:UInt32} AND block_height < {hi:UInt32}',
+    },
+    where: "raw_calls.call_address != 'root' AND startsWith(raw_calls.call_name, 'PolkadotXcm.') AND raw_calls.extrinsic_index IS NOT NULL AND ifNull(raw_calls.success, 1) = 1 AND (JSONHas(raw_calls.args_json, 'dest') OR raw_calls.call_name = 'PolkadotXcm.execute')",
+    fromBlock: 2_000_000,
+    select: "block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, call_address, block_timestamp, call_name, JSONExtractRaw(args_json, 'dest') AS dest_json, JSONExtractRaw(args_json, 'beneficiary') AS beneficiary_json, JSONExtractRaw(args_json, 'customXcmOnDest') AS custom_xcm_on_dest_json, JSONExtractRaw(args_json, 'message') AS message_json, ingested_at",
+  },
+  {
+    table: 'price_data.xcswap_intent_orders',
+    source: 'raw_evm_logs',
+    where: "raw_evm_logs.topic0 = '0xcb3187501e56c1eb798fb813beed29615f71cddbecd6bbd244a6f4be4c5bd3da' AND lower(raw_evm_logs.contract_address) = '0x2c967d7e00a18c1c926fd77de733a27c3fdb3f2b' AND length(topics) = 4 AND length(data) >= 2 + (64 * 6)",
+    fromBlock: 17_100_000,
+    select: "block_height, event_index, extrinsic_index, block_timestamp, toUInt64(reinterpretAsUInt256(reverse(unhex(substring(topics[3], 3, 64))))) AS order_sequence, lower(topics[2]) AS auth_path, lower(concat('0x', substring(topics[4], 27))) AS caller, lower(concat('0x45544800', substring(topics[4], 27), '0000000000000000')) AS caller_account_id, lower(concat('0x', substring(data, 3 + 24, 40))) AS deposit_address, toString(reinterpretAsUInt256(reverse(unhex(substring(data, 3 + 64, 64))))) AS eth_out, toUInt64(reinterpretAsUInt256(reverse(unhex(substring(data, 3 + (64 * 3), 64))))) AS message_sequence, lower(concat('0x', substring(data, 3 + (64 * 6), 2 * toUInt32(reinterpretAsUInt256(reverse(unhex(substring(data, 3 + (64 * 5), 64)))))))) AS terms, ingested_at",
+  },
+  {
+    table: 'price_data.xcswap_intent_fills',
+    source: 'raw_evm_logs',
+    where: "raw_evm_logs.topic0 = '0xe8fa9039f2281a5532e794c74cfd748dfd50199c9e6e7e86abdfbd79806c621e' AND lower(raw_evm_logs.contract_address) = '0x2c967d7e00a18c1c926fd77de733a27c3fdb3f2b' AND length(topics) = 3 AND length(data) >= 2 + (64 * 2)",
+    fromBlock: 17_100_000,
+    select: "block_height, event_index, extrinsic_index, block_timestamp, toUInt64(reinterpretAsUInt256(reverse(unhex(substring(topics[2], 3, 64))))) AS order_sequence, reinterpretAsUInt128(reverse(unhex(substring(topics[3], 3 + 32, 32)))) AS intent_id, toString(reinterpretAsUInt256(reverse(unhex(substring(data, 3 + 64, 64))))) AS amount_in, ingested_at",
+  },
   {
     // PolkadotXcm.execute's rows in xcm_call_destinations (013) are replayed here
     // over its history. Coverage is the extrinsic's own key, and the predicate names
@@ -708,6 +738,14 @@ const DATA_UPGRADE_SETTINGS = { max_threads: 4, max_memory_usage: '3000000000', 
  * reach the cap: measured, a dense chunk's check peaks at 0.7 GB with it and 2.5 GB without.
  */
 export const AGGREGATED_UPGRADE_SETTINGS = { ...DATA_UPGRADE_SETTINGS, max_bytes_before_external_group_by: '700000000' } as const
+/**
+ * raw_calls holds runtime upgrades whole, megabytes in one args_json, so a default read
+ * block of its rows can pass the memory cap: a 100k-block chunk peaks at 0.2 GB in blocks
+ * of 1,024 rows and above 3 GB without.
+ */
+const LARGE_ROW_UPGRADE_SETTINGS = { ...DATA_UPGRADE_SETTINGS, max_block_size: '1024' } as const
+const settingsOf = (u: DataUpgrade): Record<string, string | number> =>
+  u.groupBy != null ? AGGREGATED_UPGRADE_SETTINGS : u.source === 'raw_calls' ? LARGE_ROW_UPGRADE_SETTINGS : DATA_UPGRADE_SETTINGS
 
 /** The chunks covering raw's first record through its head ([from, to) each), or none when raw holds no record. */
 export function dataUpgradeChunks(rawFirst: number | null, rawHead: number): Array<{ from: number; to: number }> {
@@ -748,7 +786,7 @@ async function rawFirstRecord(client: ClickHouseClient, u: DataUpgrade, head: nu
     const first = await scalar(client,
       `SELECT if(count() = 0, NULL, min(block_height)) AS v FROM price_data.${u.source}
        PREWHERE block_height >= {lo:UInt32} AND block_height < {hi:UInt32} AND (${u.where})`,
-      { lo, hi: lo + DATA_UPGRADE_CHUNK_BLOCKS })
+      { lo, hi: lo + DATA_UPGRADE_CHUNK_BLOCKS }, settingsOf(u))
     if (first != null) return first
   }
   return null
@@ -920,7 +958,7 @@ async function chunkMissingKeys(client: ClickHouseClient, u: DataUpgrade, from: 
      ) WHERE (${key.columns}) NOT IN (
        SELECT ${key.columns} FROM ${u.table} WHERE ${key.tableWhere}
      )`,
-    { lo: from, hi: to })) ?? 0
+    { lo: from, hi: to }, settingsOf(u))) ?? 0
 }
 
 export interface DataUpgradeCheckOptions {
@@ -999,7 +1037,7 @@ export async function applyDataUpgrades(client: ClickHouseClient): Promise<numbe
                   PREWHERE block_height >= {lo:UInt32} AND block_height < {hi:UInt32} AND (${u.where})${u.groupBy == null ? '' : `
                   GROUP BY ${u.groupBy}`}`,
           query_params: { lo: from, hi: to },
-          clickhouse_settings: u.groupBy == null ? DATA_UPGRADE_SETTINGS : AGGREGATED_UPGRADE_SETTINGS,
+          clickhouse_settings: settingsOf(u),
         })
         statements++
       }
