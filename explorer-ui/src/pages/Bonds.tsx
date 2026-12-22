@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect } from 'react'
 import { useAssetActivity, useBondDashboard } from '../hooks/useExplorerData'
+import { AssetFamilyNav } from '../components/AssetFamilyNav'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useNow } from '../hooks/useNow'
@@ -714,6 +715,7 @@ export function Bonds({ family }: { family: string }) {
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Assets', to: paths.assets() }, { label: title }]} />
         <h1 className="page-title">{title} <span className="sub">{(data ? anyLbp(data) : bondFamilyUi(family)?.lbpPayment != null) ? `one-year bonds sold through LBPs, redeemable 1:1 for ${sym} at maturity` : `fixed-yield bonds sold below face, redeemable 1:1 for ${sym} at maturity`}</span></h1>
       </div>
+      <AssetFamilyNav />
       {!narrow && <Intro narrow={false} d={data} family={family} />}
       {isError
         ? <LoadError title={`Couldn’t load the ${title} dashboard`} onRetry={() => { void refetch() }} />

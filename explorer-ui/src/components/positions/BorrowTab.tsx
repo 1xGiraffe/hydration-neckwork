@@ -5,11 +5,12 @@ import { Link, paths } from '../../router'
 import { useMoneyMarketEarned, useMoneyMarketHistories, useMoneyMarketHistory, useYields } from '../../hooks/usePositions'
 import type { AccountRef, AccountRewardsProgram, MoneyMarketEarned, MoneyMarketEarnedMarket, MoneyMarketHistory, MoneyMarketHistoryMarket, MoneyMarketPosition, ReserveYield, RewardsProgramStage } from '../../types'
 import { YieldHover } from './YieldHover'
+import { ReserveRate } from './ReserveRate'
 import { useRevenueHollarColor } from '../../hooks/useRevenueHollarColor'
-import { yieldComponentRow, type YieldRow } from './yieldFormat'
+import type { YieldRow } from './yieldFormat'
 import { BorrowHistoryCharts } from './BorrowHistory'
 import { defisimSupportsMarket, defisimUrl } from '../../utils/defisim'
-import { borrowCards, claimedIncentivesUsd, marketEarned, netApy, netEarnedRows, netEarnedUsd, programmeNotice, rawHeld, reserveBorrowPct, reserveEarnedIndex, reserveRows, reserveSupplyPct, yieldsWithoutProgramme } from './borrowMath'
+import { borrowCards, claimedIncentivesUsd, marketEarned, netApy, netEarnedRows, netEarnedUsd, programmeNotice, rawHeld, reserveEarnedIndex, reserveRows, yieldsWithoutProgramme } from './borrowMath'
 import type { BorrowCardSpec } from './borrowMath'
 
 // One holder's money-market footprint: the address its history is read by, the
@@ -387,35 +388,6 @@ function BorrowKpis({ mm, yields, yieldsLoading, hist, earned, programme }: { mm
   )
 }
 
-function supplyRows(y: ReserveYield): YieldRow[] {
-  // The full composition when the API states it: the reserve's rate, the
-  // underlying's own accrual (token yield, a share's fee and legs) and incentives.
-  if (y.supply) return y.supply.components.map((c, i) => ({ ...yieldComponentRow(c, i), ...(c.kind === 'mm-incentive' ? { group: 'Incentives' } : {}) }))
-  return [
-    { key: 'base', label: 'Supply APY', pct: y.supplyApyPct },
-    ...y.supplyIncentives.map((inc, i) => ({ key: `inc${i}`, label: inc.rewardAsset.symbol, asset: inc.rewardAsset, pct: inc.aprPct, group: 'Incentives' })),
-  ]
-}
-function borrowRows(y: ReserveYield): YieldRow[] {
-  return [
-    { key: 'base', label: 'Borrow APY', pct: y.borrowApyPct },
-    ...y.borrowIncentives.map((inc, i) => ({ key: `inc${i}`, label: inc.rewardAsset.symbol, asset: inc.rewardAsset, pct: inc.aprPct == null ? null : -inc.aprPct, group: 'Incentives (offset the cost)' })),
-  ]
-}
-
-function RateCell({ y, side, loading }: { y: ReserveYield | undefined; side: 'supply' | 'borrow'; loading: boolean }) {
-  if (loading) return <span className="muted">…</span>
-  if (!y) return <span className="muted" title="No rate published for this reserve">—</span>
-  const incentives = side === 'supply' ? y.supplyIncentives : y.borrowIncentives
-  const total = side === 'supply' ? reserveSupplyPct(y) : reserveBorrowPct(y)
-  // A bare rate needs no card; incentives and accrual are what the breakdown is for.
-  const composed = side === 'supply' && (y.supply?.components.length ?? 0) > 1
-  if (!incentives.length && !composed) return <YieldHover total={total} rows={[]} />
-  return <YieldHover total={total} rows={side === 'supply' ? supplyRows(y) : borrowRows(y)} icons={incentives.map(i => i.rewardAsset)}
-    title={side === 'supply' ? 'Supply APY' : 'Borrow APY'}
-    note={side === 'supply' ? 'The reserve\'s current supply APY, what the supplied token earns by itself (a yield-bearing token\'s current APY as the Hydration UI reads it — DeFiLlama, Kamino — else its on-chain 180-day rate; a pool share\'s fee and legs) and incentive programmes on its aToken.' : 'Variable borrow APY less incentives paid on the debt token.'} />
-}
-
 // Current reserves first; the ones held only in the past wait behind a toggle
 // that always starts closed.
 function BorrowReserves({ spec, yields, yieldsLoading, hist, earned }: { spec: BorrowCardSpec; yields: Record<string, ReserveYield> | undefined; yieldsLoading: boolean; hist: HistState; earned: EarnedState }) {
@@ -456,12 +428,12 @@ function BorrowReserves({ spec, yields, yieldsLoading, hist, earned }: { spec: B
                   </td>
                   {anySupply && <>
                     <td data-label="Supplied" className={`r mono${hasS ? '' : ' bw-nil'}`}>{hasS ? <><Amt raw={r.supplied} dec={r.asset.decimals} /> <span className="muted bw-usd"><Usd v={r.suppliedUsd} /></span></> : '—'}</td>
-                    <td data-label="Supply APY" className={`r${hasS ? '' : ' bw-nil'}`}>{hasS ? <RateCell y={y} side="supply" loading={yieldsLoading} /> : '—'}</td>
+                    <td data-label="Supply APY" className={`r${hasS ? '' : ' bw-nil'}`}>{hasS ? <ReserveRate y={y} side="supply" loading={yieldsLoading} /> : '—'}</td>
                     <td data-label="Collateral" className={hasS ? undefined : 'bw-nil'}>{hasS ? (r.collateral ? <span className="badge ok mm-collateral-badge">collateral</span> : <span className="muted">no</span>) : '—'}</td>
                   </>}
                   {anyDebt && <>
                     <td data-label="Borrowed" className={`r mono${hasD ? '' : ' bw-nil'}`}>{hasD ? <><Amt raw={r.debt} dec={r.asset.decimals} /> <span className="muted bw-usd"><Usd v={r.debtUsd} /></span></> : '—'}</td>
-                    <td data-label="Borrow APY" className={`r${hasD ? '' : ' bw-nil'}`}>{hasD ? <RateCell y={y} side="borrow" loading={yieldsLoading} /> : '—'}</td>
+                    <td data-label="Borrow APY" className={`r${hasD ? '' : ' bw-nil'}`}>{hasD ? <ReserveRate y={y} side="borrow" loading={yieldsLoading} /> : '—'}</td>
                   </>}
                   {anyInterest && (
                     <td data-label="Earned / Paid" className="r mono bw-interest"

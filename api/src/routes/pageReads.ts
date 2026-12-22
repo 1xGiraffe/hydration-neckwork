@@ -6,7 +6,7 @@
 // Each URL must be byte for byte the one the explorer requests on a fresh load
 // (explorer-ui src/api/explorer.ts and src/api/volume.ts, with the arguments the
 // page passes), or the preload is a wasted download beside the app's own. It imports
-// nothing so the explorer's own tests can load it: explorer-ui/tests/page-reads.test.ts
+// only the product table (itself import-free) so the explorer's own tests can load it: explorer-ui/tests/page-reads.test.ts
 // builds every URL here with the explorer's api client and the page's own arguments.
 //
 // Only reads that are on every fresh load of the path, whatever its query string
@@ -18,6 +18,8 @@
 // per-account read (the edge holds those to the heavy-read rate). The Omnipool page
 // and the pool detail pages are deliberately left out: their reads start with the
 // app's own requests.
+
+import { productOfToken } from './assetProducts.ts'
 
 const API = '/api/explorer'
 /** A decimal id the explorer writes back unchanged (`String(Number(id))`). */
@@ -62,8 +64,11 @@ export function pageApiReads(path: string): string[] {
     ]
   }
   if (path !== '/discussions/new' && (m = match('/discussions/([A-Za-z0-9]{1,40})', path))) return [forumPost(m[1]), threadFirstPage(m[1])]
-  // The asset detail itself is a live read (pg=); its volume section is not.
-  if ((m = match(`/(?:asset|holders)/${ID}`, path))) return [`${API}/asset/${m[1]}/volume`]
+  // The asset detail itself is a live read (pg=); the families, which decide what the
+  // page shows, and its volume section are not.
+  // A product's own token (/asset/0) opens the product's dashboard instead.
+  if ((m = match(`/asset/${ID}`, path)) && productOfToken(Number(m[1]))) return [`${API}/asset-families`]
+  if ((m = match(`/(?:asset|holders)/${ID}`, path))) return [`${API}/asset-families`, `${API}/asset/${m[1]}/volume`]
   if ((m = match(`/block/${ID}`, path))) return [`${API}/block/${m[1]}`, `${API}/block/${m[1]}/activity`]
   if ((m = match(`/extrinsic/${ID}-${ID}`, path))) {
     const at = `${API}/extrinsic-at/${m[1]}/${m[2]}`

@@ -20,7 +20,7 @@ test('asset Liquidity tab lists sources by value and links to the pool page', as
   await expect(page.locator('.liq-toggle')).toBeVisible()
 
   await page.locator('.pool-cards .hdx-card', { hasText: '2-Pool-GDOT' }).click()
-  await expect(page).toHaveURL(/\/pool\/690$/)
+  await expect(page).toHaveURL(/\/asset\/1001\?view=pool$/)
 })
 
 test('the Liquidity tab chip counts the asset\'s current pools', async ({ page }) => {

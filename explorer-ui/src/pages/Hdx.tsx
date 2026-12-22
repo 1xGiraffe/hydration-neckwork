@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from 'react'
 import { api } from '../api/explorer'
 import { useHdxDashboard } from '../hooks/useExplorerData'
+import { AssetFamilyNav } from '../components/AssetFamilyNav'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
 import { Link, paths } from '../router'
@@ -767,6 +768,7 @@ export function Hdx() {
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'HDX' }]} />
         <h1 className="page-title">HDX <span className="sub">native token · supply, locks, unlocks & flow</span></h1>
       </div>
+      <AssetFamilyNav />
       {isError
         ? <LoadError title="Couldn’t load the HDX dashboard" onRetry={() => { void refetch() }} />
         : !data ? <HdxSkeleton /> : (

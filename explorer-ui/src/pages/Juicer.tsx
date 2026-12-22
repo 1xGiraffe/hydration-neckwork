@@ -1,5 +1,6 @@
 import { Fragment, useEffect, type ReactNode } from 'react'
 import { useActivity, useActivityCount, useJuicerDashboard } from '../hooks/useExplorerData'
+import { AssetFamilyNav } from '../components/AssetFamilyNav'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -433,6 +434,7 @@ export function Juicer() {
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Assets', to: paths.assets() }, { label: 'Juicer' }]} />
         <h1 className="page-title">Juicer <span className="sub">earn in your deposited asset with automated PRIME looping</span></h1>
       </div>
+      <AssetFamilyNav />
       {!narrow && <Intro narrow={false} />}
       {isError
         ? <LoadError title="Couldn’t load the Juicer dashboard" onRetry={() => { void refetch() }} />

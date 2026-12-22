@@ -276,6 +276,12 @@ export function useEventAt(id: string | null) {
     ...detailWait(blockOf(id)),
   })
 }
+// The families move only when an asset, pool or bond is registered.
+export function useAssetFamilies(enabled = true) {
+  return useQuery({ queryKey: ['asset-families'], queryFn: ({ signal }) => api.assetFamilies(signal), staleTime: 10 * 60_000, enabled,
+    // A failed read leaves pages as only themselves; ask again until it answers.
+    refetchInterval: q => (q.state.data ? false : 60_000) })
+}
 export function useAsset(assetId: number | null) {
   return useQuery({ queryKey: ['asset', assetId], queryFn: ({ signal }) => api.asset(assetId as number, signal), enabled: assetId != null, refetchInterval: useInterval(30_000), staleTime: 20_000 })
 }

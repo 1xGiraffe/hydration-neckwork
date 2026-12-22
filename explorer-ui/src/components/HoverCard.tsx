@@ -112,6 +112,7 @@ function parseTarget(el: Element): Omit<Target, 'left' | 'top' | 'bottom'> | nul
     const vote = voteContext(el)
     return lib ? { kind: 'list-tag', id, listId: lib.listId, vote } : { kind: 'tag', id, vote }
   }
+  const assetId = el.getAttribute('data-asset-id'); if (assetId) return { kind: 'asset', id: assetId }
   const sm = href.match(/\/asset\/(\d+)$/); if (sm) return { kind: 'asset', id: sm[1] }
   const dm = href.match(/\/dca\/([^?#]+)$/); if (dm) { const id = decodeURIComponent(dm[1]); return { kind: dcaKind(id), id } }
   const trm = href.match(/\/(?:trade|swap)\/([^?#]+)$/); if (trm) return { kind: 'trade', id: decodeURIComponent(trm[1]) }

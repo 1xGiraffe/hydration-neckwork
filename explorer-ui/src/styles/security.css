@@ -149,8 +149,7 @@
 .sec-ov-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sec-supplemental { background: var(--panel); color: var(--text-low); border: 1px solid var(--separator); margin-left: 8px; }
 
-/* Security page — phone layout. (The section nav's own phone rules live with
-   the .sec-nav-link rules below, after the base declarations they override.) */
+/* Security page — phone layout. (The section nav is a .link-tabs bar: global.css.) */
 
 @media (max-width: 720px) {
   /* Long unbroken identifiers (a pallet.call name) wrap instead of being clipped
@@ -203,30 +202,6 @@
 .sec-amt-n::after { content: ' pos'; }
 /* A qualifier that belongs to the column, not to the value under it. */
 .tbl thead th .th-sub { display: block; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--text-low); }
-
-/* Security sections are pages, not tabs, so the nav row is links — same look as the
-   shared tab bar, but a real navigation, which is what resets the scroll position
-   and gives each section its own URL and history entry. */
-.sec-section-nav .tabs .sec-nav-link {
-  flex: 0 0 auto; padding: 10px 16px; font-size: 13px; font-weight: 500; color: var(--text-medium);
-  border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color 140ms, border-color 140ms;
-}
-.sec-section-nav .tabs .sec-nav-link:hover { color: var(--text-high); }
-.sec-section-nav .tabs .sec-nav-link.active { color: var(--accent-text); border-bottom-color: var(--accent); }
-
-/* Phone: seven section links cannot fit 390px, and the shared tab bar they
-   borrow their look from scrolls with no visible affordance. The row wraps
-   instead — every destination stays on screen, at the cost of a second line.
-   The sliding ink cannot follow the wrap: its ::before is pinned to the BAR's
-   bottom edge with only horizontal coordinates, so a first-row active link
-   would draw its indicator under an unrelated second-row tab. No ink here;
-   the per-link underline marks the active section instead. */
-@media (max-width: 720px) {
-  .sec-section-nav .tabs { flex-wrap: wrap; overflow: visible; row-gap: 0; }
-  .sec-section-nav .tabs .sec-nav-link { flex: 0 1 auto; padding: 9px 12px; }
-  .sec-section-nav .tabs.has-ink::before { content: none; }
-  .sec-section-nav .tabs.has-ink .sec-nav-link.active { border-bottom-color: var(--accent); }
-}
 
 /* Every ribbon number opens the section that explains it. */
 .ribbon .sec-ribbon-cell { border-radius: 10px; transition: background 140ms; }

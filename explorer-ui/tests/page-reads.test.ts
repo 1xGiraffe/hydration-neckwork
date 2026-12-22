@@ -43,8 +43,10 @@ const PAGES: Record<string, (() => Promise<unknown>)[]> = {
   ],
   '/discussions/s366': [() => govApi.post('s366'), thread('s366')],
   '/discussions/42': [() => govApi.post('42'), thread('42')],
-  '/asset/5': [() => volumeApi.asset(5)],
-  '/holders/0': [() => volumeApi.asset(0)],
+  '/asset/5': [() => api.assetFamilies(), () => volumeApi.asset(5)],
+  // HDX's own token opens /hdx, which has no asset volume.
+  '/asset/0': [() => api.assetFamilies()],
+  '/holders/0': [() => api.assetFamilies(), () => volumeApi.asset(0)],
   '/block/17929000': [() => api.block(17929000), () => api.blockActivity(17929000)],
   '/extrinsic/17929867-1': [() => api.extrinsicAt(17929867, 1), () => api.extrinsicAtActivity(17929867, 1)],
 }

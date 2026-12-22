@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- router module exports hooks/helpers alongside <Link> */
 import { useSyncExternalStore, useCallback } from 'react'
+import { productOfToken } from './assetProducts'
 import { bondFamilyUi } from './bondFamilies'
 import { subjectFromParts, type SubjectRoute } from './governanceSubjects'
 import { flushSync } from 'react-dom'
@@ -410,6 +411,15 @@ export function setPage(page: number): void {
   setQuery({ page: page > 0 ? String(page) : null })
 }
 
+/**
+ * An asset's link as a chip shows it. On a product's own page, where a link to the
+ * product's token (HDX on /hdx) would lead nowhere, it opens the token view instead.
+ */
+export function assetChipHref(assetId: number): string {
+  const to = paths.asset(assetId)
+  return typeof window !== 'undefined' && window.location.pathname === to && !to.startsWith('/asset/') ? `${to}?view=token` : to
+}
+
 export const paths = {
   dashboard: () => '/',
   activity: () => '/activity',
@@ -457,7 +467,9 @@ export const paths = {
   oracles: () => '/oracles',
   // Each segment of the id is encoded on its own, so `dia:0x…:DOT/USD` keeps its colons readable.
   oracle: (feed: string) => `/oracle/${feed.split(':').map(encodeURIComponent).join(':')}`,
-  asset: (assetId: number) => `/asset/${assetId}`,
+  // A product's own token (HDX) is its page. Every other entry of a family is redirected
+  // from here (assetFamilies.ts), so no caller needs to know the families.
+  asset: (assetId: number) => productOfToken(assetId)?.path ?? `/asset/${assetId}`,
   // A cross-chain swap's destination — not a registry asset, so not an id route.
   xcDestination: (slug: string) => `/asset/xc/${encodeURIComponent(slug)}`,
   holders: (assetId: number) => `/holders/${assetId}`,

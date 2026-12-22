@@ -2,7 +2,10 @@
 import { Suspense, useEffect, type ReactElement } from 'react'
 import { isChunkLoadError, lazyView } from './lazyWithReload'
 import { useDocumentTitle, useNoindex } from './hooks/useDocumentTitle'
-import { useRoute, Link, paths, parseRoute, redirect, setRoutePrefetcher, type Route } from './router'
+import { isFamilyRoute, resolveFamilyRoute } from './assetFamilies'
+import { useAssetFamilies } from './hooks/useExplorerData'
+import { useRoute, useQuery, Link, paths, parseRoute, redirect, setRoutePrefetcher, type Route } from './router'
+import { FamilyPageContext } from './components/AssetFamilyNav'
 import { Topbar } from './components/Topbar'
 import { HoverCards } from './components/HoverCard'
 import { SectionBoundary } from './components/SectionBoundary'
@@ -171,9 +174,32 @@ export function routeElement(route: Route): ReactElement {
 // Hovering or focusing a link fetches its page's chunk (router.tsx, Link). A
 // redirect or the not-found card has no chunk of its own and is skipped.
 setRoutePrefetcher(path => {
-  const view = routeElement(parseRoute(path)).type as { prefetch?: () => Promise<void> }
+  const { route } = resolveFamilyRoute(parseRoute(path), new URLSearchParams(path.split('?')[1] ?? ''), undefined)
+  const view = routeElement(route).type as { prefetch?: () => Promise<void> }
   if (typeof view.prefetch === 'function') void view.prefetch()
 })
+
+// The page of a route, resolved through its asset's family: which view of the family's
+// one page the URL names, and the URL it belongs at (assetFamilies.ts).
+function RoutedPage({ route }: { route: Route }) {
+  const query = useQuery()
+  const families = useAssetFamilies(isFamilyRoute(route))
+  const resolved = resolveFamilyRoute(route, query, families.data?.families ?? (families.isFetched ? [] : undefined))
+  const to = resolved.redirect
+  useEffect(() => { if (to) redirect(to) }, [to])
+  // A page that throws replaces only itself (the nav stays usable), and leaving it clears
+  // the error: a family's views share a path, so the view is part of what was left. A
+  // chunk-load failure still reaches the root's "new version" card.
+  const view = resolved.page ? `${resolved.page.view}:${resolved.page.memberId ?? ''}` : ''
+  return (
+    <SectionBoundary label="This page" resetKey={`${window.location.pathname} ${view}`} passThrough={isChunkLoadError}>
+      <Suspense fallback={PAGE_FALLBACK}>
+        {resolved.waiting ? PAGE_FALLBACK
+          : <FamilyPageContext.Provider value={resolved.page}>{routeElement(resolved.route)}</FamilyPageContext.Provider>}
+      </Suspense>
+    </SectionBoundary>
+  )
+}
 
 export default function App() {
   const route = useRoute()
@@ -196,13 +222,7 @@ export default function App() {
       <a className="skip-link" href="#view">Skip to content</a>
       <Topbar route={route} />
       <main id="view" tabIndex={-1}>
-        {/* A page that throws replaces only itself (the nav stays usable), and leaving it clears
-            the error; a chunk-load failure still reaches the root's "new version" card. */}
-        <SectionBoundary label="This page" resetKey={window.location.pathname} passThrough={isChunkLoadError}>
-          <Suspense fallback={PAGE_FALLBACK}>
-            {routeElement(route)}
-          </Suspense>
-        </SectionBoundary>
+        <RoutedPage route={route} />
       </main>
       <HoverCards />
       <VoteHostGate />

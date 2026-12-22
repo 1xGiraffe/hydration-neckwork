@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { api } from '../api/explorer'
 import { useHollarDashboard } from '../hooks/useExplorerData'
+import { AssetFamilyNav } from '../components/AssetFamilyNav'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
 import { useNow } from '../hooks/useNow'
@@ -543,6 +544,7 @@ export function Hollar() {
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'HOLLAR' }]} />
         <h1 className="page-title">HOLLAR <span className="sub">GHO-fork stablecoin · peg, HSM & liquidity</span></h1>
       </div>
+      <AssetFamilyNav />
       {isError
         ? <LoadError title="Couldn’t load the HOLLAR dashboard" onRetry={() => { void refetch() }} />
         : !data ? <HollarSkeleton /> : (

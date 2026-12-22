@@ -14,6 +14,7 @@ import type { MmMarketOption, JuicerDashboard, AccountJuicer, BilDashboard, Acco
   NotificationsOverview, NotificationInboxPage, NotificationTelegramLink, NotificationLinkStatus,
   WebPushSubscriptionInput,
   PositionScope, VolumeScope, VolumeHistory, ExplorerYields, OrderHistoryKind, OrderHistoryPage, PositionsPresence, LiquidityRewardsClaimed, LiquidityHistory, MoneyMarketHistory, MoneyMarketEarned,
+  AssetFamily,
 } from '../types'
 import type {
   AccountForumPage, AccountGovernance, MembersGovernance, DiscussionsPage, ForumPost, ForumRevisions, ForumThread,
@@ -259,6 +260,8 @@ export const api = {
   mmMarkets: (signal?: AbortSignal) => getJson<MmMarketOption[]>('/explorer/mm-markets', signal),
   // `pg` — the pushed price generation (priceHeadTag), on every price-bearing read.
   asset: (assetId: number, signal?: AbortSignal) => getTagged<AssetDetail>(() => withQuery(`/explorer/asset/${assetId}`, { pg: priceHeadTag() || undefined }), signal),
+  // Which registry entries are one asset, and the one page each such family has.
+  assetFamilies: (signal?: AbortSignal) => getJson<{ families: AssetFamily[] }>('/explorer/asset-families', signal),
   assetDcas: (assetId: number, signal?: AbortSignal) => getJson<AssetDcas>(`/explorer/asset/${assetId}/dcas`, signal),
   assetLimitOrders: (assetId: number, signal?: AbortSignal) => getJson<AssetLimitOrderBook>(`/explorer/asset/${assetId}/limit-orders`, signal),
   xcDestination: (slug: string, signal?: AbortSignal) => getJson<XcDestinationDetail>(`/explorer/xc-destination/${seg(slug)}`, signal),

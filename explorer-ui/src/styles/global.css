@@ -1278,11 +1278,7 @@ svg { display: block; }
   left: var(--ink-left, 0); width: var(--ink-width, 0);
   background: var(--accent); border-radius: 1px; pointer-events: none; }
 .tabs.ink-live::before { transition: left 260ms var(--ease-standard), width 260ms var(--ease-standard); }
-/* The security nav's anchor tabs need their own suppression: its
-   .sec-nav-link.active rule sets the accent at higher specificity than the
-   plain button selector, and without this both underline and ink render. */
-.tabs.has-ink button.active,
-.sec-section-nav .tabs.has-ink .sec-nav-link.active { border-bottom-color: transparent; }
+.tabs.has-ink button.active { border-bottom-color: transparent; }
 .tabs::-webkit-scrollbar { display: none; }
 /* The bar scrolls sideways, which clips anything outside it: the focus ring
    draws inside the tab instead (as it does on a keyboard-focused table row,
@@ -2769,6 +2765,46 @@ a.hdx-card-link:focus-visible { outline: 2px solid var(--sky-deep); outline-offs
   .tabs button .cnt { margin-left: 4px; }
 }
 
+/* ============ LINK TABS ============ */
+/* Views that are pages of their own (the security sections, an asset family's
+   views), so the row is links: the shared tab bar's look, but a real navigation
+   with its own URL and history entry. */
+.link-tabs .tabs > a {
+  flex: 0 0 auto; padding: 10px 16px; font-size: 13px; font-weight: 500; color: var(--text-medium);
+  border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color 140ms, border-color 140ms;
+}
+.link-tabs .tabs > a:hover { color: var(--text-high); }
+.link-tabs .tabs > a.active { color: var(--accent-text); border-bottom-color: var(--accent); }
+.link-tabs .tabs.has-ink > a.active { border-bottom-color: transparent; }
+
+/* Phone: more links than fit 390px wrap, since the shared bar's sideways scroll has
+   no visible affordance: every destination stays on screen, at the cost of a second
+   line. The sliding ink cannot follow a wrap: its ::before is pinned to the BAR's
+   bottom edge with only horizontal coordinates, so a first-row active link would
+   draw its indicator under an unrelated second-row tab. No ink here; the per-link
+   underline marks the active view instead. */
+@media (max-width: 720px) {
+  .link-tabs .tabs { flex-wrap: wrap; overflow: visible; row-gap: 0; -webkit-mask-image: none; mask-image: none; }
+  .link-tabs .tabs > a { flex: 0 1 auto; padding: 9px 12px; }
+  .link-tabs .tabs.has-ink::before { content: none; }
+  .link-tabs .tabs.has-ink > a.active { border-bottom-color: var(--accent); }
+}
+
+/* An asset family's views, under its page head. The note says what each token is,
+   as two of them can share a symbol (a token and the pool share it wraps). */
+.fam-nav .tabs { margin: 0 0 20px; }
+.fam-nav .cnt { font-size: 11px; font-weight: 400; color: var(--text-low); margin-left: 6px; }
+.fam-nav a.active .cnt { color: var(--accent-text); }
+.fam-nav .fam-pending { padding: 10px 16px; font-size: 13px; }
+.fam-nav .fam-pending .sk-bar { display: inline-block; height: 12px; border-radius: 9999px; vertical-align: middle; }
+.fam-nav .tabs > a.fam-related { margin-left: auto; }
+@media (max-width: 720px) {
+  .fam-nav .tabs > a { padding: 9px 8px; }
+  .fam-nav .tabs > a.fam-related { margin-left: 0; }
+}
+.mm-rates { display: flex; flex-wrap: wrap; gap: 2px 18px; }
+.mm-rates > span { display: inline-flex; align-items: center; gap: 8px; }
+
 /* The one global motion reset. Delays go to zero along with durations: the
    staggered `fadeUp` cascade fills backwards (`both`), so a surviving delay
    would hold a panel at opacity 0 for its whole stagger — motion removed at
@@ -2901,8 +2937,7 @@ tr.row-muted td { opacity: .55; }
 .sec-inline-link { color: var(--accent-text); font: inherit; }
 .sec-inline-link:hover { text-decoration: underline; }
 
-/* Security page — phone layout. (The section nav's own phone rules live with
-   the .sec-nav-link rules below, after the base declarations they override.) */
+/* Security page — phone layout. (The section nav is a .link-tabs bar, above.) */
 @media (max-width: 720px) {
   /* A phone card should not be a column of em-dashes: a cell with nothing in it
      drops out, exactly as the accounts directory does. The desktop grid keeps

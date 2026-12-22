@@ -5,7 +5,7 @@ import type {
   TransferRow, EventRow, TradeRow, ActivityRow, AssetDetail, HoldersResponse,
   AddressDetail, AddressBalance, CloseAccountsResponse, TagDetail, SearchResult, AssetListItem, TopAccountRow, AccountsPage, DailyPoint, Tag,
   ContractInfo, ContractsPage, ContractTransactionsPage, ContractEventsPage, ContractEventRow, DecodedEvmCall, EvmLogDecode, EvmReceipt, EvmTransactionFacts,
-  AccountRef, AssetRef, FeePayment, AssetLiquidationDay, AssetLiquidationTotal, HdxDashboard, HdxCohort, HdxLockType, HdxUnlockBucket, HdxDailyFlow, HdxMover,
+  AccountRef, AssetFamily, AssetRef, FeePayment, AssetLiquidationDay, AssetLiquidationTotal, HdxDashboard, HdxCohort, HdxLockType, HdxUnlockBucket, HdxDailyFlow, HdxMover,
   AssetLiquidity, AssetLiquiditySource, PoolDetail, OmnipoolDetail, PoolCompositionEntry,
   HollarDashboard, HollarCollateral, HollarArbDay, HollarTradeDay, HollarPool, HollarPegPoint,
   SecurityDashboard, SecurityFuse, SecurityPerBlockRow, SecurityLiquidityMove,
@@ -2638,6 +2638,14 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
       } satisfies AssetDetail
     },
   },
+  { re: /^\/explorer\/asset-families$/, fn: () => {
+    const member = (id: number, label: string) => ({ asset: aref(assetById.get(id)!), label })
+    return { families: [
+      { path: '/hdx', title: 'HDX', product: 'hdx', leadId: 0, poolId: null, members: [member(0, 'Token')], related: [{ title: 'HDX Bonds', path: '/hdx-bonds' }] },
+      { path: '/asset/1001', title: 'GDOT', product: null, leadId: 1001, poolId: 690, members: [member(1001, 'Token'), member(690, 'Pool share')], related: [] },
+      { path: '/asset/10', title: 'USDT', product: null, leadId: 10, poolId: null, members: [member(10, 'Token'), member(1002, 'Money-market supply')], related: [] },
+    ] satisfies AssetFamily[] }
+  } },
   { re: /^\/explorer\/asset\/(\d+)\/liquidity$/, fn: m => buildAssetLiquidity(Number(m[1])) },
   // Unknown pool ids fall through to the harness 404, like the real endpoint.
   // The /liquidity index: every pool largest first, including the long tail of

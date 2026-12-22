@@ -7,6 +7,7 @@ import { iconPreconnectLinks } from './pagePreconnects.ts'
 import { accountRef, directoryKnowsAccount, knownIndexedRawHead, peekAssetsDirectory, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress } from '../services/addressIdentity.ts'
 import { BOND_SALES, BOND_SALE_TRADES, BOND_SALE_TRADES_BY_EXTRINSIC, bondSaleTradeKey, displayDescriptor, knownExplorerAsset, allExplorerAssets, isStableswapShareToken } from '../services/explorerAssets.ts'
+import { assetPagePath } from '../services/assetFamilies.ts'
 import { getTag as getSystemTag, allTags } from '../services/tagService.ts'
 import { publicTagById, publicListSummary } from '../services/userListService.ts'
 import { referendumTitleFor, isGenericReferendumTitle, highestReferendumIndex } from '../services/referendumTitleService.ts'
@@ -802,6 +803,8 @@ export function pageMeta(path: string): PageMeta {
     {
       const asset = displayDescriptor(id)
       const holders = head === 'holders'
+      // An entry of a family (GIGAHDX, aDOT, a pool share) is a view of the family's page.
+      const page = assetPagePath(id)
       const f = assetFigures(id)
       const figures: [string, string][] = f ? [
         ...(f.price != null ? [['Price', priceUsd(f.price)] as [string, string]] : []),
@@ -810,7 +813,7 @@ export function pageMeta(path: string): PageMeta {
       ] : []
       const figureText = figures.length ? ` — ${figures.map(([k, v]) => k === 'Price' ? v : k === 'Holders' ? `${v} holders` : `${v} held`).join(', ')}` : ''
       return {
-        ...(holders ? { canonicalPath: `/asset/${id}` } : {}),
+        ...(holders || page !== `/asset/${id}` ? { canonicalPath: page } : {}),
         heading: asset.name && asset.name !== asset.symbol ? `${asset.symbol} — ${asset.name}` : asset.symbol,
         // `name` is null for a registry entry that carries only a symbol.
         facts: [['Symbol', asset.symbol], ...(asset.name ? [['Name', asset.name] as [string, string]] : []), ['Asset ID', String(id)], ...figures] as [string, string][],
@@ -995,7 +998,9 @@ export function pageMeta(path: string): PageMeta {
     // The on-chain name stays beside the product face (GDOT and 2-Pool-GDOT).
     const named = share?.name && share.name !== poolName ? `${poolName} (${share.name})` : poolName
     const kind = entry?.kind === 'xyk' ? 'an XYK pool' : isStableswapShareToken(id) ? 'a stableswap pool' : 'a liquidity pool'
+    const page = isStableswapShareToken(id) && registered ? assetPagePath(id) : `/pool/${id}`
     return {
+      ...(page !== `/pool/${id}` ? { canonicalPath: page } : {}),
       title: poolTitle(poolName),
       heading: `${poolName} pool`,
       description: clamp(`${named}, ${kind} on Hydration${entry?.tvlUsd != null ? ` holding ${usd(entry.tvlUsd)}` : ''} — its reserves, volume, fees and the liquidity providers behind them.`),
@@ -1141,10 +1146,17 @@ interface LinkSection { heading: string; links: [string, string][] }
 // directory built (peekAssetsDirectory never loads it).
 function topAssetLinks(): [string, string][] {
   const rows = peekAssetsDirectory() ?? []
-  return rows.filter(r => !r.xcDestination && knownExplorerAsset(r.assetId)).slice(0, LINKED_ASSETS).map(r => {
+  const byPage = new Map<string, string>()
+  for (const r of rows) {
+    if (byPage.size >= LINKED_ASSETS) break
+    if (r.xcDestination || !knownExplorerAsset(r.assetId)) continue
+    // One link per page: a family's largest entry names it.
+    const page = assetPagePath(r.assetId)
+    if (byPage.has(page)) continue
     const d = displayDescriptor(r.assetId)
-    return [d.name && d.name !== d.symbol ? `${d.symbol} (${d.name})` : d.symbol, `/asset/${r.assetId}`]
-  })
+    byPage.set(page, d.name && d.name !== d.symbol ? `${d.symbol} (${d.name})` : d.symbol)
+  }
+  return [...byPage].map(([page, label]) => [label, page])
 }
 
 // The newest OpenGov referenda the title map knows, newest first.

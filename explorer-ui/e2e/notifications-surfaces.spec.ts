@@ -51,7 +51,7 @@ test('the asset page opens a price alert prefilled with the price it is showing,
   await seedSession(page, userMock)
   const posted = await captureCreatedRules(page)
 
-  await page.goto('/asset/0')
+  await page.goto('/hdx?view=token')
   const actions = page.locator('.notify-actions')
   // Three buttons, one per alert this page can prefill.
   await expect(actions.getByRole('button')).toHaveCount(3)
@@ -176,7 +176,7 @@ test('the asset page opens trade and transfer alerts on a $10k floor, editable',
 test('the three alert buttons wrap without overflowing a 390px viewport', async ({ page, userMock }) => {
   await seedSession(page, userMock)
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/asset/0')
+  await page.goto('/hdx?view=token')
   await expect(page.locator('.notify-actions').getByRole('button')).toHaveCount(3)
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(overflow).toBeLessThanOrEqual(0)
@@ -294,7 +294,7 @@ test('logged out, a surface button parks the alert, logs in, creates it and land
   void injectedWallet // the wallet stub; the mocked auth surface is asserted on below
   const posted = await captureCreatedRules(page)
 
-  await page.goto('/asset/0')
+  await page.goto('/hdx?view=token')
   // The same buttons, opening the same dialog — a logged-out visitor is never
   // told to come back later, and gets to choose the level before logging in.
   const priceAlert = page.locator('.notify-actions').getByRole('button', { name: 'Price alert' })
@@ -373,7 +373,7 @@ test('the handoff refreshes the page it lands on even when the first overview fe
     await route.fulfill({ status: 200, contentType: 'application/json', body: stale })
   })
 
-  await page.goto('/asset/0')
+  await page.goto('/hdx?view=token')
   await page.locator('.notify-actions').getByRole('button', { name: 'Price alert' }).click()
   await page.locator('.dialog').getByRole('button', { name: 'Sign in to save this alert' }).click()
   await expect(page.locator('.dialog-head h2')).toHaveText('Sign in with your wallet')

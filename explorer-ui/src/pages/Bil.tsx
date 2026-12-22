@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from 'react'
 import { useAccountActivity, useActivity, useActivityCount, useBilDashboard } from '../hooks/useExplorerData'
+import { AssetFamilyNav } from '../components/AssetFamilyNav'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -602,6 +603,7 @@ export function Bil() {
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Assets', to: paths.assets() }, { label: 'Brazilian Invoice Loans' }]} />
         <h1 className="page-title">Brazilian Invoice Loans <span className="sub">fixed-rate yield from Brazilian invoice receivables, in HOLLAR</span></h1>
       </div>
+      <AssetFamilyNav />
       {!narrow && <Intro narrow={false} d={data} />}
       {isError
         ? <LoadError title="Couldn’t load the Brazilian Invoice Loans dashboard" onRetry={() => { void refetch() }} />

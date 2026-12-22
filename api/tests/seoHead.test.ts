@@ -653,8 +653,8 @@ describe('a page head preloads what its first render needs', () => {
     expect(pagePreloads('/extrinsic/14871261-2').api).toEqual(['/api/explorer/extrinsic-at/14871261/2', '/api/explorer/extrinsic-at/14871261/2/activity'])
     expect(pagePreloads('/extrinsics').api).toEqual(['/api/explorer/daily/extrinsics', '/api/explorer/counts', '/api/explorer/filter-names'])
     expect(pagePreloads('/blocks').api).toEqual(['/api/explorer/counts'])
-    expect(pagePreloads('/asset/5').api).toEqual(['/api/explorer/asset/5/volume'])
-    expect(pagePreloads('/holders/5').api).toEqual(['/api/explorer/asset/5/volume'])
+    expect(pagePreloads('/asset/5').api).toEqual(['/api/explorer/asset-families', '/api/explorer/asset/5/volume'])
+    expect(pagePreloads('/holders/5').api).toEqual(['/api/explorer/asset-families', '/api/explorer/asset/5/volume'])
     // Live reads (h=, pg=) and per-account reads are never named, nor anything for a
     // page whose first reads the query string or the content decides.
     for (const p of ['/', '/assets', '/activity', '/account/0x1234', '/tag/treasury', '/hdx', '/asset/xc/polkadot', `/pool/0x${'ab'.repeat(20)}`, '/extrinsic/0xabc']) {

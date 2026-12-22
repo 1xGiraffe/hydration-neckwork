@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { BOND_FAMILIES, bondFamilyPath } from '../services/bonds.ts'
 import { allExplorerAssets } from '../services/explorerAssets.ts'
+import { assetPagePath } from '../services/assetFamilies.ts'
 import { allTags } from '../services/tagService.ts'
 import { publicLists, publicListTags } from '../services/userListService.ts'
 import { referendumTitles } from '../services/referendumTitleService.ts'
@@ -161,20 +162,22 @@ async function collect(): Promise<Record<Section, SitemapUrl[]>> {
   // documents the asset either way. A priced asset's page states a price that
   // moves with every block, so it is dated by this build (the directory's prices
   // are at most minutes old); an unpriced one claims no date. The cross-chain
-  // destinations are pages of their own (/asset/xc/<slug>).
+  // destinations are pages of their own (/asset/xc/<slug>). An entry another page
+  // covers (assetFamilies.ts) is left out: a sitemap names canonical URLs only. A pool
+  // share that leads its family is listed at its /pool page, whatever the pool holds.
   const priced = new Set((await getAssets().catch(() => [])).filter(a => a.price != null && !a.xcDestination).map(a => a.assetId))
   const assets = [
-    ...allExplorerAssets().map(a => at(`/asset/${a.assetId}`, priced.has(a.assetId) ? builtAt : undefined)),
+    ...allExplorerAssets().filter(a => [`/asset/${a.assetId}`, `/pool/${a.assetId}`].includes(assetPagePath(a.assetId))).map(a => at(assetPagePath(a.assetId), priced.has(a.assetId) ? builtAt : undefined)),
     ...XC_DESTINATIONS.map(d => at(`/asset/xc/${d.platform}`)),
   ]
 
-  // Every pool holding at least SITEMAP_POOL_MIN_TVL_USD (stableswap and XYK by
-  // their share token, concentrated-liquidity pools by contract), and every oracle
+  // Every pool holding at least SITEMAP_POOL_MIN_TVL_USD (XYK by its share token,
+  // concentrated-liquidity pools by contract; the stableswaps are with the assets above), and every oracle
   // feed still in use.
   const index = await getPoolsIndex().catch(() => null)
   const pools = (index?.pools ?? [])
     .filter(p => p.tvlUsd != null && p.tvlUsd >= SITEMAP_POOL_MIN_TVL_USD)
-    .flatMap(p => p.kind === 'uniswapv3' && p.address ? [at(`/pool/${p.address}`)] : (p.kind === 'stableswap' || p.kind === 'xyk') && p.poolId != null ? [at(`/pool/${p.poolId}`)] : [])
+    .flatMap(p => p.kind === 'uniswapv3' && p.address ? [at(`/pool/${p.address}`)] : p.kind === 'xyk' && p.poolId != null ? [at(`/pool/${p.poolId}`)] : [])
   const oracles = await getOraclesOverview().catch(() => null)
   pools.push(...(oracles?.feeds ?? []).filter(f => f.status !== 'retired').map(f => at(`/oracle/${f.feedId.split(':').map(encodeURIComponent).join(':')}`)))
 

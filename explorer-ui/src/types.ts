@@ -65,6 +65,22 @@ export interface ExplorerStats {
   hdxPrice: number | null
 }
 
+// Registry entries that are one asset (GET /explorer/asset-families): their one page
+// and what each entry is in it. assetFamilies.ts decides what the page shows.
+export interface AssetFamily {
+  path: string
+  title: string
+  /** The dashboard the page opens on (`hdx`, `bonds`…); null for a family without one. */
+  product: string | null
+  /** The member the page itself stands for; null where the page is a product, not an asset. */
+  leadId: number | null
+  /** The stableswap pool in the family, by its share id. */
+  poolId: number | null
+  members: { asset: AssetRef; label: string }[]
+  /** Pages about the same asset that are families of their own. */
+  related: { title: string; path: string }[]
+}
+
 export type ExplorerAssetType = 'Native' | 'Derivative' | 'Token' | 'Cross-chain'
 export interface AssetListItem extends AssetRef {
   price: number | null

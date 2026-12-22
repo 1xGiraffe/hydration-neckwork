@@ -6,6 +6,7 @@ import { DAILY_GRAIN, grainForWindow } from '../services/historyGrain.ts'
 import { DEFAULT_SNAPSHOT_POINTS, MAX_SNAPSHOT_POINTS, SNAPSHOT_RESOLUTIONS, snapshotRequestProblem } from '../services/poolSnapshots.ts'
 import { parseOmnipoolAssetParam } from '../services/omnipoolSnapshots.ts'
 import { withPoolVolumes } from '../services/volumeHistory.ts'
+import { assetFamilies } from '../services/assetFamilies.ts'
 import { DEFAULT_WINDOW_POINTS, windowSchema } from './windowQuery.ts'
 
 // Liquidity-pool endpoints: the asset Liquidity tab, stableswap/XYK pool detail
@@ -159,6 +160,10 @@ export async function poolsRoutes(fastify: FastifyInstance) {
     if (!detail) return reply.status(404).send({ error: 'Pool not found' })
     return getPoolActivity(poolId.data, detail.assets.map(a => a.asset.assetId), detail.kind, limit)
   })
+
+  // Which registry entries are one asset, and the one page that covers each such family
+  // (assetFamilies.ts). From the in-memory registry; no ClickHouse read.
+  fastify.get('/explorer/asset-families', async () => ({ families: assetFamilies() }))
 
   fastify.get('/explorer/asset/:assetId/liquidity', async (req, reply) => {
     const assetId = uint32Schema.safeParse((req.params as { assetId: string }).assetId)

@@ -2,7 +2,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, FocusEvent as ReactFocusEvent, ReactNode, KeyboardEvent, MouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Link, paths, navigate, prefetchRoute } from '../router'
+import { Link, paths, assetChipHref, navigate, prefetchRoute } from '../router'
 import type { AccountRef, AssetOrigin, AssetRef, FailureReason, FeePayment } from '../types'
 import { parseUtcTimestamp, tsDate, tsDateTime, utcDay } from '../utils/time'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -725,7 +725,8 @@ export function AssetIcon({ assetId, iconAssetId, iconAssetIds, symbol, size = 2
 export function AssetChip({ asset, link = true }: { asset: AssetRef; link?: boolean }) {
   const body = <><AssetIcon assetId={asset.assetId} iconAssetId={asset.iconAssetId} iconAssetIds={asset.iconAssetIds} symbol={asset.symbol} parachainId={asset.parachainId} origin={asset.origin} /> {asset.symbol}</>
   return link
-    ? <Link to={paths.asset(asset.assetId)} className="asset-chip">{body}</Link>
+    // The id travels beside the link for the hover card: a product's token links to /hdx, which names none.
+    ? <Link to={assetChipHref(asset.assetId)} className="asset-chip" data={{ 'data-asset-id': String(asset.assetId) }}>{body}</Link>
     : <span className="asset-chip">{body}</span>
 }
 

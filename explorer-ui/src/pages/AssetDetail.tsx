@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react'
 import { lazyView } from '../lazyWithReload'
-import { useActivityCount, useAsset, useAssetActivity, useAssetDcas, useAssetLimitOrders, useHolders, useStats } from '../hooks/useExplorerData'
+import { useActivityCount, useAsset, useAssetActivity, useAssetDcas, useAssetLimitOrders, useHolders, useMmMarkets, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
+import { useYields } from '../hooks/usePositions'
+import { AssetCrumbs, AssetFamilyNav, useFamilyPage } from '../components/AssetFamilyNav'
+import { ReserveRate } from '../components/positions/ReserveRate'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { assetTitle, holdersTitle } from '../pageTitles'
 import { Link, paths, navigate, useQuery, useQueryValue, setQuery } from '../router'
-import { Crumbs, Usd, Amt, PriceUsd, F, AssetChip, AssetIcon, AssetAmount, AddrPill, AssetDetailSkeleton, TableSkeleton, EmptyRow, rowNav, accountHref, TagGroupPill, ActivityChips, Pager, normalizeActivityType, normalizeActivityAction, Dash, LoadError, pendingRows } from '../components/ui'
+import { Usd, Amt, PriceUsd, F, AssetChip, AssetIcon, AssetAmount, AddrPill, AssetDetailSkeleton, TableSkeleton, EmptyRow, rowNav, accountHref, TagGroupPill, ActivityChips, Pager, normalizeActivityType, normalizeActivityAction, Dash, LoadError, pendingRows } from '../components/ui'
 import { ActiveDcaTable } from '../components/AccountSections'
 import { bondDate } from '../components/positions/bondStatus'
 import { bondFamilyUi } from '../bondFamilies'
@@ -43,13 +46,12 @@ function preisPairUrl(assetId: number): string {
   return `${base}/${assetId}-${quoteId}`
 }
 
-// A strategy's share token links to its page: what it is, its NAV and its way out.
-// The value above is that NAV (strategySharePrice.ts), not a market feed.
-const STRATEGY_OF_ASSET: Record<number, { label: string; to: string; note: string }> = {
-  55: { label: 'Brazilian Invoice Loans', to: paths.bil(), note: 'valued at the vault’s NAV in HOLLAR' },
-  550: { label: 'Brazilian Invoice Loans', to: paths.bil(), note: 'the vault share BIL wraps 1:1, valued at its NAV in HOLLAR. Its TVL counts the same uBIL as BIL’s (most uBIL is supplied as BIL), so the two are the same money, never to be summed; its price history below is BIL’s BIL/HOLLAR pool series, as uBIL has no market of its own' },
-  5551: { label: 'Juicer', to: paths.juicer(), note: 'valued at the vault’s exchange rate in its collateral' },
-  5552: { label: 'Juicer', to: paths.juicer(), note: 'valued at the vault’s exchange rate in its collateral' },
+// How a strategy's share token is priced: its NAV (strategySharePrice.ts), not a market feed.
+const VALUATION_NOTE: Record<number, string> = {
+  55: 'The vault’s NAV in HOLLAR',
+  550: 'The vault share BIL wraps 1:1, valued at its NAV in HOLLAR. Its TVL counts the same uBIL as BIL’s (most uBIL is supplied as BIL), so the two are the same money, never to be summed; its price history below is BIL’s BIL/HOLLAR pool series, as uBIL has no market of its own',
+  5551: 'The vault’s exchange rate in its collateral',
+  5552: 'The vault’s exchange rate in its collateral',
 }
 
 export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: number; initialTab?: 'holders' | 'activity' }) {
@@ -58,6 +60,8 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
   useDocumentTitle(data ? (initialTab === 'holders' ? holdersTitle(data.asset.symbol) : assetTitle(data.asset.symbol, data.asset.name)) : null)
   const now = useNow()
   const q = useQuery()
+  // On a product's page a missing `tab` means the dashboard, so the first tab is named there.
+  const bareTab = useFamilyPage()?.family.product ? 'activity' : null
   const rawTab = q.get('tab')
   const tab = (rawTab === 'holders' || rawTab === 'activity' || rawTab === 'dcas' || rawTab === 'orders' || rawTab === 'liquidity' ? rawTab : initialTab) as 'holders' | 'activity' | 'dcas' | 'orders' | 'liquidity'
   const activityType = normalizeActivityType(useQueryValue('type', 'all'))
@@ -120,12 +124,13 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
   return (
     <div className="wrap">
       <div className="page-head">
-        <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Assets', to: paths.assets() }, { label: a?.symbol ?? String(assetId) }]} />
+        <AssetCrumbs label={a?.symbol ?? String(assetId)} />
         <div className="detail-header">
           <h1 className="page-title">{a && <AssetIcon assetId={a.assetId} iconAssetId={a.iconAssetId} iconAssetIds={a.iconAssetIds} symbol={a.symbol} size={30} parachainId={a.parachainId} origin={a.origin} />} {a?.symbol ?? a?.name ?? `Asset`} <span className="sub muted">#{a?.assetId ?? assetId}</span></h1>
           {a && <AssetAlertActions asset={a} />}
         </div>
       </div>
+      <AssetFamilyNav />
 
       {isError ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>Asset not found</div>
         : isLoading || !data || !a ? <AssetDetailSkeleton /> : (
@@ -138,10 +143,11 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
               <div className="dt">Holders</div><div className="dd num">{F.int(data.holderCount)}</div>
               <div className="dt">TVL</div><div className="dd mono"><Usd v={data.totalUsd} /></div>
               {data.bridge && <BridgeRow bridge={data.bridge} />}
-              {STRATEGY_OF_ASSET[a.assetId] && <>
-                <div className="dt">Strategy</div>
-                <div className="dd"><Link to={STRATEGY_OF_ASSET[a.assetId].to}>{STRATEGY_OF_ASSET[a.assetId].label}</Link> <span className="muted">· {STRATEGY_OF_ASSET[a.assetId].note}</span></div>
+              {VALUATION_NOTE[a.assetId] && <>
+                <div className="dt">Valuation</div>
+                <div className="dd muted">{VALUATION_NOTE[a.assetId]}</div>
               </>}
+              <MoneyMarketRow assetId={a.assetId} listed={!!data.liquidations} />
               {/* A bond: what it redeems for and when, and how the price above is stated —
                   face from maturity, face discounted at its own issue yield before it. Its
                   price history below is the underlying's (face). */}
@@ -195,7 +201,7 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
             <AssetVolumeSection assetId={a.assetId} symbol={a.symbol} />
 
             <div className="tabs">
-              <button className={tab === 'activity' ? 'active' : ''} onClick={() => initialTab === 'holders' ? navigate(paths.asset(assetId)) : setQuery({ tab: null, page: null, hpage: null, side: null })}>Activities</button>
+              <button className={tab === 'activity' ? 'active' : ''} onClick={() => initialTab === 'holders' ? navigate(paths.asset(assetId)) : setQuery({ tab: bareTab, page: null, hpage: null, side: null })}>Activities</button>
               <button className={tab === 'holders' ? 'active' : ''} onClick={() => setQuery({ tab: 'holders', page: null, hpage: null, side: null })}>Holders <span className="cnt">{F.int(data.holderCount)}</span></button>
               <button className={tab === 'liquidity' ? 'active' : ''} onClick={() => setQuery({ tab: 'liquidity', page: null, hpage: null, side: null })}>Liquidity {data.liquiditySourceCount != null && <span className="cnt">{F.int(data.liquiditySourceCount)}</span>}</button>
               <button className={tab === 'dcas' ? 'active' : ''} onClick={() => setQuery({ tab: 'dcas', page: null, hpage: null, side: null })}>DCAs <span className="cnt">{F.int(data.dcaCount)}</span></button>
@@ -273,6 +279,29 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
         )}
     </div>
   )
+}
+
+// What supplying the asset earns and borrowing it costs, per market that lists it.
+// `listed` is what the asset detail already knows, so the row is there while rates load.
+function MoneyMarketRow({ assetId, listed }: { assetId: number; listed: boolean }) {
+  const yields = useYields()
+  const rates = Object.entries(yields.data?.moneyMarket ?? {})
+    .flatMap(([market, reserves]) => (reserves[String(assetId)] ? [{ market, y: reserves[String(assetId)] }] : []))
+  const named = rates.length > 1
+  const markets = useMmMarkets(named)
+  if (!rates.length && !(listed && yields.isPending)) return null
+  return <>
+    <div className="dt">Money market</div>
+    <div className="dd mm-rates">
+      {!rates.length ? <span className="muted">…</span> : rates.map(({ market, y }) => (
+        <span key={market}>
+          {named && <span className="muted">{markets.data?.find(m => m.key === market)?.label ?? market}: </span>}
+          <span className="muted">supply</span> <ReserveRate y={y} side="supply" loading={false} />
+          {!!y.borrowApyPct && <><span className="muted">· borrow</span> <ReserveRate y={y} side="borrow" loading={false} /></>}
+        </span>
+      ))}
+    </div>
+  </>
 }
 
 /* ── the header's alert buttons ───────────────────────────────────────────── */

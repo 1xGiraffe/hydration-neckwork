@@ -4,11 +4,13 @@
 //
 // It restates, over the path alone, the explorer router's parseRoute
 // (explorer-ui/src/router.tsx) and the page App.tsx lazily loads for each route
-// kind. It imports nothing so the explorer's own tests can load it:
+// kind. It imports only the product table (itself import-free) so the explorer's own tests can load it:
 // explorer-ui/tests/route-pages.test.ts walks every route kind the router declares
 // and checks this answer against the router and App.tsx, so a route or page added
 // there without a line here fails that test. A wrong answer only wastes a few
 // preloads; it never breaks the page.
+
+import { productOfToken } from './assetProducts.ts'
 
 /** The router's ACTIVITY_SLUGS: /<slug>/<height>-<index> is that activity row's page. */
 export const ACTIVITY_SLUGS: readonly string[] = [
@@ -92,7 +94,9 @@ export function routePage(path: string, bondFamilies: readonly string[]): string
     case 'oracle': return a ? 'OracleFeed' : 'Oracles'
     case 'asset':
       if (a === 'xc') return b && /^[a-z0-9-]{2,32}$/i.test(b) ? 'XcDestination' : 'Assets'
-      return isSafeId(a) ? 'AssetDetail' : 'Assets'
+      if (!isSafeId(a)) return 'Assets'
+      // A product's own token opens the product's page (HDX: /hdx).
+      { const product = productOfToken(Number(a)); return product ? routePage(product.path, bondFamilies) : 'AssetDetail' }
     case 'holders': return isSafeId(a) ? 'AssetDetail' : 'Assets'
     case 'pool':
       if (a && /^0x[0-9a-fA-F]{40}$/.test(a)) return 'UniswapV3Pool'

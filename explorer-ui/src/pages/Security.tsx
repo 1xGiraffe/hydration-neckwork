@@ -54,7 +54,7 @@ const SECTION_BLURB: Record<SecuritySection, string> = {
 // The same row on every section page, so moving between them is still one click.
 function SectionNav({ active }: { active: SecuritySection }) {
   return (
-    <div className="sec-section-nav">
+    <div className="sec-section-nav link-tabs">
       <div className="tabs detail-tabs">
         <Link to={paths.security()} className="sec-nav-link">Overview</Link>
         {SECURITY_SECTIONS.map(s => (

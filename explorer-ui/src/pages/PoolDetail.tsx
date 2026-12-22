@@ -3,10 +3,11 @@ import { api } from '../api/explorer'
 import { windowRefine } from '../utils/chartRefine'
 import { usePoolActivity, usePoolDetail, usePoolLps } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
+import { AssetCrumbs, AssetFamilyNav } from '../components/AssetFamilyNav'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { poolTitle } from '../pageTitles'
 import { Link, paths } from '../router'
-import { accountHref, Usd, Amt, AddrPill, Ago, AreaChart, AssetAmount, AssetChip, AssetIcon, ChartSkeleton, compactAmount, Crumbs, Dash, EmptyRow, F, Pager, pendingRows, PoolBadge, rowNav, TableSkeleton } from '../components/ui'
+import { accountHref, Usd, Amt, AddrPill, Ago, AreaChart, AssetAmount, AssetChip, AssetIcon, ChartSkeleton, compactAmount, Dash, EmptyRow, F, Pager, pendingRows, PoolBadge, rowNav, TableSkeleton } from '../components/ui'
 import { ChartLegend, MultiLineChart, ShareBar, StackedAreaChart, type ShareSegment } from '../components/HdxCharts'
 import { ActivityTable } from '../components/ActivityTable'
 import { useAssetColors } from '../utils/iconColor'
@@ -298,7 +299,7 @@ export function PoolDetail({ poolId }: { poolId: number }) {
   return (
     <div className="wrap">
       <div className="page-head">
-        <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Assets', to: paths.assets() }, { label: data?.name ?? `Pool #${poolId}` }]} />
+        <AssetCrumbs label={data?.name ?? `Pool #${poolId}`} />
         <div className="detail-header">
           <h1 className="page-title">
             {data && <AssetIcon assetId={data.shareToken.assetId} iconAssetId={data.shareToken.iconAssetId} iconAssetIds={data.shareToken.iconAssetIds} symbol={data.shareToken.symbol} size={30} parachainId={data.shareToken.parachainId} origin={data.shareToken.origin} />}
@@ -309,6 +310,7 @@ export function PoolDetail({ poolId }: { poolId: number }) {
           </h1>
         </div>
       </div>
+      <AssetFamilyNav />
       {isError
         ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>Pool not found</div>
         : isLoading || !data
