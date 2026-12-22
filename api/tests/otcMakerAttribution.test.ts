@@ -144,7 +144,7 @@ describe('hook ownership is one rule, mirrored rather than restated', () => {
   it('builds the plan owner set through that same predicate', () => {
     // The exact plan's enumerated owners (planExactActivity), shared by its arms and the
     // exact activity store's per-block rows.
-    const at = source.indexOf('const enumeratedOwners: [number, string][] = transferInputs')
+    const at = source.indexOf('const enumeratedOwners: EnumeratedHookOwner[] = transferInputs')
     expect(at).toBeGreaterThan(-1)
     expect(source.slice(at, at + 200)).toContain('hookActivityOwnsBlockTransfers(row)')
   })

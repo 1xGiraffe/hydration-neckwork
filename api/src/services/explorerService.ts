@@ -14159,7 +14159,7 @@ function hsmDirectTradesSql(bound: string, swapperFilter: string, assetFilter: s
 // The (block, extrinsic, assets) of an account set's direct HSM trades as SQL, for the
 // exact count's swap arm and its ownership context.
 function hsmDirectTradeKeysSql(list: string, bound: string): string {
-  return `SELECT block_height, xi AS extrinsic_index, a_in, a_out, who FROM (${hsmDirectTradesSql(bound, `AND swapper IN (${list})`, '')})`
+  return `SELECT block_height, event_index, xi AS extrinsic_index, a_in, a_out, who FROM (${hsmDirectTradesSql(bound, `AND swapper IN (${list})`, '')})`
 }
 // Whether the account set ever traded straight against the HSM — seven fills in the whole
 // history, so almost never. Read once (the venue's own range) and held briefly, so the
@@ -21132,7 +21132,8 @@ export function moneyMarketOwnsTransferSql(fromColumn: string, toColumn: string,
 // (global/account/tag/asset/block/detail) applies exactly the same rule after
 // its source-specific rows have been constructed.
 // Whether a hook-context semantic row — one with no extrinsic to be owned by —
-// also owns the transfers that share its block and one of its accounts.
+// also owns the transfers that share its dispatch (HOOK_DISPATCH_END_EVENTS) and one
+// of its accounts.
 //
 // An OTC placement or pull does not: what it moves is a RESERVE, and a reserve
 // never reaches the transfer feed, so claiming the block can only swallow a
@@ -21141,24 +21142,111 @@ export function moneyMarketOwnsTransferSql(fromColumn: string, toColumn: string,
 // stays visible next to a governance-dispatched placement in the same block, which is
 // the pairing a reader of that block needs to see.
 //
-// Nor does a liquidity act by a pallet account — the Treasury's protocol-owned
-// liquidity, dispatched by governance in on_initialize. Its pool legs are pot
-// plumbing the transfer arms already drop, so claiming the block can only swallow
-// what the same dispatch paid out next to it: block 14,777,845 removed a Treasury
-// position and paid nine assets to a contributor, and the payouts vanished from the
-// block feed and their detail pages while the recipient's feed listed them. The
-// account feed's transfer path (suppressTransferCandidates) already refuses these
-// owners (`who LIKE '0x6d6f646c%'`); this is the same rule for every other feed.
+// A liquidity act by a pallet account — the Treasury's protocol-owned liquidity,
+// dispatched by governance in on_initialize — owns its dispatch's legs like any other
+// act, never its whole block: what the same batch pays out beside it is its own batch
+// call (block 14,777,845 removes a Treasury position and pays nine assets to a
+// contributor). Owning nothing would be wrong too: the Treasury's feed, which does not
+// drop pool legs as the chain-wide feeds do, would list its pool deposits as transfers
+// (block 7,346,897).
 //
 // Exported because planExactActivity mirrors this same split when it counts a
 // transfer feed: two copies of the rule is how a total and its page drift apart.
 export function hookActivityOwnsBlockTransfers(row: ActivityRow): boolean {
-  if (row.type === 'otc' && row.otcAction !== 'Fill') return false
-  if (row.type === 'liquidity' && isModuleAcct(row.who)) return false
-  return true
+  return !(row.type === 'otc' && row.otcAction !== 'Fill')
 }
 
-export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[]): T[] {
+// What a block runs outside any extrinsic is a sequence of DISPATCHES: every scheduled
+// task ends with Scheduler.Dispatched, and every call of a batch it runs with
+// Utility.ItemCompleted (or ItemFailed). A hook act owns only the transfers of its own
+// dispatch. Block 18,255,085's scheduled Treasury batch swapped in one call and paid
+// four grants to one account in the calls around it; owned block-wide, the swap
+// swallowed the grants on the block's and the Treasury's feeds (and on their detail
+// pages, which the recipient's notification linked to) while the recipient's own feed,
+// which never sees the swap, listed them. A DCA execution is a dispatch of its own too,
+// opened by DCA.ExecutionStarted and closed by ExecutionPlanned, Completed or Terminated
+// (its fee and route legs and its TradeExecuted lie between them): without that, a
+// scheduled task run right after it — block 16,677,216's Treasury funding of the GIGAHDX
+// pot — fell into the DCA trade's stretch. The other pallet hooks mark nothing, so their
+// acts keep the whole stretch between two markers, as they owned before. An end event
+// closes its own dispatch and a start event opens one: an event's dispatch is the number
+// of ends before it plus the starts at or before it.
+export const HOOK_DISPATCH_END_EVENTS = ['Utility.ItemCompleted', 'Utility.ItemFailed', 'Scheduler.Dispatched', 'DCA.ExecutionPlanned', 'DCA.Completed', 'DCA.Terminated'] as const
+export const HOOK_DISPATCH_START_EVENTS = ['DCA.ExecutionStarted'] as const
+// A block's dispatch boundaries as SQL: each end at its own index, each start one below
+// its own (a start at s closes what came before it, like an end at s - 1), as Int64.
+export function hookDispatchBoundarySql(): string {
+  return `toInt64(event_index) - if(event_name IN (${sqlEventNameList([...HOOK_DISPATCH_START_EVENTS])}), 1, 0)`
+}
+// A block's dispatch boundaries (hookDispatchBoundarySql), ascending, by block: an event's
+// dispatch is the number of boundaries below it. A block absent from the map has none:
+// everything outside its extrinsics is one dispatch.
+export type HookDispatchEnds = ReadonlyMap<number, readonly number[]>
+
+export function hookDispatchOf(ends: HookDispatchEnds | undefined, blockHeight: number, eventIndex: number | null | undefined): number | null {
+  if (eventIndex == null) return null
+  const list = ends?.get(blockHeight)
+  if (!list) return 0
+  let n = 0
+  while (n < list.length && list[n] < eventIndex) n++
+  return n
+}
+
+export async function hookDispatchEnds(blocks: readonly number[]): Promise<HookDispatchEnds> {
+  const out = new Map<number, number[]>()
+  const unique = [...new Set(blocks)].sort((a, b) => a - b)
+  if (!unique.length) return out
+  const chunks = await mapChunksConcurrently(unique, 5_000, CHUNK_QUERY_CONCURRENCY, async chunk => {
+    const result = await client.query({
+      query: `SELECT block_height, ${hookDispatchBoundarySql()} AS event_index FROM price_data.raw_events
+              WHERE block_height IN (${chunk.join(',')}) AND extrinsic_index IS NULL
+                AND event_name IN (${sqlEventNameList([...HOOK_DISPATCH_END_EVENTS, ...HOOK_DISPATCH_START_EVENTS])})`,
+      format: 'JSONEachRow',
+    })
+    return result.json<{ block_height: number; event_index: number }>()
+  })
+  for (const rows of chunks) {
+    for (const r of rows) {
+      const list = out.get(Number(r.block_height)) ?? []
+      list.push(Number(r.event_index))
+      out.set(Number(r.block_height), list)
+    }
+  }
+  for (const list of out.values()) list.sort((a, b) => a - b)
+  return out
+}
+
+// The accounts each hook dispatch's acts name, so a hook transfer is owned only by an act
+// of its own dispatch that shares one of its accounts. An act whose event is unknown owns
+// across its whole block, as every act did before dispatches were told apart.
+export class HookTransferOwners {
+  private readonly scoped = new Map<string, Set<string>>()
+  private readonly blockWide = new Map<number, Set<string>>()
+  constructor(private readonly ends?: HookDispatchEnds) {}
+  add(blockHeight: number, eventIndex: number | null | undefined, account: string | null | undefined): void {
+    if (!account) return
+    const id = account.toLowerCase()
+    const dispatch = hookDispatchOf(this.ends, blockHeight, eventIndex)
+    const key = `${blockHeight}:${dispatch ?? '*'}`
+    const set = this.scoped.get(key) ?? new Set<string>()
+    set.add(id)
+    this.scoped.set(key, set)
+    const all = this.blockWide.get(blockHeight) ?? new Set<string>()
+    all.add(id)
+    this.blockWide.set(blockHeight, all)
+  }
+  owns(blockHeight: number, eventIndex: number | null | undefined, accounts: readonly (string | null | undefined)[]): boolean {
+    const ids = accounts.filter((a): a is string => !!a).map(a => a.toLowerCase())
+    if (!ids.length) return false
+    const dispatch = hookDispatchOf(this.ends, blockHeight, eventIndex)
+    const sets = dispatch == null
+      ? [this.blockWide.get(blockHeight)]
+      : [this.scoped.get(`${blockHeight}:${dispatch}`), this.scoped.get(`${blockHeight}:*`)]
+    return sets.some(set => set != null && ids.some(id => set.has(id)))
+  }
+}
+
+export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[], ends?: HookDispatchEnds): T[] {
   const semanticByExtrinsic = new Set<string>()
   // Extrinsics a money-market action or an ICE order's placement, cancellation or
   // expiry is in, which own only some of their transfers (see ownsTransfersInPart).
@@ -21166,7 +21254,7 @@ export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[]
   // Extrinsics a strategy act is in (with its families), which own only the legs a
   // contract of that strategy is a party to.
   const strategyByExtrinsic = new Map<string, Set<string>>()
-  const semanticHookAccounts = new Map<number, Set<string>>()
+  const hookOwners = new HookTransferOwners(ends)
   // Extrinsics whose message left through the xcm executor. A swap in one of those bought the
   // send its delivery fee — the SDK builds every fee-bearing bridge as
   // `Utility.batch_all([Router.buy, PolkadotXcm.execute])` — so it folds behind the send the
@@ -21199,11 +21287,8 @@ export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[]
       continue
     }
     if (!hookActivityOwnsBlockTransfers(row)) continue
-    const accounts = [row.who?.accountId, row.to?.accountId].filter((a): a is string => !!a).map(a => a.toLowerCase())
-    if (!accounts.length) continue
-    const blockAccounts = semanticHookAccounts.get(row.blockHeight) ?? new Set<string>()
-    for (const account of accounts) blockAccounts.add(account)
-    semanticHookAccounts.set(row.blockHeight, blockAccounts)
+    hookOwners.add(row.blockHeight, row.eventIndex, row.who?.accountId)
+    hookOwners.add(row.blockHeight, row.eventIndex, row.to?.accountId)
   }
   const replacedSends = new Map<T, T>()
   const feePurchases = new Set<T>()
@@ -21234,11 +21319,7 @@ export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[]
       if (strategyOwnsLeg(strategyByExtrinsic, key, row.who, row.to)) return false
       return !(moneyMarketByExtrinsic.has(key) && moneyMarketOwnsTransfer(row.who, row.to, row.erc20Log))
     }
-    const owners = semanticHookAccounts.get(row.blockHeight)
-    if (!owners) return true
-    return ![row.who?.accountId, row.to?.accountId]
-      .filter((a): a is string => !!a)
-      .some(account => owners.has(account.toLowerCase()))
+    return !hookOwners.owns(row.blockHeight, row.eventIndex, [row.who?.accountId, row.to?.accountId])
   }).map(row => replacedSends.get(row) ?? row)
 }
 
@@ -21285,9 +21366,19 @@ export function suppressIcePotSettlementTrades<T extends ActivityRow>(rows: T[],
   return rows.filter(r => !(r.type === 'trade' && r.who?.accountId.toLowerCase() === ICE_POT_ACCOUNT && r.extrinsicIndex != null && intentKeys.has(`${r.blockHeight}:${r.extrinsicIndex}`)))
 }
 
+// The dispatch ends (hookDispatchEnds) of only the blocks where a hook transfer meets a
+// hook act that could own it — the one place they can change the answer.
+async function contestedHookDispatchEnds(rows: readonly ActivityRow[]): Promise<HookDispatchEnds | undefined> {
+  const hookTransferBlocks = new Set(rows.filter(r => r.type === 'transfer' && r.extrinsicIndex == null).map(r => r.blockHeight))
+  if (!hookTransferBlocks.size) return undefined
+  const contested = [...new Set(rows.filter(r => r.type !== 'transfer' && r.extrinsicIndex == null && hookTransferBlocks.has(r.blockHeight)).map(r => r.blockHeight))]
+  return contested.length ? hookDispatchEnds(contested) : undefined
+}
+
 // `assetId` names the asset an asset-scoped feed is about (adoptOrphanXcswapLegs).
 async function suppressActivityPlumbing<T extends ActivityRow>(rows: T[], opts: { keepPot?: boolean; assetId?: number } = {}): Promise<T[]> {
-  const out = await suppressDustTransferRows(suppressXcswapPlumbingRows(await adoptOrphanXcswapLegs(suppressIcePotSettlementTrades(suppressSubordinateActivityRows(rows), opts.keepPot), { assetId: opts.assetId })))
+  const ends = await contestedHookDispatchEnds(rows)
+  const out = await suppressDustTransferRows(suppressXcswapPlumbingRows(await adoptOrphanXcswapLegs(suppressIcePotSettlementTrades(suppressSubordinateActivityRows(rows, ends), opts.keepPot), { assetId: opts.assetId })))
   await applyXcmFeeUsd(out)
   return out
 }
@@ -21314,16 +21405,16 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
   // The extrinsics whose owner owns only some of their transfers (ownsTransfersInPart):
   // a money-market action's, or an ICE order's placement, cancellation or expiry.
   const moneyMarketExtrinsics = new Set<string>()
-  const hookAccounts = new Map<number, Set<string>>()
-  const addHookAccount = (blockHeight: number, account: string | null | undefined) => {
+  // A hook act owns only the transfers of its own dispatch (HOOK_DISPATCH_END_EVENTS).
+  const hookOwners = new HookTransferOwners(hookBlocks.length ? await hookDispatchEnds(hookBlocks) : undefined)
+  const addHookAccount = (blockHeight: number, eventIndex: number | null | undefined, account: string | null | undefined) => {
     if (!account || !ACCOUNT_RE.test(account)) return
-    const accounts = hookAccounts.get(blockHeight) ?? new Set<string>()
-    accounts.add(account.toLowerCase())
-    hookAccounts.set(blockHeight, accounts)
+    hookOwners.add(blockHeight, eventIndex, account)
   }
 
   type SemanticEvent = {
     block_height: number
+    event_index: number
     extrinsic_index: number | null
     event_name: string
     args_json: string
@@ -21342,7 +21433,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
   const signedSemanticChunks = await mapChunksConcurrently(signedKeys, 5_000, CHUNK_QUERY_CONCURRENCY, async chunk => {
     const tuples = chunk.map(key => { const [height, index] = key.split(':'); return `(${height},${index})` })
     const result = await client.query({
-      query: `SELECT block_height, extrinsic_index, event_name, args_json
+      query: `SELECT block_height, event_index, extrinsic_index, event_name, args_json
               FROM price_data.raw_events
               WHERE (block_height, extrinsic_index) IN (${tuples.join(',')})
                 AND event_name IN (${sqlEventNameList(semanticNames)})
@@ -21358,7 +21449,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
   const hookSemanticChunks = await mapChunksConcurrently(hookBlocks, 5_000, CHUNK_QUERY_CONCURRENCY, async chunk => {
     const blocks = chunk.join(',')
     const result = await client.query({
-      query: `SELECT block_height, extrinsic_index, event_name, args_json
+      query: `SELECT block_height, event_index, extrinsic_index, event_name, args_json
               FROM price_data.raw_events
               WHERE block_height IN (${blocks}) AND extrinsic_index IS NULL
                 AND event_name IN (${sqlEventNameList(semanticNames)})
@@ -21366,8 +21457,10 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
                   AND (JSONExtractString(args_json,'who') = '${ROUTER_PALLET_ACCT}'
                     OR (JSONExtractString(args_json,'who') != ''
                       AND JSONExtractString(args_json,'who') NOT LIKE '0x6d6f646c%')))
-                AND NOT (event_name IN (${sqlEventNameList(LIQUIDITY_EVENTS)})
-                  AND JSONExtractString(args_json,'who') LIKE '0x6d6f646c%')`,
+                -- The liquidity acts the feeds list (getRecentLiquidity's own who rule), a
+                -- pallet account's protocol-owned liquidity among them.
+                AND (NOT (event_name IN (${sqlEventNameList(LIQUIDITY_EVENTS)}))
+                  OR (1 ${liquidityWhoExclusionSql("if(JSONHas(args_json,'who'), JSONExtractString(args_json,'who'), JSONExtractString(args_json,'owner'))")}))`,
       format: 'JSONEachRow',
     })
     return result.json<SemanticEvent>()
@@ -21395,7 +21488,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
     // hook row whose pot legs are Treasury ↔ bonds pot transfers). Intent.IntentSubmitted
     // names its actor `owner` (a DCA schedule migrated in on_initialize is a hook
     // placement; the migration's DCA.Migrated row names the same owner).
-    addHookAccount(event.block_height, argStr(args, 'who') || argStr(args, 'voter') || argStr(args, 'issuer') || argStr(args, 'owner'))
+    addHookAccount(event.block_height, event.event_index, argStr(args, 'who') || argStr(args, 'voter') || argStr(args, 'issuer') || argStr(args, 'owner'))
   }
 
   // Money-market logs do not store the substrate extrinsic directly. Resolve
@@ -21423,7 +21516,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
   for (const row of mmRows) {
     const index = mmExtrinsics.get(`${row.block_height}:${row.event_index}`)
     if (index != null) moneyMarketExtrinsics.add(`${row.block_height}:${index}`)
-    else addHookAccount(row.block_height, row.account_id)
+    else addHookAccount(row.block_height, row.event_index, row.account_id)
   }
 
   // XCM ownership is based on successfully decoded economic rows, not merely
@@ -21440,7 +21533,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
     })
     for (const chunk of decoded) {
       // A trapped arrival credited nobody, so it owns none of the block's hook rows.
-      for (const row of chunk) if (!row.xcmTrapped) addHookAccount(row.blockHeight, row.who?.accountId)
+      for (const row of chunk) if (!row.xcmTrapped) addHookAccount(row.blockHeight, row.eventIndex, row.who?.accountId)
     }
   }
   const xcmChunks = await mapChunksConcurrently(signedKeys, 5_000, CHUNK_QUERY_CONCURRENCY, async chunk => {
@@ -21539,8 +21632,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
       if (strategyOwnsLeg(strategyExtrinsics, key, row.from, row.to)) return false
       return !(moneyMarketExtrinsics.has(key) && moneyMarketOwnsTransfer(row.from, row.to, row.erc20Log))
     }
-    const owners = hookAccounts.get(row.blockHeight)
-    return !owners || (!owners.has(row.from.accountId.toLowerCase()) && !owners.has(row.to.accountId.toLowerCase()))
+    return !hookOwners.owns(row.blockHeight, row.eventIndex, [row.from.accountId, row.to.accountId])
   })
 }
 
@@ -28402,18 +28494,25 @@ function moneyMarketExtrinsicSql(evmList: string, bound: string): string {
          AND extrinsic_index IS NOT NULL`
 }
 
-// (block, owner) for every non-transfer row the feed places in a block WITHOUT an
+// A hook act the page enumerated, as the count's ownership context: its block, its event
+// (NO_HOOK_EVENT when the row carries none) and one account it names.
+export type EnumeratedHookOwner = [block: number, event: number, owner: string]
+const NO_HOOK_EVENT = 4294967295
+
+// (block, event, owner) for every non-transfer row the feed places in a block WITHOUT an
 // extrinsic. A hook transfer has no extrinsic to be owned by, so it is subordinate to
-// a hook sibling that names the same account — a block-and-account rule, never a
-// block-only one, so an unrelated transfer in a busy block is not swallowed.
-function hookOwnerSql(list: string, accounts: string[], evmList: string, bound: string, enumeratedOwners: [number, string][], withHsm: boolean): string {
+// a hook sibling of its own dispatch that names the same account (HookTransferOwners) —
+// never a block-only rule, so an unrelated transfer in a busy block is not swallowed.
+// The event places the owner in its dispatch (accountTransferArm's hook_scope); an
+// enumerated owner whose event is unknown carries NO_HOOK_EVENT and owns its whole block.
+function hookOwnerSql(list: string, accounts: string[], evmList: string, bound: string, enumeratedOwners: EnumeratedHookOwner[], withHsm: boolean): string {
   const who = (column: string) => resolvedAccountIdSql(column, accounts)
   // Both arms read the account-first twins (who, block_height, event_index):
   // `dca_events` is keyed (event_name, block_height, …) and `liquidity_activity`
   // (block_height, event_index), so on the sources `who` pruned nothing and each
   // arm scanned its table whole (271 MiB and 345 MiB per count).
   const arms = [
-    `SELECT e.block_height AS block_height, ${who('e.who')} AS owner FROM price_data.dca_events_by_account AS e FINAL
+    `SELECT e.block_height AS block_height, toUInt32(e.event_index) AS event_index, ${who('e.who')} AS owner FROM price_data.dca_events_by_account AS e FINAL
        WHERE ${bound.replaceAll('block_height', 'e.block_height').replaceAll('block_timestamp', 'e.block_timestamp')}
          AND e.event_name IN ('DCA.TradeExecuted','DCA.TradeFailed') AND e.who IN (${list})`,
     // Bare `who IN (${list})` here, not liquidityScopedSourceSql's who-OR-pool_account —
@@ -28424,19 +28523,19 @@ function hookOwnerSql(list: string, accounts: string[], evmList: string, bound: 
     // (fillMissingLiquidityAmounts) — it would own no hook sibling here, so its
     // withdrawal legs would surface on the pool's page as raw transfers instead of
     // folding behind the liquidity row.
-    `SELECT block_height, ${who('who')} AS owner FROM price_data.liquidity_activity_by_account
+    `SELECT block_height, toUInt32(event_index) AS event_index, ${who('who')} AS owner FROM price_data.liquidity_activity_by_account
        WHERE ${bound} AND who IN (${list}) AND event_name IN (${sqlEventNameList(LIQUIDITY_EVENTS)})
          AND extrinsic_index IS NULL`,
     // A trade dispatched from a hook — a governance-enacted Treasury swap, through the
     // Router or straight against the HSM — is a hook row like the two above, owned by its
     // swapper (the account the builder files it under).
-    `SELECT block_height, ${who('account')} AS owner FROM price_data.account_swap_activity FINAL
+    `SELECT block_height, toUInt32(event_index) AS event_index, ${who('account')} AS owner FROM price_data.account_swap_activity FINAL
        WHERE ${bound} AND account IN (${list}) AND extrinsic_index IS NULL`,
-    ...(withHsm ? [`SELECT block_height, ${who('who')} AS owner FROM (${hsmDirectTradeKeysSql(list, bound)})
+    ...(withHsm ? [`SELECT block_height, toUInt32(event_index) AS event_index, ${who('who')} AS owner FROM (${hsmDirectTradeKeysSql(list, bound)})
        WHERE extrinsic_index IS NULL`] : []),
   ]
   if (evmList) {
-    arms.push(`SELECT block_height, ${who('account_id')} AS owner FROM price_data.account_money_market_activity FINAL
+    arms.push(`SELECT block_height, toUInt32(event_index) AS event_index, ${who('account_id')} AS owner FROM price_data.account_money_market_activity FINAL
        WHERE ${bound} AND account_id IN (${evmList})
          AND event_name IN (${sqlEventNameList([...MONEY_MARKET_EVENT_NAMES])})
          AND lower(ifNull(pool_address, '')) IN (${configuredMmPoolsSql()})
@@ -28451,11 +28550,14 @@ function hookOwnerSql(list: string, accounts: string[], evmList: string, bound: 
     // Owners are account ids, so they are interned: an inbound-XCM-heavy account has
     // tens of thousands of hook rows but a handful of distinct owners, and repeating the
     // 66-character id per row is what pushed this payload over a megabyte.
-    const dictionary = [...new Set(enumeratedOwners.map(([, owner]) => owner))]
+    // The owner's dictionary slot and its event share one number (slot × 2^32 + event),
+    // so the triple travels in the same block-pair encoding as everything else.
+    const dictionary = [...new Set(enumeratedOwners.map(([, , owner]) => owner))]
     const index = new Map(dictionary.map((owner, at) => [owner, at + 1]))
-    const pairs = enumeratedOwners.map(([block, owner]) => [block, index.get(owner) as number] as [number, number])
+    const pairs = enumeratedOwners.map(([block, event, owner]) => [block, (index.get(owner) as number) * 2 ** 32 + event] as [number, number])
     arms.push(`SELECT tupleElement(pair, 1) AS block_height,
-              arrayElement([${dictionary.map(owner => `'${owner}'`).join(',')}], tupleElement(pair, 2)) AS owner
+              toUInt32(tupleElement(pair, 2) % 4294967296) AS event_index,
+              arrayElement([${dictionary.map(owner => `'${owner}'`).join(',')}], toUInt32(intDiv(tupleElement(pair, 2), 4294967296))) AS owner
        FROM (SELECT arrayJoin(${sortedBlockPairsSql(pairs)}) AS pair)`)
   }
   return arms.join('\n      UNION DISTINCT\n      ')
@@ -28483,7 +28585,7 @@ function accountTransferArm(args: {
   // The extrinsics of the enumerated strategy rows, per strategy, which own only the legs
   // a contract of that strategy is a party to (strategyOwnsTransferSql).
   strategyExtrinsics: Array<{ type: StrategyType; pairs: [number, number][] }>
-  enumeratedOwners: [number, string][]
+  enumeratedOwners: EnumeratedHookOwner[]
   // Whether the accounts have a direct HSM trade at all (hasDirectHsmTrades).
   withHsm: boolean
 }): ActivityCountArm {
@@ -28521,14 +28623,24 @@ function accountTransferArm(args: {
   return `SELECT block_height, count() AS rows FROM (
       WITH cand AS (${candidates}),
            own_ext AS (${owned}),
-           hook_owner AS (${hookOwnerSql(list, accounts, evmList, bound, args.enumeratedOwners, args.withHsm)})
-      SELECT block_height FROM cand
+           hook_owner AS (${hookOwnerSql(list, accounts, evmList, bound, args.enumeratedOwners, args.withHsm)}),
+           -- The dispatch boundaries of the blocks a hook act is in (hookDispatchEnds), and each
+           -- act's dispatch: an act whose event is unknown claims every dispatch of its block.
+           hook_end AS (SELECT block_height AS hb, arraySort(groupArray(${hookDispatchBoundarySql()})) AS ends FROM price_data.raw_events
+             WHERE block_height IN (SELECT block_height FROM hook_owner) AND extrinsic_index IS NULL
+               AND event_name IN (${sqlEventNameList([...HOOK_DISPATCH_END_EVENTS, ...HOOK_DISPATCH_START_EVENTS])})
+             GROUP BY block_height),
+           hook_scope AS (SELECT o.block_height AS block_height,
+               arrayJoin(if(o.event_index = ${NO_HOOK_EVENT}, range(toUInt32(length(e.ends) + 1)), [toUInt32(arrayCount(x -> x < o.event_index, e.ends))])) AS dispatch,
+               o.owner AS owner
+             FROM hook_owner AS o LEFT JOIN hook_end AS e ON e.hb = o.block_height)
+      SELECT block_height FROM cand LEFT JOIN hook_end ON hook_end.hb = cand.block_height
       WHERE (xi = 4294967295 OR free = 1 OR (block_height, xi, ${mmKey}) NOT IN (SELECT block_height, extrinsic_index, mm_key FROM own_ext))${args.strategyExtrinsics.filter(x => x.pairs.length).map(x => `
         AND (xi = 4294967295 OR free = 1 OR NOT ${strategyOwnsTransferSql(x.type, 'from_account', 'to_account')}
           OR (block_height, xi) NOT IN (SELECT tupleElement(pair, 1), tupleElement(pair, 2) FROM (SELECT arrayJoin(${sortedBlockPairsSql(x.pairs)}) AS pair)))`).join('')}
         AND (xi != 4294967295 OR free = 1 OR (
-          (block_height, ${resolvedAccountIdSql('from_account', accounts)}) NOT IN (SELECT block_height, owner FROM hook_owner)
-          AND (block_height, ${resolvedAccountIdSql('to_account', accounts)}) NOT IN (SELECT block_height, owner FROM hook_owner)))
+          (block_height, toUInt32(arrayCount(x -> x < event_index, ends)), ${resolvedAccountIdSql('from_account', accounts)}) NOT IN (SELECT block_height, dispatch, owner FROM hook_scope)
+          AND (block_height, toUInt32(arrayCount(x -> x < event_index, ends)), ${resolvedAccountIdSql('to_account', accounts)}) NOT IN (SELECT block_height, dispatch, owner FROM hook_scope)))
         ${treasuryFilter}
         AND (block_height, event_index + 1, ${resolvedAccountIdSql('from_account', accounts)}, asset_id, amount) NOT IN (
           -- Read whole and without FINAL: this is the right side of a NOT IN, which is
@@ -29310,13 +29422,13 @@ async function planExactActivity(
       pairs: [...new Set(all.filter(row => row.extrinsicIndex != null && row.type === f.type).map(row => `${row.blockHeight}:${row.extrinsicIndex}`))].map(pairOf),
     }))
     : []
-  const enumeratedOwners: [number, string][] = transferInputs
+  const enumeratedOwners: EnumeratedHookOwner[] = transferInputs
     ? [...new Set(all.filter(row => row.extrinsicIndex == null && hookActivityOwnsBlockTransfers(row))
       .flatMap(row => [row.who?.accountId, row.to?.accountId]
         .filter((id): id is string => !!id)
-        .map(id => `${row.blockHeight}:${id.toLowerCase()}`)))].map(key => {
-      const at = key.indexOf(':')
-      return [Number(key.slice(0, at)), key.slice(at + 1)] as [number, string]
+        .map(id => `${row.blockHeight}:${row.eventIndex ?? NO_HOOK_EVENT}:${id.toLowerCase()}`)))].map(key => {
+      const [block, event, owner] = key.split(':')
+      return [Number(block), Number(event), owner] as EnumeratedHookOwner
     })
     : []
   const perBlockPairs = [...perBlock]
@@ -29329,7 +29441,7 @@ async function planExactActivity(
   // `withEnumerated: false` builds the plan's SHAPE alone (no enumerated or EVM-candidate
   // data), which the store fingerprints as the rule its rows were classified under.
   const buildArms = (armBound: string, floor: number | null, erc20Rows: readonly Erc20CandidateRow[], withEnumerated = true): ActivityCountArm[] => {
-    const keep = <T extends readonly [number, unknown]>(pairs: readonly T[]): T[] =>
+    const keep = <T extends readonly [number, ...unknown[]]>(pairs: readonly T[]): T[] =>
       withEnumerated ? pairs.filter(([block]) => floor == null || block > floor) : []
     const arms: ActivityCountArm[] = [enumeratedArm(keep(perBlockPairs))]
     if (wantTrades) {
@@ -29388,7 +29500,7 @@ async function planExactActivity(
         ['extrinsics', enumeratedExtrinsics],
         // Named only when present, so a scope with none keeps its stored fingerprint.
         ...(partialExtrinsics.length ? [['extrinsics:part', partialExtrinsics] as [string, [number, number][]]] : []),
-        ['owners', enumeratedOwners],
+        ['owners', enumeratedOwners.map(([block, event, owner]) => [block, `${event}:${owner}`] as [number, string])],
         ...strategyExtrinsics.map(x => [`strategy:${x.type}`, x.pairs] as [string, [number, number][]]),
       ], head),
     },
