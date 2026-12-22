@@ -60,7 +60,7 @@ describe('pageMeta names the page', () => {
   it('has a product word for every activity slug, in the product’s own spelling', () => {
     // A slug added to UNBOUNDED_PREFIXES without an entry here would fall back
     // to the capitalised slug, which is how "Otc fill" shipped.
-    const selfNamed = new Set(['block', 'extrinsic', 'event', 'dca', 'intent'])
+    const selfNamed = new Set(['block', 'extrinsic', 'event', 'dca', 'intent', 'journey'])
     for (const slug of UNBOUNDED_PREFIXES) {
       if (selfNamed.has(slug)) continue
       expect(ACTIVITY_PAGES[slug], slug).toBeDefined()

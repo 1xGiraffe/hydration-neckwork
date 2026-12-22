@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import {
+  creditOfSend,
   foldManagerTx,
   nearRecipientFromRefund,
   parseNttEventLog,
@@ -43,6 +44,17 @@ describe('zcash deposits', () => {
     })
   })
 
+  it('says how many addresses paid when none of them is the sender', () => {
+    // v5 header and lock fields, then two inputs, each signed as `<sig> <pubkey>`.
+    const input = (key: number): number[] => [...new Array<number>(36).fill(0), 36, 1, 0, 33, ...new Array<number>(33).fill(key), 0, 0, 0, 0]
+    const bytes = Buffer.from([5, 0, 0, 0x80, ...new Array<number>(16).fill(0), 2, ...input(2), ...input(3)])
+    const args = Buffer.from(JSON.stringify({ tx_bytes: bytes.toString('base64'), deposit_msg: { refund_address: 't1elsewhere' } })).toString('base64')
+    const paid = zcashInputAddresses(bytes)
+    expect(paid).toHaveLength(2)
+    expect(zcashDepositOrigin({ ...DEPOSIT, transaction: { ...DEPOSIT.transaction, actions: [{ FunctionCall: { method_name: 'verify_deposit', args } }] } })?.account)
+      .toEqual({ address: paid!.join(' '), url: null, label: '2 addresses' })
+  })
+
   it('is not a Zcash deposit when the connector is not the receiver', () => {
     expect(zcashDepositOrigin(CREDIT)).toBeNull()
   })
@@ -67,14 +79,33 @@ describe('foldManagerTx', () => {
 
   it('records the account a redeem credited', () => {
     const into: ManagerEvents = { sent: new Map(), received: [] }
-    foldManagerTx(MANAGER, CREDIT, into)
+    const timed = { ...CREDIT, receipts: CREDIT.receipts.map(r => ({ execution_outcome: { ...r.execution_outcome, block_height: 229_676_761, block_timestamp: 1_797_643_943_952_321_800 } })) }
+    foldManagerTx(MANAGER, timed, into)
     expect(into.received).toEqual([{
       account: '0952c20ad87a71bfa5177b0e37e274e109d0d9b54544ab228e0051a42cb15804',
       // sha256 of the account id: the recipient Hydration's TransferSent named.
       accountHash: 'a8e92983a580e928180177795abae2e55b8734491b94859a7821489afd286af6',
       amount: '500000',
+      sequence: '8',
       txHash: 'E2Mm4kxt8zZkQUZa1N4yeNW1p4hbt5QDexvN14VPJFfw',
+      height: 229_676_761,
+      atMs: 1_797_643_943_952,
     }])
+  })
+
+  // Hydration sent this account 5.9999 ZEC twice (sequences 110 and 115), and 140.7 NEAR.
+  it('tells equal payouts apart by the message each names, in whatever decimals', () => {
+    const id = (sequence: number) => `73/${'0'.repeat(64)}/${sequence}`
+    const credits = [
+      { amount: '599990000', sequence: '110' }, { amount: '599990000', sequence: '115' },
+      { amount: '140700545520000000000000000', sequence: '138' }, { amount: '7', sequence: '115' },
+    ]
+    expect(creditOfSend(credits, '599990000', id(115))).toBe(credits[1])
+    expect(creditOfSend(credits, '14070054552', id(138))).toBe(credits[2])
+    // Not paid out yet: an equal earlier payout is another send's.
+    expect(creditOfSend(credits, '599990000', id(116))).toBeNull()
+    expect(creditOfSend(credits, '599990000')).toBeNull()
+    expect(creditOfSend(credits, '7')).toBe(credits[3])
   })
 
   it('ignores events another contract logged', () => {

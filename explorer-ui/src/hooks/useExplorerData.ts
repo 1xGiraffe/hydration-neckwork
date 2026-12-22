@@ -6,6 +6,7 @@ import type { EventFilters, ExtrinsicFilters, ListCountQuery, ValueFilters } fro
 import { useHeadStream, BLOCK_STALE_MS, LIVE_MS } from '../live'
 import { detailWait } from '../queryRetry'
 import { blockOf } from '../utils/activityIds'
+import { journeyUnderWay } from '../utils/journey'
 import { useHeldRows } from './useHeldRows'
 import { getSession } from '../session'
 import { tagMapStatus, hasUserTagMembers, useTagMapVersion } from '../userTags'
@@ -232,6 +233,26 @@ export function useIntentOrder(intentId: string, offset = 0) {
     refetchInterval: query => (offset === 0 && INTENT_LIVE_STATUSES.has(query.state.data?.status ?? 'open') ? DETAIL_POLL_MS : false),
     staleTime: 15_000,
   })
+}
+// A cross-chain transfer's own timeline. Read again for as long as it has something left
+// to say: a leg still to come, or an arrival our index has yet to hold. `locate` asks which
+// activity it is here, which the page of that activity knows.
+const JOURNEY_POLL_MS = 6_000
+export function useJourney(id: string | null, locate = true) {
+  return useQuery({
+    queryKey: ['journey', id, locate],
+    queryFn: ({ signal }) => api.journey(id as string, locate, signal),
+    enabled: id != null,
+    staleTime: 5_000,
+    refetchInterval: q => {
+      const j = q.state.data
+      return j && (journeyUnderWay(j.status) || (locate && j.status === 'delivered' && j.direction === 'in' && !j.activity)) ? JOURNEY_POLL_MS : false
+    },
+  })
+}
+export function useJourneysUnderWay(scope: { address?: string; tag?: string }, enabled: boolean) {
+  const ri = useInterval(JOURNEY_POLL_MS)
+  return useQuery({ queryKey: ['journeys-under-way', scope.address ?? null, scope.tag ?? null], queryFn: ({ signal }) => api.journeysUnderWay(scope, 25, signal), enabled, refetchInterval: ri, staleTime: 3_000 })
 }
 export function useDcaExecution(height: number, eventIndex: number) {
   return useQuery({ queryKey: ['dca-execution', height, eventIndex], queryFn: ({ signal }) => api.dcaExecution(height, eventIndex, signal), staleTime: 60_000, ...detailWait(height) })

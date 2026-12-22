@@ -115,6 +115,8 @@ import { getRevenueDashboard, getStakerDistributions } from './services/revenueS
 import { initAccountAffinityService } from './services/accountAffinityService.ts'
 import { ensureSnakewatchEmojiSourceLoaded } from './services/omniwatchIdentity.ts'
 import { initXcmJourneyService } from './services/xcmJourneyService.ts'
+import { initCrosschainJourneys } from './services/crosschainJourneys.ts'
+import { startCrosschainFlights } from './services/crosschainFlights.ts'
 import { initUserAuthService, loadUserSessions, ensureSessionDeviceColumns, onSessionRevoked } from './services/userAuthService.ts'
 import { initUserProfileService, loadUserProfiles } from './services/userProfileService.ts'
 import { initUserListService, loadUserLists, ensureTagMemberPositionColumn } from './services/userListService.ts'
@@ -433,6 +435,7 @@ async function start() {
     startBackgroundRefresh()
     initAccountAffinityService(client)
     initXcmJourneyService(client)
+    initCrosschainJourneys(client)
     // Tag icons can derive from a member's omniwatch emoji, so the snakewatch
     // source must be loaded before tags are indexed.
     await Promise.all([loadExplorerAssets(client), ensureSnakewatchEmojiSourceLoaded(), loadRuntimeErrorNames(client)])
@@ -490,6 +493,8 @@ async function start() {
     // H160 → bound substrate owner map for display resolution.
     await loadEvmBindings().catch(err => console.warn('[evm] binding load failed; bound EVM signers display unresolved until the refresh succeeds', err))
     startEvmBindingsRefresh()
+    // Cross-chain transfers under way: asset names and account refs are loaded by now.
+    startCrosschainFlights(client)
     // Account 3-letter-code search index — load in the background (a distinct-account
     // scan), don't block startup; refresh periodically.
     void loadAccountSuffixIndex().catch(err => console.warn('[search] account suffix index load failed; 3-letter-code search stays empty until the refresh succeeds', err))

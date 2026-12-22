@@ -2508,6 +2508,22 @@ h2.sec-title, h3.sec-title { font-weight: 400; }
 .tbl tr.unfinalized > td { opacity: .55; transition: opacity 300ms; }
 .tbl tr.unfinalized:hover > td { opacity: .8; }
 
+/* A transfer sent on another chain and not here yet. Its transaction is real, so the row
+   is not dimmed as a reorganizable one is; a quiet edge says it is still on its way. */
+.tbl tbody tr.in-flight > td:first-child { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--sky-deep) 65%, transparent); }
+.in-flight-group { margin-bottom: 20px; }
+.journey-tag { display: inline-flex; align-items: center; gap: 6px; font: 400 12px 'Geist', system-ui, sans-serif; color: var(--sky); white-space: nowrap; }
+.journey-tag .jt-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--sky-deep); animation: ab-breathe 1.8s var(--ease-standard) infinite; }
+@media (prefers-reduced-motion: reduce) { .journey-tag .jt-dot { animation: none; } }
+/* Wormhole guardians: signed out of all, with the quorum a redemption needs marked. */
+.guardian-chip { display: inline-flex; align-items: center; gap: 6px; height: 18px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--separator); font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; color: var(--text-medium); white-space: nowrap; }
+.guardian-chip:hover { color: var(--text-high); border-color: var(--text-low); }
+.guardian-bar { position: relative; display: inline-block; width: 26px; height: 4px; border-radius: 9999px; background: color-mix(in srgb, var(--text-medium) 32%, transparent); overflow: hidden; }
+.guardian-bar .gb-fill { position: absolute; inset: 0 auto 0 0; background: var(--sky-deep); transition: width 300ms var(--ease-standard); }
+.guardian-bar.met .gb-fill { background: var(--green); }
+.guardian-bar .gb-quorum { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--bg-elev); }
+@media (prefers-reduced-motion: reduce) { .guardian-bar .gb-fill { transition: none; } }
+
 /* Transaction-pool (mempool) rows: dry-run PROJECTIONS of transactions no
    block holds yet. The opposite treatment of unfinalized: these must stand
    out, not recede — a lavender wash with an edge bar, plus the pulsing pool

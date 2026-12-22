@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The backing monitor names a NEAR peer (Wormhole carries it as sha256 of the
@@ -88,5 +89,33 @@ describe('FastNear backoff', () => {
     vi.setSystemTime(start + 31_000 + 61_000)
     await nearManagerNames()
     expect(fetch.mock.calls.length).toBe(3)
+  })
+})
+
+describe('a payout FastNear does not flag as an event log', () => {
+  it('is read all the same, and names the send it settles', async () => {
+    const credit = {
+      transaction: { hash: 'PayoutHash', signer_id: 'relayer.near', receiver_id: 'ntt-near.hydration-whm.near', actions: [] },
+      receipts: [{ execution_outcome: { block_height: 100, block_timestamp: 1_797_643_943_952_321_800, outcome: {
+        executor_id: 'ntt-near.hydration-whm.near',
+        logs: ['EVENT_JSON:{"standard":"whm-ntt","version":"1.0.0","event":"transfer_received","data":[{"account":"a.near","amount":"1500000","source_chain":73,"wormhole_sequence":138}]}'],
+      } } }],
+    }
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { account_id?: string; is_event_log?: boolean }
+      if (url.endsWith('/v0/transactions')) return Response.json({ transactions: [credit] })
+      const listed = body.account_id === 'ntt-near.hydration-whm.near' && !body.is_event_log
+      return Response.json({ account_txs: listed ? [{ transaction_hash: 'PayoutHash', tx_block_height: 99 }] : [] })
+    }))
+    const { nearAccountOfHash, nearSendDestination } = await freshBridge()
+    const recipient = createHash('sha256').update('a.near').digest('hex')
+    const id = `73/${'0'.repeat(64)}/138`
+    // The first ask is a miss that starts the read.
+    expect(nearSendDestination(recipient, '15', id)).toBeNull()
+    expect(nearAccountOfHash(recipient)).toMatchObject({ url: null, label: expect.stringMatching(/^account hash /) })
+    await vi.waitFor(() => expect(nearSendDestination(recipient, '15', id)?.payout).toEqual({ txHash: 'PayoutHash', height: 100, atMs: 1_797_643_943_952 }))
+    // The next transfer of that account is named from the start.
+    expect(nearAccountOfHash(`0x${recipient}`)).toMatchObject({ address: 'a.near' })
+    expect(nearAccountOfHash(createHash('sha256').update('zcash-connector.bridge.near').digest('hex'))).toBeNull()
   })
 })

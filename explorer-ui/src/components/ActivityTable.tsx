@@ -9,6 +9,8 @@ import { parseUtcTimestamp } from '../utils/time'
 import { fmtDuration } from '../utils/dca'
 import { resolveTag, useTagMapVersion } from '../userTags'
 import { convictionLabel, voteSubjectLabel } from '../utils/voteRows'
+import { JourneyChips } from './JourneyChips'
+import { isInFlight, journeyUnderWay } from '../utils/journey'
 import type { ActivityRow } from '../types'
 
 // Chain badge for cross-chain (XCM) destinations — full network names, brand
@@ -79,6 +81,8 @@ const EXPLORER_SITES: [string, string][] = [
   ['suiscan.xyz', 'Suiscan'],
   ['suivision.xyz', 'SuiVision'],
   ['hyperevmscan.io', 'HyperEVMScan'],
+  ['mempool.space', 'mempool.space'],
+  ['wormholescan.io', 'Wormholescan'],
 ]
 // Only a subscan.io host is called Subscan; any other host the list does not
 // know is named by its own domain rather than borrowing a label it is not.
@@ -97,7 +101,7 @@ export function ExternalAccountPill({ account }: { account: NonNullable<Activity
   useTagMapVersion()   // re-render when the viewer's tag map changes
   // A far end the chain names no address for: its words, never an avatar or a
   // shortened "address" that would read like an account.
-  if (account.label) return <span className="addr-pill muted" title="The chain names no address for this side">{account.label}</span>
+  if (account.label) return <span className="addr-pill muted" title="The chain names no single address for this side">{account.label}</span>
   // Prefer the server-resolved canonical accountId: for an AccountId32 it
   // already equals `raw`, but for a bound-EVM AccountKey20 `raw` is the bare
   // H160, not the accountId user tags/avatars are keyed by — using `raw` there
@@ -162,6 +166,7 @@ export function activitySlug(r: ActivityRow): ActivitySlug {
     case 'trade': return r.dca ? 'dca' : 'swap'
     case 'dca': return 'dca'
     case 'xcm': return 'cross-chain'
+    case 'xcswap': return 'cross-chain-swap'
     case 'liquidity': return r.liqAction === 'Remove' ? 'remove-liquidity' : r.liqAction === 'Create' ? 'create-pool' : r.liqAction === 'Destroy' ? 'destroy-pool' : r.liqAction === 'Claim' ? 'claim-rewards' : r.liqAction === 'ClaimReferral' ? 'claim-referral-rewards' : r.liqAction === 'CollectFees' ? 'collect-fees' : r.liqAction === 'Rebalance' ? 'rebalance' : r.liqAction === 'Compound' ? 'compound' : 'add-liquidity'
     case 'mm': return MM_SLUG[r.mmAction ?? ''] ?? 'lend'
     case 'staking': return 'staking'
@@ -200,6 +205,7 @@ export function ForeignAddr({ address }: { address: string }) {
 }
 
 function coordinateId(r: ActivityRow): string | null {
+  if (isInFlight(r)) return r.journey!.id
   if (r.eventIndex != null) return `${r.blockHeight}-e${r.eventIndex}`
   if (r.extrinsicIndex != null) return `${r.blockHeight}-${r.extrinsicIndex}`
   return null
@@ -225,18 +231,15 @@ export function activityId(r: ActivityRow, dcaExecutionLink = false): string | n
 // recognised by VALUE, not by the row's type — an intent row handed its coordinates
 // must land on its slug page, never on /intent/<h>-e<i>.
 export function activityHref(r: ActivityRow, id: string): string {
-  // A cross-chain swap has no detail page of its own: what there is to see is the
-  // extrinsic that placed it, which carries the Router legs, the NTT settlement and
-  // the order's own log. Without this it fell through activitySlug's default and
-  // linked to /transfer/<coords>, which resolves to nothing.
-  if (r.type === 'xcswap' && r.extrinsicIndex != null) return paths.extrinsicAt(r.blockHeight, r.extrinsicIndex)
+  // A transfer not here yet has no coordinates, so its own page answers.
+  if (isInFlight(r)) return paths.journey(id)
   return r.type === 'intent' && id === r.intentId ? paths.intent(id) : paths.activityDetail(activitySlug(r), id)
 }
 // A slug names a URL, and `claim-rewards` is the URL of BOTH reward claims (see
 // SLUG_TYPES), so its label stays the family-neutral one — which claim a row is
 // comes from its badge and its Action row, and those name the position it pays out.
 const SLUG_LABEL: Record<ActivitySlug, string> = {
-  swap: 'Swap', dca: 'DCA', transfer: 'Transfer', 'cross-chain': 'Cross-chain',
+  swap: 'Swap', dca: 'DCA', transfer: 'Transfer', 'cross-chain': 'Cross-chain', 'cross-chain-swap': 'Cross-chain swap',
   'add-liquidity': 'Add liquidity', 'remove-liquidity': 'Remove liquidity', 'create-pool': 'Create pool', 'destroy-pool': 'Destroy pool', 'claim-rewards': 'Claim rewards', 'claim-referral-rewards': 'Claim referral rewards',
   'collect-fees': LIQ_LABELS.CollectFees, rebalance: LIQ_LABELS.Rebalance, compound: LIQ_LABELS.Compound,
   lend: MM_LABELS.Supply, withdraw: 'Withdraw', borrow: 'Borrow', repay: 'Repay',
@@ -259,7 +262,7 @@ export function activityLabel(slug: ActivitySlug): string { return SLUG_LABEL[sl
 // same family are interchangeable at resolve time (slug is presentation).
 export const SLUG_TYPES: Record<ActivitySlug, ActivityRow['type'][]> = {
   swap: ['trade', 'dca'], dca: ['trade', 'dca'], transfer: ['transfer'],
-  'cross-chain': ['xcm'], 'add-liquidity': ['liquidity'], 'remove-liquidity': ['liquidity'], 'create-pool': ['liquidity'], 'destroy-pool': ['liquidity'], 'claim-rewards': ['liquidity', 'mm'], 'claim-referral-rewards': ['liquidity'],
+  'cross-chain': ['xcm'], 'cross-chain-swap': ['xcswap'], 'add-liquidity': ['liquidity'], 'remove-liquidity': ['liquidity'], 'create-pool': ['liquidity'], 'destroy-pool': ['liquidity'], 'claim-rewards': ['liquidity', 'mm'], 'claim-referral-rewards': ['liquidity'],
   'collect-fees': ['liquidity'], rebalance: ['liquidity'], compound: ['liquidity'],
   lend: ['mm'], withdraw: ['mm'], borrow: ['mm'], repay: ['mm'], liquidate: ['mm'],
   staking: ['staking'], vote: ['vote'],
@@ -462,7 +465,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
       : headed && r.who ? <AddrPill account={r.who} noCopy /> : null
     // A failed arrival credited nobody: say so beside the amount, which never landed.
     const trapped = r.xcmTrapped ? <span className="badge fail" title="The message failed on Hydration; its assets sit in the asset trap and were not credited">trapped</span> : null
-    return <span className="asset-flow">{origin} → <HydrationBadge />{recipient}<AssetAmount asset={r.asset} raw={r.amount} />{trapped}</span>
+    return <span className="asset-flow">{origin} → <HydrationBadge />{recipient}<AssetAmount asset={r.asset} raw={r.amount} />{trapped}{!headed && <JourneyChips r={r} />}</span>
   }
   if ((r.type === 'transfer' || r.type === 'xcm') && r.asset) {
     // Asset first, then the arrow, then the destination chain and account. A
@@ -478,7 +481,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
     // moved. A local badge only earns its place opposite a counterparty, so a plain
     // local transfer and an outbound hop with nothing left to point at both skip it.
     const local = r.type === 'xcm' && dest ? <HydrationBadge /> : null
-    return <span className="asset-flow">{local}<AssetAmount asset={r.asset} raw={r.amount} />{dest ? <> → {dest}</> : null}</span>
+    return <span className="asset-flow">{local}<AssetAmount asset={r.asset} raw={r.amount} />{dest ? <> → {dest}</> : null}{!headed && r.type === 'xcm' && <JourneyChips r={r} />}</span>
   }
   if (r.dcaStatus === 'scheduled' && r.assetIn && r.assetOut) {
     // The schedule's terms: only its fixed per-trade leg is known before a trade
@@ -542,10 +545,12 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
       {!headed && r.xcswapStatus === 'REFUNDED' && <span className="muted">refunded</span>}
       {/* The badge names the action, so the row has to name the OUTCOME: without
           this, an order whose destination never arrives reads exactly like one
-          that settled. Shown whenever the sweep has not seen a delivery — an
+          that settled. While its proceeds are still crossing, the journey says so
+          itself; past that it is shown whenever the sweep has not seen a delivery — an
           unresolved order included, which is the state a fresh order is in. */}
       {!headed && r.xcswapStatus !== 'SUCCESS' && r.xcswapStatus !== 'REFUNDED' && r.xcswapStatus !== 'FAILED'
-        && <span className="muted">awaiting delivery</span>}
+        && !journeyUnderWay(r.journey?.status) && <span className="muted">awaiting delivery</span>}
+      {!headed && <JourneyChips r={r} />}
     </span>
   }
   if (r.type === 'intent' && r.assetIn && r.assetOut) {
@@ -626,7 +631,7 @@ function activityKey(r: ActivityRow): string {
   // A mempool row's only identity is its transaction hash (block coordinates
   // are 0 placeholders) — and its amounts stay IN the key, so a re-projection
   // that changes the numbers reads as a new row and flashes.
-  return [r.type, r.blockHeight, r.hash ?? '', r.extrinsicIndex ?? r.eventIndex ?? '', r.assetIn?.assetId ?? r.asset?.assetId ?? '',
+  return [r.type, r.blockHeight, r.hash ?? '', isInFlight(r) ? r.journey!.id : '', r.extrinsicIndex ?? r.eventIndex ?? '', r.assetIn?.assetId ?? r.asset?.assetId ?? '',
     r.assetOut?.assetId ?? '', r.amountIn ?? r.amount ?? '', r.who?.accountId ?? '', r.mmMarketKey ?? ''].join('|')
 }
 
@@ -672,15 +677,20 @@ export function ActivityTable({ rows, noActor, now, live, anchorRef, loading, pe
                 // this row came from, so the page opens (marked unfinalized) and
                 // upgrades itself when the block settles. A row with no
                 // coordinates to link — a hook-phase swap — still has no target.
-                const unfinalized = r.finalized === false && !mempool
+                // Sent on another chain, not here yet: a real transaction, only not one of
+                // ours, so it is marked rather than dimmed and opens its own page.
+                const inFlight = isInFlight(r)
+                const unfinalized = r.finalized === false && !mempool && !inFlight
                 const nav = aid && !mempool ? rowNav(activityHref(r, aid)) : null
                 const k = keys[i]
-                const className = [nav?.className, dim ? 'dim' : null, fresh.has(k) ? 'row-new' : null, unfinalized ? 'unfinalized' : null, mempool ? 'mempool' : null].filter(Boolean).join(' ') || undefined
+                const className = [nav?.className, dim ? 'dim' : null, fresh.has(k) ? 'row-new' : null, unfinalized ? 'unfinalized' : null, inFlight ? 'in-flight' : null, mempool ? 'mempool' : null].filter(Boolean).join(' ') || undefined
                 const title = mempool ? 'In the transaction pool — the outcome shown is a dry-run projection, not yet in any block'
+                  : inFlight ? r.journey?.status === 'delivered' ? 'Arrived in a block that is not final yet'
+                    : r.xcmDir === 'out' ? 'Sent from Hydration, not arrived on its destination yet' : 'Sent on its origin chain, not arrived on Hydration yet'
                   : unfinalized ? 'Awaiting finality — may still reorganize' : undefined
                 const showExt = slug !== 'swap' && slug !== 'dca' && r.extrinsicIndex != null && !mempool
                 return (
-                  <tr key={k} {...(nav ?? {})} className={className} title={title} {...(aid && !mempool ? { 'data-activity': `${slug}/${aid}` } : {})} {...(showExt ? { 'data-ext': `${r.blockHeight}-${r.extrinsicIndex}` } : {})}>
+                  <tr key={k} {...(nav ?? {})} className={className} title={title} {...(aid && !mempool && !inFlight ? { 'data-activity': `${slug}/${aid}` } : {})} {...(showExt ? { 'data-ext': `${r.blockHeight}-${r.extrinsicIndex}` } : {})}>
                     <td data-label="Type"><ActivityBadge r={r} /></td>
                     {!noActor && <td data-label="Account">{r.who ? <AddrPill account={r.who} noCopy /> : <Dash />}</td>}
                     <td data-label="Activity"><ActivityDesc r={r} now={now} /></td>

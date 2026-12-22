@@ -99,6 +99,7 @@ describe('decodeNttTransferSent', () => {
       refundAddress: recipient.toLowerCase(),
       amount: '2000000000000000',
       recipientChain: 2,
+      managerSequence: '1',
     })
   })
 
@@ -110,7 +111,7 @@ describe('decodeNttTransferSent', () => {
     const refund = '0x0952c20ad87a71bfa5177b0e37e274e109d0d9b54544ab228e0051a42cb15804'
     const nearData = '0x' + (500000).toString(16).padStart(64, '0') + '00'.repeat(32) + (15).toString(16).padStart(64, '0') + (6).toString(16).padStart(64, '0')
     expect(decodeNttTransferSent([topic, toNear, refund], nearData)).toEqual({
-      recipient: toNear, refundAddress: refund, amount: '500000', recipientChain: 15,
+      recipient: toNear, refundAddress: refund, amount: '500000', recipientChain: 15, managerSequence: '6',
     })
   })
 

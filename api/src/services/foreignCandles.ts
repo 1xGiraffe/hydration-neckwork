@@ -27,16 +27,18 @@ import { cached } from './cache.ts'
 export const KRAKEN_PAIRS: Record<string, string> = {
   near: 'NEARUSD',
   zec: 'ZECUSD',
+  btc: 'XBTUSD',
 }
 
 /**
- * 1Click asset id -> the platform whose Kraken pair prices it. The swap SDK's two
+ * 1Click asset id -> the platform whose Kraken pair prices it. The swap SDK's
  * destinations today; an id with no entry has no reference series and is refused
  * rather than priced off something adjacent.
  */
 export const ONE_CLICK_PLATFORMS: Record<string, string> = {
   'nep141:wrap.near': 'near',
   'nep141:zec.omft.near': 'zec',
+  'nep141:nbtc.bridge.near': 'btc',
 }
 
 /** Kraken's OHLC intervals, in minutes, per candle bucket. */

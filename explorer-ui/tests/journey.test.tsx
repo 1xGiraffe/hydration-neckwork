@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { ActivityTable, activityHref, activityId } from '../src/components/ActivityTable'
+import { JourneyTimeline } from '../src/components/JourneyTimeline'
+import { isInFlight, journeyWaitsFor, shortMessageId, vaaUrl } from '../src/utils/journey'
+import { parseRoute, paths } from '../src/router'
+import type { ActivityRow, JourneyDetail } from '../src/types'
+
+const EMITTER = 'ab'.repeat(32)
+const SLUG = `2-${EMITTER}-2131`
+const NOW = Date.parse('2026-12-22T12:00:00Z')
+const eth = { assetId: 34, symbol: 'ETH', name: 'Ethereum', decimals: 18, parachainId: null }
+const flight: ActivityRow = {
+  type: 'xcm', blockHeight: 0, eventIndex: null, extrinsicIndex: null, timestamp: '2026-12-22 11:50:00', who: null, to: null,
+  asset: eth, assetIn: null, assetOut: null, amount: '1000000000000000000', amountIn: null, amountOut: null, valueUsd: 3000,
+  xcmDir: 'in', fromChain: 'Ethereum', bridge: 'Wormhole', messageId: `2/${EMITTER}/2131`, finalized: false,
+  journey: { id: SLUG, status: 'signing', sentAt: '2026-12-22T11:50:00.000Z', receivedAt: null, guardians: { signed: 5, quorum: 13, total: 19 } },
+}
+const table = (rows: ActivityRow[]) => renderToStaticMarkup(<ActivityTable rows={rows} now={NOW} />)
+
+describe('a transfer under way in a list', () => {
+  it('is named by its message and opens its own page, not block 0', () => {
+    expect(isInFlight(flight)).toBe(true)
+    expect(activityId(flight)).toBe(SLUG)
+    expect(activityHref(flight, activityId(flight)!)).toBe(`/journey/${SLUG}`)
+    expect(parseRoute(`/journey/${SLUG}`)).toEqual({ name: 'journey', id: SLUG })
+  })
+  it('counts the guardians, links the VAA, and is marked rather than dimmed', () => {
+    const html = table([flight])
+    expect(html).toContain('5/19')
+    expect(html).toContain(`https://wormholescan.io/#/tx/2/${EMITTER}/2131`)
+    expect(html).toContain('Signing')
+    expect(html).toContain('in-flight')
+    expect(html).not.toContain('unfinalized')
+    expect(html).not.toContain('data-activity')
+  })
+  it('keeps the guardians on one that arrived and drops the state', () => {
+    const html = table([{ ...flight, blockHeight: 100, eventIndex: 4, finalized: undefined, journey: { ...flight.journey!, status: 'delivered', guardians: { signed: 13, quorum: 13, total: 19 } } }])
+    expect(html).toContain('13/19')
+    expect(html).not.toContain('journey-tag')
+    expect(html).toContain('data-activity="cross-chain/100-e4"')
+  })
+  it('links the VAA of a Wormhole transfer nobody watched, and nothing of an XCM one', () => {
+    expect(table([{ ...flight, journey: undefined, blockHeight: 100, eventIndex: 4 }])).toContain('>VAA<')
+    expect(table([{ ...flight, journey: undefined, blockHeight: 100, eventIndex: 4, messageId: `0x${EMITTER}` }])).not.toContain('wormholescan')
+  })
+})
+
+describe('message ids', () => {
+  it('names a VAA in either spelling and no other id', () => {
+    expect(vaaUrl(SLUG)).toBe(vaaUrl(`2/${EMITTER}/2131`))
+    for (const id of [null, undefined, '', `0x${EMITTER}`, '2/xyz/1']) expect(vaaUrl(id)).toBeNull()
+  })
+  it('shortens one for a title', () => {
+    expect(shortMessageId(SLUG)).toBe('#2131')
+    expect(shortMessageId(`0x${EMITTER}`)).toBe('0xababab…abab')
+  })
+  it('turns a malformed one back to the cross-chain list', () => {
+    expect(parseRoute('/journey/nope')).toEqual({ name: 'legacy', to: '/activity?tab=xcm' })
+    expect(paths.journey(SLUG)).toBe(`/journey/${SLUG}`)
+  })
+})
+
+const sent = { kind: 'sent' as const, chain: 'Ethereum', at: '2026-12-22T11:50:00.000Z', blockHeight: 24_000_000, txHash: '0x1', txUrl: 'https://etherscan.io/tx/0x1', ok: true, finalized: false }
+const detail: JourneyDetail = {
+  ...flight.journey!, messageId: flight.messageId!, bridge: 'Wormhole', direction: 'in',
+  from: { chain: 'Ethereum', parachainId: null, account: null, local: null }, to: { chain: 'Hydration', parachainId: 2034, account: null, local: null },
+  assets: [], steps: [sent], signing: { signedAt: null, url: vaaUrl(SLUG)!, signers: [{ index: 3, name: 'Staked', address: '0xaa', at: null }] }, related: null, activity: null,
+}
+
+describe('the timeline', () => {
+  it('says what a transfer waits for at each stage', () => {
+    expect(journeyWaitsFor(detail)).toBe('Waiting for 8 more signatures')
+    expect(journeyWaitsFor({ ...detail, status: 'sent' })).toBe('Waiting for Ethereum to finalize the transaction')
+    expect(journeyWaitsFor({ ...detail, status: 'sent', steps: [{ ...sent, finalized: true }] })).toBe('Waiting for the guardians to sign')
+    expect(journeyWaitsFor({ ...detail, status: 'sent', steps: [{ ...sent, finalized: true }], guardians: undefined })).toBe('On its way to Hydration')
+    expect(journeyWaitsFor({ ...detail, status: 'signed' })).toBe('Signed. Waiting to be redeemed on Hydration')
+  })
+  it('shows the send as pending until its chain finalizes it, then the guardians', () => {
+    const html = renderToStaticMarkup(<JourneyTimeline journey={detail} now={NOW} />)
+    expect(html).toContain('Pending')
+    expect(html.indexOf('Sent on')).toBeLessThan(html.indexOf('Guardian signatures'))
+    expect(html).toContain('5/19')
+    expect(html).toContain('>Wormholescan ↗<')
+  })
+  it('names the VAA only once the guardians have signed one', () => {
+    const line = (d: JourneyDetail) => renderToStaticMarkup(<JourneyTimeline journey={d} now={NOW} />)
+    expect(line(detail)).not.toContain('VAA on Wormholescan')
+    expect(line({ ...detail, status: 'signed', guardians: { signed: 13, quorum: 13, total: 19 } })).toContain('VAA on Wormholescan')
+  })
+})

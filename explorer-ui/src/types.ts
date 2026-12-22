@@ -1027,6 +1027,42 @@ export interface XcmFeeLeg {
   purchase?: { asset: AssetRef; amount: string; valueUsd: number | null } | null
 }
 
+// A cross-chain transfer as our own readers of both chains saw it, end to end.
+// `sent` — seen on its origin chain; `signing` / `signed` — Wormhole guardians attesting
+// it; `forwarded` — seen on a chain between the ends; `unconfirmed` — nothing more was
+// seen in the time the route takes, or its destination is a chain nobody reads.
+export type JourneyStatus = 'sent' | 'signing' | 'signed' | 'forwarded' | 'delivered' | 'failed' | 'unconfirmed' | 'dropped'
+export interface JourneySummary {
+  id: string                 // the message id as one URL segment (a VAA id with dashes for slashes)
+  status: JourneyStatus
+  sentAt: string | null
+  receivedAt: string | null
+  guardians?: { signed: number; quorum: number; total: number }   // Wormhole only
+}
+export interface JourneyEnd { chain: string; parachainId: number | null; account: ActivityRow['destAccount'] | null; local: AccountRef | null }
+export interface JourneyStep {
+  kind: 'sent' | 'hop' | 'received'
+  chain: string
+  at: string
+  blockHeight: number | null
+  txHash: string | null
+  txUrl: string | null
+  ok: boolean
+  finalized: boolean
+}
+export interface JourneyDetail extends JourneySummary {
+  messageId: string
+  bridge: string | null
+  direction: 'in' | 'out'
+  from: JourneyEnd
+  to: JourneyEnd
+  assets: { asset: AssetRef | null; id: string; amount: string; valueUsd: number | null }[]
+  steps: JourneyStep[]
+  signing: { signedAt: string | null; url: string; signers: { index: number | null; name: string; address: string; at: string | null }[] } | null
+  related: { role: 'settledBy' | 'settles'; id: string } | null
+  activity: { blockHeight: number; eventIndex: number } | null   // null until our index holds it
+}
+
 export interface ActivityRow {
   type: 'transfer' | 'trade' | 'xcm' | 'liquidity' | 'mm' | 'dca' | 'staking' | 'vote' | 'otc' | 'bond' | 'intent' | 'xcswap' | 'juicer' | 'bil'
   revenue?: ActivityRevenue
@@ -1064,7 +1100,7 @@ export interface ActivityRow {
     kind: 'AccountId32' | 'AccountKey20'; accountId?: string; address: string; raw: string; subscanUrl: string | null
     emoji?: string; emojiName?: string; emojiUrl?: string
     tag?: TagRef | null
-    /** A far end with no address, in words (a shielded Zcash sender). */
+    /** A far end with no single address, in words (a shielded Zcash sender). */
     label?: string
     identity?: { display: string; verified: boolean } | null
     profile?: ProfileRef | null
@@ -1088,6 +1124,9 @@ export interface ActivityRow {
   // from the Ocelloids crosschain index; absent for old rows or on API outage).
   fromAccount?: ActivityRow['destAccount']
   messageId?: string | null
+  // Set when our own readers saw the transfer on its way. A row with `blockHeight` 0 and
+  // a journey is one Hydration has not received yet: its identity is `journey.id`.
+  journey?: JourneySummary
   fromTxUrl?: string | null   // xcm inbound: origin-chain extrinsic on its explorer  // xcm inbound: message topic id
   // Destination-chain transaction, once the journey lands there — the far end's
   // counterpart to fromTxUrl.
@@ -1242,7 +1281,13 @@ export interface ActivityRow {
   xcswapDestAmountUsd?: number | null
   xcswapRecipient?: string | null
   xcswapDestTxHash?: string | null
-  xcswapRefundReason?: string | null           // fills: the contract the settlement was forwarded to
+  xcswapRefundReason?: string | null
+  // The one payout that delivered this order together with others of its trade.
+  xcswapPayout?: { amount: string; orders: number } | null
+  // An order an ICE intent placed: its trade (every order of a DCA intent names the same
+  // one) and what its own on-chain terms ask for.
+  xcswapTrade?: string
+  xcswapTerms?: { destinationAsset: string; recipient: string; deadline: string; refundTo: string }
 }
 
 export interface VoteRow {

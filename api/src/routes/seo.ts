@@ -534,8 +534,8 @@ export const SECURITY_SECTIONS: Record<string, string> = {
 // sitemap never lists them. Exported so those two are written from this list
 // rather than from a second copy of it.
 export const UNBOUNDED_PREFIXES = new Set([
-  'block', 'extrinsic', 'event', 'dca', 'intent',
-  'swap', 'transfer', 'cross-chain', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool',
+  'block', 'extrinsic', 'event', 'dca', 'intent', 'journey',
+  'swap', 'transfer', 'cross-chain', 'cross-chain-swap', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool',
   'claim-rewards', 'claim-referral-rewards', 'collect-fees', 'rebalance', 'compound',
   'lend', 'withdraw', 'borrow', 'repay', 'liquidate', 'staking', 'vote',
   'otc-place', 'otc-pull', 'otc-fill', 'bond-issue', 'bond-redeem',
@@ -556,6 +556,7 @@ export const ACTIVITY_PAGES: Record<string, { label: string; about: string }> = 
   swap: { label: 'Swap', about: 'the assets exchanged, the route it took, the price and the fee' },
   transfer: { label: 'Transfer', about: 'the asset, the amount, the sender and the recipient' },
   'cross-chain': { label: 'Cross-chain transfer', about: 'the asset and amount, the chain it came from or went to, and how it got there' },
+  'cross-chain-swap': { label: 'Cross-chain swap', about: 'the asset sold on Hydration, the asset delivered on the other chain, who received it and how it got there' },
   'add-liquidity': { label: 'Add liquidity', about: 'the pool, the assets deposited and the shares received' },
   'remove-liquidity': { label: 'Remove liquidity', about: 'the pool, the shares redeemed and the assets withdrawn' },
   'create-pool': { label: 'Create pool', about: 'the pool created, its assets and its initial liquidity' },
@@ -724,6 +725,11 @@ export function pageMeta(path: string): PageMeta {
   // make, so the description names both.
   if (head === 'intent' && a) {
     return { title: `ICE intent ${a}`, description: `ICE intent ${a} on Hydration — a limit order or DCA intent: what it asked for, how much of that has filled, who placed it and how the solver settled it.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
+  }
+
+  // A cross-chain transfer by its message id, while it is still on its way.
+  if (head === 'journey' && a) {
+    return { title: 'Cross-chain transfer', description: 'A cross-chain transfer to or from Hydration: where it was sent, the bridge it crosses, and how far it has got.', crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
   }
 
   if (head === 'account' && a) {

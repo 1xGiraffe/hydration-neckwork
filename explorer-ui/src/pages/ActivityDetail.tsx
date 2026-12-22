@@ -3,7 +3,9 @@ import { useBlockActivity, useEventAt, useExtrinsic, useStats } from '../hooks/u
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { Link, paths, redirect, ACTIVITY_SLUG_TAB, type ActivitySlug } from '../router'
-import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, bilPositionsLabel, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName } from '../components/ActivityTable'
+import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, bilPositionsLabel, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName, ForeignAddr } from '../components/ActivityTable'
+import { JourneyCard, JourneyStepItem } from '../components/JourneyTimeline'
+import { vaaUrl } from '../utils/journey'
 import { BIL_LABELS, BOND_LABELS, JUICER_LABELS, LIQ_LABELS, MM_LABELS, bondSaleLabel, intentLabel } from '../components/activityColors'
 import { bondFamilyUi } from '../bondFamilies'
 import { bondDate } from '../components/positions/bondStatus'
@@ -136,7 +138,7 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
               {row.fromTxUrl && <><div className="dt">Origin transaction</div><div className="dd"><a className="ext-link" href={row.fromTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.fromTxUrl)} ↗</a></div></>}
             </>}
             {row.type === 'xcm' && row.destTxUrl && <><div className="dt">Destination transaction</div><div className="dd"><a className="ext-link" href={row.destTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.destTxUrl)} ↗</a></div></>}
-            {row.type === 'xcm' && row.messageId && <><div className="dt">Message ID</div><div className="dd mono" style={{ overflowWrap: 'anywhere' }}>{row.messageId}</div></>}
+            {row.type === 'xcm' && row.messageId && <><div className="dt">Message ID</div><div className="dd mono" style={{ overflowWrap: 'anywhere' }}><MessageId id={row.messageId} /></div></>}
             {row.type === 'xcm' && row.bridge && <><div className="dt">Bridge</div><div className="dd">{row.bridge}</div></>}
             {/* The token on the far side of a Wormhole NTT transfer, as that chain's own
                 contract: an arrival from Robinhood left Robinhood's WETH,
@@ -159,6 +161,7 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
               <div className="dt">Settles</div>
               <div className="dd"><Link to={paths.activityDetail('cross-chain', `${row.fastRelay.pair.blockHeight}-e${row.fastRelay.pair.eventIndex}`)} className="hash mono">{row.fastRelay.pair.blockHeight}-e{row.fastRelay.pair.eventIndex}</Link> <span className="muted">the fast delivery this settles — the pool paid the recipient there</span></div>
             </>}
+            {row.type === 'xcswap' && <SwapRows row={row} />}
             {/* What the send cost beyond its payload. A swap batched in to buy the fee
                 asset is not a trade the sender made, so it is not a row of its own: it
                 reads here, against the fee it paid for. */}
@@ -280,7 +283,55 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
             </>}
           </div></div>
         )}
+      {row?.journey && <JourneyCard id={row.journey.id} now={now} after={row.type === 'xcswap' ? <PayoutStep row={row} /> : undefined} />}
     </div>
+  )
+}
+
+// A Wormhole message id is its VAA's, so it opens Wormholescan's page of it.
+function MessageId({ id }: { id: string }) {
+  const url = vaaUrl(id)
+  return url ? <><span>{id}</span> <a className="ext-link" href={url} target="_blank" rel="noopener">Wormholescan ↗</a></> : <>{id}</>
+}
+
+const deliveredAmount = (row: ActivityRow) => row.xcswapDestAmount != null && row.xcswapDestDecimals != null
+  ? <span className="mono"><ExactAmt raw={row.xcswapDestAmount} dec={row.xcswapDestDecimals} /> {row.xcswapDestSymbol}</span>
+  : row.xcswapPayout && row.xcswapDestDecimals != null
+    ? <><span className="mono"><ExactAmt raw={row.xcswapPayout.amount} dec={row.xcswapDestDecimals} /> {row.xcswapDestSymbol}</span> <span className="muted">one payout for {F.int(row.xcswapPayout.orders)} orders of this trade</span></>
+    : null
+
+const SWAP_STATUS: Record<string, { label: string; tone: 'ok' | 'fail' | 'pending'; note?: string }> = {
+  SUCCESS: { label: 'Delivered', tone: 'ok' },
+  REFUNDED: { label: 'Refunded', tone: 'fail' },
+  FAILED: { label: 'Failed', tone: 'fail' },
+}
+function SwapRows({ row }: { row: ActivityRow }) {
+  const status = SWAP_STATUS[row.xcswapStatus ?? ''] ?? { label: 'Awaiting delivery', tone: 'pending' as const }
+  const chain = row.xcswapDestChainName ?? row.xcswapDestChain
+  const amount = deliveredAmount(row)
+  return <>
+    <div className="dt">Status</div><div className="dd"><span className={`badge ${status.tone}`}>{status.label}</span>{row.xcswapRefundReason && <span className="muted">{row.xcswapRefundReason}</span>}</div>
+    {amount && <><div className="dt">Delivered</div><div className="dd">{amount}{row.xcswapDestAmountUsd != null && <span className="muted mono"><Usd v={row.xcswapDestAmountUsd} /></span>}</div></>}
+    {row.xcswapRecipient && <><div className="dt">Recipient</div><div className="dd">{chain && <ChainBadge chain={chain} />}<span className="mono" title={row.xcswapRecipient}><ForeignAddr address={row.xcswapRecipient} /></span>{row.xcswapRecipientUrl && <a className="ext-link" href={row.xcswapRecipientUrl} target="_blank" rel="noopener">{explorerSiteName(row.xcswapRecipientUrl)} ↗</a>}</div></>}
+    {row.xcswapDestTxUrl && <><div className="dt">Destination transaction</div><div className="dd"><a className="ext-link" href={row.xcswapDestTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.xcswapDestTxUrl)} ↗</a></div></>}
+    {row.xcswapEthOut && <><div className="dt">Bridged as</div><div className="dd mono"><ExactAmt raw={row.xcswapEthOut} dec={18} /> WETH <span className="muted">over Wormhole, for the solvers to swap</span></div></>}
+    {row.intentId && <><div className="dt">Order</div><div className="dd mono"><Link to={paths.intent(row.intentId)} className="hash">#{row.intentSeq ?? row.intentId}</Link> <span className="muted">the intent that sold the asset on Hydration</span></div></>}
+    {row.xcswapTerms && <><div className="dt">Deadline</div><div className="dd mono">{F.datetime(row.xcswapTerms.deadline)} <span className="muted">refunded after that if nobody delivers</span></div></>}
+    {row.messageId && <><div className="dt">Message ID</div><div className="dd mono" style={{ overflowWrap: 'anywhere' }}><MessageId id={row.messageId} /></div></>}
+  </>
+}
+
+// What follows the bridge on a cross-chain swap: a solver pays the asset out where it lives.
+function PayoutStep({ row }: { row: ActivityRow }) {
+  const chain = row.xcswapDestChainName ?? row.xcswapDestChain ?? 'the destination'
+  const paid = row.xcswapStatus === 'SUCCESS'
+  const ended = row.xcswapStatus === 'REFUNDED' || row.xcswapStatus === 'FAILED'
+  return (
+    <JourneyStepItem state={paid ? 'done' : ended ? 'fail' : 'next'}
+      title={paid ? <>Paid out on <ChainBadge chain={chain} /></> : ended ? <>{row.xcswapStatus === 'REFUNDED' ? 'Refunded instead of paid out on' : 'Payout failed on'} <ChainBadge chain={chain} /></> : <>To be paid out on <ChainBadge chain={chain} /></>}>
+      {paid && deliveredAmount(row)}
+      {row.xcswapDestTxUrl && <a className="ext-link" href={row.xcswapDestTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.xcswapDestTxUrl)} ↗</a>}
+    </JourneyStepItem>
   )
 }
 

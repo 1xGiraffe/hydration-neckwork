@@ -8,6 +8,8 @@ import { XC_DESTINATIONS, xcDestinationBySlug, xcDestinationListItems } from '..
 // result has to hand it over; without it the dropdown rendered these with no icon
 // at all while the /assets directory showed one for the same destination.
 
+const NO_ARTWORK = new Set(['btc'])
+
 describe('cross-chain destinations carry what an icon needs', () => {
   it('gives every destination a complete CDN origin', () => {
     expect(XC_DESTINATIONS.length).toBeGreaterThan(0)
@@ -15,8 +17,10 @@ describe('cross-chain destinations carry what an icon needs', () => {
       expect(d.origin, d.platform).toBeTruthy()
       expect(d.origin!.ecosystem, d.platform).toBeTruthy()
       expect(d.origin!.chainId, d.platform).toBeTruthy()
-      // The key the icon is filed under. Null would resolve to no URL at all.
-      expect(d.origin!.assetId, d.platform).toBeTruthy()
+      // The key the icon is filed under. Null resolves to no URL at all, which is only
+      // right for one the CDN holds no artwork for: it draws as its letters.
+      if (NO_ARTWORK.has(d.platform)) expect(d.origin!.assetId, d.platform).toBeNull()
+      else expect(d.origin!.assetId, d.platform).toBeTruthy()
     }
   })
 

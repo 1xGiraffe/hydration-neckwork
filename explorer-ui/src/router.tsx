@@ -11,12 +11,15 @@ import type { MouseEvent, ReactNode, CSSProperties } from 'react'
 // preis-ui (window events + a single store), but using the History API so URLs
 // are clean (no `#`). Deep links work from static nginx via `try_files … /index.html`.
 
-const ACTIVITY_SLUGS = ['swap', 'dca', 'transfer', 'cross-chain', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool', 'claim-rewards', 'claim-referral-rewards', 'collect-fees', 'rebalance', 'compound', 'lend', 'withdraw', 'borrow', 'repay', 'liquidate', 'staking', 'vote', 'otc-place', 'otc-pull', 'otc-fill', 'bond-issue', 'bond-redeem', 'intent-place', 'intent-fill', 'intent-cancel', 'intent-expire', 'intent-dca-trade', 'juicer-deposit', 'juicer-withdraw', 'juicer-unwind', 'juicer-settle', 'juicer-claim', 'juicer-claim-surplus', 'juicer-harvest', 'juicer-rebalance', 'juicer-delever', 'juicer-lever', 'juicer-unlever', 'bil-deposit', 'bil-redeem', 'bil-cancel', 'bil-settle', 'bil-claim', 'bil-reinvest', 'bil-interest', 'bil-principal', 'bil-draw', 'bil-repay'] as const
+const ACTIVITY_SLUGS = ['swap', 'dca', 'transfer', 'cross-chain', 'cross-chain-swap', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool', 'claim-rewards', 'claim-referral-rewards', 'collect-fees', 'rebalance', 'compound', 'lend', 'withdraw', 'borrow', 'repay', 'liquidate', 'staking', 'vote', 'otc-place', 'otc-pull', 'otc-fill', 'bond-issue', 'bond-redeem', 'intent-place', 'intent-fill', 'intent-cancel', 'intent-expire', 'intent-dca-trade', 'juicer-deposit', 'juicer-withdraw', 'juicer-unwind', 'juicer-settle', 'juicer-claim', 'juicer-claim-surplus', 'juicer-harvest', 'juicer-rebalance', 'juicer-delever', 'juicer-lever', 'juicer-unlever', 'bil-deposit', 'bil-redeem', 'bil-cancel', 'bil-settle', 'bil-claim', 'bil-reinvest', 'bil-interest', 'bil-principal', 'bil-draw', 'bil-repay'] as const
 export type ActivitySlug = typeof ACTIVITY_SLUGS[number]
+// A cross-chain transfer's message id: an XCM topic, or a Wormhole VAA id
+// (chain-emitter-sequence) with dashes for its slashes.
+export const JOURNEY_ID_RE = /^(0x[0-9a-f]{64}|\d{1,5}-[0-9a-f]{64}-\d{1,20})$/
 const ACTIVITY_ID_RE = /^\d+-(?:e)?\d+$/
 // Activity feed tab that lists this slug's rows (crumbs + malformed-id fallback).
 export const ACTIVITY_SLUG_TAB: Record<ActivitySlug, string> = {
-  swap: 'trade', dca: 'trade', transfer: 'transfer', 'cross-chain': 'xcm',
+  swap: 'trade', dca: 'trade', transfer: 'transfer', 'cross-chain': 'xcm', 'cross-chain-swap': 'trade',
   'add-liquidity': 'liquidity', 'remove-liquidity': 'liquidity', 'create-pool': 'liquidity', 'destroy-pool': 'liquidity', 'claim-rewards': 'all', 'claim-referral-rewards': 'liquidity',
   'collect-fees': 'liquidity', rebalance: 'liquidity', compound: 'liquidity',
   lend: 'mm', withdraw: 'mm', borrow: 'mm', repay: 'mm', liquidate: 'mm',
@@ -52,6 +55,8 @@ export type Route =
   // An ICE intent's order page. The id is a u128 as a decimal string: it starts past
   // u64, so it is never a number, and it has no dash, so it is never an activity id.
   | { name: 'intent'; intentId: string }
+  // A cross-chain transfer by its message id: the page of one still under way.
+  | { name: 'journey'; id: string }
   | { name: 'referendum'; pallet: 'opengov' | 'democracy'; index: number }
   | { name: 'governance' }
   // The forum: the discussions list and one discussion (`s<uid>` for an imported one).
@@ -243,6 +248,10 @@ export function parseRoute(loc: string): Route {
       return parts[1] && /^\d{1,39}$/.test(parts[1])
         ? { name: 'intent', intentId: parts[1] }
         : { name: 'legacy', to: '/intents' }
+    case 'journey': {
+      const id = parts[1]?.toLowerCase()
+      return id && JOURNEY_ID_RE.test(id) ? { name: 'journey', id } : { name: 'legacy', to: '/activity?tab=xcm' }
+    }
     case 'hdx': return { name: 'hdx' }
     case 'hollar': return { name: 'hollar' }
     // The intent venue's page. /ice — the solver pallet's name — is an alias of
@@ -435,6 +444,7 @@ export const paths = {
   // An ICE intent's page (the order — every event of its life). The id is the u128 as
   // a decimal string, never a number.
   intent: (intentId: string) => `/intent/${intentId}`,
+  journey: (id: string) => `/journey/${id}`,
   referendum: (pallet: 'opengov' | 'democracy', index: number | string) => `/referendum/${pallet}/${index}`,
   governance: (tab?: string | null) => (tab ? `/governance?tab=${tab}` : '/governance'),
   discussions: () => '/discussions',

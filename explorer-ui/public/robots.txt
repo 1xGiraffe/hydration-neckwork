@@ -31,9 +31,11 @@ Disallow: /extrinsic/
 Disallow: /event/
 Disallow: /dca/
 Disallow: /intent/
+Disallow: /journey/
 Disallow: /swap/
 Disallow: /transfer/
 Disallow: /cross-chain/
+Disallow: /cross-chain-swap/
 Disallow: /add-liquidity/
 Disallow: /remove-liquidity/
 Disallow: /create-pool/
@@ -98,9 +100,11 @@ Disallow: /extrinsic/
 Disallow: /event/
 Disallow: /dca/
 Disallow: /intent/
+Disallow: /journey/
 Disallow: /swap/
 Disallow: /transfer/
 Disallow: /cross-chain/
+Disallow: /cross-chain-swap/
 Disallow: /add-liquidity/
 Disallow: /remove-liquidity/
 Disallow: /create-pool/

@@ -62,6 +62,7 @@ const RevenueProtocol = lazyView(() => import('./pages/RevenueProtocol').then(m 
 const Volume = lazyView(() => import('./pages/Volume').then(m => ({ default: m.Volume })), PAGE_FALLBACK)
 const Oracles = lazyView(() => import('./pages/Oracles').then(m => ({ default: m.Oracles })), PAGE_FALLBACK)
 const OracleFeed = lazyView(() => import('./pages/OracleFeed').then(m => ({ default: m.OracleFeed })), PAGE_FALLBACK)
+const Journey = lazyView(() => import('./pages/Journey').then(m => ({ default: m.Journey })), PAGE_FALLBACK)
 const Hollar = lazyView(() => import('./pages/Hollar').then(m => ({ default: m.Hollar })), PAGE_FALLBACK)
 const Intents = lazyView(() => import('./pages/Intents').then(m => ({ default: m.Intents })), PAGE_FALLBACK)
 const Juicer = lazyView(() => import('./pages/Juicer').then(m => ({ default: m.Juicer })), PAGE_FALLBACK)
@@ -120,6 +121,7 @@ export function routeElement(route: Route): ReactElement {
         : <ActivityDetailPage slug={route.slug} id={route.id} />
     case 'dca-schedule': return <DcaSchedule scheduleId={route.scheduleId} />
     case 'intent': return <Intent intentId={route.intentId} />
+    case 'journey': return <Journey id={route.id} />
     case 'referendum': return <Referendum pallet={route.pallet} index={route.index} />
     case 'governance': return <Governance />
     case 'discussions': return <Discussions />

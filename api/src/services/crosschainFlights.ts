@@ -1,0 +1,463 @@
+// Cross-chain journeys as the explorer shows them: a transfer under way as an activity
+// row, one journey's whole timeline, and the hand-over to the row Hydration's own index
+// builds once the transfer is here. Requests read the in-memory snapshot and ClickHouse;
+// the snapshot is kept by crosschainJourneys.ts.
+
+import type { ClickHouseClient } from '../db/client.ts'
+import {
+  HYDRATION_CHAIN, journeyBridge, journeySlug, journeyStatus, journeySummary, journeysFor, journeysUnderWay, startJourneysUnderWay, vaaUrl,
+  type Journey, type JourneyAsset, type JourneyPoint, type JourneySummary,
+} from './crosschainJourneys.ts'
+import { cachedFound } from './cache.ts'
+import {
+  accountRef, activityRowMatchesFilters, applyNearOrigin, asset, decodeNttReceivedMessage, ensurePrices, externalChainRef, farAccountRef, fastRelayIndex,
+  getBlockActivity, getExtrinsicActivity, h160AccountId, indexedRawHead, nttJourneyMessageId, nttManagers, originTxExplorerUrl,
+  resolveRelatedAccounts, tagMembers, usdValue, type AccountRef, type ActivityRow, type AssetRef, type PriceInfo, type ValueListFilters,
+} from './explorerService.ts'
+import { nearAccountOfHash, nearSendDestination, type NearSendDestination } from './nearBridge.ts'
+import { rescaleAmount } from './wormholeNtt.ts'
+import { locationKey, xcmAssetCandidate } from './xcmLocation.ts'
+
+const REFRESH_MS = 5 * 60_000
+const RETRY_MS = 30_000
+
+let client: ClickHouseClient
+export function startCrosschainFlights(c: ClickHouseClient): void {
+  client = c
+  const refresh = (): void => {
+    Promise.all([refreshAssetIds(), refreshRoutes()]).then(() => REFRESH_MS, error => {
+      console.error('[crosschain] asset and route refresh failed:', error instanceof Error ? error.message : error)
+      return RETRY_MS
+    }).then(ms => { setTimeout(refresh, ms).unref() })
+  }
+  refresh()
+  startJourneysUnderWay({ head: indexedRawHead, arrived: arrivedJourneys })
+}
+
+// ─────────────────────── assets ───────────────────────
+
+// What a message calls an asset → the asset's id here: the registry's own location for
+// an XCM transfer, the token's manager contract for a Wormhole one. Kept in memory; both
+// change a few times a month.
+let assetIds: ReadonlyMap<string, number> = new Map()
+
+export function assetIdsByLocation(rows: readonly { assetId?: unknown; location?: unknown }[]): Map<string, number> {
+  const ids = new Map<string, number>()
+  const located = new Map<number, string>()
+  for (const row of rows) {
+    if (row.assetId == null || !row.location) continue
+    const id = Number(row.assetId)
+    // An asset has one location: a later one takes the earlier one's place.
+    const old = located.get(id)
+    if (old != null && ids.get(old) === id) ids.delete(old)
+    const key = locationKey(row.location)
+    located.set(id, key)
+    ids.set(key, id)
+  }
+  return ids
+}
+
+// The registry's history is read once; after that only the blocks since, with a stretch
+// read again for rows written late.
+const REREAD_BLOCKS = 1_000
+const registered = new Map<string, { assetId?: unknown; location?: unknown }>()
+let registeredTo = 0
+
+async function refreshAssetIds(): Promise<void> {
+  const head = await indexedRawHead()
+  const res = await client.query({
+    query: `SELECT concat(toString(block_height), ':', toString(event_index)) AS at, args_json FROM price_data.raw_events
+            WHERE block_height > {from:UInt32} AND event_name IN ('AssetRegistry.LocationSet', 'AssetRegistry.Registered') AND position(args_json, '"location"') > 0
+            ORDER BY block_height, event_index`,
+    query_params: { from: registeredTo }, format: 'JSONEachRow', clickhouse_settings: { max_threads: 2 },
+  })
+  for (const r of await res.json<{ at: string; args_json: string }>()) registered.set(r.at, JSON.parse(r.args_json) as { assetId?: unknown; location?: unknown })
+  registeredTo = Math.max(registeredTo, head - REREAD_BLOCKS)
+  const next = assetIdsByLocation([...registered.values()])
+  for (const m of await nttManagers()) next.set(`ntt:${m.manager.toLowerCase()}`, m.assetId)
+  assetIds = next
+}
+
+// The contracts whose Wormhole messages move an asset here or away, as `chain/emitter`: the
+// peers Hydration's transceivers registered or received from, those transceivers
+// themselves (73), and the relay contracts whose fast messages were paid out. The guardians
+// sign any contract's message, so a transfer is believed for who published it, never for
+// how it is shaped. Null until the first read.
+let routes: ReadonlySet<string> | null = null
+// The Wormhole Relay's contract on Base while it delivered through Moonbeam, which left no
+// message of its own in Hydration's logs (src/crosschain/retiredRelay.ts records them).
+const RETIRED_RELAY_ROUTE = '30/000000000000000000000000f5b9334e44f800382cb47fc19669401d694e529b'
+async function refreshRoutes(): Promise<void> {
+  const res = await client.query({
+    // ReceivedMessage(digest, chain, emitter, sequence) and WormholePeerSet(chain, peer).
+    query: `WITH topic0 = '0xf6fc529540981400dc64edf649eb5e2e0eb5812a27f8c81bac2c1d317e71a5f0' AS received
+            SELECT DISTINCT concat(toString(reinterpretAsUInt16(reverse(unhex(substring(data, if(received, 127, 63), 4))))), '/', lower(substring(data, if(received, 131, 67), 64))) AS route
+            FROM price_data.wormhole_ntt_logs
+            WHERE topic0 IN ('0xf6fc529540981400dc64edf649eb5e2e0eb5812a27f8c81bac2c1d317e71a5f0', '0xa559263ee060c7a2560843b3a064ff0376c9753ae3e2449b595a3b615d326466')
+            UNION DISTINCT
+            SELECT concat('73/', repeat('0', 24), substring(contract_address, 3)) AS route
+            FROM price_data.wormhole_ntt_logs
+            WHERE topic0 IN ('0xf6fc529540981400dc64edf649eb5e2e0eb5812a27f8c81bac2c1d317e71a5f0', '0xa559263ee060c7a2560843b3a064ff0376c9753ae3e2449b595a3b615d326466')`,
+    format: 'JSONEachRow',
+  })
+  const next = new Set([RETIRED_RELAY_ROUTE, ...(await res.json<{ route: string }>()).map(r => r.route)])
+  for (const d of (await fastRelayIndex()).deliveryOf.values()) if (d.vaaId) next.add(routeOf(d.vaaId))
+  routes = next
+}
+const routeOf = (id: string): string => id.slice(0, id.lastIndexOf('/'))
+/** Whether a journey's message came from a contract that can state a transfer; an XCM topic names none. */
+export const isRouted = (id: string, known: ReadonlySet<string> | null = routes): boolean => !id.includes('/') || (known?.has(routeOf(id)) ?? false)
+
+// The parachain an outbound message states its assets for: the first one it goes to.
+function frameOf(j: Pick<Journey, 'dest' | 'via'>): number | null {
+  if (j.dest === HYDRATION_CHAIN) return null
+  const first = j.via ?? j.dest
+  return first.startsWith('polkadot:') ? Number(first.slice(9)) : 1000
+}
+
+export function assetIdOf(a: JourneyAsset, j: Pick<Journey, 'dest' | 'via'>, ids: ReadonlyMap<string, number> = assetIds): number | null {
+  const key = a.id.startsWith('ntt:') ? a.id : xcmAssetCandidate(a.id, frameOf(j))
+  return typeof key === 'number' ? key : ids.get(key) ?? null
+}
+
+export interface JourneyAssetView { asset: AssetRef | null; id: string; amount: string; valueUsd: number | null }
+function assetViews(j: Journey, prices: Map<number, PriceInfo>): JourneyAssetView[] {
+  return j.assets.filter(a => /^\d+$/.test(a.amount)).map(a => {
+    const id = assetIdOf(a, j)
+    if (id == null) return { asset: null, id: a.id, amount: a.amount, valueUsd: null }
+    const ref = asset(id)
+    // Wormhole states an amount in the message's own trimmed precision.
+    const amount = a.decimals == null ? a.amount : rescaleAmount(BigInt(a.amount), a.decimals, ref.decimals).toString()
+    return { asset: ref, id: a.id, amount, valueUsd: usdValue(prices, id, amount, ref.decimals) }
+  })
+}
+
+// ─────────────────────── rows ───────────────────────
+
+const urn = (chain: string): string => `urn:ocn:${chain}`
+const iso = (ms: number): string => new Date(ms).toISOString()
+const RAW_ACCOUNT = /^0x([0-9a-f]{40}|[0-9a-f]{64})$/
+const account32 = (raw: string): string => (raw.length === 42 ? h160AccountId(raw) : raw).toLowerCase()
+// A parachain's sovereign account is the far chain itself settling with us, not a person
+// a transfer goes to.
+const isSovereign = (raw: string): boolean => /^0x(7369626c|70617261)[0-9a-f]{8}0{48}$/.test(raw)
+
+/**
+ * A journey under way as the activity it will be, or null when it is not one a feed
+ * shows: a relay settlement (its delivery is the activity), traffic between the chains'
+ * own accounts, or a transfer whose asset is not one of ours.
+ */
+export function flightRow(j: Journey, prices: Map<number, PriceInfo>, nowMs = Date.now()): ActivityRow | null {
+  if (!j.sent || j.settles || !RAW_ACCOUNT.test(j.recipient) || isSovereign(j.recipient)) return null
+  const inbound = j.dest === HYDRATION_CHAIN
+  const main = assetViews(j, prices).filter(a => a.asset && a.amount !== '0')
+    .reduce<JourneyAssetView | null>((best, a) => !best || (a.valueUsd ?? -1) > (best.valueUsd ?? -1) ? a : best, null)
+  if (!main?.asset) return null
+  const far = inbound ? farOrigin(j) : externalChainRef(urn(j.dest), j.recipient)
+  if (!far) return null
+  const here = inbound ? j.recipient : j.sender
+  const row: ActivityRow = {
+    // No block of ours holds it yet: height 0, like a transaction still in the pool, and
+    // its identity is the journey's id.
+    type: 'xcm', blockHeight: 0, eventIndex: null, extrinsicIndex: null, linkBlock: null, linkIndex: null,
+    timestamp: iso(j.sent.atMs).slice(0, 19).replace('T', ' '),
+    who: RAW_ACCOUNT.test(here) ? accountRef(account32(here)) : null, to: null,
+    asset: main.asset, assetIn: null, assetOut: null, amount: main.amount, amountIn: null, amountOut: null, valueUsd: main.valueUsd,
+    assetRefs: [main.asset.assetId],
+    xcmDir: inbound ? 'in' : 'out', bridge: journeyBridge(j), messageId: j.id, finalized: false,
+    ...(inbound
+      ? { fromChain: far.chain, fromParachainId: far.paraId, fromAccount: far.account, fromTxUrl: originTxExplorerUrl(urn(j.origin), j.sent.txHash || null) }
+      : { destChain: far.chain, destParachainId: far.paraId, destAccount: far.account }),
+    journey: journeySummary(j, journeyStatus(j, nowMs)),
+  }
+  applyNearOrigin(row)
+  // NEAR's managers name the account in the transaction itself, read a moment later; until
+  // then the message's hash of it is matched with the accounts already known.
+  if (inbound && j.origin.startsWith('near:') && !row.fromAccount && row.fromChain === 'NEAR') row.fromAccount = nearHashRef(j.sender)
+  if (!inbound && j.dest.startsWith('near:')) row.destAccount = nearRecipient(j)
+  return row
+}
+
+// A NEAR transfer's message names its sender only by hash, and Wormholescan names the
+// relayer that published it; the account comes from the NEAR managers' own events
+// (applyNearOrigin) or not at all.
+const farOrigin = (j: Journey): ReturnType<typeof externalChainRef> => j.origin.startsWith('near:')
+  ? externalChainRef(urn(j.origin), '')
+  : externalChainRef(urn(j.origin), j.sender, j.senderNative || undefined)
+
+export interface FlightScope { accounts?: readonly string[]; assetId?: number }
+function inScope(j: Journey, row: ActivityRow, scope: FlightScope): boolean {
+  if (scope.assetId != null && row.asset?.assetId !== scope.assetId) return false
+  if (!scope.accounts) return true
+  const mine = new Set(scope.accounts.map(a => a.toLowerCase()))
+  // Either end can be the viewed account: the same key holds it on both sides.
+  return [j.sender, j.recipient].some(raw => RAW_ACCOUNT.test(raw) && mine.has(account32(raw)))
+}
+
+/** What is under way right now, newest send first. */
+export async function flightRows(scope: FlightScope = {}, limit = 50): Promise<ActivityRow[]> {
+  const journeys = journeysUnderWay()
+  if (!journeys.length) return []
+  const prices = await ensurePrices()
+  const out: ActivityRow[] = []
+  for (const j of journeys) {
+    const row = isRouted(j.id) ? flightRow(j, prices) : null
+    if (row && inScope(j, row, scope)) out.push(row)
+    if (out.length >= limit) break
+  }
+  return out
+}
+export async function accountFlightScope(address: string): Promise<FlightScope | null> {
+  const resolved = await resolveRelatedAccounts(address)
+  return resolved ? { accounts: resolved.related } : null
+}
+export function tagFlightScope(tagId: string): FlightScope | null {
+  const members = tagMembers(tagId)
+  return members ? { accounts: members } : null
+}
+
+/**
+ * A live feed's first page with the inbound transfers under way in their place. That
+ * place is the moment they were sent: a parachain's seconds-long transfer leads the page,
+ * while one waiting out Ethereum's finality sinks with its time instead of holding the
+ * top. A transfer older than the page's last row belongs to a page further down, and is
+ * left to the cross-chain list. An outbound one is not added: its own row is here already.
+ * They come on top of the page's own rows, all of which stay: the next page starts at the
+ * row after them, so one pushed out here would be on no page.
+ */
+export function mergeFlights(page: readonly ActivityRow[], flights: readonly ActivityRow[], limit: number): ActivityRow[] {
+  const have = new Set(page.flatMap(r => r.type === 'xcm' && r.messageId ? r.messageId : []))
+  const adding = flights.filter(f => f.xcmDir === 'in' && !have.has(f.messageId!)).sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1))
+  if (!adding.length) return [...page]
+  const out: ActivityRow[] = []
+  let next = 0
+  for (const row of page) {
+    while (next < adding.length && adding[next].timestamp >= row.timestamp.slice(0, 19)) out.push(adding[next++])
+    out.push(row)
+  }
+  if (page.length < limit) out.push(...adding.slice(next))
+  return out
+}
+
+export interface LivePageQuery { limit: number; offset: number; type: string; action?: string; filters: ValueListFilters; from?: string; to?: string; finalizedOnly?: boolean }
+/**
+ * Applied by the routes a person reads, never inside the feed service: the notification
+ * evaluator and every other forward-only reader take the service's rows, which are final.
+ */
+export async function withFlights(
+  page: ActivityRow[], q: LivePageQuery, scopeOf: () => FlightScope | null | Promise<FlightScope | null> = () => ({}),
+): Promise<ActivityRow[]> {
+  if (q.offset !== 0 || q.type !== 'all' || q.action || q.from || q.to || q.finalizedOnly || q.filters.minRevenue != null) return page
+  if (!journeysUnderWay().length) return page
+  const scope = await scopeOf()
+  if (!scope) return page
+  const flights = (await flightRows(scope)).filter(r => activityRowMatchesFilters(r, q.filters))
+  return mergeFlights(page, flights, q.limit)
+}
+
+// ─────────────────────── arrival ───────────────────────
+
+// Longer than the slowest route stays open (ROUTE_LIMIT_MS), at two seconds a block.
+const ARRIVAL_LOOKBACK_BLOCKS = 400_000
+
+/** Of these journeys, the ones already over by an index of ours rather than by a reader. */
+async function arrivedJourneys(journeys: readonly Journey[]): Promise<ReadonlySet<string>> {
+  const out = new Set<string>()
+  if (!journeys.length) return out
+  const floor = (await indexedRawHead()) - ARRIVAL_LOOKBACK_BLOCKS
+  const inbound = journeys.filter(j => j.dest === HYDRATION_CHAIN)
+  const topics = inbound.filter(j => !j.id.includes('/')).map(j => j.id)
+  const messages = inbound.filter(j => j.id.includes('/'))
+  const [arrivals, redeemed, relayed] = await Promise.all([
+    topics.length ? arrivalBlocks(topics, floor) : new Map<string, number>(),
+    messages.length ? redemptions(floor) : new Map<string, RedemptionPlace>(),
+    messages.some(j => j.protocol === 'basejump') ? fastRelayIndex() : null,
+  ])
+  for (const id of arrivals.keys()) out.add(id)
+  const delivered = new Set([...relayed?.deliveryOf.values() ?? []].map(d => d.vaaId))
+  for (const j of messages) if (redeemed.has(j.id) || delivered.has(j.id)) out.add(j.id)
+  for (const j of journeys) if (nearDestination(j)?.payout) out.add(j.id)
+  return out
+}
+
+// NEAR's receipts are read by nearBridge.ts, from the managers' own events there.
+function nearDestination(j: Journey): NearSendDestination | null {
+  if (!j.dest.startsWith('near:') || !j.assets.length || !RAW_ACCOUNT.test(j.recipient)) return null
+  return nearSendDestination(j.recipient, j.assets[0].amount, j.id)
+}
+
+const nearHashRef = (hash: string): ReturnType<typeof farAccountRef> | undefined => {
+  const account = nearAccountOfHash(hash)
+  return account ? farAccountRef(account) : undefined
+}
+const nearRecipient = (j: Journey): ReturnType<typeof farAccountRef> | undefined => {
+  const near = nearDestination(j)
+  return near ? farAccountRef(near.account) : nearHashRef(j.recipient)
+}
+
+async function arrivalBlocks(ids: readonly string[], fromBlock: number): Promise<Map<string, number>> {
+  const res = await client.query({
+    query: `SELECT message_id, min(block_height) AS b FROM price_data.xcm_arrivals
+            WHERE block_height >= {floor:UInt32} AND message_id IN ({ids:Array(String)}) GROUP BY message_id`,
+    query_params: { floor: Math.max(0, fromBlock), ids: [...ids] }, format: 'JSONEachRow',
+    clickhouse_settings: { max_threads: 2 },
+  })
+  return new Map((await res.json<{ message_id: string; b: number }>()).map(r => [r.message_id, Number(r.b)]))
+}
+
+interface RedemptionPlace { block: number; extrinsic: number | null }
+async function redemptions(fromBlock: number): Promise<Map<string, RedemptionPlace>> {
+  const res = await client.query({
+    query: `SELECT block_height, extrinsic_index, topics, data FROM price_data.wormhole_ntt_logs
+            WHERE block_height >= {floor:UInt32} AND topic0 = '0xf6fc529540981400dc64edf649eb5e2e0eb5812a27f8c81bac2c1d317e71a5f0'
+            LIMIT 1 BY block_height, event_index`,
+    query_params: { floor: Math.max(0, fromBlock) }, format: 'JSONEachRow',
+  })
+  const out = new Map<string, RedemptionPlace>()
+  for (const r of await res.json<{ block_height: number; extrinsic_index: number | null; topics: string[]; data: string }>()) {
+    const received = decodeNttReceivedMessage(r.topics, r.data)
+    const id = received ? nttJourneyMessageId(received) : null
+    if (id) out.set(id, { block: Number(r.block_height), extrinsic: r.extrinsic_index == null ? null : Number(r.extrinsic_index) })
+  }
+  return out
+}
+
+/** Where Hydration published a Wormhole message. */
+async function publishedAt(id: string): Promise<RedemptionPlace | null> {
+  const [, emitter, sequence] = id.split('/')
+  const res = await client.query({
+    // LogMessagePublished(address indexed sender, uint64 sequence, …)
+    query: `SELECT block_height, extrinsic_index FROM price_data.wormhole_ntt_logs
+            WHERE topic0 = '0x6eb224fb001ed210e379b335e35efe88672a8ce935d981a6896b27ffdf52a3b2'
+              AND topics[2] = {emitter:String} AND substring(data, 3, 64) = {sequence:String} LIMIT 1`,
+    query_params: { emitter: `0x${emitter}`, sequence: BigInt(sequence).toString(16).padStart(64, '0') }, format: 'JSONEachRow',
+  })
+  const r = (await res.json<{ block_height: number; extrinsic_index: number | null }>())[0]
+  return r ? { block: Number(r.block_height), extrinsic: r.extrinsic_index == null ? null : Number(r.extrinsic_index) } : null
+}
+
+// Chains' clocks disagree: a message can be redeemed here seconds before the time its own
+// chain states for it, so what follows a send is looked for from ten minutes before.
+const CLOCK_SLACK_BLOCKS = 300
+
+/** The activity a journey is on Hydration, once our index holds it. */
+async function activityOf(j: Journey): Promise<ActivityRow | null> {
+  const rowsAt = (block: number, extrinsic: number | null): Promise<ActivityRow[]> => extrinsic == null
+    ? getBlockActivity(block, { revenue: false }) : getExtrinsicActivity(block, extrinsic, { revenue: false })
+  const own = (rows: readonly ActivityRow[]): ActivityRow | null => rows.find(r => r.messageId === j.id) ?? null
+  if (j.dest === HYDRATION_CHAIN) {
+    if (j.protocol === 'basejump') {
+      const place = [...(await fastRelayIndex()).deliveryOf].find(([, d]) => d.vaaId === j.id)?.[0]
+      return place ? own(await rowsAt(Number(place.split(':')[0]), null)) : null
+    }
+    const near = j.received?.height || await heightAt(j.sent?.atMs ?? 0)
+    if (j.id.includes('/')) {
+      const place = (await redemptions(near - CLOCK_SLACK_BLOCKS)).get(j.id)
+      return place ? own(await rowsAt(place.block, place.extrinsic)) : null
+    }
+    const block = near ? (await arrivalBlocks([j.id], near - CLOCK_SLACK_BLOCKS)).get(j.id) : null
+    return block ? own(await rowsAt(block, null)) : null
+  }
+  if (j.origin !== HYDRATION_CHAIN || !j.sent) return null
+  if (j.id.includes('/')) {
+    const place = await publishedAt(j.id)
+    return place ? own(await rowsAt(place.block, place.extrinsic)) : null
+  }
+  if (!j.sent.height || j.sent.height > await indexedRawHead()) return null
+  return own(await rowsAt(j.sent.height, null))
+}
+
+async function heightAt(ms: number): Promise<number> {
+  const res = await client.query({
+    query: `SELECT max(block_height) AS b FROM price_data.raw_blocks
+            WHERE block_timestamp <= toDateTime({t:UInt32}) AND block_timestamp > toDateTime({t:UInt32}) - 3600`,
+    query_params: { t: Math.floor(ms / 1000) }, format: 'JSONEachRow', clickhouse_settings: { max_threads: 2 },
+  })
+  return Number((await res.json<{ b: number }>())[0]?.b ?? 0)
+}
+
+// ─────────────────────── one journey ───────────────────────
+
+/** An end of a journey: `local` is the account on Hydration, `account` one elsewhere. */
+export interface JourneyEnd {
+  chain: string; parachainId: number | null; account: ActivityRow['destAccount'] | null; local: AccountRef | null
+}
+export interface JourneyStep {
+  kind: 'sent' | 'hop' | 'received'
+  chain: string; at: string; blockHeight: number | null; txHash: string | null; txUrl: string | null
+  ok: boolean; finalized: boolean
+}
+export interface JourneyDetail extends JourneySummary {
+  messageId: string
+  bridge: string | null
+  direction: 'in' | 'out'
+  from: JourneyEnd
+  to: JourneyEnd
+  assets: JourneyAssetView[]
+  steps: JourneyStep[]
+  /** Wormhole only: the message's attestation, and its page on Wormholescan. */
+  signing: { signedAt: string | null; url: string; signers: { index: number | null; name: string; address: string; at: string | null }[] } | null
+  /** The other half of a relayed transfer: what settles this delivery, or what this settles. */
+  related: { role: 'settledBy' | 'settles'; id: string } | null
+  /** Where this is an activity on Hydration; null until our index holds it. */
+  activity: { blockHeight: number; eventIndex: number } | null
+}
+
+function endOf(chain: string, account: string, ref: ReturnType<typeof externalChainRef>): JourneyEnd {
+  if (chain === HYDRATION_CHAIN) {
+    return { chain: 'Hydration', parachainId: 2034, account: null, local: RAW_ACCOUNT.test(account) ? accountRef(account32(account)) : null }
+  }
+  return { chain: ref?.chain ?? chain, parachainId: ref?.paraId ?? null, account: ref?.account ?? null, local: null }
+}
+
+const stepOf = (kind: JourneyStep['kind'], p: JourneyPoint): JourneyStep => ({
+  kind, chain: p.chain === HYDRATION_CHAIN ? 'Hydration' : externalChainRef(urn(p.chain), '')?.chain ?? p.chain,
+  at: iso(p.atMs), blockHeight: p.height || null, txHash: p.txHash || null,
+  txUrl: originTxExplorerUrl(urn(p.chain), p.txHash || null), ok: p.ok, finalized: p.finalized,
+})
+
+/**
+ * One journey as its page shows it; null when no reader saw it, or when the contract that
+ * published it is on no route here. Finding its activity classifies a block, so a page that
+ * already is that activity asks without it (`locate`); an arrival no reader saw is still
+ * looked up, being part of the timeline.
+ */
+export async function getJourney(id: string, locate = true): Promise<JourneyDetail | null> {
+  const seen = (await journeysFor([id])).get(id)
+  if (!seen || (routes && !isRouted(id))) return null
+  const [prices, activity] = await Promise.all([
+    ensurePrices(),
+    !locate && (seen.received || seen.dest !== HYDRATION_CHAIN) ? null : cachedFound(`explorer:journey-activity:${id}`, 60_000, () => activityOf(seen), found => found != null),
+  ])
+  // Our own index is the last word on an arrival, whatever a live reader missed.
+  const near = nearDestination(seen)
+  const paid: JourneyPoint | null = near?.payout
+    ? { chain: seen.dest, atMs: near.payout.atMs, height: near.payout.height, eventIndex: 0, txHash: near.payout.txHash, ok: true, finalized: true }
+    : null
+  const received: JourneyPoint | null = seen.received ?? paid ?? (activity && seen.dest === HYDRATION_CHAIN
+    ? {
+        chain: HYDRATION_CHAIN, atMs: Date.parse(`${activity.timestamp.slice(0, 19).replace(' ', 'T')}Z`), height: activity.blockHeight,
+        eventIndex: activity.eventIndex ?? 0, txHash: '', ok: !activity.xcmTrapped, finalized: true,
+      }
+    : null)
+  const j: Journey = { ...seen, received }
+  const from = endOf(j.origin, j.sender, farOrigin(j))
+  if (j.origin.startsWith('near:') && activity?.fromAccount) from.account = activity.fromAccount
+  const to = endOf(j.dest, j.recipient, externalChainRef(urn(j.dest), j.recipient))
+  // Hydration names a NEAR account only by its hash.
+  if (j.dest.startsWith('near:')) to.account = nearRecipient(j)
+  if (j.origin.startsWith('near:')) from.account ??= nearHashRef(j.sender)
+  return {
+    ...journeySummary(j, journeyStatus(j, Date.now())),
+    messageId: j.id, bridge: journeyBridge(j), direction: j.dest === HYDRATION_CHAIN ? 'in' : 'out',
+    from, to,
+    assets: assetViews(j, prices),
+    steps: [...(j.sent ? [stepOf('sent', j.sent)] : []), ...j.hops.map(h => stepOf('hop', h)), ...(received ? [stepOf('received', received)] : [])],
+    signing: j.signing ? {
+      signedAt: j.signing.signedAtMs == null ? null : iso(j.signing.signedAtMs), url: vaaUrl(j)!,
+      signers: j.signing.signers.map(s => ({ index: s.index, name: s.name, address: s.address, at: s.atMs == null ? null : iso(s.atMs) })),
+    } : null,
+    related: j.settledBy ? { role: 'settledBy', id: journeySlug(j.settledBy) } : j.settles ? { role: 'settles', id: journeySlug(j.settles) } : null,
+    activity: activity?.eventIndex != null ? { blockHeight: activity.blockHeight, eventIndex: activity.eventIndex } : null,
+  }
+}

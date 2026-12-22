@@ -6,6 +6,7 @@ import { PAGE_TITLES } from '../pageTitles'
 import { paths, usePageParam, setPage, useQueryValue, setQuery } from '../router'
 import { Crumbs, F, DayBarChart, Pager, ActivityChips, normalizeActivityType, normalizeActivityAction } from '../components/ui'
 import { ActivityTable } from '../components/ActivityTable'
+import { InFlight } from '../components/InFlight'
 import { FilterZone, useFilters } from '../components/Filters'
 import { activityFilterFields, marketFilterField } from '../components/activityFilters'
 import { categoryColor } from '../components/activityColors'
@@ -15,6 +16,7 @@ import type { PendingNotification } from '../pendingNotification'
 import { offeredPages } from '../utils/activityPaging'
 
 const PAGE = 25
+const GLOBAL_SCOPE = {}
 // "smol" threshold — same $10 line ActivityTable uses for the .dim row treatment.
 export const SMOL_USD = 10
 
@@ -156,6 +158,7 @@ export function Activity() {
               title={`Alert me on ${notifiable.kind === 'large-transfer' ? 'transfers' : 'trades'} matching these filters`} />}
           </span>
         } />
+      {type === 'xcm' && page === 0 && !action && !Object.values(f).some(Boolean) && <InFlight scope={GLOBAL_SCOPE} shown={rows} minUsd={hideSmol ? SMOL_USD : undefined} now={now} />}
       <ActivityTable rows={rows} now={now} live={page === 0} anchorRef={anchorRef} loading={isFetching && rows.length === 0} pending={isPlaceholderData} pageSize={PAGE} error={error} onRetry={() => { void refetch() }} />
       <Pager page={page} totalPages={pages.totalPages} hasNext={pages.hasNext} note={pages.note} onPage={setPage} />
     </div>

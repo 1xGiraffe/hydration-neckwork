@@ -13,6 +13,7 @@ import {
   type ValueListFilters,
   getHolders, getHoldersForViewerFold,
 } from '../services/explorerService.ts'
+import { accountFlightScope, tagFlightScope, withFlights } from '../services/crosschainFlights.ts'
 import { setProfileName, setProfileAvatar, clearProfileAvatar, profileForAccount, normalizeDisplayName, UserDataError } from '../services/userProfileService.ts'
 import { forumHoldingsUsd, forumMinWriteUsd, usdWords } from '../services/forumWrite.ts'
 import { isApiAdmin } from '../services/userApiTokenService.ts'
@@ -367,7 +368,8 @@ export async function userRoutes(fastify: FastifyInstance) {
     if (asset.success && asset.data != null) {
       return getAssetActivity(asset.data, type, limitParam(q, 40), offset, textParam(q, 'action', 32), filters, dateParam(q, 'from'), dateParam(q, 'to'))
     }
-    return getRecentActivity(limitParam(q, 25), dateParam(q, 'from'), dateParam(q, 'to'), offset, type, filters, textParam(q, 'action', 32))
+    const page = { limit: limitParam(q, 25), offset, type, action: textParam(q, 'action', 32), filters, from: dateParam(q, 'from'), to: dateParam(q, 'to') }
+    return withFlights(await getRecentActivity(page.limit, page.from, page.to, offset, type, filters, page.action), page)
   })
 
   fastify.get('/user/activity/count', async (req) => {
@@ -387,10 +389,10 @@ export async function userRoutes(fastify: FastifyInstance) {
     const type = activityTypeParam(q)
     const offset = boundedActivityOffset(q, maxScopedActivityOffsetFor(q, type))
     if (offset == null) return reply.status(400).send({ error: 'Activity offset out of range' })
-    const rows = await getAddressActivity(params.data.address, type, limitParam(q, 40), offset,
-      textParam(q, 'action', 32), viewerValueFilters(q, viewer), dateParam(q, 'from'), dateParam(q, 'to'))
+    const page = { limit: limitParam(q, 40), offset, type, action: textParam(q, 'action', 32), filters: viewerValueFilters(q, viewer), from: dateParam(q, 'from'), to: dateParam(q, 'to') }
+    const rows = await getAddressActivity(params.data.address, type, page.limit, offset, page.action, page.filters, page.from, page.to)
     if (!rows) return reply.status(404).send({ error: 'Address not recognized' })
-    return rows
+    return withFlights(rows, page, () => accountFlightScope(params.data.address))
   })
 
   fastify.get('/user/tag/:tagId/activity', async (req, reply) => {
@@ -401,10 +403,10 @@ export async function userRoutes(fastify: FastifyInstance) {
     const type = activityTypeParam(q)
     const offset = boundedActivityOffset(q, maxScopedActivityOffsetFor(q, type))
     if (offset == null) return reply.status(400).send({ error: 'Activity offset out of range' })
-    const rows = await getTagActivity(params.data.tagId, type, limitParam(q, 40), offset,
-      textParam(q, 'action', 32), viewerValueFilters(q, viewer), dateParam(q, 'from'), dateParam(q, 'to'))
+    const page = { limit: limitParam(q, 40), offset, type, action: textParam(q, 'action', 32), filters: viewerValueFilters(q, viewer), from: dateParam(q, 'from'), to: dateParam(q, 'to') }
+    const rows = await getTagActivity(params.data.tagId, type, page.limit, offset, page.action, page.filters, page.from, page.to)
     if (!rows) return reply.status(404).send({ error: 'Tag not found' })
-    return rows
+    return withFlights(rows, page, () => tagFlightScope(params.data.tagId))
   })
 
   fastify.get('/user/accounts', async (req, reply) => {

@@ -37,6 +37,8 @@ import {
   type ScopedListTab,
   type ValueListFilters,
 } from '../services/explorerService.ts'
+import { accountFlightScope, flightRows, getJourney, tagFlightScope, withFlights } from '../services/crosschainFlights.ts'
+import { journeyIdOfSlug } from '../services/crosschainJourneys.ts'
 import { HDX_WINDOW_CHARTS, getHdxChartWindow, getHdxDashboard } from '../services/hdxService.ts'
 import { FLOW_CURSOR_RE, REVENUE_RANGES, getRevenueDashboard, getRevenueFlow, getStakerDistributions, getUserRevenueDashboard, getUserRevenueFlow, getUserRevenueSummary } from '../services/revenueService.ts'
 import { withAssetVolume24h } from '../services/volumeHistory.ts'
@@ -760,7 +762,33 @@ export async function explorerRoutes(fastify: FastifyInstance) {
     if (ceiling && 'error' in ceiling) return reply.status(400).send({ error: ceiling.error })
     const to = ceiling?.to ?? dateParam(q, 'to')
     const from = ceiling?.from ?? dateParam(q, 'from')
-    return getRecentActivity(limitParam(q, 25), from, to, offset, type, valueFilters(q), textParam(q, 'action', 32), activityPageOptionsParam(q))
+    const limit = limitParam(q, 25)
+    const filters = valueFilters(q)
+    const action = textParam(q, 'action', 32)
+    const options = activityPageOptionsParam(q)
+    const rows = await getRecentActivity(limit, from, to, offset, type, filters, action, options)
+    return withFlights(rows, { limit, offset, type, action, filters, from, to, finalizedOnly: options.finalizedOnly })
+  })
+
+  // The cross-chain transfers under way right now, both directions, newest first: what a
+  // cross-chain list leads with. `address` or `tag` narrows it to one account's or tag's.
+  fastify.get('/explorer/journeys/under-way', async (req, reply) => {
+    const q = req.query as Record<string, unknown>
+    const address = textParam(q, 'address', 128)
+    const tag = textParam(q, 'tag', 64)
+    const asset = uint32Param.optional().safeParse(q.asset)
+    const scope = address ? await accountFlightScope(address) : tag ? tagFlightScope(tag) : {}
+    if (!scope) return reply.status(404).send({ error: address ? 'Address not recognized' : 'Tag not found' })
+    return flightRows({ ...scope, ...(asset.success && asset.data != null ? { assetId: asset.data } : {}) }, limitParam(q, 25))
+  })
+
+  // One cross-chain transfer from its origin to its destination, by message id: an XCM
+  // topic (0x + 64 hex) or a Wormhole VAA id with dashes for slashes. `locate=0` leaves
+  // `activity` out, for the page that is that activity.
+  fastify.get('/explorer/journey/:id', async (req, reply) => {
+    const id = journeyIdOfSlug(String((req.params as { id?: unknown }).id ?? ''))
+    if (!id) return reply.status(400).send({ error: 'Invalid message id' })
+    return (await getJourney(id, (req.query as { locate?: unknown }).locate !== '0')) ?? reply.status(404).send({ error: 'No cross-chain transfer with this id has been seen' })
   })
 
   // What the Activity page's pager needs to offer only real pages: how long the
@@ -957,9 +985,10 @@ export async function explorerRoutes(fastify: FastifyInstance) {
     const maxOffset = maxScopedActivityOffsetFor(q, activityType)
     const offset = boundedActivityOffset(q, maxOffset)
     if (offset == null) return reply.status(400).send({ error: `Activity offset must be between 0 and ${maxOffset}` })
-    const rows = await getTagActivity(params.data.tagId, activityType, limitParam(q, 40), offset, textParam(q, 'action', 32), valueFilters(q), dateParam(q, 'from'), dateParam(q, 'to'))
+    const page = { limit: limitParam(q, 40), offset, type: activityType, action: textParam(q, 'action', 32), filters: valueFilters(q), from: dateParam(q, 'from'), to: dateParam(q, 'to') }
+    const rows = await getTagActivity(params.data.tagId, page.type, page.limit, offset, page.action, page.filters, page.from, page.to)
     if (!rows) return reply.status(404).send({ error: 'Tag not found' })
-    return rows
+    return withFlights(rows, page, () => tagFlightScope(params.data.tagId))
   })
 
   fastify.get('/explorer/tag/:tagId/extrinsics', async (req, reply) => {
@@ -1178,9 +1207,10 @@ export async function explorerRoutes(fastify: FastifyInstance) {
     const maxOffset = maxScopedActivityOffsetFor(q, activityType)
     const offset = boundedActivityOffset(q, maxOffset)
     if (offset == null) return reply.status(400).send({ error: `Activity offset must be between 0 and ${maxOffset}` })
-    const rows = await getAddressActivity(params.data.address, activityType, limitParam(q, 40), offset, textParam(q, 'action', 32), valueFilters(q), dateParam(q, 'from'), dateParam(q, 'to'))
+    const page = { limit: limitParam(q, 40), offset, type: activityType, action: textParam(q, 'action', 32), filters: valueFilters(q), from: dateParam(q, 'from'), to: dateParam(q, 'to') }
+    const rows = await getAddressActivity(params.data.address, page.type, page.limit, offset, page.action, page.filters, page.from, page.to)
     if (!rows) return reply.status(404).send({ error: 'Address not recognized' })
-    return rows
+    return withFlights(rows, page, () => accountFlightScope(params.data.address))
   })
 
   fastify.get('/explorer/address/:address/extrinsics', async (req, reply) => {

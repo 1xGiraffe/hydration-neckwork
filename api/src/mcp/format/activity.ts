@@ -217,6 +217,7 @@ export function activitySlug(r: ActivityRow): string {
     case 'trade': return r.dca ? 'dca' : 'swap'
     case 'dca': return 'dca'
     case 'xcm': return 'cross-chain'
+    case 'xcswap': return 'cross-chain-swap'
     case 'liquidity':
       return r.liqAction === 'Remove' ? 'remove-liquidity'
         : r.liqAction === 'Create' ? 'create-pool'
@@ -252,13 +253,17 @@ export const isUnconfirmed = (r: ActivityRow): boolean => r.finalized === false 
 export const isMempool = (r: ActivityRow): boolean => r.mempool === true
 
 /** In a REAL block that is above the finalized head — the height is genuine. */
-export const isAboveFinalized = (r: ActivityRow): boolean => r.mempool !== true && r.finalized === false
+export const isAboveFinalized = (r: ActivityRow): boolean => r.mempool !== true && r.finalized === false && !isInFlight(r)
+
+/** Sent on another chain and not arrived here: its height is a 0 placeholder, its identity the message. */
+export const isInFlight = (r: ActivityRow): boolean => r.mempool !== true && r.blockHeight === 0 && r.journey != null
 
 /**
  * What to say about the unconfirmed rows of a page, or null when there are none.
  *
- * The two unconfirmed states are not the same claim and must not share one
- * sentence. A MEMPOOL row has no block: its `blockHeight` is a zero placeholder
+ * The unconfirmed states are not the same claim and must not share one
+ * sentence. A transfer IN FLIGHT was really sent on its origin chain and has not
+ * arrived. A MEMPOOL row has no block: its `blockHeight` is a zero placeholder
  * and its amounts are a dry-run projection. A row ABOVE THE FINALIZED HEAD is
  * already in a block with a real, quotable height — what is provisional is
  * whether that block survives, not where the row is.
@@ -266,12 +271,14 @@ export const isAboveFinalized = (r: ActivityRow): boolean => r.mempool !== true 
 export function unconfirmedNote(rows: readonly ActivityRow[]): string | null {
   const pooled = rows.filter(isMempool).length
   const ahead = rows.filter(isAboveFinalized).length
-  if (!pooled && !ahead) return null
+  const crossing = rows.filter(isInFlight).length
+  if (!pooled && !ahead && !crossing) return null
   const parts = [
     pooled ? `${pooled} ${pooled === 1 ? 'row is' : 'rows are'} still in the TRANSACTION POOL: no block yet, so the block height is a zero placeholder (never shown here) and the amounts are a dry-run projection` : null,
     ahead ? `${ahead} ${ahead === 1 ? 'row sits' : 'rows sit'} in a REAL block ABOVE the finalized head: the block height shown is genuine, but the block can still reorg away` : null,
+    crossing ? `${crossing} cross-chain ${crossing === 1 ? 'transfer was' : 'transfers were'} SENT on another chain and ${crossing === 1 ? 'has' : 'have'} NOT ARRIVED on Hydration yet: no Hydration block, nothing credited` : null,
   ].filter(Boolean)
-  return `${parts.join('; ')}. Neither is a fact yet — do not report one as something that happened.`
+  return `${parts.join('; ')}. None of these is settled on Hydration yet — do not report one as something that happened there.`
 }
 
 /** True when the row's block coordinates are the mempool's `0` placeholders. */
@@ -293,8 +300,8 @@ function coordinateId(r: ActivityRow): string | null {
  *  1. a pool transaction has no block, so it is addressed by its hash;
  *  2. a DCA execution links to its SCHEDULE — the standing order, not one fill;
  *  3. an ICE intent links to its ORDER — every event of its life;
- *  4. a cross-chain swap has no detail page of its own: what there is to see is
- *     the extrinsic that placed it;
+ *  4. a transfer still on its way here has no block, so it is addressed by its
+ *     message;
  *  5. otherwise the row's slug over its coordinates in the block.
  *
  * `linkBlock`/`linkIndex` are the fallback the upstream provides for a row whose
@@ -305,10 +312,7 @@ export function activityUrlFor(r: ActivityRow, base: string): string | null {
   if (r.mempool) return r.hash ? extrinsicUrl(base, r.hash) : null
   if ((r.type === 'dca' || r.dca) && r.dcaScheduleId != null) return dcaScheduleUrl(base, r.dcaScheduleId)
   if (r.type === 'intent' && r.intentId) return intentUrl(base, r.intentId)
-  if (r.type === 'xcswap') {
-    if (r.extrinsicIndex != null && hasRealBlock(r)) return extrinsicAtUrl(base, r.blockHeight, r.extrinsicIndex)
-    if (r.linkBlock != null && r.linkIndex != null) return extrinsicAtUrl(base, r.linkBlock, r.linkIndex)
-  }
+  if (isInFlight(r)) return activityUrl(base, 'journey', r.journey!.id)
   const id = coordinateId(r)
   if (id) return activityUrl(base, activitySlug(r), id)
   if (r.linkBlock != null && r.linkIndex != null) return extrinsicAtUrl(base, r.linkBlock, r.linkIndex)
@@ -366,6 +370,14 @@ const actors = (r: ActivityRow): string | null => {
   return who
 }
 
+// Only what an agent must not miss: a transfer still open or failed, and a Wormhole
+// attestation short of its quorum. A delivered one is what the row already says.
+function journeyWords(j: NonNullable<ActivityRow['journey']>): string[] {
+  const state = ({ sent: 'in flight', signing: 'in flight, guardians signing', signed: 'in flight, signed by the guardians', forwarded: 'in flight, relayed',
+    failed: 'FAILED on the way', dropped: 'DROPPED: its origin block was reorganized away', unconfirmed: 'no arrival seen' } as Record<string, string>)[j.status]
+  return [state, state && j.guardians ? `${j.guardians.signed}/${j.guardians.total} guardian signatures (${j.guardians.quorum} needed)` : null].filter((s): s is string => !!s)
+}
+
 /** The per-family detail that changes what the line MEANS, not just decorates it. */
 function qualifiers(r: ActivityRow): string[] {
   const out: string[] = []
@@ -392,6 +404,7 @@ function qualifiers(r: ActivityRow): string[] {
       const chain = r.xcmDir === 'in' ? r.fromChain : r.destChain
       out.push(`${r.xcmDir === 'in' ? 'in from' : 'out to'} ${chain ?? 'unknown chain'}`)
       if (r.xcmExecuted === false) out.push('not executed at destination')
+      if (r.journey) out.push(...journeyWords(r.journey))
       if (r.xcmTrapped) out.push('TRAPPED: failed on Hydration, not credited')
       if (r.fastRelay?.role === 'settlement') out.push('relay settlement: refills the relay pool, which already paid the recipient')
       if (r.fastRelay?.role === 'delivery') out.push('fast delivery from the relay pool')
@@ -399,6 +412,7 @@ function qualifiers(r: ActivityRow): string[] {
     }
     case 'xcswap':
       if (r.xcswapDestChain) out.push(`to ${r.xcswapDestChain}`)
+      if (r.xcswapPayout) out.push(`paid out together with ${r.xcswapPayout.orders - 1} other order(s) of the same trade`)
       // The kind says "Cross-chain swap" in every state, so this line carries the
       // OUTCOME — and it must be present even when the sweep has resolved
       // nothing, or an undelivered order reads as a completed one, which is the
@@ -412,6 +426,7 @@ function qualifiers(r: ActivityRow): string[] {
         out.push(`destination ${r.xcswapStatus.toLowerCase()}`)
       } else {
         out.push('Hydration leg settled, destination NOT yet delivered'
+          + (r.journey && r.journey.status !== 'delivered' ? `, proceeds still crossing Wormhole` : '')
           + (r.xcswapStatus ? ` (solver status ${r.xcswapStatus})` : ' (no settlement record yet)'))
       }
       break
@@ -558,7 +573,8 @@ export function activityDetail(r: ActivityRow, base: string, opts: ActivityDetai
   const head = kv([
     ['Action', [activityKind(r), ...qualifiers(r)].join(' · ')],
     ['Status', isUnconfirmed(r)
-      ? (r.mempool ? 'unconfirmed — still in the transaction pool, values are a dry-run projection' : 'unconfirmed — above the finalized head, may reorg away')
+      ? (r.mempool ? 'unconfirmed — still in the transaction pool, values are a dry-run projection'
+        : isInFlight(r) ? 'in flight — sent on its origin chain, not arrived on Hydration' : 'unconfirmed — above the finalized head, may reorg away')
       : 'finalized'],
     ['Time', `${formatTime(r.timestamp)} (${relativeAge(r.timestamp, now)})`],
     // A mempool row's height is a 0 placeholder; say the hash instead.

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { XCM_CALL_DESTINATION_ARGS, xcmCallDestinationArgs, xcmDestinationFromCallArgs } from '../src/services/explorerService.ts'
-import { XCM_CALL_DESTINATIONS_SELECT, XCM_CALL_DESTINATIONS_WHERE } from '../src/db/schemaBootstrap.ts'
+import { applyRelayOwnAccount, externalChainRef, messageOfSend, returnedFrom, soleXcmDestination, XCM_CALL_DESTINATION_ARGS, xcmCallDestinationArgs, xcmDestinationFromCallArgs, type ActivityRow } from '../src/services/explorerService.ts'
+import { DATA_UPGRADES, XCM_CALL_DESTINATIONS_SELECT, XCM_CALL_DESTINATIONS_WHERE } from '../src/db/schemaBootstrap.ts'
 
 const schema = readFileSync(new URL('../../clickhouse/schema/013_xcm_call_destinations.sql', import.meta.url), 'utf8')
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
@@ -197,5 +197,68 @@ describe('xcm_call_destinations projection', () => {
     expect(explorerService.split('FROM price_data.xcm_call_destinations FINAL').length - 1).toBe(2)
     // No query template reads PolkadotXcm call args off raw_extrinsics any more.
     expect(/FROM price_data\.raw_extrinsics[^`]*PolkadotXcm\./.test(explorerService)).toBe(false)
+  })
+})
+
+describe('a send made inside another call', () => {
+  const to = (destChain: string, address: string, messageId?: string) => ({ destChain, destAccount: { address } as ActivityRow['destAccount'], ...(messageId ? { messageId } : {}) })
+  it('names the one place its sends go, and none when they differ', () => {
+    expect(soleXcmDestination([])).toBeNull()
+    expect(soleXcmDestination([to('Bifrost', 'a', '0x1')])).toEqual(to('Bifrost', 'a', '0x1'))
+    // Two sends to one account: the place is certain, which message is not.
+    expect(soleXcmDestination([to('Bifrost', 'a', '0x1'), to('Bifrost', 'a', '0x2')])).toMatchObject({ destChain: 'Bifrost', messageId: undefined })
+    expect(soleXcmDestination([to('Bifrost', 'a'), to('Bifrost', 'b')])).toBeNull()
+    expect(soleXcmDestination([to('Bifrost', 'a'), to('Astar', 'a')])).toBeNull()
+  })
+  it('is stored by its view exactly as its history is', () => {
+    const nested = readFileSync(new URL('../../clickhouse/schema/030_xcm_nested_calls.sql', import.meta.url), 'utf8')
+    const upgrade = DATA_UPGRADES.find(u => u.table === 'price_data.xcm_nested_call_destinations')!
+    expect(nested).toContain(`AS SELECT ${upgrade.select} FROM price_data.raw_calls WHERE ${upgrade.where};`)
+    for (const column of Object.values(XCM_CALL_DESTINATION_ARGS)) expect(upgrade.select).toContain(`AS ${column}`)
+  })
+})
+
+describe('the far side of a remote program', () => {
+  const RELAY = `0x506172656e74${'0'.repeat(52)}`
+  const row = (over: Partial<ActivityRow>) => ({ type: 'xcm', extrinsicIndex: null, who: { accountId: RELAY }, ...over }) as ActivityRow
+  it('is the relay chain’s own account when its program ran on that account', () => {
+    const rows = [row({ xcmDir: 'in' }), row({ xcmDir: 'out' }), row({ xcmDir: 'in', who: { accountId: ALICE } as ActivityRow['who'] })]
+    applyRelayOwnAccount(rows)
+    expect(rows[0].fromAccount?.raw).toBe(RELAY)
+    expect(rows[1].destAccount?.raw).toBe(RELAY)
+    expect(rows[2].fromAccount).toBeUndefined()
+  })
+  it('is a Sui address as its bytes', () => {
+    expect(externalChainRef('urn:ocn:sui:0x35834a8a', ALICE)).toMatchObject({ chain: 'Sui', account: { address: ALICE, subscanUrl: `https://suiscan.xyz/mainnet/account/${ALICE}` } })
+  })
+})
+
+describe('returnedFrom', () => {
+  const row = (accountId: string, para: number | null = 1000) => ({ who: { accountId }, fromParachainId: para }) as Pick<ActivityRow, 'who' | 'fromParachainId'>
+
+  it('names the account whose own transfer the leftover came back from', () => {
+    expect(returnedFrom(row(ALICE), { from: ALICE.toUpperCase().replace('0X', '0x') })).toMatchObject({ kind: 'AccountId32' })
+  })
+
+  it('never names it for another account, an unknown chain or an unknown sender', () => {
+    expect(returnedFrom(row('0x' + '22'.repeat(32)), { from: ALICE })).toBeUndefined()
+    expect(returnedFrom(row(ALICE, null), { from: ALICE })).toBeUndefined()
+    expect(returnedFrom(row(ALICE), { from: '' })).toBeUndefined()
+  })
+})
+
+describe('messageOfSend', () => {
+  const send = (journeyId: string, eventIndex: number, extrinsicIndex = 2) => ({ journeyId, block: 10, extrinsicIndex, eventIndex })
+  const row = (eventIndex: number, xcmExecuted?: boolean) => ({ blockHeight: 10, extrinsicIndex: 2, eventIndex, xcmExecuted }) as Parameters<typeof messageOfSend>[0]
+
+  it('is the one message its extrinsic sent', () => {
+    expect(messageOfSend(row(4, true), [send('a', 9), send('other', 5, 3)])).toBe('a')
+    expect(messageOfSend(row(4), [send('other', 5, 3)])).toBeNull()
+  })
+
+  it('is each transfer\'s own in a batch, and none when that cannot be told', () => {
+    const sends = [send('first', 9), send('second', 14)]
+    expect([messageOfSend(row(10), sends), messageOfSend(row(15), sends)]).toEqual(['first', 'second'])
+    expect(messageOfSend(row(4, true), sends)).toBeNull()
   })
 })

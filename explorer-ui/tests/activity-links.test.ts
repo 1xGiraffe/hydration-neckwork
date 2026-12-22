@@ -17,6 +17,8 @@ describe('activitySlug', () => {
     expect(activitySlug({ ...base, type: 'dca' })).toBe('dca')
     expect(activitySlug(base)).toBe('transfer')
     expect(activitySlug({ ...base, type: 'xcm' })).toBe('cross-chain')
+    expect(activitySlug({ ...base, type: 'xcswap' })).toBe('cross-chain-swap')
+    expect(activityHref({ ...base, type: 'xcswap' }, '100-e7')).toBe('/cross-chain-swap/100-e7')
     expect(activitySlug({ ...base, type: 'liquidity', liqAction: 'Add' })).toBe('add-liquidity')
     expect(activitySlug({ ...base, type: 'liquidity', liqAction: 'Remove' })).toBe('remove-liquidity')
     expect(activitySlug({ ...base, type: 'liquidity', liqAction: 'Destroy' })).toBe('destroy-pool')

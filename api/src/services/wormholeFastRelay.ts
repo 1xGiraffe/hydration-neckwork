@@ -21,8 +21,8 @@
 //
 // Before the direct route, the same pool paid out on XCM Transacts relayed through
 // Moonbeam (asset 44, 2026-03 → 2026-07). Those fills log the same `Filled` event but
-// arrive in the block's Initialization phase with no calldata here, so their origin
-// chain and sender are not in our data and stay unresolved.
+// arrive in the block's Initialization phase with no calldata here: which message each one
+// delivered is recorded by the crosschain watcher's relay backfill (src/crosschain/retiredRelay.ts).
 
 import { bytesToHex, hexToBytes, parseNttTransceiverMessage } from './wormholeNtt.ts'
 

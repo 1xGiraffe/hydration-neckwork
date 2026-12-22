@@ -1,6 +1,6 @@
 /* Deterministic API fixtures shared by Vitest and Playwright. */
 import { POSITIONS_ROUTES } from './positionsMock'
-import type {
+import type { JourneyDetail,
   ExplorerStats, BlockSummary, BlockDetail, ExtrinsicSummary, ExtrinsicDetail,
   TransferRow, EventRow, TradeRow, ActivityRow, AssetDetail, HoldersResponse,
   AddressDetail, AddressBalance, CloseAccountsResponse, TagDetail, SearchResult, AssetListItem, TopAccountRow, AccountsPage, DailyPoint, Tag,
@@ -690,9 +690,60 @@ function xcmExternalAccount(h: number): NonNullable<ActivityRow['fromAccount']> 
   }
 }
 
+/* ---------- cross-chain journeys ---------- */
+// One transfer still on its way from Ethereum (guardians signing) and one delivered swap
+// out to Bitcoin, each with the timeline its page draws.
+const EMITTER = hx(515_151, 64).slice(2)
+export const MOCK_JOURNEY_ID = `2-${EMITTER}-2131`
+export const MOCK_XCSWAP = { height: TIP - 60, eventIndex: 91, journeyId: `73-${EMITTER}-468` }
+const vaaOf = (slug: string) => `https://wormholescan.io/#/tx/${slug.replaceAll('-', '/')}`
+const isoAt = (h: number) => `${tsAt(h).replace(' ', 'T')}.000Z`
+const signersOf = (n: number, h: number) => Array.from({ length: n }, (_, i) => ({ index: i, name: `Guardian ${i + 1}`, address: hx(900 + i, 40), at: isoAt(h) }))
+function mockFlightRow(): ActivityRow {
+  return {
+    type: 'xcm', blockHeight: 0, timestamp: tsAt(TIP - 100), eventIndex: null, extrinsicIndex: null, who: A.owl, to: null, asset: aref(ASSETS[1]),
+    assetIn: null, assetOut: null, amount: raw(5_000, ASSETS[1].decimals), amountIn: null, amountOut: null, valueUsd: 5_000 * ASSETS[1].price,
+    xcmDir: 'in', fromChain: 'Ethereum', bridge: 'Wormhole', messageId: MOCK_JOURNEY_ID.replaceAll('-', '/'), finalized: false,
+    journey: { id: MOCK_JOURNEY_ID, status: 'signing', sentAt: isoAt(TIP - 100), receivedAt: null, guardians: { signed: 8, quorum: 13, total: 19 } },
+  }
+}
+function mockXcswapRow(): ActivityRow {
+  const h = MOCK_XCSWAP.height
+  return {
+    type: 'xcswap', blockHeight: h, timestamp: tsAt(h), eventIndex: MOCK_XCSWAP.eventIndex, extrinsicIndex: 2, who: A.fox, to: null, asset: null,
+    assetIn: aref(ASSETS[1]), assetOut: null, amount: null, amountIn: raw(250, ASSETS[1].decimals), amountOut: null, valueUsd: 250 * ASSETS[1].price,
+    messageId: MOCK_XCSWAP.journeyId.replaceAll('-', '/'), xcswapEthOut: raw(0.08, 18), xcswapStatus: 'SUCCESS',
+    xcswapDestSymbol: 'BTC', xcswapDestChainName: 'Bitcoin', xcswapDestDecimals: 8, xcswapDestAmount: '275000',
+    xcswapRecipient: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', xcswapRecipientUrl: 'https://mempool.space/address/bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4',
+    xcswapDestTxUrl: `https://mempool.space/tx/${EMITTER}`, intentId: '18446744073709551616', intentSeq: 0,
+    journey: { id: MOCK_XCSWAP.journeyId, status: 'delivered', sentAt: isoAt(h), receivedAt: isoAt(h + 500), guardians: { signed: 13, quorum: 13, total: 19 } },
+  }
+}
+function mockJourney(id: string): JourneyDetail | null {
+  const none = { account: null, local: null }
+  const here = { chain: 'Hydration', parachainId: 2034 }, there = { chain: 'Ethereum', parachainId: null }
+  const step = (kind: 'sent' | 'received', chain: string, h: number, finalized = true) =>
+    ({ kind, chain, at: isoAt(h), blockHeight: h, txHash: hx(h, 64), txUrl: `https://etherscan.io/tx/${hx(h, 64)}`, ok: true, finalized })
+  if (id === MOCK_JOURNEY_ID) {
+    const row = mockFlightRow()
+    return {
+      ...row.journey!, messageId: row.messageId!, bridge: 'Wormhole', direction: 'in', from: { ...there, ...none }, to: { ...here, ...none, local: A.owl },
+      assets: [{ asset: row.asset, id: 'x', amount: row.amount!, valueUsd: row.valueUsd }], steps: [step('sent', 'Ethereum', TIP - 100, false)],
+      signing: { signedAt: null, url: vaaOf(id), signers: signersOf(8, TIP - 90) }, related: null, activity: null,
+    }
+  }
+  if (id !== MOCK_XCSWAP.journeyId) return null
+  const h = MOCK_XCSWAP.height, row = mockXcswapRow()
+  return {
+    ...row.journey!, messageId: row.messageId!, bridge: 'Wormhole', direction: 'out', from: { ...here, ...none, local: A.fox }, to: { ...there, ...none },
+    assets: [], steps: [step('sent', 'Hydration', h), step('received', 'Ethereum', h + 500)],
+    signing: { signedAt: isoAt(h + 20), url: vaaOf(id), signers: signersOf(13, h + 20) }, related: null, activity: { blockHeight: h, eventIndex: MOCK_XCSWAP.eventIndex },
+  }
+}
 function mockBlockActivity(height: number): ActivityRow[] {
   const n = blockExtrinsicCount(height)
   const rows = Array.from({ length: n }, (_, i) => mockExtrinsicActivity(height, i)).flat()
+  if (height === MOCK_XCSWAP.height) rows.push(mockXcswapRow())
   rows.push(activityRowAtHeight(height))
   // So a vote opened from the feed is found again when its own block is
   // re-fetched by the detail page's row lookup — for both kinds of vote.
@@ -2471,6 +2522,9 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
       } satisfies BlockDetail
     },
   },
+  // Under way: one transfer, and only chain-wide, so an account's page stays its own.
+  { re: /^\/explorer\/journeys\/under-way$/, fn: (_m, qs) => (qs.get('address') || qs.get('tag') ? [] : [mockFlightRow()]) },
+  { re: /^\/explorer\/journey\/([0-9a-z-]+)$/, fn: (m) => mockJourney(m[1]) },
   { re: /^\/explorer\/block\/(\d+)\/activity$/, fn: (m) => mockBlockActivity(Number(m[1])) },
   { re: /^\/explorer\/extrinsics$/, fn: (_m, qs) => {
     const limit = Number(qs.get('limit') ?? 25)

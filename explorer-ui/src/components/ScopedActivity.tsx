@@ -22,6 +22,7 @@ import { setQuery, useQuery, useQueryValue } from '../router'
 import { FilterZone, useFilters } from './Filters'
 import { EvRow, ExtRow } from './ActivityRows'
 import { ActivityTable } from './ActivityTable'
+import { InFlight } from './InFlight'
 import { eventFilterFields, extrinsicFilterFields, activityFilterFields, marketFilterField } from './activityFilters'
 import { EmptyRow, ErrorRow, Pager, ActivityChips, TableSkeleton, normalizeActivityAction, normalizeActivityType, pendingRows, LiveAnchor } from './ui'
 import { PAGE_SIZE, activityListCount, eventListCount, extrinsicListCount, hasNextPage, pageCount } from '../utils/activityPaging'
@@ -194,6 +195,9 @@ export function ScopedActivity({ scope, tab, markFeed }: { scope: ActivityScope;
           onChange={activityFilters.onChange}
           onClear={activityFilters.onClear}
         />
+        {page === 0 && scope.kind !== 'list-tag' && (activityType === 'all' || activityType === 'xcm') && !Object.values(activityFilters.values).some(Boolean) && (
+          <InFlight scope={scope.kind === 'account' ? { address: scope.address } : { tag: scope.tagId }} shown={activityRows} now={now} />
+        )}
         <ActivityTable rows={activityRows} now={now} live={page === 0} anchorRef={activity.anchorRef} loading={activity.isFetching && !activity.data?.length} pending={activity.isPlaceholderData} pageSize={PAGE_SIZE}
           error={activity.error} onRetry={() => { void activity.refetch() }} />
         <Pager page={page} totalPages={totalPages} hasNext={hasNextPage(totalPages, page, activityRows.length)} note={countNote} onPage={setPage} />

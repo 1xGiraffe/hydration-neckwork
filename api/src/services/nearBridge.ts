@@ -24,7 +24,11 @@ const FASTNEAR_TX_URL = process.env.EXPLORER_FASTNEAR_TX_URL?.trim() || 'https:/
 // without a code change.
 const DEPLOYER = 'hydration-whm.near'
 const MANAGER_SUFFIX = '.' + DEPLOYER
-const SYNC_MIN_INTERVAL_MS = 60_000
+// The managers among the deployer's sub-accounts. Its relayer and withdrawal helpers have
+// thousands of transactions and none of these events.
+const MANAGER_PREFIX = 'ntt-'
+// A transfer from NEAR is under way for about a minute, and its sender is read meanwhile.
+const SYNC_MIN_INTERVAL_MS = 20_000
 const DISCOVER_INTERVAL_MS = 3_600_000
 const FETCH_TIMEOUT_MS = 10_000
 const MAX_PAGES_PER_SYNC = 20
@@ -58,10 +62,11 @@ export interface FarAccount { address: string; url: string | null; label?: strin
 /** Where a NEAR arrival really came from. `chain` is 'Zcash' for an Omni Bridge deposit. */
 export interface NearArrivalOrigin { chain: 'NEAR' | 'Zcash'; account: FarAccount | null; txUrl: string | null }
 
-/** The NEAR account a send credited, and the transaction that credited it. */
-export interface NearSendDestination { account: FarAccount; txUrl: string | null }
+/** The NEAR account a send credited, and the transaction that credited it once that is known. */
+export interface NearSendDestination { account: FarAccount; txUrl: string | null; payout: { txHash: string; height: number; atMs: number } | null }
 
 const sha256Hex = (s: string): string => createHash('sha256').update(s).digest('hex')
+const ZCASH_CONNECTOR_HASH = sha256Hex(ZCASH_CONNECTOR)
 
 export function nearAccountUrl(account: string): string {
   return `${NEARBLOCKS}/address/${encodeURIComponent(account)}`
@@ -149,7 +154,7 @@ export function zcashInputAddresses(tx: Uint8Array): string[] | null {
 // The slice of a FastNear transaction this module reads.
 export interface FastNearTx {
   transaction: { hash: string; signer_id: string; receiver_id: string; actions: unknown[] }
-  receipts: { execution_outcome: { outcome: { executor_id: string; logs: string[] } } }[]
+  receipts: { execution_outcome: { block_height?: number; block_timestamp?: number; outcome: { executor_id: string; logs: string[] } } }[]
 }
 
 function functionCallArgs(tx: FastNearTx, method: string): Record<string, unknown> | null {
@@ -191,24 +196,28 @@ export function zcashDepositOrigin(tx: FastNearTx): NearArrivalOrigin | null {
   const depositMsg = args.deposit_msg as { refund_address?: unknown } | undefined
   const sender = pickZcashSender(senders, depositMsg?.refund_address)
   // Spent from a shielded balance: the chain names no sender, and saying so beats a
-  // blank — the refund address is only what the depositor typed, never the sender.
-  const shielded = senders != null && senders.length === 0
+  // blank — the refund address is only what the depositor typed, never the sender. One
+  // paid from several addresses, none of them the refund's, is said to be just that.
+  const unnamed = (): FarAccount | null => !senders ? null : senders.length
+    ? { address: senders.join(' '), url: null, label: `${senders.length} addresses` }
+    : { address: 'shielded', url: null, label: 'shielded sender' }
   return {
     chain: 'Zcash',
-    account: sender ? { address: sender, url: `${BLOCKCHAIR_ZCASH}/address/${sender}` } : shielded ? { address: 'shielded', url: null, label: 'shielded sender' } : null,
+    account: sender ? { address: sender, url: `${BLOCKCHAIR_ZCASH}/address/${sender}` } : unnamed(),
     txUrl: txid ? `${BLOCKCHAIR_ZCASH}/transaction/${txid}` : nearTxUrl(tx.transaction.hash),
   }
 }
 
-interface SentRecord { origin: NearArrivalOrigin }
-interface ReceivedRecord { account: string; accountHash: string; amount: string; txHash: string }
+interface SentRecord { origin: NearArrivalOrigin; sender: string | null }
+// `sequence` is the message's own number on Hydration's side, as the credit's log names it.
+interface ReceivedRecord { account: string; accountHash: string; amount: string; sequence: string | null; txHash: string; height: number; atMs: number }
 
 export interface ManagerEvents { sent: Map<string, SentRecord>; received: ReceivedRecord[] }
 
 /** Fold one transaction's manager events into `into`, keyed for the two lookups. */
 export function foldManagerTx(manager: string, tx: FastNearTx, into: ManagerEvents): void {
   for (const r of tx.receipts) {
-    const { executor_id, logs } = r.execution_outcome.outcome
+    const { block_height: height = 0, block_timestamp: nanos = 0, outcome: { executor_id, logs } } = r.execution_outcome
     if (executor_id !== manager) continue
     for (const log of logs) {
       for (const { event, data } of parseNttEventLog(log)) {
@@ -219,9 +228,9 @@ export function foldManagerTx(manager: string, tx: FastNearTx, into: ManagerEven
             account: sender ? { address: sender, url: nearAccountUrl(sender) } : null,
             txUrl: nearTxUrl(tx.transaction.hash),
           }
-          into.sent.set(String(data.wormhole_sequence), { origin })
+          into.sent.set(String(data.wormhole_sequence), { origin, sender })
         } else if (event === 'transfer_received' && typeof data.account === 'string') {
-          into.received.push({ account: data.account, accountHash: sha256Hex(data.account), amount: String(data.amount ?? ''), txHash: tx.transaction.hash })
+          into.received.push({ account: data.account, accountHash: sha256Hex(data.account), amount: String(data.amount ?? ''), sequence: data.wormhole_sequence == null ? null : String(data.wormhole_sequence), txHash: tx.transaction.hash, height, atMs: Math.floor(nanos / 1e6) })
         }
       }
     }
@@ -296,9 +305,11 @@ interface AccountTxsPage { account_txs: { transaction_hash: string; tx_block_hei
 // block N" in ~30 s (measured 2026-10-21), past the request timeout — which aborted
 // every incremental sync after the first. So a later sync reads newest first and
 // pages back only until it reaches the synced height. The page size is always
-// explicit: newest first with is_event_log and the default size stalled past 60 s,
+// explicit: newest first with a filter and the default size stalled past 60 s,
 // the same read at limit 50 answered in 0.4 s.
-async function accountTxs(account: string, fromHeight: number, eventLogOnly: boolean): Promise<AccountTxsPage['account_txs']> {
+// Never filtered to is_event_log: that flag is absent from most of the wNEAR manager's
+// payouts, whose logs do carry the event.
+async function accountTxs(account: string, fromHeight: number): Promise<AccountTxsPage['account_txs']> {
   const out: AccountTxsPage['account_txs'] = []
   const desc = fromHeight > 0
   let resume: string | undefined
@@ -306,7 +317,7 @@ async function accountTxs(account: string, fromHeight: number, eventLogOnly: boo
   for (let page = 0; page < MAX_PAGES_PER_SYNC; page++) {
     const res = await post<AccountTxsPage>('/v0/account', {
       account_id: account, desc, limit: ACCOUNT_PAGE_SIZE, ...(desc ? {} : { from_tx_block_height: 0 }),
-      ...(eventLogOnly ? { is_event_log: true } : {}), ...(resume ? { resume_token: resume } : {}),
+      ...(resume ? { resume_token: resume } : {}),
     })
     const txs = res.account_txs ?? []
     out.push(...txs.filter(t => t.tx_block_height >= fromHeight))
@@ -333,8 +344,8 @@ async function transactions(hashes: string[]): Promise<FastNearTx[]> {
  * `seen` keeps the overlap from folding twice — and never moves past a transaction
  * the details endpoint did not return, which the next sync then asks for again.
  */
-async function readNew(account: string, cursor: Cursor, eventLogOnly: boolean): Promise<FastNearTx[]> {
-  const list = (await accountTxs(account, cursor.nextHeight, eventLogOnly)).filter(t => !cursor.seen.has(t.transaction_hash))
+async function readNew(account: string, cursor: Cursor): Promise<FastNearTx[]> {
+  const list = (await accountTxs(account, cursor.nextHeight)).filter(t => !cursor.seen.has(t.transaction_hash))
   if (!list.length) return []
   const txs = (await transactions(list.map(t => t.transaction_hash))).filter(t => !cursor.seen.has(t.transaction.hash))
   for (const t of txs) cursor.seen.add(t.transaction.hash)
@@ -344,9 +355,9 @@ async function readNew(account: string, cursor: Cursor, eventLogOnly: boolean): 
 }
 
 async function discoverManagers(): Promise<void> {
-  for (const tx of await readNew(DEPLOYER, deployer, false)) {
+  for (const tx of await readNew(DEPLOYER, deployer)) {
     const name = tx.transaction.receiver_id
-    if (!name.endsWith(MANAGER_SUFFIX) || managers.has(name)) continue
+    if (!name.startsWith(MANAGER_PREFIX) || !name.endsWith(MANAGER_SUFFIX) || managers.has(name)) continue
     managers.set(name, newManager(name))
   }
   discoveredAt = Date.now()
@@ -382,7 +393,7 @@ async function sync(): Promise<void> {
   // One manager failing must not hold back the others' resolutions.
   for (const m of managers.values()) {
     try {
-      for (const tx of await readNew(m.name, m, true)) foldManagerTx(m.name, tx, m)
+      for (const tx of await readNew(m.name, m)) foldManagerTx(m.name, tx, m)
     } catch (err) {
       if (!(err instanceof FastNearBackoff)) console.error(`[Explorer] NEAR bridge sync of ${m.name} failed:`, err instanceof Error ? err.message : err)
     }
@@ -418,23 +429,50 @@ export function nearArrivalOrigin(emitter: string, sequence: string): NearArriva
 }
 
 /**
- * The NEAR account a send's recipient hash names. Any credit to the hash's preimage
- * names it exactly. The crediting transaction is linked only on the account's one
- * credit of this amount: a lone credit of another amount may be an earlier send while
- * this one is not indexed yet. (NEAR amounts are in the token's own decimals, so a
- * token whose decimals differ from ours gets the account but no transaction.)
- * Null while unknown.
+ * The account a hash on Hydration's side stands for, where any transfer read so far named
+ * it; else the hash itself, said to be one. The Zcash connector is never the sender, only
+ * how a deposit enters NEAR.
  */
-export function nearSendDestination(recipientHash: string, amount: string): NearSendDestination | null {
+export function nearAccountOfHash(hash: string): FarAccount | null {
+  const h = hash.replace(/^0x/, '').toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(h) || h === ZCASH_CONNECTOR_HASH) return null
+  for (const m of managers.values()) {
+    const name = m.received.find(r => r.accountHash === h)?.account ?? namedSender(m, h)
+    if (name) return { address: name, url: nearAccountUrl(name) }
+  }
+  return { address: `0x${h}`, url: null, label: `account hash ${h.slice(0, 6)}…${h.slice(-4)}` }
+}
+function namedSender(m: ManagerEvents, hash: string): string | null {
+  for (const { sender } of m.sent.values()) if (sender && sha256Hex(sender) === hash) return sender
+  return null
+}
+
+// Two tokens' messages are numbered separately, so a number is one send only together with
+// its amount. Each side states that in its own decimals: the digits are what they share.
+const digitsOf = (amount: string): string => amount.replace(/0+$/, '')
+export function creditOfSend<T extends Pick<ReceivedRecord, 'amount' | 'sequence'>>(credits: readonly T[], amount: string, messageId?: string | null): T | null {
+  const sequence = messageId?.split('/')[2]
+  const same = sequence == null ? credits.filter(r => r.amount === amount)
+    : credits.filter(r => r.sequence === sequence && digitsOf(r.amount) === digitsOf(amount))
+  return same.length === 1 ? same[0] : null
+}
+
+/**
+ * The NEAR account a send's recipient hash names. Any credit to the hash's preimage
+ * names it exactly. The crediting transaction is the one that names the send's own
+ * message (`messageId`, chain/emitter/sequence); for a send whose message is not known,
+ * the account's one credit of this amount. Null while unknown.
+ */
+export function nearSendDestination(recipientHash: string, amount: string, messageId?: string | null): NearSendDestination | null {
   const h = recipientHash.replace(/^0x/, '').toLowerCase()
   const credits: ReceivedRecord[] = []
   for (const m of managers.values()) for (const r of m.received) if (r.accountHash === h) credits.push(r)
   if (!credits.length) { scheduleSync(); return null }
-  const sameAmount = credits.filter(r => r.amount === amount)
-  const tx = sameAmount.length === 1 ? sameAmount[0] : null
+  const tx = creditOfSend(credits, amount, messageId)
   if (!tx) scheduleSync()
   return {
     account: { address: credits[0].account, url: nearAccountUrl(credits[0].account) },
     txUrl: tx ? nearTxUrl(tx.txHash) : null,
+    payout: tx ? { txHash: tx.txHash, height: tx.height, atMs: tx.atMs } : null,
   }
 }

@@ -1,4 +1,4 @@
-import type { MmMarketOption, JuicerDashboard, AccountJuicer, BilDashboard, AccountBil, BondDashboard, AccountBonds,
+import type { JourneyDetail, MmMarketOption, JuicerDashboard, AccountJuicer, BilDashboard, AccountBil, BondDashboard, AccountBonds,
   PairChart,
   ExplorerStats, BlockSummary, BlockDetail, ExtrinsicSummary, ExtrinsicDetail,
   HoldersResponse, AddressDetail, SearchResult, Tag, AssetListItem, AssetFilterItem, FilterNames,
@@ -241,6 +241,9 @@ export const api = {
   dcaScheduleAt: (height: number, index: number, kind: 'event' | 'extrinsic', signal?: AbortSignal) => getJson<{ scheduleId: number }>(withQuery(`/explorer/dca-at/${height}/${index}`, { kind }), signal),
   dcaExecution: (height: number, index: number, signal?: AbortSignal) => getJson<DcaExecutionDetail>(`/explorer/dca/exec/${height}/${index}`, signal),
   // The id is the u128 as a decimal string and travels as text end to end.
+  // One cross-chain transfer from origin to destination, and those still under way.
+  journey: (id: string, locate: boolean, signal?: AbortSignal) => getJson<JourneyDetail>(`/explorer/journey/${seg(id)}${locate ? '' : '?locate=0'}`, signal),
+  journeysUnderWay: (scope: { address?: string; tag?: string }, limit = 25, signal?: AbortSignal) => getJson<ActivityRow[]>(withQuery('/explorer/journeys/under-way', { ...scope, limit }), signal),
   intentOrder: (intentId: string, offset = 0, limit = 25, signal?: AbortSignal) => getJson<IntentOrderDetail>(withQuery(`/explorer/intent/${seg(intentId)}`, { offset, limit }), signal),
   // One pair's candles (quote per base), ending with the bucket in progress.
   pairChart: (base: number, quote: number, interval: string, count: number, signal?: AbortSignal) =>

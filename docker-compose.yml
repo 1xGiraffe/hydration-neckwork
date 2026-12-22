@@ -857,6 +857,7 @@ services:
       # Unset leaves the resolution off and the swap shows its on-chain half only.
       - ONE_CLICK_BASE_URL=${ONE_CLICK_BASE_URL:-https://1click.chaindefuser.com}
       - ONE_CLICK_TOKEN=${ONE_CLICK_TOKEN:-}
+      - XCSWAP_TRADES_URL=${XCSWAP_TRADES_URL:-}
       # Reference USD candles for cross-chain destinations that do not trade here.
       - KRAKEN_BASE_URL=${KRAKEN_BASE_URL:-https://api.kraken.com/0/public}
       # Transaction-pool rows (dry-run projections of transactions no block
@@ -953,6 +954,7 @@ services:
       # Unset leaves the resolution off and the swap shows its on-chain half only.
       - ONE_CLICK_BASE_URL=${ONE_CLICK_BASE_URL:-https://1click.chaindefuser.com}
       - ONE_CLICK_TOKEN=${ONE_CLICK_TOKEN:-}
+      - XCSWAP_TRADES_URL=${XCSWAP_TRADES_URL:-}
       # Reference USD candles for cross-chain destinations that do not trade here.
       - KRAKEN_BASE_URL=${KRAKEN_BASE_URL:-https://api.kraken.com/0/public}
       - EXPLORER_EXTRA_ATOKEN_UNDERLYING=${EXPLORER_EXTRA_ATOKEN_UNDERLYING:-}
@@ -1025,6 +1027,7 @@ services:
       # Unset leaves the resolution off and the swap shows its on-chain half only.
       - ONE_CLICK_BASE_URL=${ONE_CLICK_BASE_URL:-https://1click.chaindefuser.com}
       - ONE_CLICK_TOKEN=${ONE_CLICK_TOKEN:-}
+      - XCSWAP_TRADES_URL=${XCSWAP_TRADES_URL:-}
       # Reference USD candles for cross-chain destinations that do not trade here.
       - KRAKEN_BASE_URL=${KRAKEN_BASE_URL:-https://api.kraken.com/0/public}
 

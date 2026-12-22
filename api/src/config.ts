@@ -29,6 +29,10 @@ export const config = {
   // its on-chain half with the destination stated as unknown.
   oneClickBaseUrl: process.env.ONE_CLICK_BASE_URL?.trim() || 'https://1click.chaindefuser.com',
   oneClickToken: process.env.ONE_CLICK_TOKEN?.trim() || '',
+  // Where intent-placed cross-chain swaps are followed to their payout: a
+  // `<url>/<auth path>` endpoint of the swap scanner (services/xcswapSettlements.ts).
+  // Unset leaves the payout unknown; the destination and the bridge leg are on chain.
+  xcswapTradesUrl: process.env.XCSWAP_TRADES_URL?.trim() || '',
   // Kraken's public OHLC, the reference series for the cross-chain pairs whose
   // destination asset does not trade on Hydration (services/foreignCandles.ts).
   krakenBaseUrl: process.env.KRAKEN_BASE_URL?.trim() || 'https://api.kraken.com/0/public',

@@ -35,7 +35,7 @@ const BOTH: readonly IconMode[] = ['img', 'cors']
  * governance pages cannot draw one.
  */
 export const ICON_PAGES: Record<string, readonly IconMode[]> = {
-  Activity: IMG, ActivityDetail: IMG, TradeDetail: IMG, DcaSchedule: IMG, DcaExecution: IMG,
+  Activity: IMG, ActivityDetail: IMG, Journey: IMG, TradeDetail: IMG, DcaSchedule: IMG, DcaExecution: IMG,
   BlockDetail: IMG, ExtrinsicDetail: IMG, Accounts: IMG, Contracts: IMG, TagDetail: IMG,
   Assets: IMG, AssetDetail: IMG, XcDestination: IMG, Hdx: IMG, Juicer: IMG, Bil: IMG, Bonds: IMG,
   Volume: IMG, Oracles: IMG, OracleFeed: IMG, Intent: IMG, Security: IMG,

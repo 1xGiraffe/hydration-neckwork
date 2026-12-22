@@ -69,6 +69,8 @@ import { deriveFeePayment, hasSubstrateFee, type FeePaymentEvent } from './extri
 import { XCM_BARRIER_EVENTS, XCM_IN_DEPOSIT_EVENTS, XCM_IN_WALK_EVENTS, XCM_WALK_CROSSABLE_EVENTS } from './xcmWalkEvents.ts'
 import { trappedArrivals, trappedArrivalsKnown, type TrappedArrival } from './xcmTrappedArrivals.ts'
 import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, freshCloseSql, priceIsFresh, currencyReserveResidual, custodyAccountSql, erc20WalletPotSql, formatUnits, isCurrencyReserveAccount, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
+import { isUnderWay, journeysFor, journeyStatus, journeySummary, type JourneySummary } from './crosschainJourneys.ts'
+import { HYDRATION_WORMHOLE_CHAIN_ID, parseLogMessagePublished, parseNttTransceiverMessage, TOPIC as WORMHOLE_TOPIC } from './wormholeNtt.ts'
 import { bridgeLabel, xcmJourneySourcesFor, xcmJourneysByOriginTx, type XcmJourneySource } from './xcmJourneyService.ts'
 import { queryLockBreakdowns, type AssetLockBreakdown, type BalanceLockComponent, type BalanceLockTranche, type BalanceUnlockSlice } from './lockBreakdownService.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
@@ -91,7 +93,8 @@ import { loadMmIncentiveClaims } from './mmIncentiveClaims.ts'
 import { loadMmLiquidations } from './mmLiquidations.ts'
 import { currentMmIncentiveGenerationSql, loadMmIncentives, mmCountedIncentiveRowsSql, type MmIncentiveSnapshotView, type MmIncentiveSource } from './mmIncentiveSnapshot.ts'
 import { programAccounts, programMetaFields, type ProgramStage } from './mmRewardsProgram.ts'
-import { isTerminalXcswapStatus, xcswapSettlementsFor, type XcswapSettlement, type XcswapStatus } from './xcswapSettlements.ts'
+import { decodeXcswapTerms } from './xcswapTerms.ts'
+import { intentOrderKey, isTerminalXcswapStatus, xcswapSettlementsFor, type XcswapSettlement, type XcswapStatus } from './xcswapSettlements.ts'
 import { loadForeignCandles } from './foreignCandles.ts'
 import { intentLimitPrice } from './intentLimitPrice.ts'
 import { loadStrategyShareRates, withDerivedSharePrices, type StrategyShareRate } from './strategySharePrice.ts'
@@ -134,7 +137,7 @@ export interface AccountRef {
 // as the Hydration app names it, on every surface this service builds
 // (explorerAssets.ts, displayDescriptor). Logic never keys on a symbol: a share is
 // isStableswapShareToken(id), a fold is displayAssetId(id).
-function asset(assetIdStr: string | number): AssetRef {
+export function asset(assetIdStr: string | number): AssetRef {
   const id = typeof assetIdStr === 'number' ? assetIdStr : parseInt(assetIdStr, 10)
   return displayDescriptor(Number.isFinite(id) ? id : 0)
 }
@@ -9908,16 +9911,25 @@ async function countAssetLimitOrders(assetId: number): Promise<number> {
 // solver network then converts into NEAR or ZEC (clickhouse/schema/011_xcswap.sql).
 // The user's action is ONE cross-chain swap; the Router sell and the NTT send are
 // how it was carried out, so they are folded behind it.
+//
+// Its successor (029_xcswap_v2.sql) is placed by the callback of an ICE intent, seconds
+// after the intent filled and in an extrinsic of its own. The intent sold the caller's
+// asset for the WETH the order sends, so its rows are folded behind the swap as well.
 // ---------------------------------------------------------------------------
 
+const ethMarkerAccount = (h160: string): string => `0x45544800${h160.slice(2)}0000000000000000`
 /** The IntentEmitter's ETH-marker AccountId32, which owns the NTT send leg. */
-const XCSWAP_EMITTER_H160 = '0x98f1ebc9dcc8ab7ba54d83c98500e9e313f793f2'
-export const XCSWAP_EMITTER_ACCOUNT = `0x45544800${XCSWAP_EMITTER_H160.slice(2)}0000000000000000`
+export const XCSWAP_EMITTER_ACCOUNT = ethMarkerAccount('0x98f1ebc9dcc8ab7ba54d83c98500e9e313f793f2')
+/** The contract ICE intents call back into to place their order. */
+export const XCSWAP_INTENT_ACCOUNT = ethMarkerAccount('0x2c967d7e00a18c1c926fd77de733a27c3fdb3f2b')
+const XCSWAP_CONTRACT_ACCOUNTS: ReadonlySet<string> = new Set([XCSWAP_EMITTER_ACCOUNT, XCSWAP_INTENT_ACCOUNT])
 
 interface RawXcswapOrderRow {
   block_height: number; event_index: number; extrinsic_index: number | null; ts: string
   transfer_sequence: string | number; deposit_address: string; caller: string
-  caller_account_id: string; asset_in: number; amount_in: string; eth_out: string; max_relay_fee: string
+  caller_account_id: string; asset_in: number | null; amount_in: string; eth_out: string; max_relay_fee: string
+  /** Set on an order an ICE intent placed; empty strings otherwise. */
+  auth_path?: string; intent_id?: string; terms?: string
 }
 
 // One order as an activity row: what the caller put in, and what the destination
@@ -9938,7 +9950,8 @@ export function xcswapRowFromOrder(
   prices: Map<number, PriceInfo>,
   settlement: XcswapSettlement | null,
 ): ActivityRow {
-  const aIn = asset(r.asset_in)
+  const aIn = r.asset_in == null ? null : asset(r.asset_in)
+  const terms = r.terms ? decodeXcswapTerms(r.terms) : null
   return {
     type: 'xcswap',
     blockHeight: Number(r.block_height), timestamp: r.ts,
@@ -9949,13 +9962,16 @@ export function xcswapRowFromOrder(
     // Valued on the leg Hydration actually recorded — what the caller paid. The
     // destination's dollar value is a separate, off-chain figure and is carried
     // as `xcswapDestAmountUsd` rather than replacing this one.
-    valueUsd: usdValue(prices, aIn.assetId, r.amount_in, aIn.decimals),
-    assetRefs: [aIn.assetId],
+    valueUsd: aIn ? usdValue(prices, aIn.assetId, r.amount_in, aIn.decimals) : null,
+    ...(aIn ? { assetRefs: [aIn.assetId] } : {}),
     xcswapDepositAddress: r.deposit_address,
     xcswapSequence: Number(r.transfer_sequence),
     xcswapEthOut: r.eth_out,
-    xcswapMaxRelayFee: r.max_relay_fee,
-    ...xcswapSettlementFields(settlement),
+    ...(r.max_relay_fee ? { xcswapMaxRelayFee: r.max_relay_fee } : {}),
+    ...(r.auth_path ? { xcswapTrade: r.auth_path } : {}),
+    ...(r.intent_id && r.intent_id !== '0' ? { intentId: r.intent_id, intentSeq: intentSeqOf(r.intent_id) } : {}),
+    ...(terms ? { xcswapTerms: { destinationAsset: terms.destinationAsset, recipient: terms.recipient, deadline: new Date(terms.deadline * 1000).toISOString(), refundTo: terms.refundTo } } : {}),
+    ...xcswapSettlementFields(settlement, terms),
     linkBlock: Number(r.block_height), linkIndex: r.extrinsic_index,
   }
 }
@@ -9963,13 +9979,16 @@ export function xcswapRowFromOrder(
 // The half of a cross-chain swap row the 1Click settlement states, in the row's own
 // field order. Settles after the order's block, so a served page restates it from the
 // current snapshot (refreshSettlingAnnotations) as well as the build stating it once.
-function xcswapSettlementFields(settlement: XcswapSettlement | null): Partial<ActivityRow> {
-  const dest = settlement?.destinationAsset
-    ? XC_DESTINATIONS.find(d => d.oneClickId === settlement.destinationAsset) ?? null
-    : null
+//
+// An intent-placed order states its destination in its own terms, so only the payout is
+// the settlement's to say.
+function xcswapSettlementFields(settlement: XcswapSettlement | null, terms?: { destinationAsset: string; recipient: string } | null): Partial<ActivityRow> {
+  const destinationAsset = terms?.destinationAsset ?? settlement?.destinationAsset ?? null
+  const recipient = terms?.recipient ?? settlement?.recipient ?? null
+  const dest = destinationAsset ? XC_DESTINATIONS.find(d => d.oneClickId === destinationAsset) ?? null : null
   return {
     xcswapStatus: settlement?.status ?? null,
-    xcswapDestAsset: settlement?.destinationAsset ?? null,
+    xcswapDestAsset: destinationAsset,
     // Where the destination's artwork lives, so a row renders its icon through the
     // same origin path every foreign asset uses. Looked up from the 1Click id the
     // settlement names, so a destination added to XC_DESTINATIONS gets one for free.
@@ -9978,19 +9997,20 @@ function xcswapSettlementFields(settlement: XcswapSettlement | null): Partial<Ac
     // Hydration is checkable where it happened: the recipient's account, and the
     // transaction that paid it once the sweep has one. Built here rather than in
     // the UI so the per-chain explorer lives beside the rest of the destination.
-    xcswapRecipientUrl: dest && settlement?.recipient
-      ? `${dest.explorerAccountBase}${encodeURIComponent(settlement.recipient)}` : null,
+    xcswapRecipientUrl: dest && recipient
+      ? `${dest.explorerAccountBase}${encodeURIComponent(recipient)}` : null,
     xcswapDestTxUrl: dest && settlement?.destinationTxHash
       ? `${dest.explorerTxBase}${encodeURIComponent(settlement.destinationTxHash)}` : null,
-    xcswapDestSymbol: settlement?.destinationSymbol ?? null,
-    xcswapDestChain: settlement?.destinationChain ?? null,
+    xcswapDestSymbol: settlement?.destinationSymbol ?? dest?.symbol ?? null,
+    xcswapDestChain: settlement?.destinationChain ?? dest?.chain ?? null,
     // The chain as people write it. The 1Click registry keys Zcash `zec`, which
     // beside the ZEC symbol reads as a stutter rather than a place.
     xcswapDestChainName: dest?.chainName ?? null,
-    xcswapDestDecimals: settlement?.destinationDecimals ?? null,
+    xcswapDestDecimals: settlement?.destinationDecimals ?? dest?.decimals ?? null,
     xcswapDestAmount: settlement?.amountOut ?? null,
     xcswapDestAmountUsd: settlement?.amountOutUsd ?? null,
-    xcswapRecipient: settlement?.recipient ?? null,
+    xcswapPayout: settlement?.sharedPayout ?? null,
+    xcswapRecipient: recipient,
     xcswapDestTxHash: settlement?.destinationTxHash ?? null,
     xcswapRefundReason: settlement?.refundReason ?? null,
   }
@@ -10023,7 +10043,7 @@ export function suppressXcswapPlumbingRows<T extends ActivityRow>(rows: T[]): T[
     if (r.extrinsicIndex == null) return true
     if (r.type === 'trade' && r.assetIn && r.amountIn
       && legKeys.has(`${r.blockHeight}:${r.extrinsicIndex}:${r.assetIn.assetId}:${r.amountIn}`)) return false
-    if (r.type === 'xcm' && r.who?.accountId.toLowerCase() === XCSWAP_EMITTER_ACCOUNT
+    if (r.type === 'xcm' && r.who != null && XCSWAP_CONTRACT_ACCOUNTS.has(r.who.accountId.toLowerCase())
       && bridgeKeys.has(`${r.blockHeight}:${r.extrinsicIndex}`)) return false
     return true
   })
@@ -10032,7 +10052,92 @@ export function suppressXcswapPlumbingRows<T extends ActivityRow>(rows: T[]): T[
 const XCSWAP_COLUMNS_SQL = `
   block_height, event_index, extrinsic_index, toString(block_timestamp) AS ts,
   toString(transfer_sequence) AS transfer_sequence, deposit_address, caller,
-  caller_account_id, asset_in, amount_in, eth_out, max_relay_fee`
+  caller_account_id, asset_in, amount_in, eth_out, max_relay_fee, auth_path, intent_id, terms`
+
+// Both generations of orders in one shape, each side narrowed by `where` (columns both
+// tables have) before they meet. An intent-placed order names the ICE intent that paid
+// for it, and that intent names the asset sold; with no fill log the caller's own WETH
+// was sent, so the WETH is what it sold.
+export function xcswapSourceSql(where: string, scoped = false): string {
+  return `(
+    SELECT block_height, event_index, extrinsic_index, block_timestamp, transfer_sequence, deposit_address, caller,
+           caller_account_id, toNullable(asset_in) AS asset_in, amount_in, eth_out, max_relay_fee, '' AS auth_path, '' AS intent_id, '' AS terms
+    FROM ${scoped ? 'price_data.xcswap_orders_by_account' : 'price_data.xcswap_orders'} FINAL WHERE ${where}
+    UNION ALL
+    SELECT o.block_height, o.event_index, o.extrinsic_index, o.block_timestamp, o.order_sequence, o.deposit_address, o.caller,
+           o.caller_account_id,
+           multiIf(f.intent_id = 0, toNullable(toUInt32(${XCSWAP_ROUTE_ASSET})), i.intent_id = 0, NULL, i.asset_in),
+           if(f.intent_id = 0, o.eth_out, f.amount_in), o.eth_out, '', o.auth_path, toString(f.intent_id), o.terms
+    FROM (SELECT * FROM price_data.xcswap_intent_orders FINAL WHERE ${where}) AS o
+    LEFT JOIN (SELECT block_height, order_sequence, intent_id, amount_in FROM price_data.xcswap_intent_fills FINAL) AS f
+      ON f.block_height = o.block_height AND f.order_sequence = o.order_sequence
+    LEFT JOIN (
+      SELECT intent_id, asset_in FROM price_data.intent_orders FINAL
+      WHERE intent_id IN (SELECT intent_id FROM price_data.xcswap_intent_fills)
+    ) AS i ON i.intent_id = f.intent_id
+  )`
+}
+/** WETH, the asset every order crosses to Ethereum as. */
+const XCSWAP_ROUTE_ASSET = 20
+
+// Orders as rows, each naming the Wormhole message its WETH left as — the same journey a
+// plain bridge send carries, so its progress is stated the same way.
+async function xcswapRowsFromOrders(orders: RawXcswapOrderRow[]): Promise<ActivityRow[]> {
+  if (!orders.length) return []
+  const [prices, logs] = await Promise.all([
+    ensurePrices(),
+    nttLogsFor(orders.filter(o => o.extrinsic_index != null).map(o => `${o.block_height}:${o.extrinsic_index}`)),
+  ])
+  const settlements = xcswapSettlementsFor(orders.map(xcswapOrderKey))
+  return orders.map(o => {
+    const row = xcswapRowFromOrder(o, prices, settlements.get(xcswapOrderKey(o)) ?? null)
+    // The order's own send, or none when an extrinsic placed several.
+    const sent = logs.get(`${o.block_height}:${o.extrinsic_index}`)?.sent ?? []
+    if (sent.length === 1 && sent[0].journeyId) row.messageId = sent[0].journeyId
+    return row
+  })
+}
+const xcswapOrderKey = (o: RawXcswapOrderRow): string => o.auth_path ? intentOrderKey(o.transfer_sequence) : o.deposit_address.toLowerCase()
+const xcswapRowKey = (r: ActivityRow): string => r.xcswapTrade ? intentOrderKey(r.xcswapSequence!) : r.xcswapDepositAddress!.toLowerCase()
+
+// The ICE intent behind an order is the order's own selling leg: placing it, filling it
+// and sending the proceeds are one swap. A one-off intent folds whole; of a DCA intent
+// only the trades fold, each into the order it placed, and its placement stays as the
+// standing order it is. A fill whose order has not landed yet keeps its row until then.
+const XCSWAP_CALLBACK_BLOCKS = 600
+export function foldXcswapIntentRows<T extends ActivityRow>(rows: T[], ordersByIntent: ReadonlyMap<string, readonly number[]>): T[] {
+  if (!ordersByIntent.size) return rows
+  return rows.filter(r => {
+    if (r.type !== 'intent' || !r.intentId) return true
+    const placed = ordersByIntent.get(r.intentId)
+    if (!placed) return true
+    if (r.intentKind !== 'dca') return r.intentAction !== 'Place' && !isIntentFillAction(r.intentAction)
+    return !(isIntentFillAction(r.intentAction)
+      && placed.some(height => height >= r.blockHeight && height - r.blockHeight <= XCSWAP_CALLBACK_BLOCKS))
+  })
+}
+async function suppressXcswapIntentRows<T extends ActivityRow>(rows: T[]): Promise<T[]> {
+  const ids = [...new Set(rows.filter(r => r.type === 'intent' && r.intentId).map(r => r.intentId!))].filter(id => /^\d+$/.test(id))
+  if (!ids.length) return rows
+  const placed = new Map<string, number[]>()
+  // An account's whole history can name thousands; a statement holds only so many.
+  for (let at = 0; at < ids.length; at += 5_000) {
+    const res = await client.query({
+      query: `SELECT toString(f.intent_id) AS id, groupUniqArray(f.block_height) AS heights
+              FROM price_data.xcswap_intent_fills AS f
+              WHERE f.intent_id IN (${ids.slice(at, at + 5_000).map(id => `toUInt128('${id}')`).join(',')})
+              GROUP BY f.intent_id`,
+      format: 'JSONEachRow',
+    })
+    for (const r of await res.json<{ id: string; heights: number[] }>()) placed.set(r.id, r.heights.map(Number))
+  }
+  return foldXcswapIntentRows(rows, placed)
+}
+/** Whether a feed that asked for this can hold the swap an intent's rows fold into. */
+function feedHoldsXcswaps(type: string | undefined, action?: string): boolean {
+  if (resolveIntentActions(action) !== undefined) return false
+  return !type || type === 'all' || activityTypeMatchesFamily({ type: 'xcswap' } as ActivityRow, type)
+}
 
 /**
  * Cross-chain swaps, newest first. `accounts` scopes to a caller through the
@@ -10057,23 +10162,16 @@ export async function getRecentXcswaps(
   if (scoped === "''") return []
   const clauses = [tw ?? '1']
   if (scoped) clauses.push(`caller_account_id IN (${scoped})`)
-  if (assetId != null) clauses.push(`asset_in = ${Math.trunc(assetId)}`)
-  const table = scoped ? 'price_data.xcswap_orders_by_account' : 'price_data.xcswap_orders'
+  const sold = assetId != null ? `WHERE asset_in = ${Math.trunc(assetId)}` : ''
   // Head-keyed like every other classified activity source: this feeds lanes that
   // only move forward, so a page served from a key that omits the live head steps
   // their cursor over the rows it could not see and loses them permanently.
   const key = `explorer:xcswap:${await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${accounts?.slice().sort().join(',') ?? ''}:${assetId ?? ''}:${destinationAsset ?? ''}`
   return cached(key, tw ? 30_000 : LIVE_CACHE_MS, async () => {
-    const buildRows = async (orders: RawXcswapOrderRow[]): Promise<ActivityRow[]> => {
-      if (!orders.length) return []
-      const prices = await ensurePrices()
-      const settlements = xcswapSettlementsFor(orders.map(o => o.deposit_address))
-      return orders.map(o => xcswapRowFromOrder(o, prices, settlements.get(o.deposit_address.toLowerCase()) ?? null))
-    }
     const readOrders = async (bound: string, pageLimit: number, pageOffset = 0): Promise<RawXcswapOrderRow[]> => {
       const res = await client.query({
-        query: `SELECT ${XCSWAP_COLUMNS_SQL} FROM ${table} FINAL
-                WHERE ${[bound, ...clauses.slice(1)].join(' AND ')}
+        query: `SELECT ${XCSWAP_COLUMNS_SQL} FROM ${xcswapSourceSql([bound, ...clauses.slice(1)].join(' AND '), scoped != null)}
+                ${sold}
                 ORDER BY block_height DESC, event_index DESC
                 LIMIT ${Math.trunc(pageLimit)} OFFSET ${Math.trunc(pageOffset)}`,
         format: 'JSONEachRow',
@@ -10089,7 +10187,7 @@ export async function getRecentXcswaps(
       const want = offset + limit
       const deep = await fetchFilteredDeep(
         tw, want,
-        async (bound, pageLimit) => buildRows(await readOrders(bound, pageLimit)),
+        async (bound, pageLimit) => xcswapRowsFromOrders(await readOrders(bound, pageLimit)),
         // An order the sweep has not named yet is excluded rather than assumed to match.
         row => row.xcswapDestAsset === destinationAsset,
         row => row.blockHeight, row => row.eventIndex ?? -1,
@@ -10097,7 +10195,7 @@ export async function getRecentXcswaps(
       )
       return deep.slice(offset, offset + limit)
     }
-    return buildRows(await readOrders(clauses[0], limit, offset))
+    return xcswapRowsFromOrders(await readOrders(clauses[0], limit, offset))
   })
 }
 
@@ -10115,18 +10213,13 @@ export async function getRecentXcswaps(
  */
 async function xcswapRowsAt(height: number, extrinsicIndex?: number): Promise<ActivityRow[]> {
   const res = await client.query({
-    query: `SELECT ${XCSWAP_COLUMNS_SQL} FROM price_data.xcswap_orders FINAL
-            WHERE block_height = {h:UInt32}
-            ${extrinsicIndex == null ? '' : 'AND extrinsic_index = {i:UInt32}'}
+    query: `SELECT ${XCSWAP_COLUMNS_SQL}
+            FROM ${xcswapSourceSql(`block_height = {h:UInt32}${extrinsicIndex == null ? '' : ' AND extrinsic_index = {i:UInt32}'}`)}
             ORDER BY event_index ASC`,
     query_params: { h: height, i: extrinsicIndex ?? 0 },
     format: 'JSONEachRow',
   })
-  const orders = await res.json<RawXcswapOrderRow>()
-  if (!orders.length) return []
-  const prices = await ensurePrices()
-  const settlements = xcswapSettlementsFor(orders.map(o => o.deposit_address))
-  return orders.map(o => xcswapRowFromOrder(o, prices, settlements.get(o.deposit_address.toLowerCase()) ?? null))
+  return xcswapRowsFromOrders(await res.json<RawXcswapOrderRow>())
 }
 
 /**
@@ -10148,14 +10241,13 @@ async function xcswapRowsAt(height: number, extrinsicIndex?: number): Promise<Ac
 export async function adoptOrphanXcswapLegs<T extends ActivityRow>(rows: T[], opts: { assetId?: number } = {}): Promise<T[]> {
   const present = new Set(rows.filter(r => r.type === 'xcswap' && r.extrinsicIndex != null).map(r => `${r.blockHeight}:${r.extrinsicIndex}`))
   const orphanKey = (r: ActivityRow) => r.type === 'xcm' && r.xcmDir === 'out' && r.extrinsicIndex != null
-    && r.who?.accountId.toLowerCase() === XCSWAP_EMITTER_ACCOUNT && !present.has(`${r.blockHeight}:${r.extrinsicIndex}`)
+    && r.who != null && XCSWAP_CONTRACT_ACCOUNTS.has(r.who.accountId.toLowerCase()) && !present.has(`${r.blockHeight}:${r.extrinsicIndex}`)
     ? `${r.blockHeight}:${r.extrinsicIndex}` : null
   const orphans = new Set(rows.map(orphanKey).filter((k): k is string => k != null))
   if (!orphans.size) return rows
   const heights = [...new Set([...orphans].map(k => Number(k.split(':')[0])))]
   const res = await client.query({
-    query: `SELECT ${XCSWAP_COLUMNS_SQL} FROM price_data.xcswap_orders FINAL
-            WHERE block_height IN {h:Array(UInt32)}
+    query: `SELECT ${XCSWAP_COLUMNS_SQL} FROM ${xcswapSourceSql('block_height IN {h:Array(UInt32)}')}
             ORDER BY block_height ASC, event_index ASC`,
     query_params: { h: heights },
     format: 'JSONEachRow',
@@ -10165,12 +10257,10 @@ export async function adoptOrphanXcswapLegs<T extends ActivityRow>(rows: T[], op
   // Every extrinsic an order was placed in; only these legs are swap plumbing.
   const placed = new Set(orders.map(o => `${o.block_height}:${o.extrinsic_index}`))
   const adoptable = opts.assetId == null ? orders : orders.filter(o => Number(o.asset_in) === opts.assetId)
-  const prices = adoptable.length ? await ensurePrices() : null
-  const settlements = xcswapSettlementsFor(adoptable.map(o => o.deposit_address))
   const swaps = new Map<string, ActivityRow[]>()
-  for (const o of adoptable) {
-    const key = `${o.block_height}:${o.extrinsic_index}`
-    swaps.set(key, [...(swaps.get(key) ?? []), xcswapRowFromOrder(o, prices!, settlements.get(o.deposit_address.toLowerCase()) ?? null)])
+  for (const row of await xcswapRowsFromOrders(adoptable)) {
+    const key = `${row.blockHeight}:${row.extrinsicIndex}`
+    swaps.set(key, [...(swaps.get(key) ?? []), row])
   }
   const adopted = new Set<string>()
   return rows.flatMap(r => {
@@ -10213,9 +10303,11 @@ export async function getXcDestination(slug: string): Promise<XcDestinationDetai
   const destination = xcDestinationBySlug(slug)
   if (!destination) return null
   return cached(`explorer:xc-destination:${destination.platform}`, 30_000, async () => {
-    const [prices, spot, orders] = await Promise.all([
+    const [prices, spot, days, orders] = await Promise.all([
       ensurePrices(),
       xcDestinationSpotPrices(),
+      // What a delivery with no value of its own was worth the day it was made.
+      loadForeignCandles(destination.platform, '1d', 86_400).catch(() => []),
       // Every order ever placed — 62 today and growing by a handful a week, so the
       // whole set is the bound. The destination filter can only be applied to
       // orders the sweep has resolved, so an unresolved one counts toward neither
@@ -10224,11 +10316,19 @@ export async function getXcDestination(slug: string): Promise<XcDestinationDetai
     ])
     const mine = orders.filter(r => r.xcswapDestAsset === destination.oneClickId)
     const byAsset = new Map<number, { asset: AssetRef; swaps: number; amount: bigint }>()
-    let soldUsd = 0, deliveredUsd = 0, settled = 0
+    const closeOfDay = new Map(days.map(c => [new Date(c.time * 1000).toISOString().slice(0, 10), Number(c.close)]))
+    const deliveredValue = (r: ActivityRow): number | null => {
+      if (r.xcswapDestAmountUsd != null) return r.xcswapDestAmountUsd
+      const close = closeOfDay.get(r.timestamp.slice(0, 10))
+      const amount = r.xcswapDestAmount != null ? Number(r.xcswapDestAmount) : r.xcswapPayout ? Number(r.xcswapPayout.amount) / r.xcswapPayout.orders : null
+      return close && amount != null ? amount / 10 ** destination.decimals * close : null
+    }
+    let soldUsd = 0, deliveredUsd = 0, settled = 0, valued = 0
     const recipients = new Set<string>()
     for (const r of mine) {
       if (r.valueUsd != null) soldUsd += r.valueUsd
-      if (r.xcswapDestAmountUsd != null) deliveredUsd += r.xcswapDestAmountUsd
+      const delivered = r.xcswapStatus === 'SUCCESS' ? deliveredValue(r) : null
+      if (delivered != null) { deliveredUsd += delivered; valued += 1 }
       if (r.xcswapStatus === 'SUCCESS') settled += 1
       if (r.xcswapRecipient) recipients.add(r.xcswapRecipient)
       if (!r.assetIn || !r.amountIn) continue
@@ -10253,7 +10353,7 @@ export async function getXcDestination(slug: string): Promise<XcDestinationDetai
       // Absent rather than zero when nothing has settled: "no swaps yet" and
       // "swaps worth nothing" are different statements.
       soldUsd: mine.length ? soldUsd : null,
-      deliveredUsd: settled ? deliveredUsd : null,
+      deliveredUsd: valued ? deliveredUsd : null,
       recipientCount: recipients.size,
       firstAt: times[0] ?? null,
       lastAt: times[times.length - 1] ?? null,
@@ -10404,6 +10504,14 @@ export const XC_DESTINATIONS: XcDestination[] = [
     // show; a shielded recipient would not be linkable at all.
     explorerAccountBase: 'https://blockchair.com/zcash/address/',
     explorerTxBase: 'https://blockchair.com/zcash/transaction/',
+  },
+  {
+    // Held as nBTC inside NEAR Intents and withdrawn to the recipient's own Bitcoin address.
+    platform: 'btc', oneClickId: 'nep141:nbtc.bridge.near', symbol: 'BTC', name: 'Bitcoin',
+    decimals: 8, chain: 'btc', chainName: 'Bitcoin',
+    origin: { ecosystem: 'bitcoin', chainId: 'btc', assetId: null },
+    explorerAccountBase: 'https://mempool.space/address/',
+    explorerTxBase: 'https://mempool.space/tx/',
   },
 ]
 // Negative, so it can never be mistaken for — or collide with — a registry id.
@@ -13214,10 +13322,16 @@ export interface ActivityRow {
   xcswapDestDecimals?: number | null
   xcswapDestAmount?: string | null
   xcswapDestAmountUsd?: number | null
+  /** The one payout that delivered this order together with others of its trade. */
+  xcswapPayout?: { amount: string; orders: number } | null
   /** Recipient in the destination chain's own address format, never an SS58/H160. */
   xcswapRecipient?: string | null
   xcswapDestTxHash?: string | null
   xcswapRefundReason?: string | null
+  /** The trade an intent-placed order belongs to; every order of a DCA intent names the same one. */
+  xcswapTrade?: string
+  /** What such an order asked for, as its own on-chain terms state it. */
+  xcswapTerms?: { destinationAsset: string; recipient: string; deadline: string; refundTo: string }
   votePallet?: string
   // Referendum identity for the row's link, plus the off-chain title. Set only for
   // ConvictionVoting/Democracy rows: Council and Technical Committee votes are not
@@ -13288,6 +13402,10 @@ export interface ActivityRow {
   // Destination-chain transaction, once the journey lands there — the far end's
   // counterpart to fromTxUrl (Basescan/Solscan/Etherscan, per chain).
   destTxUrl?: string | null
+  // The transfer's journey as our own readers of both chains saw it: where it stands,
+  // when it left and arrived and, for a Wormhole message, how many guardians signed it.
+  // Absent when no reader saw it.
+  journey?: JourneySummary
   // How the transfer crossed, when it crossed a bridge rather than only XCM
   // ('Snowbridge', 'Wormhole', 'Basejump'). Resolved from the journey index with
   // fromChain, and deliberately not versioned: Snowbridge v1 and v2 differ in the
@@ -14467,7 +14585,7 @@ function hexString(v: unknown): string | null {
 // get the same ETH-prefixed truncated form Hydration's own EVM accounts use
 // (see evmAccountForm/evmFromAccountId), so resolveDisplayAccountId can find a
 // bound substrate owner for it exactly as it would for a local account.
-function h160AccountId(h160: string): string {
+export function h160AccountId(h160: string): string {
   return reservedH160AccountId(h160.slice(2)) ?? `0x45544800${h160.slice(2)}0000000000000000`
 }
 // The display half of a cross-chain account pill: the icon, tag and identity of
@@ -16237,7 +16355,37 @@ async function xcmDestinationsByExtrinsic(blockListSql: string): Promise<Map<str
     const dest = xcmDestinationFromCallArgs(xcmCallDestinationArgs(row))
     if (dest) out.set(executedXcmExtrinsicKey(row.block_height, row.extrinsic_index), dest)
   }
+  for (const [key, dest] of await nestedXcmDestinations(`block_height IN (${blockListSql})`)) if (!out.has(key)) out.set(key, dest)
   return out
+}
+
+/**
+ * The destination of the sends made inside a batch, a proxy or an EVM dispatch, which
+ * `xcm_call_destinations` does not hold. An extrinsic whose sends go to different places
+ * names none: nothing says which of them a withdrawal belongs to.
+ */
+async function nestedXcmDestinations(where: string): Promise<Map<string, NonNullable<ReturnType<typeof xcmDestinationFromCallArgs>>>> {
+  const res = await client.query({
+    query: `SELECT block_height, extrinsic_index, ${XCM_CALL_DESTINATION_COLUMNS_SQL}
+            FROM price_data.xcm_nested_call_destinations FINAL WHERE ${where}`,
+    format: 'JSONEachRow',
+  })
+  const byExt = new Map<string, NonNullable<ReturnType<typeof xcmDestinationFromCallArgs>>[]>()
+  for (const row of await res.json<{ block_height: number; extrinsic_index: number } & Record<string, unknown>>()) {
+    const dest = xcmDestinationFromCallArgs(xcmCallDestinationArgs(row))
+    const key = executedXcmExtrinsicKey(row.block_height, row.extrinsic_index)
+    if (dest) byExt.set(key, [...(byExt.get(key) ?? []), dest])
+  }
+  return new Map([...byExt].flatMap(([key, dests]) => {
+    const one = soleXcmDestination(dests)
+    return one ? [[key, one] as const] : []
+  }))
+}
+/** The one place several sends go, or null when they differ. The message id is one send's own. */
+export function soleXcmDestination<T extends Pick<ActivityRow, 'destChain' | 'destAccount'> & { messageId?: string }>(dests: readonly T[]): T | null {
+  const [first, ...rest] = dests
+  if (!first || rest.some(d => d.destChain !== first.destChain || d.destAccount?.address !== first.destAccount?.address)) return null
+  return rest.length ? { ...first, messageId: undefined } : first
 }
 
 /** One executor-dispatched send's destination, read from its own call args. */
@@ -16249,7 +16397,8 @@ async function executedXcmDestinationOf(height: number, index: number): Promise<
     format: 'JSONEachRow',
   })
   const row = (await res.json<Record<string, unknown>>())[0]
-  return row ? xcmDestinationFromCallArgs(xcmCallDestinationArgs(row)) : null
+  return (row && xcmDestinationFromCallArgs(xcmCallDestinationArgs(row)))
+    ?? (await nestedXcmDestinations(`block_height = ${Number(height)} AND extrinsic_index = ${Number(index)}`)).get(executedXcmExtrinsicKey(height, index)) ?? null
 }
 
 type RouterNetSwap = { assetIn: number; amountIn: string; assetOut: number }
@@ -16455,7 +16604,7 @@ const EVM_PARACHAINS = new Set([2004, 3369]) // Moonbeam, Mythos
 // end chain — so the badge and the account ENCODING follow that chain (SS58
 // for substrate, H160 for EVM, base58 for Solana). Returns null for unknown
 // consensus systems (row keeps its local hop display).
-function externalChainRef(urnStr: string, account: string, formatted?: string): { chain: string; paraId: number | null; account?: ActivityRow['destAccount'] } | null {
+export function externalChainRef(urnStr: string, account: string, formatted?: string): { chain: string; paraId: number | null; account?: ActivityRow['destAccount'] } | null {
   const urn = /^urn:ocn:([a-z0-9-]+):([0-9a-zA-Zx]+)$/.exec(urnStr)
   if (!urn) return null
   const [, consensus, chainId] = urn
@@ -16493,7 +16642,11 @@ function externalChainRef(urnStr: string, account: string, formatted?: string): 
     }
     return { chain: ocnChainName(urnStr) ?? 'Ethereum', paraId: null, account: acct }
   }
-  // Chains with no account model here (Sui) still name their end of the journey; the
+  // A Sui address is its 32 bytes in hex, with no encoding of its own.
+  if (consensus === 'sui' && h?.length === 66) {
+    return { chain: 'Sui', paraId: null, account: remoteAccountRef('AccountId32', h, resolveDisplayAccountId(h), h, `https://suiscan.xyz/mainnet/account/${h}`) }
+  }
+  // Chains with no account model here still name their end of the journey; the
   // formatted address is shown without a link rather than being dropped.
   const chain = ocnChainName(urnStr)
   if (!chain) return null
@@ -16583,7 +16736,8 @@ export function originTxExplorerUrl(urnStr: string, txHash: string | null): stri
 
 // Our own chain, as the crosschain index names it. A journey with Hydration at an
 // end says nothing about a counterparty there — it names us.
-const HYDRATION_JOURNEY_URN = 'urn:ocn:polkadot:2034'
+const HYDRATION_JOURNEY_CHAIN = 'polkadot:2034'
+const HYDRATION_JOURNEY_URN = `urn:ocn:${HYDRATION_JOURNEY_CHAIN}`
 
 // A message topic id travels with every leg that carries it, so the journey a row's
 // id resolves to is not always the leg the row represents: it can be one that STARTED
@@ -16607,6 +16761,26 @@ export function journeyIsOwnRemoteSend(
     && !!src.destination && src.destination !== HYDRATION_JOURNEY_URN
 }
 
+// A program the relay chain runs here pays its fee from the relay's own account and refunds
+// it there, so that account is the far side of both rows. Since late 2025 such programs
+// arrive through AssetHub, where Polkadot's governance now lives.
+const RELAY_OWN_ACCOUNT = `0x506172656e74${'0'.repeat(52)}`
+export function applyRelayOwnAccount(rows: readonly ActivityRow[]): void {
+  for (const r of rows) {
+    if (r.type !== 'xcm' || r.who?.accountId !== RELAY_OWN_ACCOUNT || r.extrinsicIndex != null) continue
+    if (r.xcmDir === 'in') r.fromAccount ??= externalAccountRef(RELAY_OWN_ACCOUNT, RELAY_XCM_NETWORK)
+    else r.destAccount ??= externalAccountRef(RELAY_OWN_ACCOUNT, RELAY_XCM_NETWORK)
+  }
+}
+
+// The account on the sibling a leftover came back from: the one that began the journey
+// here, when it is also the one credited. Anyone else's credit under a shared topic is
+// left without a sender rather than given this one.
+export function returnedFrom(row: Pick<ActivityRow, 'who' | 'fromParachainId'>, src: Pick<XcmJourneySource, 'from'>): ActivityRow['fromAccount'] {
+  if (row.fromParachainId == null || !src.from || row.who?.accountId.toLowerCase() !== src.from.toLowerCase()) return undefined
+  return externalChainRef(`urn:ocn:polkadot:${row.fromParachainId}`, src.from)?.account
+}
+
 async function applyXcmInSources(rows: ActivityRow[]): Promise<void> {
   // An arrival from NEAR is never asked: the journey index names the relayer that
   // published its VAA as the sender (applyNearOrigin reads the real one).
@@ -16623,8 +16797,9 @@ async function applyXcmInSources(rows: ActivityRow[]): Promise<void> {
     if (!src) continue
     // A journey that started here is not this arrival's leg — sharing a topic id only
     // says the two travelled together. Its far end is where we SENT something, which
-    // is not where this row came from, so the row keeps its own hop-chain badge.
-    if (journeyStartedHere(src)) continue
+    // is not where this row came from, so the row keeps its own hop-chain badge. What
+    // comes back (the fees that chain did not use) is still that journey's own account's.
+    if (journeyStartedHere(src)) { r.fromAccount = returnedFrom(r, src) ?? r.fromAccount; continue }
     const origin = externalChainRef(src.origin, src.from, src.fromFormatted)
     if (!origin) continue
     r.fromChain = origin.chain
@@ -16760,11 +16935,67 @@ async function applyXcmOutDests(rows: ActivityRow[]): Promise<void> {
 // of lookups per request; both passes share the journey cache.
 async function applyXcmJourneys(rows: ActivityRow[]): Promise<void> {
   await refreshSettlingAnnotations(rows)
+  await nameOwnSends(rows)
   await applyNearBridgeSources(rows)
   await applyFastRelaySources(rows)
   await applyXcmInSources(rows)
   await applyXcmOutRemoteSources(rows)
   await applyXcmOutDests(rows)
+  applyRelayOwnAccount(rows)
+  await applyJourneyState(rows)
+}
+
+export interface OwnSend { journeyId: string; block: number; extrinsicIndex: number; eventIndex: number }
+
+// XTokens and a program the executor ran leave no event that names their message, only a
+// hash; the crosschain watcher read the message itself. One send in the extrinsic is the
+// row's; of several, an XTokens row's is the last one queued before its event.
+export function messageOfSend(row: Pick<ActivityRow, 'blockHeight' | 'extrinsicIndex' | 'eventIndex' | 'xcmExecuted'>, sends: readonly OwnSend[]): string | null {
+  const own = sends.filter(s => s.block === row.blockHeight && s.extrinsicIndex === row.extrinsicIndex)
+  if (own.length <= 1) return own[0]?.journeyId ?? null
+  if (row.xcmExecuted || row.eventIndex == null) return null
+  return own.filter(s => s.eventIndex < row.eventIndex!).sort((a, b) => b.eventIndex - a.eventIndex)[0]?.journeyId ?? null
+}
+
+async function nameOwnSends(rows: ActivityRow[]): Promise<void> {
+  const unnamed = rows.filter(r => r.type === 'xcm' && r.xcmDir === 'out' && !r.messageId && r.extrinsicIndex != null)
+  if (!unnamed.length) return
+  const res = await client.query({
+    query: `SELECT journey_id, block_height, JSONExtractInt(detail, 'extrinsicIndex') AS xi, event_index FROM price_data.crosschain_observations FINAL
+            WHERE chain = 'polkadot:2034' AND stage = 'sent' AND protocol = 'xcm' AND dropped = 0 AND JSONHas(detail, 'extrinsicIndex')
+              AND block_height IN {blocks:Array(UInt64)}`,
+    query_params: { blocks: [...new Set(unnamed.map(r => r.blockHeight))] }, format: 'JSONEachRow', clickhouse_settings: { max_threads: 2 },
+  })
+  const sends = (await res.json<{ journey_id: string; block_height: string; xi: string; event_index: number }>())
+    .map((s): OwnSend => ({ journeyId: s.journey_id, block: Number(s.block_height), extrinsicIndex: Number(s.xi), eventIndex: Number(s.event_index) }))
+  for (const r of unnamed) {
+    const id = messageOfSend(r, sends)
+    if (id) r.messageId = id
+  }
+}
+
+// Where each transfer stands, from our own readers of the far chain. An arrival's row is
+// its delivery, whatever else was seen of it; a send is under way until the far chain
+// confirms it. A row built without the far transaction takes it from there too.
+async function applyJourneyState(rows: ActivityRow[]): Promise<void> {
+  const crossing = rows.filter(r => (r.type === 'xcm' || r.type === 'xcswap') && r.messageId)
+  if (!crossing.length) return
+  const journeys = await journeysFor(crossing.map(r => r.messageId!))
+  if (!journeys.size) return
+  const now = Date.now()
+  for (const r of crossing) {
+    const j = journeys.get(r.messageId!.toLowerCase())
+    if (!j) continue
+    // A send that answers an arrival can carry the arrival's topic; its journey is not this leg.
+    if (r.xcmDir === 'out' && j.dest === HYDRATION_JOURNEY_CHAIN) continue
+    const status = r.xcmDir === 'in' ? (r.xcmTrapped ? 'failed' : 'delivered') : j.received ? journeyStatus(j, now)
+      // A far transaction the row already names is a delivery no reader had to see.
+      : r.destTxUrl ? 'delivered' : journeyStatus(j, now)
+    r.journey = journeySummary(j, status)
+    if (r.xcmDir === 'in') r.journey.receivedAt ??= new Date(activityRowTimestampMs(r)).toISOString()
+    if (r.xcmDir === 'out' && j.received?.txHash) r.destTxUrl ??= originTxExplorerUrl(`urn:ocn:${j.received.chain}`, j.received.txHash)
+    if (r.xcmDir === 'in' && j.sent?.txHash) r.fromTxUrl ??= originTxExplorerUrl(`urn:ocn:${j.sent.chain}`, j.sent.txHash)
+  }
 }
 
 // Wormhole Native Token Transfers — the direct route that replaced Moonbeam Routed
@@ -16802,7 +17033,11 @@ export const WORMHOLE_CHAIN_URNS: Record<number, string> = {
   47: 'urn:ocn:ethereum:999',
 }
 
-export interface NttTransferSent { recipient: string; refundAddress: string; amount: string; recipientChain: number }
+export interface NttTransferSent {
+  recipient: string; refundAddress: string; amount: string; recipientChain: number
+  // The manager's own number for the message, which the published message repeats.
+  managerSequence?: string
+}
 
 // NttManager.TransferSent(bytes32 indexed recipient, bytes32 indexed refundAddress,
 //                         uint256 amount, uint256 fee, uint16 recipientChain, uint64 msgSequence)
@@ -16822,7 +17057,24 @@ export function decodeNttTransferSent(topics: string[], data: string): NttTransf
   const amount = BigInt('0x' + word(0)).toString()
   const recipientChain = Number(BigInt('0x' + word(2)))
   if (!Number.isInteger(recipientChain) || recipientChain <= 0) return null
-  return { recipient: recipient.toLowerCase(), refundAddress: refundAddress.toLowerCase(), amount, recipientChain }
+  return {
+    recipient: recipient.toLowerCase(), refundAddress: refundAddress.toLowerCase(), amount, recipientChain,
+    ...(body.length >= 64 * 4 ? { managerSequence: BigInt('0x' + word(3)).toString() } : {}),
+  }
+}
+
+// The Wormhole message a send left as: its VAA id, which is its journey's id, is the
+// publishing transceiver and the core bridge's sequence for it.
+interface NttMessagePublished { manager: string; managerSequence: string; journeyId: string }
+export function decodeNttMessagePublished(topics: string[], data: string): NttMessagePublished | null {
+  const published = parseLogMessagePublished(topics, data)
+  const message = published ? parseNttTransceiverMessage(published.payload) : null
+  if (!published || !message) return null
+  return {
+    manager: '0x' + message.sourceManager.slice(-40).toLowerCase(),
+    managerSequence: BigInt(message.messageId).toString(),
+    journeyId: `${HYDRATION_WORMHOLE_CHAIN_ID}/${published.emitter.replace(/^0x/, '').toLowerCase().padStart(64, '0')}/${published.sequence}`,
+  }
 }
 
 // The destination as this file names chains and accounts. An EVM chain takes the low 20
@@ -17006,7 +17258,7 @@ export async function nttManagers(): Promise<NttManagerRef[]> {
   return refs
 }
 
-interface NttSentLog { manager: string; sent: NttTransferSent; claimed?: boolean }
+interface NttSentLog { manager: string; sent: NttTransferSent; journeyId?: string; claimed?: boolean }
 export interface NttExtrinsicLogs {
   sent: NttSentLog[]
   redeemed: Set<string>     // manager H160s that logged TransferRedeemed here
@@ -17023,6 +17275,7 @@ export interface NttExtrinsicLogs {
 // The feeds read them through nttLogsFor; the extrinsic page from its own EVM.Log events.
 export function decodeNttExtrinsicLogs(logs: Iterable<{ contract: string; topics: string[]; data: string }>): NttExtrinsicLogs {
   const entry: NttExtrinsicLogs = { sent: [], redeemed: new Set<string>(), sourceChains: [], journeyIds: [], executorPaid: [] }
+  const published: NttMessagePublished[] = []
   for (const log of logs) {
     const contract = log.contract.toLowerCase()
     if (log.topics[0]?.toLowerCase() === NTT_TRANSFER_REDEEMED_TOPIC) entry.redeemed.add(contract)
@@ -17030,12 +17283,18 @@ export function decodeNttExtrinsicLogs(logs: Iterable<{ contract: string; topics
     if (paid) entry.executorPaid.push(paid.amountPaid)
     const sent = decodeNttTransferSent(log.topics, log.data)
     if (sent) entry.sent.push({ manager: contract, sent })
+    const message = decodeNttMessagePublished(log.topics, log.data)
+    if (message) published.push(message)
     const received = decodeNttReceivedMessage(log.topics, log.data)
     if (received) {
       entry.sourceChains.push(received.sourceChain)
       const journeyId = nttJourneyMessageId(received)
       if (journeyId) entry.journeyIds.push(journeyId)
     }
+  }
+  // The manager numbers its messages and names that number in both logs.
+  for (const s of entry.sent) {
+    s.journeyId = published.find(m => m.manager === s.manager && m.managerSequence === s.sent.managerSequence)?.journeyId
   }
   return entry
 }
@@ -17061,7 +17320,7 @@ function nttMemoBlock(key: string): number {
 // flag surviving on a shared memo entry would eat the pairing of every later
 // request. `redeemed`/`sourceChains` are only read, so they stay shared.
 function nttLogsCopy(entry: NttExtrinsicLogs): NttExtrinsicLogs {
-  return { sent: entry.sent.map(s => ({ manager: s.manager, sent: s.sent })), redeemed: entry.redeemed, sourceChains: entry.sourceChains, journeyIds: [...entry.journeyIds], executorPaid: [...entry.executorPaid] }
+  return { sent: entry.sent.map(s => ({ manager: s.manager, sent: s.sent, journeyId: s.journeyId })), redeemed: entry.redeemed, sourceChains: entry.sourceChains, journeyIds: [...entry.journeyIds], executorPaid: [...entry.executorPaid] }
 }
 async function nttLogsFor(pairs: Iterable<string>): Promise<Map<string, NttExtrinsicLogs>> {
   const requested = [...new Set(pairs)]
@@ -17084,7 +17343,7 @@ async function nttLogsFor(pairs: Iterable<string>): Promise<Map<string, NttExtri
       query: `SELECT block_height, event_index, extrinsic_index, lower(contract_address) AS contract, topics, data
               FROM price_data.raw_evm_logs
               WHERE (block_height, extrinsic_index) IN (${tuples})
-                AND topic0 IN ('${NTT_TRANSFER_SENT_TOPIC}','${NTT_RECEIVED_MESSAGE_TOPIC}','${NTT_TRANSFER_REDEEMED_TOPIC}','${WORMHOLE_EXECUTOR_REQUEST_TOPIC}')
+                AND topic0 IN ('${NTT_TRANSFER_SENT_TOPIC}','${WORMHOLE_TOPIC.logMessagePublished}','${NTT_RECEIVED_MESSAGE_TOPIC}','${NTT_TRANSFER_REDEEMED_TOPIC}','${WORMHOLE_EXECUTOR_REQUEST_TOPIC}')
               LIMIT 1 BY block_height, event_index`,
       format: 'JSONEachRow',
     })
@@ -17142,6 +17401,7 @@ export function nttSendRow(leg: NttLeg, entry: NttExtrinsicLogs | undefined, pri
   const match = candidates.find(s => s.sent.amount === leg.amount) ?? (candidates.length === 1 ? candidates[0] : undefined)
   if (match) {
     match.claimed = true
+    if (match.journeyId) row.messageId = match.journeyId
     const dest = nttDestination(match.sent)
     const ref = dest ? externalChainRef(dest.urn, dest.account) : null
     if (ref) {
@@ -17192,12 +17452,12 @@ export function nttArrivalRow(leg: NttLeg, entry: NttExtrinsicLogs | undefined, 
 // logs name a NEAR account only by its sha256, and an arrival's VAA only by the contract
 // that called the manager. Read from an in-memory index — a miss schedules its sync and
 // leaves the row chain-only until a later request.
-function farAccountRef(account: FarAccount): NonNullable<ActivityRow['destAccount']> {
+export function farAccountRef(account: FarAccount): NonNullable<ActivityRow['destAccount']> {
   return { kind: 'AccountId32', accountId: '', raw: '', address: account.address, subscanUrl: account.url, ...(account.label ? { label: account.label } : {}) }
 }
 export function applyNearDestination(row: ActivityRow, sent: NttTransferSent): void {
   if (sent.recipientChain !== NEAR_WORMHOLE_CHAIN_ID || (row.destAccount && row.destTxUrl)) return
-  const found = nearSendDestination(sent.recipient, sent.amount)
+  const found = nearSendDestination(sent.recipient, sent.amount, row.messageId)
   // The refund address is the recipient's implicit account whenever it hashes to the
   // recipient, which names it with no NEAR read at all.
   const implicit = found ? null : nearRecipientFromRefund(sent.recipient, sent.refundAddress)
@@ -17729,8 +17989,8 @@ async function getRecentFastRelayIn(limit: number, from?: string, to?: string, a
 async function refreshSettlingAnnotations(rows: ActivityRow[]): Promise<void> {
   const swaps = rows.filter(r => r.type === 'xcswap' && r.xcswapDepositAddress)
   if (swaps.length) {
-    const settlements = xcswapSettlementsFor(swaps.map(r => r.xcswapDepositAddress!))
-    for (const r of swaps) Object.assign(r, xcswapSettlementFields(settlements.get(r.xcswapDepositAddress!.toLowerCase()) ?? null))
+    const settlements = xcswapSettlementsFor(swaps.map(xcswapRowKey))
+    for (const r of swaps) Object.assign(r, xcswapSettlementFields(settlements.get(xcswapRowKey(r)) ?? null, r.xcswapTerms))
   }
   // The relay index the feeds last built, read without waiting: a serve is not a reason
   // to rebuild it, and a page served alongside its other enrichment must not be held
@@ -17762,11 +18022,31 @@ function awaitsSettlement(row: ActivityRow): boolean {
   return row.fastRelay?.role === 'delivery' && row.fastRelay.pair == null && !!row.messageId
 }
 
+// A delivery relayed through Moonbeam carries no message here; the crosschain watcher's
+// relay backfill recorded which one it was (src/crosschain/retiredRelay.ts). With its id
+// the row is enriched like any other arrival.
+async function nameRetiredRelayMessages(rows: ActivityRow[]): Promise<void> {
+  const unnamed = rows.filter(r => r.fastRelay?.role === 'delivery' && !r.messageId && r.who)
+  if (!unnamed.length) return
+  const blocks = [...new Set(unnamed.map(r => Number(r.blockHeight)))]
+  const res = await client.query({
+    query: `SELECT journey_id, block_height, recipient FROM price_data.crosschain_observations FINAL
+            WHERE protocol = 'basejump' AND stage = 'received' AND chain = 'polkadot:2034' AND block_height IN {blocks:Array(UInt64)}`,
+    query_params: { blocks }, format: 'JSONEachRow', clickhouse_settings: { max_threads: 2 },
+  })
+  const ids = new Map((await res.json<{ journey_id: string; block_height: string; recipient: string }>()).map(o => [`${o.block_height}:${o.recipient}`, o.journey_id]))
+  for (const r of unnamed) {
+    const id = ids.get(`${r.blockHeight}:${r.who!.accountId.toLowerCase()}`)
+    if (id) r.messageId = id
+  }
+}
+
 // A delivery's sender and origin transaction are the settlement's: the fast message does
 // not name its sender, but the one origin transaction published both messages, and the
 // NTT half is what Ocelloids indexes. Runs before applyXcmInSources, which then leaves a
 // row it resolved alone.
 async function applyFastRelaySources(rows: ActivityRow[]): Promise<void> {
+  await nameRetiredRelayMessages(rows)
   const deliveries = rows.filter(r => r.fastRelay?.role === 'delivery' && r.fastRelay.pairMessageId && !r.fromAccount)
   if (!deliveries.length) return
   const sources = await xcmJourneySourcesFor(deliveries.map(r => ({
@@ -19686,7 +19966,7 @@ export async function getIntentOrders(ids: string[]): Promise<Map<string, Intent
     const res = await client.query({
       query: `SELECT toString(intent_id) AS intent_id, seq, owner, kind, asset_in, asset_out, amount_in, amount_out, partial, partial_min, slippage_ppm, budget, period, deadline_ms, forward_contract, match_until_ms, block_height, extrinsic_index, toString(block_timestamp) AS ts
               FROM (
-                SELECT intent_id, seq, owner, kind, asset_in, asset_out, amount_in, amount_out, partial, partial_min, slippage_ppm, budget, period, deadline_ms, forward_contract, match_until_ms, block_height, block_timestamp, extrinsic_index
+                SELECT intent_id, seq, owner, kind, asset_in, asset_out, amount_in, amount_out, partial, partial_min, slippage_ppm, budget, period, deadline_ms, if(forward_contract != '', forward_contract, JSONExtractString(args_json, 'intent', 'onResolved', 'contract')) AS forward_contract, match_until_ms, block_height, block_timestamp, extrinsic_index
                 FROM price_data.intent_orders FINAL
                 WHERE intent_id IN (${missing.map(id => `toUInt128('${id}')`).join(',')})
               )`,
@@ -19718,7 +19998,7 @@ export function intentRowFromEvent(
   const order = orders.get(parts.intentId) ?? null
   // A placement is self-describing; every other row needs its order for the
   // actor and the pair. A row whose order is unknown still renders its amounts.
-  const placed = parts.action === 'Place' ? (args.intent as { data?: { __kind?: string; value?: Record<string, unknown> }; deadline?: unknown; onResolved?: { value?: { contract?: string } } | null } | undefined) : undefined
+  const placed = parts.action === 'Place' ? (args.intent as { data?: { __kind?: string; value?: Record<string, unknown> }; deadline?: unknown; onResolved?: { contract?: string; value?: { contract?: string } } | null } | undefined) : undefined
   const kind: 'swap' | 'dca' | undefined = order?.kind ?? (placed?.data?.__kind === 'Dca' ? 'dca' : placed?.data?.__kind === 'Swap' ? 'swap' : undefined)
   const assetInId = order?.assetIn ?? (placed ? Number(placed.data?.value?.assetIn) : NaN)
   const assetOutId = order?.assetOut ?? (placed ? Number(placed.data?.value?.assetOut) : NaN)
@@ -19734,7 +20014,7 @@ export function intentRowFromEvent(
   const amountOut = e.event_name === INTENT_DCA_COMPLETED ? settled?.amountOut ?? null : parts.amountOut ?? order?.amountOut ?? null
   const deadlineMs = order?.deadlineMs ?? (placed ? Number(intentNum(placed.deadline) ?? 0) || null : null)
   const partial = order?.partial ?? (placed ? (placed.data?.value?.partial as { __kind?: string } | undefined)?.__kind === 'Yes' : undefined)
-  const forward = order?.forwardContract ?? placed?.onResolved?.value?.contract ?? null
+  const forward = order?.forwardContract ?? placed?.onResolved?.contract ?? placed?.onResolved?.value?.contract ?? null
   const row: ActivityRow = {
     type: 'intent', blockHeight: e.block_height, timestamp: e.ts, eventIndex: e.event_index, extrinsicIndex: e.extrinsic_index,
     who: owner ? accountRef(owner) : null, to: null, asset: null, assetIn: aIn, assetOut: aOut,
@@ -21376,9 +21656,13 @@ async function contestedHookDispatchEnds(rows: readonly ActivityRow[]): Promise<
 }
 
 // `assetId` names the asset an asset-scoped feed is about (adoptOrphanXcswapLegs).
-async function suppressActivityPlumbing<T extends ActivityRow>(rows: T[], opts: { keepPot?: boolean; assetId?: number } = {}): Promise<T[]> {
+// `foldIntents` folds an ICE intent's rows into the cross-chain swaps it placed; only for
+// a feed that can hold those swaps (feedHoldsXcswaps).
+async function suppressActivityPlumbing<T extends ActivityRow>(rows: T[], opts: { keepPot?: boolean; assetId?: number; foldIntents?: boolean } = {}): Promise<T[]> {
   const ends = await contestedHookDispatchEnds(rows)
-  const out = await suppressDustTransferRows(suppressXcswapPlumbingRows(await adoptOrphanXcswapLegs(suppressIcePotSettlementTrades(suppressSubordinateActivityRows(rows, ends), opts.keepPot), { assetId: opts.assetId })))
+  let out = await suppressDustTransferRows(suppressXcswapPlumbingRows(await adoptOrphanXcswapLegs(suppressIcePotSettlementTrades(suppressSubordinateActivityRows(rows, ends), opts.keepPot), { assetId: opts.assetId })))
+  // Last: until here an intent's rows still own its transfers and the pot's trades.
+  if (opts.foldIntents) out = await suppressXcswapIntentRows(out)
   await applyXcmFeeUsd(out)
   return out
 }
@@ -22808,7 +23092,7 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
       // reward claim, vote, or XCM journey can reappear merely because the
       // caller selected `type=transfer`.
       const classificationPages = type === 'trade' ? sourcePages : allSources
-      rows = (await suppressActivityPlumbing(classificationPages.flatMap(source => source.rows)))
+      rows = (await suppressActivityPlumbing(classificationPages.flatMap(source => source.rows), { foldIntents: feedHoldsXcswaps(type, action) }))
         .filter(r => !(r.type === 'trade' && isFeePurchaseSwap(feeSwapKeys, r)))
       plumbingApplied = true
       if (type !== 'all') rows = rows.filter(r => activityTypeMatchesFamily(r, type))
@@ -22911,7 +23195,7 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
     rows = (await getVoteFeedRows(limit, from, to, offset, filters, withCollective)).map(voteActivityRow)
   }
   if (locallyPaged && !classified) sourceSaturated = rows.length >= fetchN
-  if (!plumbingApplied) rows = await suppressActivityPlumbing(rows)
+  if (!plumbingApplied) rows = await suppressActivityPlumbing(rows, { foldIntents: feedHoldsXcswaps(type, action) })
   if (type !== 'all') rows = rows.filter(r => activityTypeMatchesFamily(r, type))
   if (filters.min != null && filters.unit !== 'token') await applyHistoricalUsd(rows, activityHistPick)
   rows = rows.filter(r => activityRowMatchesFilters(r, filters) && activityRowMatchesAction(r, action))
@@ -25917,7 +26201,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
     !(t.extrinsicIndex != null && otcExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`))))
   const userTrades = dropShareRoutedTrades(trades, activityExtrinsicSet(liquidity))
   const userMm = mm.filter(r => !isModuleAcct(r.who))
-  let rows = (await suppressActivityPlumbing([...userTransfers, ...userTrades, ...dcaFailures, ...rewards, ...liquidity, ...staking, ...bonds, ...strategies, ...votes, ...xcm, ...xcmIn, ...xcmOutRemote, ...xcmExecuted, ...nttOut, ...nttIn, ...userMm, ...otc, ...intents, ...xcswaps, ...userV3Trades, ...v3Liquidity, ...hsmTrades], { assetId }))
+  let rows = (await suppressActivityPlumbing([...userTransfers, ...userTrades, ...dcaFailures, ...rewards, ...liquidity, ...staking, ...bonds, ...strategies, ...votes, ...xcm, ...xcmIn, ...xcmOutRemote, ...xcmExecuted, ...nttOut, ...nttIn, ...userMm, ...otc, ...intents, ...xcswaps, ...userV3Trades, ...v3Liquidity, ...hsmTrades], { assetId, foldIntents: feedHoldsXcswaps(type, action) }))
     .filter(r => !(r.type === 'trade' && isFeePurchaseSwap(feeSwapKeys, r)))
   if (type !== 'all') rows = rows.filter(r => activityTypeMatchesFamily(r, type))
   rows = rows.filter(r => activityRowMatchesAction(r, action))
@@ -29366,7 +29650,9 @@ async function planExactActivity(
 
   const all = enumeratedActivityAll(enumerated)
   const perBlock = new Map<number, number>()
-  for (const row of all) {
+  // The page folds an intent into the swaps it placed, so the count does too; `all` keeps
+  // the intent's rows for the transfers they own.
+  for (const row of feedHoldsXcswaps(type, action) ? await suppressXcswapIntentRows(all) : all) {
     // `all` asks for no family filter at all, exactly as the classifier's own
     // `type !== 'all'` guard does — otherwise every enumerated row would be counted out
     // of the merged feed and the total would fall short of the chips that make it up.
@@ -30311,7 +30597,7 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
   const userMm = mmTx.filter(r => !isModuleAcct(r.who))
   // The ICE pot's own page keeps its settlement trades: there they are what it did.
   const keepPot = accounts.some(a => a.toLowerCase() === ICE_POT_ACCOUNT)
-  let merged = (await suppressActivityPlumbing([...userTrades, ...scopedTransfers, ...dcaTrades, ...rewards, ...liq, ...staking, ...bonds, ...strategies, ...intents, ...xcswaps, ...v3Acts, ...voteRows, ...userMm, ...otc, ...xcm], { keepPot }))
+  let merged = (await suppressActivityPlumbing([...userTrades, ...scopedTransfers, ...dcaTrades, ...rewards, ...liq, ...staking, ...bonds, ...strategies, ...intents, ...xcswaps, ...v3Acts, ...voteRows, ...userMm, ...otc, ...xcm], { keepPot, foldIntents: feedHoldsXcswaps(type, action) }))
     .filter(r => !(r.type === 'trade' && isFeePurchaseSwap(feeSwapKeys, r)))
   if (type && type !== 'all') merged = merged.filter(r => activityTypeMatchesFamily(r, type))
   merged = merged.filter(r => activityRowMatchesFilters(r, filters) && activityRowMatchesAction(r, action))
@@ -30815,7 +31101,8 @@ async function getScopedAccountActivity(
 //     current only when its enumerated snapshot was read for the mark (builtAtWatermark),
 //     since cachedSwr serves a superseded snapshot while its refresh runs;
 //   - it is not a pool venue's page, which reads the venue's own sources;
-//   - no row still waits on an off-chain or later-block settlement (awaitsSettlement).
+//   - no row still waits on an off-chain or later-block settlement (awaitsSettlement), nor
+//     on a cross-chain journey under way, whose state a held row states as it was.
 // Otherwise it keeps the backstop it always had. Whatever no mark covers and no condition
 // above excludes — a registry change that reroutes a share token's legs, an XCM journey's
 // remote annotation, an identity display — is bounded by the hold itself, below the
@@ -30828,7 +31115,7 @@ export function scopedActivityPageTtlMs(page: {
 }): number {
   const held = page.settled && page.mark > 0 && page.provenance.venue === false
     && builtAtWatermark(page.provenance.generation, page.mark)
-    && !page.rows.some(awaitsSettlement)
+    && !page.rows.some(row => awaitsSettlement(row) || (row.journey != null && isUnderWay(row.journey.status)))
   return held ? SETTLED_ACTIVITY_PAGE_MS : page.dated ? 30_000 : 60_000
 }
 

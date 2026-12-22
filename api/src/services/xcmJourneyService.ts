@@ -1,4 +1,10 @@
-// Remote-side context for XCM rows. Hydration's own chain data cannot see past
+// Remote-side context for XCM rows, from two indexes. Our own readers of the other
+// chains (crosschainJourneys.ts) are asked first and win wherever they saw the send;
+// Ocelloids, below, answers for what they did not: history from before they ran, and the
+// chains they have no endpoint for. It is optional — without its token everything it
+// already taught us still serves from ClickHouse.
+//
+// Hydration's own chain data cannot see past
 // its own hop: inbound programs open with ClearOrigin (no sending account,
 // only origin chain + message topic id), and outbound junctions name only the
 // first hop (a Wormhole transfer to Solana looks like a Moonbeam transfer to
@@ -17,6 +23,7 @@
 // Ocelloids is never awaited by an explorer request.
 
 import type { ClickHouseClient } from '../db/client.ts'
+import { journeyBridge, journeysFor, type Journey } from './crosschainJourneys.ts'
 
 const OCELLOIDS_URL = process.env.EXPLORER_OCELLOIDS_URL?.trim() || 'https://api.ocelloids.net'
 // XCM source enrichment is opt-in via EXPLORER_OCELLOIDS_TOKEN. When it is
@@ -638,6 +645,59 @@ function queueBackgroundRefresh(
 // displayed origin, because holding a bridged asset on AssetHub and forwarding it
 // looks identical from here and is not the same journey.
 export async function xcmJourneySourcesFor(keys: { messageId: string; timestampMs: number; bridge?: boolean }[]): Promise<Map<string, XcmJourneySource>> {
+  const out = new Map<string, XcmJourneySource>()
+  if (!keys.length) return out
+  const own = await journeysFor(keys.map(k => k.messageId))
+  const theirs = await indexedJourneySources(keys.filter(k => !isWholeSource(sourceOfJourney(own.get(k.messageId.toLowerCase())))))
+  for (const key of keys) {
+    const source = joinSources(sourceOfJourney(own.get(key.messageId.toLowerCase())), theirs.get(key.messageId) ?? null)
+    if (source) out.set(key.messageId, source)
+  }
+  return out
+}
+
+const isWholeSource = (s: XcmJourneySource | null): boolean => !!s && !!s.from && !!s.originTx
+  // An AssetHub send can be the middle of a transfer that began on Ethereum or further
+  // out; only an index of those chains can say so.
+  && s.origin !== 'urn:ocn:polkadot:1000'
+
+/** Our own reading of a journey in the shape the rows are enriched from. */
+export function sourceOfJourney(j: Journey | undefined): XcmJourneySource | null {
+  // A hop names the chain it had the message from, even when that chain's own send is unread.
+  if (!j || (!j.sent && !j.origin)) return null
+  const bridge = journeyBridge(j)
+  const inbound = j.dest === 'polkadot:2034'
+  const protocol = bridge === 'Snowbridge' ? 'snowbridge' : bridge === 'Wormhole' ? 'wh_ntt' : 'xcm'
+  return {
+    from: j.sender, to: j.recipient, fromFormatted: j.senderNative, toFormatted: '',
+    origin: `urn:ocn:${j.origin}`, destination: `urn:ocn:${j.dest}`,
+    originTx: j.sent?.txHash || null, destTx: j.received?.txHash || null, correlationId: '',
+    originProtocol: inbound ? protocol : 'xcm', destProtocol: inbound ? 'xcm' : protocol,
+  }
+}
+
+/**
+ * One source from both indexes. Ours is what the origin chain itself said; theirs fills
+ * what it left open, and replaces an end only where it reaches past ours: a transfer we
+ * saw leave AssetHub that they saw begin on Solana.
+ */
+export function joinSources(own: XcmJourneySource | null, theirs: XcmJourneySource | null): XcmJourneySource | null {
+  if (!own || !theirs) return own ?? theirs
+  const beyond = (mine: string, other: string): boolean => mine !== URN_HYDRATION && mine.startsWith('urn:ocn:polkadot:') && !!other && !other.startsWith('urn:ocn:polkadot:')
+  const start = beyond(own.origin, theirs.origin) ? theirs : own
+  const end = beyond(own.destination, theirs.destination) ? theirs : own
+  const fill = <K extends 'from' | 'fromFormatted' | 'originTx'>(key: K): XcmJourneySource[K] =>
+    start[key] || (theirs.origin === start.origin ? theirs[key] : start[key])
+  const fillEnd = <K extends 'to' | 'toFormatted' | 'destTx'>(key: K): XcmJourneySource[K] =>
+    end[key] || (theirs.destination === end.destination ? theirs[key] : end[key])
+  return {
+    from: fill('from'), fromFormatted: fill('fromFormatted'), originTx: fill('originTx'), origin: start.origin, originProtocol: start.originProtocol,
+    to: fillEnd('to'), toFormatted: fillEnd('toFormatted'), destTx: fillEnd('destTx'), destination: end.destination, destProtocol: end.destProtocol,
+    correlationId: theirs.correlationId,
+  }
+}
+
+async function indexedJourneySources(keys: { messageId: string; timestampMs: number; bridge?: boolean }[]): Promise<Map<string, XcmJourneySource>> {
   const out = new Map<string, XcmJourneySource>()
   if (!keys.length) return out
   for (const key of keys) {

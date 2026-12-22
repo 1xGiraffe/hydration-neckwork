@@ -1002,6 +1002,7 @@ export function activityPath(row: ActivityRow): string {
       case 'trade': return row.dca ? 'dca' : 'swap'
       case 'dca': return 'dca'
       case 'xcm': return 'cross-chain'
+      case 'xcswap': return 'cross-chain-swap'
       case 'liquidity': return row.liqAction === 'Remove' ? 'remove-liquidity'
         : row.liqAction === 'Create' ? 'create-pool'
           : row.liqAction === 'Destroy' ? 'destroy-pool'

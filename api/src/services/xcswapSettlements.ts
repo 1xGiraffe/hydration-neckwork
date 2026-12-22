@@ -54,6 +54,8 @@ export interface XcswapSettlement {
   /** Raw integer amount delivered, in the destination asset's smallest unit. */
   amountOut: string | null
   amountOutUsd: number | null
+  /** Set instead of `amountOut` when one payout delivered several orders of a trade. */
+  sharedPayout?: { amount: string; orders: number }
   /** What actually reached the deposit address, and its dollar value there. */
   depositedAmount: string | null
   depositedAmountUsd: number | null
@@ -99,11 +101,12 @@ export function xcswapSettlementsEnabled(): boolean {
   return Boolean(config.oneClickToken)
 }
 
-export function xcswapSettlementsFor(depositAddresses: readonly string[]): Map<string, XcswapSettlement> {
+/** Settlements by key: an order's 1Click deposit address, or intentOrderKey for an intent-placed one. */
+export function xcswapSettlementsFor(keys: readonly string[]): Map<string, XcswapSettlement> {
   const out = new Map<string, XcswapSettlement>()
-  for (const address of depositAddresses) {
-    const hit = settlements.get(address.toLowerCase())
-    if (hit) out.set(address.toLowerCase(), hit)
+  for (const key of keys) {
+    const hit = settlements.get(key.toLowerCase())
+    if (hit) out.set(key.toLowerCase(), hit)
   }
   return out
 }
@@ -209,7 +212,123 @@ async function unresolvedDepositAddresses(): Promise<string[]> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Orders placed by an ICE intent (clickhouse/schema/029_xcswap_v2.sql).
+//
+// 1Click does not know their deposit addresses, and their payout is on NEAR or beyond,
+// where nothing of ours reads. The swap scanner follows them there; when its endpoint is
+// configured the same sweep asks it once per unfinished trade. One trade is every order
+// of one auth path: a DCA intent places several, each swapped on its own, and paid out
+// one by one or together.
+// ---------------------------------------------------------------------------
+
+export const intentOrderKey = (sequence: string | number): string => `order:${sequence}`
+
+interface TradeStamp { blockTimestamp?: number; txHash?: string }
+export interface SwapTradeResponse {
+  trade?: { destination_asset?: string; recipient?: string; status?: string }
+  orders?: { seq?: string; state?: string; deposit_address?: string; swapped?: TradeStamp | null; outcome?: { at?: number; kind?: string; seq?: number } | null }[]
+  payouts?: { state?: string; amount?: string; token?: string | null; dest_tx?: string | null; dest_amount?: string | null; signed?: TradeStamp | null }[]
+}
+
+const wholeAmount = (v: unknown): string | null => typeof v === 'string' && /^\d+$/.test(v) ? v : null
+
+/** Each order's settlement, as the trade's own record states it, keyed by intentOrderKey. */
+export function settlementsFromTrade(body: SwapTradeResponse, fetchedAt = new Date().toISOString()): Map<string, XcswapSettlement> {
+  const out = new Map<string, XcswapSettlement>()
+  const asset = body.trade?.destination_asset ?? null
+  // An order is exchanged when it is swapped itself, or swept into a later order's swap.
+  const orders = (body.orders ?? []).filter(o => /^\d+$/.test(o.seq ?? '')).map(o => ({
+    o, at: o.state === 'swapped' ? o.swapped?.blockTimestamp ?? null : o.outcome?.kind === 'swept' ? o.outcome.at ?? null : null,
+  }))
+  // A payout covers whatever was exchanged since the one before it. The trades of the first
+  // day name no token on theirs; what they delivered is the trade's own asset.
+  const payouts = (body.payouts ?? [])
+    .filter(p => p.state === 'delivered' && (p.token == null || p.token === asset) && p.signed?.blockTimestamp != null)
+    .sort((a, b) => a.signed!.blockTimestamp! - b.signed!.blockTimestamp!)
+  const covered = new Map<string, { payout: typeof payouts[number]; orders: number }>()
+  let from = -Infinity
+  for (const payout of payouts) {
+    const to = payout.signed!.blockTimestamp!
+    const part = orders.filter(x => x.at != null && x.at > from && x.at <= to)
+    for (const x of part) covered.set(x.o.seq!, { payout, orders: part.length })
+    from = to
+  }
+  for (const { o } of orders) {
+    const paid = covered.get(o.seq!)
+    const refunded = o.outcome?.kind === 'refunded'
+    const amount = paid ? wholeAmount(paid.payout.dest_amount) ?? wholeAmount(paid.payout.amount) : null
+    out.set(intentOrderKey(o.seq!), {
+      depositAddress: (o.deposit_address ?? '').toLowerCase(),
+      status: paid ? 'SUCCESS' : refunded ? 'REFUNDED' : 'PROCESSING',
+      destinationAsset: asset,
+      destinationSymbol: null, destinationChain: null, destinationDecimals: null,
+      recipient: body.trade?.recipient ?? null,
+      // A payout that covers several orders names no single order's share.
+      amountOut: paid?.orders === 1 ? amount : null,
+      ...(paid && paid.orders > 1 && amount ? { sharedPayout: { amount, orders: paid.orders } } : {}),
+      amountOutUsd: null, depositedAmount: null, depositedAmountUsd: null,
+      refundReason: null,
+      // The payout is made on NEAR; an asset withdrawn from there lands in a transaction of its own chain.
+      destinationTxHash: paid ? paid.payout.dest_tx ?? (asset === 'nep141:wrap.near' ? paid.payout.signed?.txHash ?? null : null) : null,
+      correlationId: null, updatedAt: null, fetchedAt,
+    })
+  }
+  return out
+}
+
+// Trades with an order still moving, newest first. An order with no answer keeps its
+// trade on the list for as long as a refund could still settle it.
+const TRADE_FOLLOW_DAYS = 30
+const TRADES_PER_SWEEP = 60
+let tradesInFlight = false
+
+async function refreshIntentOrderSettlements(): Promise<void> {
+  if (!config.xcswapTradesUrl || !client || tradesInFlight) return
+  tradesInFlight = true
+  try {
+    const res = await client.query({
+      query: `SELECT auth_path, toString(order_sequence) AS seq, block_timestamp > now() - INTERVAL ${TRADE_FOLLOW_DAYS} DAY AS recent
+              FROM price_data.xcswap_intent_orders FINAL ORDER BY block_height DESC`,
+      format: 'JSONEachRow',
+    })
+    const placed = await res.json<{ auth_path: string; seq: string; recent: number }>()
+    const tradeOf = new Map(placed.map(r => [intentOrderKey(r.seq), r.auth_path]))
+    const unfinished = placed.filter(r => {
+      const known = settlements.get(intentOrderKey(r.seq))
+      return known ? !isTerminalXcswapStatus(known.status) && Boolean(Number(r.recent)) : true
+    })
+    const paths = [...new Set(unfinished.map(r => r.auth_path))].filter(p => /^0x[0-9a-f]{64}$/.test(p)).slice(0, TRADES_PER_SWEEP)
+    let cursor = 0
+    let reported = false
+    const worker = async (): Promise<void> => {
+      for (let path = paths[cursor++]; path; path = paths[cursor++]) {
+        try {
+          const answer = await fetch(`${config.xcswapTradesUrl.replace(/\/+$/, '')}/${path}`, {
+            headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(ONE_CLICK_TIMEOUT_MS),
+          })
+          if (!answer.ok) throw new Error(`HTTP ${answer.status}`)
+          // An answer speaks for the orders of the trade it was asked about, and no other's.
+          for (const [key, settlement] of settlementsFromTrade(await answer.json() as SwapTradeResponse)) {
+            if (tradeOf.get(key) === path) settlements.set(key, settlement)
+          }
+        } catch (err) {
+          if (!reported) console.error('[xcswap] trade status read failed:', err instanceof Error ? err.message : err)
+          reported = true
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(SWEEP_CONCURRENCY, paths.length) }, worker))
+  } finally {
+    tradesInFlight = false
+  }
+}
+
 export async function refreshXcswapSettlements(): Promise<void> {
+  await Promise.all([refreshOneClickSettlements(), refreshIntentOrderSettlements()])
+}
+
+async function refreshOneClickSettlements(): Promise<void> {
   if (!xcswapSettlementsEnabled() || !client || sweepInFlight) return
   sweepInFlight = true
   try {

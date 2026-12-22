@@ -453,6 +453,10 @@ export interface ActivityRow {
   xcswapRecipient?: string | null
   xcswapDestTxHash?: string | null
   xcswapRefundReason?: string | null
+  /** One payout that delivered this order together with others of its trade. */
+  xcswapPayout?: { amount: string; orders: number } | null
+  /** Where a cross-chain transfer stands, as readers of both chains saw it. */
+  journey?: { id: string; status: string; sentAt: string | null; receivedAt: string | null; guardians?: { signed: number; quorum: number; total: number } }
 }
 
 /* ============ search ============ */

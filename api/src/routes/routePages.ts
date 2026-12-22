@@ -14,7 +14,7 @@ import { productOfToken } from './assetProducts.ts'
 
 /** The router's ACTIVITY_SLUGS: /<slug>/<height>-<index> is that activity row's page. */
 export const ACTIVITY_SLUGS: readonly string[] = [
-  'swap', 'dca', 'transfer', 'cross-chain', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool',
+  'swap', 'dca', 'transfer', 'cross-chain', 'cross-chain-swap', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool',
   'claim-rewards', 'claim-referral-rewards', 'collect-fees', 'rebalance', 'compound',
   'lend', 'withdraw', 'borrow', 'repay', 'liquidate', 'staking', 'vote',
   'otc-place', 'otc-pull', 'otc-fill', 'bond-issue', 'bond-redeem',
@@ -90,6 +90,7 @@ export function routePage(path: string, bondFamilies: readonly string[]): string
     case 'referendum':
       return (a === 'opengov' || a === 'democracy') && isSafeId(b) ? 'Referendum' : 'Activity'
     case 'intent': return a && /^\d{1,39}$/.test(a) ? 'Intent' : null
+    case 'journey': return a && /^(0x[0-9a-f]{64}|\d{1,5}-[0-9a-f]{64}-\d{1,20})$/.test(a.toLowerCase()) ? 'Journey' : null
     case 'revenue': return a === 'users' ? 'RevenueUsers' : a === 'protocol' ? 'RevenueProtocol' : 'Revenue'
     case 'oracle': return a ? 'OracleFeed' : 'Oracles'
     case 'asset':

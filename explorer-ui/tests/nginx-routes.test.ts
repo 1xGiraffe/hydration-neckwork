@@ -51,6 +51,7 @@ const SAMPLES: string[] = [
   paths.dashboard(), paths.activity(), paths.blocks(), paths.block(17_000_000), paths.extrinsics(), paths.extrinsic('17000000-2'),
   paths.extrinsicAt(17_000_000, 2), paths.activityDetail('swap', '17000000-2'), paths.activityDetail('bil-repay', '17000000-e5'),
   paths.dcaSchedule(37_917), paths.dcaExecution(17_000_000, 4), paths.intent('340282366920938463463374607431768211455'),
+  paths.journey(`0x${'a'.repeat(64)}`), paths.journey(`2-${'0'.repeat(63)}a-2131`), paths.activityDetail('cross-chain-swap', '17000000-e5'),
   paths.referendum('opengov', 433), paths.referendum('democracy', 12), paths.governance(), paths.discussions(), paths.discussion('s123'),
   paths.discussion('42'), paths.discussionNew(), paths.governanceModeration(), paths.governanceMe(), paths.governancePropose(),
   '/governance/motion/council/7', '/governance/motion/tc/12', `/governance/tip/0x${'a'.repeat(64)}@1839287`,
@@ -69,10 +70,10 @@ describe('nginx routes every page the app builds', () => {
   it('covers every `paths` builder in the samples', () => {
     // A new builder must bring a sample, or this test would not see its pages.
     const built = new Set(SAMPLES.map(p => parseRoute(p).name))
-    for (const name of ['dashboard', 'activity', 'blocks', 'block', 'extrinsics', 'extrinsic', 'activity-detail', 'dca-schedule', 'dca-execution', 'intent', 'referendum', 'governance', 'discussions', 'discussion', 'discussionNew', 'governanceModeration', 'governanceMe', 'governancePropose', 'governanceSubject', 'events', 'event', 'accounts', 'account', 'contracts', 'security', 'tags', 'tags-hydration', 'tag', 'lists', 'list', 'assets', 'hdx', 'hollar', 'intents', 'juicer', 'bil', 'bonds', 'revenue', 'revenueUsers', 'revenueProtocol', 'volume', 'oracles', 'oracle', 'asset', 'xcDestination', 'holders', 'pool', 'v3pool', 'omnipool', 'liquidity', 'link-device', 'notifications', 'api-tokens', 'api-admin', 'mcp']) {
+    for (const name of ['dashboard', 'activity', 'blocks', 'block', 'extrinsics', 'extrinsic', 'activity-detail', 'dca-schedule', 'dca-execution', 'intent', 'journey', 'referendum', 'governance', 'discussions', 'discussion', 'discussionNew', 'governanceModeration', 'governanceMe', 'governancePropose', 'governanceSubject', 'events', 'event', 'accounts', 'account', 'contracts', 'security', 'tags', 'tags-hydration', 'tag', 'lists', 'list', 'assets', 'hdx', 'hollar', 'intents', 'juicer', 'bil', 'bonds', 'revenue', 'revenueUsers', 'revenueProtocol', 'volume', 'oracles', 'oracle', 'asset', 'xcDestination', 'holders', 'pool', 'v3pool', 'omnipool', 'liquidity', 'link-device', 'notifications', 'api-tokens', 'api-admin', 'mcp']) {
       expect(built.has(name as never), name).toBe(true)
     }
-    expect(Object.keys(paths).length).toBeLessThanOrEqual(62)
+    expect(Object.keys(paths).length).toBeLessThanOrEqual(63)
   })
 
   it('serves each one as a page, never the 404 fallback', () => {

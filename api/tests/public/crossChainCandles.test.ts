@@ -109,7 +109,8 @@ describe('foreign candle plumbing', () => {
     // An unpriced destination resolves to nothing, so the route 400s instead of
     // pricing it off an adjacent market.
     expect(platformForOneClickAsset('nep141:usdt.tether-token.near')).toBeUndefined()
-    expect(Object.keys(ONE_CLICK_PLATFORMS)).toHaveLength(2)
+    expect(platformForOneClickAsset('nep141:nbtc.bridge.near')).toBe('btc')
+    expect(Object.keys(ONE_CLICK_PLATFORMS)).toHaveLength(3)
   })
 
   it('has a Kraken interval for every bucket the price routes serve', () => {
