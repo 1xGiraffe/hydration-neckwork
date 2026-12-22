@@ -695,6 +695,37 @@ services:
       - IPFS_API_URL=http://hydration-neckwork-ipfs:5001
     command: ["src/scripts/sync-subsquare-content.ts", "--loop", "--cycle-minutes=${SUBSQUARE_CYCLE_MINUTES:-10}"]
 
+  # Reads the other ends of Hydration's cross-chain transfers (src/crosschain): origin
+  # chains' unfinalized heads, bridge contracts, guardian signatures. Everything it
+  # learns goes to price_data.crosschain_*; the api never calls these endpoints itself.
+  crosschain-watch:
+    <<: [*service, *hardened]
+    # Its own tag, not hydration-neckwork-indexer: that one belongs to the supervisor's workers.
+    image: hydration-neckwork-crosschain-watch
+    build: .
+    container_name: hydration-neckwork-crosschain-watch
+    # About 250 MiB with fifteen chains (one runtime metadata each) and 30 threads.
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 128
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      schema-bootstrap:
+        condition: service_completed_successfully
+    environment:
+      - CLICKHOUSE_HOST=http://clickhouse:8123
+      - CLICKHOUSE_USER=${CLICKHOUSE_APP_USER:-default}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_APP_PASSWORD:-${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}}
+      - RPC_URL=${RPC_URL:-https://hydration-rpc.neckwork.net}
+      # Optional: JSON of chain -> endpoint or list, e.g. {"polkadot:1000": ["https://…"],
+      # "ethereum:1": "https://…"} (src/crosschain/config.ts). A chain without one is not
+      # followed; empty follows none. Never commit populated values — URLs may carry keys.
+      - CROSSCHAIN_RPC_URLS=${CROSSCHAIN_RPC_URLS:-}
+      # Unset-only default (no colon): setting it EMPTY is the disable switch.
+      - WORMHOLE_SCAN_URL=${WORMHOLE_SCAN_URL-https://api.wormholescan.io}
+    command: ["src/crosschain/cli.ts"]
+
   # The one process that connects to URLs strangers wrote (src/governance/subsquare/
   # imageFetcher.ts): the sync's SSRF-guarded image fetch, in a container whose only
   # network reaches the internet and the sync — never ClickHouse, the IPFS RPC or any

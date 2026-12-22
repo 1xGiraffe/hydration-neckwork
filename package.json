@@ -35,6 +35,7 @@
     "@polkadot/util": "^14.0.1",
     "@polkadot/util-crypto": "^14.0.1",
     "@subsquid/rpc-client": "4.15.0",
+    "@subsquid/scale-codec": "4.0.1",
     "@subsquid/substrate-processor": "^8.8.1",
     "@subsquid/substrate-runtime": "^2.0.1",
     "@subsquid/util-internal-processor-tools": "4.4.0",

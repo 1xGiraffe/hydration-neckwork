@@ -1,0 +1,73 @@
+{
+ "id": "2/000000000000000000000000ba0cd32131b8206af4feb79a1a3aaf0aefe18b48/135",
+ "emitterChain": 2,
+ "emitterAddress": {
+  "hex": "000000000000000000000000ba0cd32131b8206af4feb79a1a3aaf0aefe18b48",
+  "native": "0xba0cd32131b8206af4feb79a1a3aaf0aefe18b48"
+ },
+ "sequence": "135",
+ "vaa": {
+  "raw": "AQAAAAgNAIbHjgQ9Ag3u/aDxSy2fWCazjpQEC5IGSTNIbbih1nXgWdyXdzzWLzKSjtqDhF8InR/4TNjFTRgDm+NOi1l2zSwAAaAty03VZqT7bQp9Op3bRUSW5U2t7aapKNFUnDmCsfwQWWbAKI9yCfgUDTjcOYBx0WkjtwuCzku0FFUJ5AXJKioBAkuIEgc24mSP8nbDm4KPcQtdJsn9moWr5oIYi5ITexy5STYkePy3FOqLxQLF6BKN9qN0zYiMcqdv3jzFZgz+Y/sABrIoOwaE7m79ccJOaBeQXmVomUPsmIxYg7YYaqvfMqDPERxzWLyUHn8uZZRMTVGMMQjXOSgFt9hyNzEe17Fb9YIBB3utVQEa8Iv7lsemHBr8vO62iroelYH7+TKbNXKFjkVeH0eEPum3qfELqVVrFQjchn8c8NNyD/O+V/HOgkXNoW8ACI9y3c78S4KdV1rTYsWupOWC97qomT2MUzNt2PCguOMaPV/GIRFre0WZTGNERiMbIKBtXBSLQNuiCibUCDWjws0BCdYJHj5/eI8dRprWOb7+KNPTZvJO25fJvGOr02IvNWp4GbytFiyLDd5jd8nUxIv0gIogEmlc8x4mwmFoiNjourIBCtKcQ+MZaYH37mrVqwzamUbPhHJtcrinq4r/I/Ua7P9QQUay75XXxQRCCLqLsqDeGLiUn4qHwOnQ0mXM8xkPl4oBDdzzMQmL34Gkkoa2qu2gFqKzBkWROPOsKzW4yUYMJCwZQLm26ieJq5BeML4PKVYzAO35twF2QlkoDr0pKyFmOw8BDlHvdoTSXLgrvjR3Kgu0iwfi1tL64kzLBrxj9K06jGELbYY7I7sYuuZS3PAXDC411TKr9Gt1neceiLWVnafS9wcBD45btbL93tbiPsI6+OJk+RxV6ALHXzcCAgq5fkytJ6Ebb1rCu8AsZ/C15Xb0Vl3Xi2TJ6ILUCH57TcRY5hkNYh4BEJo1UEFBFDuqg1lO29X6LfPsJOTowa/H3qGRoAe9QdijSAOEBOgXTo0AMTk/nwmgXL2lP/aOkqj8Z95g/ZumPrAAEmvt1yAPx90VlZRNr89ltC89J8awD3oBtCwRs1WWqBMYR4lBxrU2piw+2k5wtrOAiYhk6Tm24aGEhFa5ZH0cE/cBayoijwAAAAAAAgAAAAAAAAAAAAAAALoM0yExuCBq9P63mho6rwrv4YtIAAAAAAAAAIfKmUX/EAAAAAAAAAAAAAAAACg7FLXdNS4yFU3wFOqWg085XgS2AAAAAAAAAAAAAAAAtc73kNUqV/phntlu3WTFMo89z7cAkQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACFAAAAAAAAAAAAAAAATBbtpDnrvtm66WfWtriiZteOHT8AT5lOVFQIAAAAAAtnaOIAAAAAAAAAAAAAAADAKqo5siP+jQoOXE8n6tkIPHVswgAAAAAAAAAAAAAAABjddrMP1BIlfEzTyg5NwvrbcPPAAEkAAA==",
+  "guardianSetIndex": 8,
+  "isDuplicated": false
+ },
+ "content": {
+  "payload": {
+   "nttManagerMessage": {
+    "id": "0000000000000000000000000000000000000000000000000000000000000085",
+    "sender": "0x0000000000000000000000004c16eda439ebbed9bae967d6b6b8a266d78e1d3f"
+   },
+   "nttMessage": {
+    "additionalPayload": "",
+    "sourceToken": "0x000000000000000000000000c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "to": "0x00000000000000000000000018dd76b30fd412257c4cd3ca0e4dc2fadb70f3c0",
+    "toChain": 73,
+    "trimmedAmount": {
+     "amount": "191326434",
+     "decimals": 8
+    }
+   },
+   "transceiverMessage": {
+    "prefix": "9945ff10",
+    "recipientNttManager": "0x000000000000000000000000b5cef790d52a57fa619ed96edd64c5328f3dcfb7",
+    "sourceNttManager": "0x000000000000000000000000283b14b5dd352e32154df014ea96834f395e04b6",
+    "transceiverPayload": ""
+   }
+  },
+  "standarizedProperties": {
+   "appIds": [
+    "NATIVE_TOKEN_TRANSFER"
+   ],
+   "fromChain": 2,
+   "fromAddress": "0x4C16Eda439EbBeD9bAe967D6B6b8A266d78E1d3f",
+   "toChain": 73,
+   "toAddress": "0x18dd76B30Fd412257c4cd3ca0E4dc2FadB70f3C0",
+   "tokenChain": 2,
+   "tokenAddress": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+   "amount": "191326434",
+   "feeAddress": "0x4C16Eda439EbBeD9bAe967D6B6b8A266d78E1d3f",
+   "feeChain": 2,
+   "fee": "",
+   "normalizedDecimals": 8
+  },
+  "executorRequest": null
+ },
+ "sourceChain": {
+  "chainId": 2,
+  "timestamp": "2026-12-22T07:11:11Z",
+  "transaction": {
+   "txHash": "0x237a647ab9422b92ea805aebde887446674e5e9e557718462e2d94e07864c1a1"
+  },
+  "from": "0x4c16eda439ebbed9bae967d6b6b8a266d78e1d3f",
+  "status": "confirmed",
+  "fee": "0.00004771904385294",
+  "gasTokenNotional": "1451.12",
+  "feeUSD": "0.0692460589158782928",
+  "isSolanaShim": false
+ },
+ "data": {
+  "symbol": "WETH",
+  "tokenAmount": "1.91326434",
+  "usdAmount": "2774.55854793"
+ }
+}
