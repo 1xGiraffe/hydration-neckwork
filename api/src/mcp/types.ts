@@ -351,7 +351,8 @@ export interface ActivityRow {
   bridge?: string | null
   /**
    * A Wormhole Relay fast transfer is two rows: the relay pool's `delivery` (pays the
-   * user out of its inventory) and the NTT `settlement` (mints into the pool).
+   * user out of its inventory) and the NTT `settlement` (mints into the pool). Feeds
+   * carry the delivery; the settlement is on the pool's own page and its block.
    * `recipient` (settlement only) is the account the delivery paid — where it went.
    */
   fastRelay?: { role: 'delivery' | 'settlement'; recipient?: AccountRef | null }

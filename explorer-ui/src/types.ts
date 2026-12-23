@@ -1141,7 +1141,8 @@ export interface ActivityRow {
   // gross amount into the pool — usually after the delivery, but it can land first).
   // Each points at the other; `pair` is null until the other half is indexed, and
   // always null on a delivery with no `messageId` (a Moonbeam-era fill), which names
-  // no NTT transfer to pair with.
+  // no NTT transfer to pair with. Only the pool's own page and the settlement's block
+  // list the second row.
   fastRelay?: {
     role: 'delivery' | 'settlement'
     pool: AccountRef | null

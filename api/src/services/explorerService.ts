@@ -13417,7 +13417,9 @@ export interface ActivityRow {
   // SETTLEMENT, the NTT mint of the gross amount into the pool — usually minutes after
   // the delivery, but it can land before it. Each points at the other (`pair`, null
   // until the other half is indexed, and always null on a Moonbeam-era delivery, which
-  // carries no NTT message to pair by); `pool` is the relay's pool contract.
+  // carries no NTT message to pair by); `pool` is the relay's pool contract. The delivery
+  // is the transfer: a settlement is listed only for the accounts it touches and in its
+  // own block, never in a chain-wide or asset feed.
   // `pairMessageId` is the settlement's VAA id on a delivery row, which is how the
   // delivery borrows the settlement's journey to name its sender.
   fastRelay?: {
@@ -17673,6 +17675,9 @@ async function getRecentNttOut(limit: number, from?: string, to?: string, accoun
 // plain user deposits of the same assets outnumber real redeems ~250:1, so the log is
 // the classification, not an enrichment. Locking managers are excluded: their asset is
 // never minted here, and a native fee refund in a redeem extrinsic would read as one.
+//
+// The mint that repays the Wormhole Relay's pool is the second half of a transfer whose
+// activity is the pool's delivery, so only a page about the pool itself lists it.
 async function getRecentNttRedeems(limit: number, from?: string, to?: string, accounts?: string[], offset = 0, filters: ValueListFilters = {}): Promise<ActivityRow[]> {
   const tw = timeWindow(from, to)
   const acctList = accounts && accounts.length ? sqlAccountList(accounts) : null
@@ -17725,7 +17730,7 @@ async function getRecentNttRedeems(limit: number, from?: string, to?: string, ac
     }
     const rows = await fetchFilteredDeep(
       tw, want, fetchPage,
-      row => activityRowMatchesFilters(row, filters),
+      row => (acctList != null || row.fastRelay?.role !== 'settlement') && activityRowMatchesFilters(row, filters),
       row => row.blockHeight, row => row.eventIndex ?? -1,
       row => `${row.blockHeight}:${row.eventIndex}`,
       { pageState: () => pageState },
@@ -38131,9 +38136,11 @@ export async function getDailyActivity(scope: string, filters: DailyFilters = {}
         // message, so its sends (the manager-leg identity the feed dedupes to; for a
         // locking manager of an EVM-storage asset, whose leg is an ERC-20 log, one
         // TransferSent per send) and arrivals (one TransferRedeemed per mint or
-        // release) are counted from their own traces. assets_json is empty and the NTT
-        // arms mirror the feed's own classification → token filter N/A here, as before.
+        // release, less those that repay a fast delivery counted below) are counted from
+        // their own traces. assets_json is empty and the NTT arms mirror the feed's own
+        // classification → token filter N/A here, as before.
         const nttRefs = await nttManagers()
+        const repaid = [...(await fastRelayIndex()).settlementOf.values()].map(s => `(${s.blockHeight},${s.extrinsicIndex})`)
         const palletRefs = nttRefs.filter(m => m.erc20 == null)
         const erc20Refs = nttRefs.filter(m => m.erc20 != null)
         const nttArms = nttRefs.length ? `${palletRefs.length ? `
@@ -38152,6 +38159,7 @@ export async function getDailyActivity(scope: string, filters: DailyFilters = {}
             FROM price_data.raw_evm_logs
             WHERE ${since} AND topic0 = '${NTT_TRANSFER_REDEEMED_TOPIC}'
               AND lower(contract_address) IN (${[...new Set(nttRefs.map(m => `'${m.manager}'`))].join(',')})
+              ${repaid.length ? `AND (block_height, ifNull(extrinsic_index, 4294967295)) NOT IN (${repaid.join(',')})` : ''}
             GROUP BY d` : ''
         // Wormhole Relay fast deliveries are cross-chain rows too, one per pool Filled log.
         const fastRelayArm = `

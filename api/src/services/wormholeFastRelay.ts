@@ -146,7 +146,7 @@ export interface FastRelayFill { block: number; pool: string }
 export interface FastRelayLeg { block_height: number; ts: string; event_index: number; extrinsic_index: number | null; from_acc: string; to_acc: string; amount: string; asset_id: number }
 // A candidate settlement: a `Currencies.Deposited` into a pool inside an extrinsic.
 export interface FastRelayDeposit { block_height: number; ts: string; event_index: number; extrinsic_index: number; asset_id: number; amount: string }
-export interface FastRelaySettlement { blockHeight: number; eventIndex: number; ts: string; amount: string; assetId: number; journeyId: string | null }
+export interface FastRelaySettlement { blockHeight: number; eventIndex: number; extrinsicIndex: number; ts: string; amount: string; assetId: number; journeyId: string | null }
 export interface FastRelayRows { fills: FastRelayFill[]; legs: FastRelayLeg[]; deposits: FastRelayDeposit[] }
 
 export interface FastRelayIndex {
@@ -207,7 +207,7 @@ export function buildFastRelayIndex(rows: FastRelayRows, inputs: Map<string, str
     if (!key || !deliveryLegOf.has(key)) continue
     const vaa = vaaFromReceiveMessageInput(input!)
     settlementOf.set(key, {
-      blockHeight: Number(d.block_height), eventIndex: Number(d.event_index), ts: d.ts, amount: String(d.amount), assetId: Number(d.asset_id),
+      blockHeight: Number(d.block_height), eventIndex: Number(d.event_index), extrinsicIndex: Number(d.extrinsic_index), ts: d.ts, amount: String(d.amount), assetId: Number(d.asset_id),
       journeyId: vaa ? `${vaa.emitterChain}/${vaa.emitterAddress.replace(/^0x/, '')}/${vaa.sequence}` : null,
     })
     settlementKeyOf.set(`${d.block_height}:${d.event_index}`, key)

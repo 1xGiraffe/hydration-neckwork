@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { beforeEach, describe, it, expect } from 'vitest'
 import {
   buildFastRelayIndex,
   fastRelayDeliveryFromInput,
@@ -16,7 +16,9 @@ import {
   type FastRelayRowSource,
   type FastRelayRows,
 } from '../src/services/wormholeFastRelay.ts'
-import { annotateFastRelaySettlements, fastRelayDeliveryRow, type ActivityRow } from '../src/services/explorerService.ts'
+import { resetCacheForTests } from '../src/services/cache.ts'
+import { annotateFastRelaySettlements, fastRelayDeliveryRow, getAddressActivity, getRecentActivity, initExplorerService, type ActivityRow } from '../src/services/explorerService.ts'
+import { initTagService } from '../src/services/tagService.ts'
 
 // Real Hydration bytes, one transfer end to end. Ethereum tx 0xb512…9833 by
 // 0x553f…7775 published the relay's fast message (seq 7) and an NTT transfer
@@ -164,7 +166,7 @@ describe('the fast-relay membership rule', () => {
     expect(hook.xcmFees).toBeUndefined()
 
     const l = leg(1, 1, POOL, USER, '100')
-    const s = { blockHeight: 2, eventIndex: 1, ts: '', amount: '130', assetId: 21, journeyId: null }
+    const s = { blockHeight: 2, eventIndex: 1, extrinsicIndex: 1, ts: '', amount: '130', assetId: 21, journeyId: null }
     expect(fastRelayFeeRaw(l, s)).toBe('30')
     expect(fastRelayFeeRaw(l, { ...s, amount: '100' })).toBeNull()
     expect(fastRelayFeeRaw(l, { ...s, amount: '99' })).toBeNull()
@@ -306,5 +308,43 @@ describe('the fast-relay index store', () => {
     setFail(true)
     expect(await store.index(15_000_001, source)).toBe(good)
     expect(errors).toHaveLength(2)
+  })
+})
+
+// One transfer delivered by the pool and then repaid to it: the reads it takes, all else empty.
+describe('a relayed transfer in the feeds', () => {
+  const MANAGER = '0x' + '77'.repeat(20)
+  const DELIVERY = leg(14_980_518, 7, POOL, USER, '19900000')
+  const SETTLEMENT = { ...deposit(14_980_973, 4, '20000000'), who: POOL }
+  beforeEach(() => {
+    const answer = (q: string): unknown[] => {
+      if (q.includes('raw_ingestion_state')) return [{ head: 15_000_000 }]
+      if (q.includes('EVMAccounts.NttMinterSet')) return [{ asset_id: 21, minter: MANAGER }]
+      if (q.includes('AS contract\n') && q.includes('raw_evm_logs')) return [{ block_height: 14_980_518, event_index: 9, contract: '0x' + POOL.slice(10, 50) }]
+      if (q.includes('(block_height, from_account) IN')) return [DELIVERY]
+      if (q.includes("event_name = 'Currencies.Deposited'") && q.includes('extrinsic_index IS NOT NULL') && (q.includes(`'${POOL}'`) || !q.includes('who IN'))) return [SETTLEMENT]
+      if (q.includes("'transaction', 'value', 'input'")) return [...INPUTS].map(([k, input]) => ({ block_height: Number(k.split(':')[0]), extrinsic_index: 2, input }))
+      if (q.includes('(14980973,2)') && q.includes('raw_evm_logs')) return [{ block_height: 14_980_973, event_index: 3, extrinsic_index: 2, contract: MANAGER, topics: ['0x504e6efe18ab9eed10dc6501a417f5b12a2f7f2b1593aed9b89f9bce3cf29a91', '0x' + '01'.repeat(32)], data: '0x' }]
+      const counted = q.includes('per_block') && /arrayCumSum\(\[([\d,-]*)\]\), \[([\d,]*)\]/.exec(q)
+      if (counted) {
+        let block = 0
+        let cum = 0
+        const rows = counted[2].split(',').map(Number)
+        return counted[1].split(',').map((d, i) => ({ block_height: block += Number(d), block_rows: rows[i], cum_rows: String(cum += rows[i]), total_rows: String(rows.length), total: String(rows.length) }))
+      }
+      return []
+    }
+    resetCacheForTests()
+    const client = { query: async ({ query }: { query: string }) => ({ json: async () => answer(query) }) } as never
+    initTagService(client)
+    initExplorerService(client)
+  })
+  const ids = (rows: ActivityRow[]) => rows.map(r => [r.blockHeight, r.eventIndex, r.fastRelay?.role])
+
+  it('is one activity, the delivery to its recipient', async () => {
+    expect(ids(await getRecentActivity(10, undefined, undefined, 0, 'xcm'))).toEqual([[14_980_518, 7, 'delivery']])
+  })
+  it('keeps the repayment on the page of the pool it repaid', async () => {
+    expect(ids((await getAddressActivity(POOL, 'xcm', 10, 0))!)).toContainEqual([14_980_973, 4, 'settlement'])
   })
 })
