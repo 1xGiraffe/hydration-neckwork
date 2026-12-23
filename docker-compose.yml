@@ -1178,6 +1178,35 @@ services:
     ports:
       - "127.0.0.1:8081:80"
 
+  # Link-preview pictures (og/): one 1200x630 PNG per page of the explorer and Preis, which
+  # their nginx serve as /og/<page path>.png. Its own process, so drawing never takes the
+  # explorer api's event loop; it holds no credentials and reads the api over `ui`, plus
+  # token icons from the hosts og/src/kit/icons.ts names.
+  og:
+    <<: [*service, *hardened]
+    build:
+      context: ./og
+      dockerfile: Dockerfile
+      additional_contexts:
+        ops: ./ops
+        fonts: ./fonts-src
+    container_name: hydration-neckwork-og
+    networks:
+      - ui
+    # Unconditional, as for api-mcp: a card whose data cannot be read is drawn in words.
+    depends_on:
+      - api
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 128
+    cpus: 2
+    environment:
+      - EXPLORER_API_URL=http://hydration-neckwork-api:3000
+      # Finished cards, oldest dropped first past this size.
+      - OG_CACHE_MAX_BYTES=${OG_CACHE_MAX_BYTES:-2000000000}
+    volumes:
+      - og_cache:/var/cache/og
+
   preis-ui:
     <<: [*service, *hardened]
     # Unprivileged nginx (UID 10001, its Dockerfile): read-only root; the pid file and the
@@ -1250,6 +1279,7 @@ volumes:
   forum_backups:
   ipfs_data:
   solidity_compilers:
+  og_cache:
 
 networks:
   neckwork:

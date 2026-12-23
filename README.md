@@ -84,6 +84,7 @@ SQD archive + Hydration RPC
   - `api/src/mcp/` — the `api-mcp` service, a Model Context Protocol surface for LLM agents. It owns no tables and no SQL: every answer is an HTTP call to the explorer `api`, so a number an agent reads is the number the Explorer page shows.
   - Each tree's imports are pinned by an isolation test, so the private `user_*` tables stay unreachable from the external surfaces. See the Public API, Data API, and MCP server sections in [AGENTS.md](AGENTS.md).
 - `explorer-ui/` is the block explorer; `preis-ui/` is the price-chart application.
+- `og/` draws the link-preview picture of every Explorer and Preis page.
 - `ops/` contains the ingestion supervisor's image and the nightly backup scripts; the
   supervisor script itself is `scripts/ingestion-supervisor.sh`.
 
@@ -187,6 +188,7 @@ npm ci
 npm --prefix api ci
 npm --prefix explorer-ui ci
 npm --prefix preis-ui ci
+npm --prefix og ci
 npm run check:all
 ```
 
