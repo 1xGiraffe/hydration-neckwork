@@ -300,6 +300,27 @@ describe('trigger reads through snapshotMoneyMarketPositions', () => {
     ])
   })
 
+  it('asks again when the node is busy, so a refusal leaves no hole in a holder\'s history', async () => {
+    vi.useFakeTimers()
+    try {
+      const word = (n: number) => n.toString(16).padStart(64, '0')
+      const busy = () => new Response('<html>', { status: 429, statusText: 'Too Many Requests' })
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => busy()).mockImplementationOnce(async () => busy())
+        .mockImplementation(async (_url, init) => {
+          const { id } = JSON.parse(String(init!.body)) as { id: string }
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id, result: `0x${[5, 4, 3, 2, 1, 9].map(word).join('')}` }))
+        })
+      const read = snapshotMoneyMarketPositions([USER], 15_000_000, '2026-10-10 10:00:00', 'rpc', {
+        marketKeys: ['core'], evidenceFor: () => ({ trigger: 'cadence' }), warningSourceKind: 'trigger_snapshot',
+      })
+      await vi.runAllTimersAsync()
+      const result = await read
+      expect(result.warnings).toEqual([])
+      expect(result.positions).toHaveLength(1)
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    } finally { vi.useRealTimers() }
+  })
+
   it('batches eth_calls in one request and answers a reverted call with null', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
       ok: true, status: 200, statusText: 'OK',

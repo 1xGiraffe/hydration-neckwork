@@ -335,8 +335,8 @@ function moneyMarketEthCallTimeoutMs(): number {
 }
 
 function moneyMarketPositionConcurrency(): number {
-  const configured = Number.parseInt(process.env.RAW_MONEY_MARKET_POSITION_CONCURRENCY ?? '8', 10)
-  return Number.isSafeInteger(configured) && configured > 0 ? Math.min(configured, 20) : 8
+  const configured = Number.parseInt(process.env.RAW_MONEY_MARKET_POSITION_CONCURRENCY ?? '3', 10)
+  return Number.isSafeInteger(configured) && configured > 0 ? Math.min(configured, 20) : 3
 }
 
 function moneyMarketBatchSize(): number {
@@ -397,11 +397,31 @@ function userPositionRequest(userAddress: string, blockHeight: number, poolProxy
   }
 }
 
+// The node answers 429 to a client over its share of concurrent requests. That says
+// nothing about the position asked for, and a read given up on is never made again: the
+// holder's history would keep a hole at this block. So a refusal is waited out.
+const BUSY_RETRY_BASE_MS = 250
+const BUSY_RETRY_MAX_MS = 4_000
+const BUSY_RETRY_FOR_MS = 60_000
+
 async function fetchMoneyMarketRpc(rpcUrl: string, body: unknown): Promise<unknown> {
+  const giveUpAt = performance.now() + BUSY_RETRY_FOR_MS
+  for (let attempt = 0; ; attempt++) {
+    const response = await postMoneyMarketRpc(rpcUrl, body)
+    if (response.ok) return response.json()
+    if (response.status !== 429 || performance.now() >= giveUpAt) {
+      throw new Error(`Money Market eth_call failed with HTTP ${response.status} ${response.statusText}`)
+    }
+    await response.body?.cancel().catch(() => {})
+    const backoff = Math.min(BUSY_RETRY_BASE_MS * 2 ** attempt, BUSY_RETRY_MAX_MS)
+    await new Promise(resolve => setTimeout(resolve, backoff * (0.5 + Math.random() / 2)))
+  }
+}
+
+async function postMoneyMarketRpc(rpcUrl: string, body: unknown): Promise<Response> {
   const timeoutMs = moneyMarketEthCallTimeoutMs()
-  let response: Response
   try {
-    response = await fetch(rpcUrl, {
+    return await fetch(rpcUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
@@ -413,11 +433,6 @@ async function fetchMoneyMarketRpc(rpcUrl: string, body: unknown): Promise<unkno
     }
     throw error
   }
-  if (!response.ok) {
-    throw new Error(`Money Market eth_call failed with HTTP ${response.status} ${response.statusText}`)
-  }
-
-  return response.json()
 }
 
 async function readUserPositions(userAddresses: string[], blockHeight: number, rpcUrl: string, poolProxy: string): Promise<Map<string, {

@@ -49,7 +49,7 @@ Environment Variables:
   RAW_BALANCE_READ_BATCH_SIZE   Batch size for post-state balance storage reads (default: 250)
   RAW_BALANCE_READ_BATCH_CONCURRENCY Concurrent post-state balance read batches (default: 4)
   RAW_MONEY_MARKET_ETH_CALL_TIMEOUT_MS  Money Market eth_call timeout (default: 20000)
-  RAW_MONEY_MARKET_POSITION_CONCURRENCY Concurrent Money Market position eth_call reads (default: 8)
+  RAW_MONEY_MARKET_POSITION_CONCURRENCY Concurrent Money Market position eth_call reads (default: 3)
   RAW_MONEY_MARKET_BATCH_SIZE   Money Market eth_call batch size (default: 50)
   RAW_ASSET_SNAPSHOT_INTERVAL_MINUTES Chain time between asset registry scans (default: 100)
   RAW_SNAPSHOT_EVERY_N_BLOCKS   Keep one raw_block_snapshots row per N blocks (default: 1)
