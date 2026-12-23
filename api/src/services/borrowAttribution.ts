@@ -48,7 +48,7 @@ const RAY_INT_SQL = "toInt256(toUInt256('1000000000000000000000000000'))"
  *    includes balanceIncrease, Burn.value excludes it), deduplicated on the
  *    event identity;
  *  * indices — money_market_reserve_indices at the window bounds, argMax on
- *    (block, event, ingested_at), the reserveIndicesNow convention.
+ *    (block, event, ingested_at).
  */
 export function accountBorrowInterestSql(): string {
   return `-- rev:borrow-weights

@@ -291,7 +291,7 @@ async function foldReserveTable<T>(
  * forward-filled (`undefined` before its first update; `null` when that update's
  * accrual timestamp cannot be stated — its EVM log is not indexed, or the rates
  * row for the same event is missing). Reserve-first reads over the two MV tables
- * (argMax over the replacement key, no FINAL — reserveIndicesNow's rule), then the
+ * (argMax over the replacement key, no FINAL), then the
  * phase of each selected update by primary key and the parent-block timestamps of
  * the Initialization-phase ones.
  *

@@ -126,7 +126,7 @@ describe('money-market reserve indices', () => {
     const sources = explorerService + readFileSync(new URL('../src/services/hourCloses.ts', import.meta.url), 'utf8')
     const reads = sources.match(/FROM price_data\.money_market_reserve_indices[^\n]*/g) ?? []
 
-    expect(reads.length).toBe(3)
+    expect(reads.length).toBe(2)
     for (const read of reads) expect(read, read).not.toContain('FINAL')
     // The dedup must still be explicit wherever the table is read.
     expect((sources.match(/argMax\([a-z_]+, tuple\(block_height,\s*event_index,\s*ingested_at\)\)/g) ?? []).length)

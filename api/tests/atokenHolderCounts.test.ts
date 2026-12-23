@@ -98,7 +98,7 @@ describe('aToken asset-list holder counts', () => {
           market_key: 'core',
         }] }
       }
-      if (sql.includes('FROM price_data.money_market_reserve_indices')) {
+      if (sql.includes('FROM price_data.reserve_hour_closes')) {
         return { json: async () => [{
           pool,
           reserve,

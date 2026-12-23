@@ -6579,13 +6579,14 @@ async function reserveIndicesNow(): Promise<Map<string, { liq: bigint; vbi: bigi
   return cached('explorer:mm-reserve-indices', 30000, async () => {
     const res = await client.query({
       query: `SELECT pool_address AS pool, reserve_address AS reserve,
-              toString(argMax(liquidity_index, tuple(block_height,event_index,ingested_at))) AS liq,
-              toString(argMax(variable_borrow_index, tuple(block_height,event_index,ingested_at))) AS vbi
-            -- No FINAL: argMax over (block_height, event_index, ingested_at) is the
-            -- table's full replacement key plus its version column, so a replayed
-            -- duplicate already resolves to the same winner. FINAL only added a
-            -- 26-part merge on top of that.
-            FROM price_data.money_market_reserve_indices
+              toString(argMaxMerge(liquidity_index_state)) AS liq,
+              toString(argMaxMerge(variable_borrow_index_state)) AS vbi
+            -- The hourly closes: the same raw insert writes them and
+            -- money_market_reserve_indices, and they keep each hour's winner by
+            -- (block_height, event_index, ingested_at), so the newest winner is the
+            -- newest event's, from a fifteenth of the rows. No FINAL: merging two
+            -- states of an hour is what the aggregate does.
+            FROM price_data.reserve_hour_closes
             GROUP BY pool, reserve`,
       format: 'JSONEachRow',
     })
@@ -26897,8 +26898,8 @@ export async function getAtokenSuppliedHistory(h160: string, grain: HistoryGrain
   })
   if (!held.length) return []
 
-  // Index history for the held reserves only. No FINAL, same reason as
-  // reserveIndicesNow: the argMax key covers the replacement key and version.
+  // Index history for the held reserves only. No FINAL: the argMax key covers the
+  // replacement key and version.
   const indexRes = await client.query({
     query: `SELECT pool_address AS pool, reserve_address AS reserve, ${grain.keySql('block_timestamp')} AS day,
               toString(argMax(liquidity_index, tuple(block_height,event_index,ingested_at))) AS liquidity_index
