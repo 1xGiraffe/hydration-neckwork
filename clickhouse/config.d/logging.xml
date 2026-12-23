@@ -49,9 +49,14 @@
     <trace_log>
         <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
     </trace_log>
-    <asynchronous_metric_log>
-        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
-    </asynchronous_metric_log>
+
+    <!-- Off: server-wide and per-query metric samples, written every second and
+         read by nobody. `system.metrics`, `system.events` and
+         `system.asynchronous_metrics` hold the current values, and query_log
+         carries each query's own counters. -->
+    <metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+    <query_metric_log remove="1"/>
 
     <!-- 7 days: at 2026-10 traffic 14 days of query_log was 132 GiB, a third of
          the deployment's disk; a week still covers the profiling windows.
@@ -82,13 +87,7 @@
     <query_views_log>
         <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
     </query_views_log>
-    <query_metric_log>
-        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
-    </query_metric_log>
     <part_log>
         <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
     </part_log>
-    <metric_log>
-        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
-    </metric_log>
 </clickhouse>
