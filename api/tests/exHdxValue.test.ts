@@ -51,14 +51,16 @@ describe('the ex-HDX exclusion covers every path HDX takes into the portfolio', 
     // the same rule the current value's unclaimedRewardValue applies.
     expect(fn('chartFarmRewardSeries')).toContain('if (item.rewardAssetId !== HDX_ASSET_ID) exHdx[b] += value')
     expect(fn('unclaimedRewardValue')).toContain('if (item.asset.assetId !== HDX_ASSET_ID) exHdxUsd += v')
+    // A supply that backs no loan, valued as its underlying.
+    expect(body).toContain('if (Number(supplies[i].assetId) !== HDX_ASSET_ID) portfolioExHdx[b] += usd[b]')
     // The unclaimed money-market incentives, by the same rule.
     expect(fn('chartMmIncentiveSeries')).toContain('if (item.rewardAssetId !== HDX_ASSET_ID) exHdx[b] += value')
   })
 
   // Pinned by count so a NEW value source added to the total curve cannot quietly
   // skip the second one: every `portfolio[b] +=` site must have made a decision
-  // about `portfolioExHdx[b]`. Seven sites — balances, XYK NAV, the money-market
-  // fold, Omnipool principal, concentrated-liquidity principal, unclaimed farm
+  // about `portfolioExHdx[b]`. Eight sites — balances, XYK NAV, supplies
+  // not used as collateral, the money-market fold, Omnipool principal, concentrated-liquidity principal, unclaimed farm
   // rewards, unclaimed money-market incentives; the three LP ones through their
   // helpers, each handed BOTH curves.
   it('feeds both curves from every value source', () => {
@@ -66,8 +68,8 @@ describe('the ex-HDX exclusion covers every path HDX takes into the portfolio', 
     const total = [...body.matchAll(/\bportfolio\[b\] \+=/g)]
     const exHdx = [...body.matchAll(/\bportfolioExHdx\[b\] \+=/g)]
     const helperCalls = LP_HELPERS.filter(name => body.includes(`${name}(portfolio, portfolioExHdx,`))
-    expect(total.length + helperCalls.length).toBe(7)
-    expect(exHdx.length + helperCalls.length).toBe(7)
+    expect(total.length + helperCalls.length).toBe(8)
+    expect(exHdx.length + helperCalls.length).toBe(8)
     // The reward site folds the curves chartFarmRewardSeries built, total into
     // total and ex-HDX into ex-HDX.
     expect(body).toContain('portfolio[b] += rewardCurves.total[b] ?? 0; portfolioExHdx[b] += rewardCurves.exHdx[b] ?? 0')

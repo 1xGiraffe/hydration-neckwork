@@ -87,9 +87,10 @@ import { currentStableswapSharePools } from './stableswapSharePools.ts'
 import { findMempoolTx, findPendingBlock, findPendingExtrinsic, findPendingExtrinsicByHash, mempoolTxs, pendingBestHeight, pendingBlocksDesc, type MempoolTx, type PendingBlock, type PendingExtrinsicRow } from './pendingHeadService.ts'
 import { buildMempoolActivities, buildPendingActivities, type PendingActivity, type PendingTradeActivity } from './pendingActivity.ts'
 import { ethPrefixedAccountId, feeTierLabel, loadV3Registry, v3ActOnVenue, v3ActivitiesAt, v3FeedActivities, v3PoolForHop, v3PoolName, v3SwapAt, v3UnnamedActExtrinsics, v3VenueSet, v3VenuesInScope, type V3Activity, type V3Pool, type V3Registry } from './uniswapV3Service.ts'
+import { uncollateralisedValue, type SupplySeries } from './uncollateralisedSupply.ts'
 import { loadV3AccountPositions, v3AccountPositions, v3VaultTotals } from './uniswapV3Positions.ts'
 import { loadMmIncentiveProgrammeRows, scaledSeriesFromBuckets } from './mmIncentiveHistory.ts'
-import { loadCurrentCollateralFlags, loadMmIncentiveHistory, loadMmReserveMap, loadMoneyMarketHistory, mmHistoryStart, mmMarketCompare, mmObservationOrderSql, type MmHistoryInterest, type MmIncentiveHistory, type MmObservation } from './moneyMarketHistory.ts'
+import { loadCurrentCollateralFlags, loadHolderCollateralBits, loadMmIncentiveHistory, loadMmReserveMap, loadMoneyMarketHistory, mmHistoryStart, mmMarketCompare, mmObservationOrderSql, type MmHistoryInterest, type MmIncentiveHistory, type MmObservation } from './moneyMarketHistory.ts'
 import { loadMmIncentiveClaims } from './mmIncentiveClaims.ts'
 import { loadMmLiquidations } from './mmLiquidations.ts'
 import { currentMmIncentiveGenerationSql, loadMmIncentives, mmCountedIncentiveRowsSql, type MmIncentiveSnapshotView, type MmIncentiveSource } from './mmIncentiveSnapshot.ts'
@@ -26758,9 +26759,10 @@ async function loadHistoryScaledRead(holders: string[], maxBlock: number, bk: Bu
   return loadAccountScaledRead(holders, contracts, anchorBlock, maxBlock, bk)
 }
 
-// Add supplied money-market collateral to the per-asset history only. Portfolio
-// value continues to use the indexed per-market collateral/debt snapshots below,
-// avoiding a double count while making the balance tabs agree with live balances.
+// Add supplied money-market reserves to the per-asset history only. Portfolio value
+// takes them from the indexed per-market collateral/debt snapshots, and from here just
+// the ones those leave out (historySupplies), so nothing is counted twice while the
+// balance tabs agree with live balances.
 // The scaled principal comes from the rebuild's shared read (loadHistoryScaledRead).
 async function appendMoneyMarketBalanceRows(
   read: AccountScaledRead | null,
@@ -27064,6 +27066,30 @@ async function accountBucketing(
   return { list, rng, clock, bk }
 }
 
+/** The reserves a history's holders supply, valued per bucket, each with its usage-as-collateral bit. */
+async function historySupplies(
+  balances: ReadonlyMap<string, ReadonlyMap<string, ReadonlyMap<number, string>>>, h160s: readonly string[], bk: Bucketing, priceAt: (assetId: string, b: number) => number,
+): Promise<(SupplySeries & { assetId: string })[]> {
+  const reserveOf = new Map((await historyBalanceTokens()).map(t => [t.aToken.toLowerCase(), { pool: t.poolProxy.toLowerCase(), reserve: t.asset.toLowerCase() }]))
+  const held = [...balances].flatMap(([assetId, byAccount]) => [...byAccount].flatMap(([account, perBucket]) => {
+    const [holder, contract] = account.split('#mm:')
+    const token = contract ? reserveOf.get(contract) : undefined
+    return token ? [{ assetId, holder, ...token, perBucket }] : []
+  }))
+  if (!held.length) return []
+  const bits = await loadHolderCollateralBits(client, h160s, bk)
+  return held.map(({ assetId, holder, pool, reserve, perBucket }) => {
+    const unit = 10 ** asset(assetId).decimals
+    let balance = 0
+    const usd = Array.from({ length: bk.N + 1 }, (_, b) => {
+      const raw = perBucket.get(b)
+      if (raw !== undefined) balance = Number(raw) / unit
+      return balance ? balance * (priceAt(assetId, b) || 0) : 0
+    })
+    return { assetId, position: `${holder}|${pool}`, usd, bits: bits.get(`${holder}|${pool}:${reserve}`) ?? null }
+  })
+}
+
 // MM positions are re-snapshotted periodically by the raw indexer (every N
 // blocks, every borrower — not just on the borrower's own MM events), so the
 // stored net is dense and the series forward-fills only across a short gap before
@@ -27280,8 +27306,8 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
     const portfolioCombined = new Array(N + 1).fill(0)
     const observedBucket = new Array(N + 1).fill(false)
     for (const [accountId, balMap] of byAcct) {
-      // Supplied MM reserves are already present in the aggregate collateral
-      // snapshots added below; these pseudo-accounts are display-history only.
+      // Supplied MM reserves are valued with the money-market position below: by the
+      // pool's own collateral total, and what that leaves out by itself.
       // So is a pool account's own hub reserve (the Omnipool's H2O): charted as
       // the balance it is, in no bucket's value — the current-value twin is
       // AddressBalance.uncounted, and the live-pinned last point agrees with it.
@@ -27432,6 +27458,26 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
         mmNet[b] += (countedPools.has(pool) ? lastCollat : 0) - lastDebt
       }
     }
+    // Money lent out that is not used as collateral is in no pool total; see
+    // uncollateralisedSupply.ts. A holder's totals can be recorded under either of its
+    // account forms, so they are matched by its EVM address.
+    const collateralUsd = new Map<string, number[]>()
+    for (const key of positionKeys) {
+      const cut = key.lastIndexOf(':')
+      const holder = historyH160(key.slice(0, cut))
+      const position = `${holder}|${key.slice(cut + 1).toLowerCase()}`
+      const total = collateralUsd.get(position) ?? new Array<number>(N + 1).fill(0)
+      let last = carryByPosition.get(key)?.collat ?? 0
+      for (let b = 0; b <= N; b++) { last = mmByPosition.get(key)?.get(b)?.collat ?? last; total[b] += last }
+      collateralUsd.set(position, total)
+    }
+    const supplies = await historySupplies(balByAcctAsset, historyH160s, bk, (id, b) => bucketPriceWithLeadingFill(pxByAsset.get(id) ?? new Map(), b, earliestBucketPrice))
+    uncollateralisedValue(supplies, collateralUsd, N).forEach((usd, i) => {
+      for (let b = 0; b <= N; b++) {
+        portfolio[b] += usd[b]
+        if (Number(supplies[i].assetId) !== HDX_ASSET_ID) portfolioExHdx[b] += usd[b]
+      }
+    })
     // Forward-fill the combined MM net to the end (the position persists between
     // snapshots); the caller pins the final point to the live net worth, so the
     // only un-sampled span is the short tail since the last periodic snapshot.

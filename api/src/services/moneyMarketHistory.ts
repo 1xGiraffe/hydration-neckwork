@@ -1,4 +1,5 @@
 import type { ClickHouseClient } from '../db/client.ts'
+import { mapParamChunks } from '../db/queryParams.ts'
 import { normalizedDebt, normalizedIncome, rayMul } from './aaveMath.ts'
 import { canonicalPlan, type Bucketing } from './bucketLadder.ts'
 import { cached } from './cache.ts'
@@ -738,6 +739,31 @@ export async function loadCollateralFlagHistory(client: ClickHouseClient, h160s:
   }
   for (const [key, m] of byReserve) out.set(key, forwardFill(bk.N, m))
   return out
+}
+
+/**
+ * The flag per bucket for each holder and reserve, keyed `holder|pool:reserve`, over its
+ * whole length: before its first observation it is what that one implies. An event is a
+ * change, so the bit was the other way round until then; a read just found it.
+ */
+export async function loadHolderCollateralBits(client: ClickHouseClient, h160s: readonly string[], bk: Bucketing): Promise<Map<string, boolean[]>> {
+  const hs = normH160s(h160s)
+  const rows = (await mapParamChunks(hs, async chunk => (await client.query(tagged({
+    query: `-- mm:collateral-bits-by-holder
+            SELECT user_address AS holder, pool_address AS pool, reserve_address AS reserve, ${bk.ofHeightCarry('block_height')} AS b,
+                   argMax(enabled, observed) AS enabled_last,
+                   argMin(if(tupleElement(observed, 2) = 0, 1 - enabled, enabled), observed) AS before
+            FROM (${COLLATERAL_OBSERVERS_SQL})
+            GROUP BY holder, pool, reserve, b ORDER BY holder, pool, reserve, b`,
+    query_params: { hs: chunk, maxb: bk.endHeight(bk.N) }, format: 'JSONEachRow',
+  }))).json<{ holder: string; pool: string; reserve: string; b: number; enabled_last: number; before: number }>())).flat()
+  const observed = new Map<string, { before: boolean; at: Map<number, boolean> }>()
+  for (const r of rows) {
+    const key = `${r.holder.toLowerCase()}|${reserveKey(r.pool, r.reserve)}`
+    const o = observed.get(key) ?? observed.set(key, { before: Number(r.before) === 1, at: new Map() }).get(key)!
+    o.at.set(Number(r.b), Number(r.enabled_last) === 1)
+  }
+  return new Map([...observed].map(([key, o]) => [key, forwardFill(bk.N, o.at).map(bit => bit ?? o.before)]))
 }
 
 /** Per pool and bucket: the E-mode category of the last UserEModeSet at or before the end (0 = none); `undefined` before any. */
