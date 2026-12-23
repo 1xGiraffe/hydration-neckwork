@@ -1,6 +1,7 @@
 import { textFold } from './forumView.ts'
 import { wormholeAssetBridge, wormholeRemoteToken, type WormholeAssetBridge, type WormholeRemoteToken } from './wormholeRemoteTokens.ts'
 import { NEAR_WORMHOLE_CHAIN_ID, nearAccountUrl, nearArrivalOrigin, nearRecipientFromRefund, nearSendDestination, type FarAccount } from './nearBridge.ts'
+import { ZEC_GATEWAY, ZEC_WITHDRAW_TOPIC, ZecGatewayStore, decodeZecWithdrawal, isWithdrawalSend, type ZecGatewaySend, type ZecWithdrawal } from './zecGateway.ts'
 import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { chunkByParamBytes, inChunkedSql, mapParamChunks } from '../db/queryParams.ts'
 import { rayMul, settledAmount } from './aaveMath.ts'
@@ -10212,11 +10213,18 @@ export async function getRecentXcswaps(
  * Bounded on `block_height`, the table's leading sort key, so this is one block's slice.
  */
 async function xcswapRowsAt(height: number, extrinsicIndex?: number): Promise<ActivityRow[]> {
+  return xcswapRowsWhere(`block_height = {h:UInt32}${extrinsicIndex == null ? '' : ' AND extrinsic_index = {i:UInt32}'}`, { h: height, i: extrinsicIndex ?? 0 })
+}
+/** The same of several blocks at once. */
+export async function xcswapRowsOfBlocks(heights: readonly number[]): Promise<ActivityRow[]> {
+  return xcswapRowsWhere('block_height IN {blocks:Array(UInt32)}', { blocks: [...heights] })
+}
+async function xcswapRowsWhere(where: string, params: Record<string, unknown>): Promise<ActivityRow[]> {
   const res = await client.query({
     query: `SELECT ${XCSWAP_COLUMNS_SQL}
-            FROM ${xcswapSourceSql(`block_height = {h:UInt32}${extrinsicIndex == null ? '' : ' AND extrinsic_index = {i:UInt32}'}`)}
-            ORDER BY event_index ASC`,
-    query_params: { h: height, i: extrinsicIndex ?? 0 },
+            FROM ${xcswapSourceSql(where)}
+            ORDER BY block_height ASC, event_index ASC`,
+    query_params: params,
     format: 'JSONEachRow',
   })
   return xcswapRowsFromOrders(await res.json<RawXcswapOrderRow>())
@@ -13175,12 +13183,13 @@ async function extrinsicIndexFor(pairs: [number, number | null][]): Promise<Map<
 // send, the BuyExecution legs of an executor-dispatched send, the GLMR an MRL relay
 // funded remote execution with); `relayer` is a payment to a relayer so the transfer
 // is claimed at the destination without the sender (the Wormhole Executor, paid in
-// WETH — Hydration's EVM native currency — or an MRL arbiter fee). `purchase` is the
+// WETH — Hydration's EVM native currency — or an MRL arbiter fee); `gateway` is what the
+// ZEC gateway keeps of the amount it was handed (zecGateway.ts). `purchase` is the
 // same-extrinsic swap that bought the fee asset when the sender did not hold it:
 // what the fee cost in the asset they actually spent. That swap is not a trade the
 // user made, so it renders here and nowhere else.
 export interface XcmFeeLeg {
-  kind: 'delivery' | 'relayer'
+  kind: 'delivery' | 'relayer' | 'gateway'
   asset: AssetRef
   amount: string
   valueUsd: number | null
@@ -13188,6 +13197,17 @@ export interface XcmFeeLeg {
   // the bridged amount when it arrives.
   settlement?: 'source' | 'destination'
   purchase?: { asset: AssetRef; amount: string; valueUsd: number | null } | null
+}
+
+// Where a person asked a send to go after the end Wormhole delivers it to, when a contract
+// sent it for them: `contract` is that contract, `chain` and `account` the place they
+// named. The part after the delivery is stated by them, not seen by us.
+export interface OnwardLeg {
+  contract: AccountRef
+  chain: string | null
+  account: NonNullable<ActivityRow['destAccount']> | null
+  // What became of the payout there, for a swap (null while open); absent when nothing follows it.
+  status?: XcswapStatus | null
 }
 
 // unified activity
@@ -13374,6 +13394,9 @@ export interface ActivityRow {
   // xcm outbound: what the send cost besides its payload (see XcmFeeLeg). Absent when
   // the send paid nothing the row does not already show.
   xcmFees?: XcmFeeLeg[]
+  // xcm outbound: the send went through a contract that passes it on to another chain.
+  // `who` is then the person who called it, and destChain/destAccount stay the delivery's.
+  onward?: OnwardLeg
   fromChain?: string         // xcm inbound: origin chain name
   fromParachainId?: number | null
   // A Wormhole NTT transfer: the token on the FAR chain — where an arrival came
@@ -15187,12 +15210,14 @@ export function executedXcmCostLegs<T>(legs: readonly T[], key: (leg: T) => stri
 // INPUT is the purchase (not a fee), and the leg carrying the swap's OUTPUT asset gets
 // that purchase attached. Returns the legs that remain fees. Same rule the shared fold
 // applies to built rows (suppressSubordinateActivityRows); the executor arms call it at
-// build time because their cost legs are already in hand there.
+// build time because their cost legs are already in hand there. The gateway's fee is a part
+// of the amount sent, so a swap beside that send bought the ZEC, not the fee.
+const isBoughtFee = (leg: XcmFeeLeg, assetOut: number): boolean => leg.kind !== 'gateway' && leg.asset.assetId === assetOut
 export function attachFeePurchases(fees: XcmFeeLeg[], swaps: readonly { assetIn: number; amountIn: string; assetOut: number; valueInUsd?: number | null }[], prices?: Map<number, PriceInfo>): XcmFeeLeg[] {
   let out = fees
   for (const swap of swaps) {
     out = out.filter(leg => !(leg.asset.assetId === swap.assetIn && leg.amount === swap.amountIn))
-    const bought = out.find(leg => leg.asset.assetId === swap.assetOut && !leg.purchase)
+    const bought = out.find(leg => isBoughtFee(leg, swap.assetOut) && !leg.purchase)
     if (bought) {
       const a = asset(swap.assetIn)
       // The purchase's own value is what the swap's out-leg was worth when no price map is
@@ -17267,7 +17292,8 @@ export async function nttManagers(): Promise<NttManagerRef[]> {
   return refs
 }
 
-interface NttSentLog { manager: string; sent: NttTransferSent; journeyId?: string; claimed?: boolean }
+// `withdrawal` is the ZEC gateway's own statement of the send, when the send is one of its.
+interface NttSentLog { manager: string; sent: NttTransferSent; journeyId?: string; withdrawal?: ZecWithdrawal; claimed?: boolean }
 export interface NttExtrinsicLogs {
   sent: NttSentLog[]
   redeemed: Set<string>     // manager H160s that logged TransferRedeemed here
@@ -17285,8 +17311,11 @@ export interface NttExtrinsicLogs {
 export function decodeNttExtrinsicLogs(logs: Iterable<{ contract: string; topics: string[]; data: string }>): NttExtrinsicLogs {
   const entry: NttExtrinsicLogs = { sent: [], redeemed: new Set<string>(), sourceChains: [], journeyIds: [], executorPaid: [] }
   const published: NttMessagePublished[] = []
+  const withdrawals: ZecWithdrawal[] = []
   for (const log of logs) {
     const contract = log.contract.toLowerCase()
+    const withdrawal = decodeZecWithdrawal(contract, log.topics, log.data)
+    if (withdrawal) withdrawals.push(withdrawal)
     if (log.topics[0]?.toLowerCase() === NTT_TRANSFER_REDEEMED_TOPIC) entry.redeemed.add(contract)
     const paid = decodeExecutorRequest(log.topics, log.data)
     if (paid) entry.executorPaid.push(paid.amountPaid)
@@ -17304,6 +17333,8 @@ export function decodeNttExtrinsicLogs(logs: Iterable<{ contract: string; topics
   // The manager numbers its messages and names that number in both logs.
   for (const s of entry.sent) {
     s.journeyId = published.find(m => m.manager === s.manager && m.managerSequence === s.sent.managerSequence)?.journeyId
+    const withdrawal = withdrawals.find(w => isWithdrawalSend(w, s.sent))
+    if (withdrawal) s.withdrawal = withdrawal
   }
   return entry
 }
@@ -17329,7 +17360,7 @@ function nttMemoBlock(key: string): number {
 // flag surviving on a shared memo entry would eat the pairing of every later
 // request. `redeemed`/`sourceChains` are only read, so they stay shared.
 function nttLogsCopy(entry: NttExtrinsicLogs): NttExtrinsicLogs {
-  return { sent: entry.sent.map(s => ({ manager: s.manager, sent: s.sent, journeyId: s.journeyId })), redeemed: entry.redeemed, sourceChains: entry.sourceChains, journeyIds: [...entry.journeyIds], executorPaid: [...entry.executorPaid] }
+  return { sent: entry.sent.map(s => ({ manager: s.manager, sent: s.sent, journeyId: s.journeyId, ...(s.withdrawal ? { withdrawal: s.withdrawal } : {}) })), redeemed: entry.redeemed, sourceChains: entry.sourceChains, journeyIds: [...entry.journeyIds], executorPaid: [...entry.executorPaid] }
 }
 async function nttLogsFor(pairs: Iterable<string>): Promise<Map<string, NttExtrinsicLogs>> {
   const requested = [...new Set(pairs)]
@@ -17352,7 +17383,7 @@ async function nttLogsFor(pairs: Iterable<string>): Promise<Map<string, NttExtri
       query: `SELECT block_height, event_index, extrinsic_index, lower(contract_address) AS contract, topics, data
               FROM price_data.raw_evm_logs
               WHERE (block_height, extrinsic_index) IN (${tuples})
-                AND topic0 IN ('${NTT_TRANSFER_SENT_TOPIC}','${WORMHOLE_TOPIC.logMessagePublished}','${NTT_RECEIVED_MESSAGE_TOPIC}','${NTT_TRANSFER_REDEEMED_TOPIC}','${WORMHOLE_EXECUTOR_REQUEST_TOPIC}')
+                AND topic0 IN ('${NTT_TRANSFER_SENT_TOPIC}','${WORMHOLE_TOPIC.logMessagePublished}','${NTT_RECEIVED_MESSAGE_TOPIC}','${NTT_TRANSFER_REDEEMED_TOPIC}','${WORMHOLE_EXECUTOR_REQUEST_TOPIC}','${ZEC_WITHDRAW_TOPIC}')
               LIMIT 1 BY block_height, event_index`,
       format: 'JSONEachRow',
     })
@@ -17398,7 +17429,14 @@ export interface NttLeg {
 // matched per extrinsic by (manager, amount) with claim-once semantics for batched
 // sends; a send whose log is missing or ambiguous keeps an unresolved destination
 // rather than a plausible one.
-export function nttSendRow(leg: NttLeg, entry: NttExtrinsicLogs | undefined, prices: Map<number, PriceInfo>): ActivityRow {
+//
+// A send through the ZEC gateway is the caller's: the contract only passes it on, and the
+// Zcash address it was asked to pay is where the money is headed after NEAR.
+// `callerAccount` names the account behind the caller's H160.
+export function nttSendRow(
+  leg: NttLeg, entry: NttExtrinsicLogs | undefined, prices: Map<number, PriceInfo>,
+  callerAccount: (h160: string) => string = h160 => h160AccountId(h160).toLowerCase(),
+): ActivityRow {
   const a = asset(leg.asset_id)
   const row: ActivityRow = {
     type: 'xcm', blockHeight: leg.block_height, timestamp: leg.ts, eventIndex: leg.event_index, extrinsicIndex: leg.extrinsic_index,
@@ -17426,7 +17464,58 @@ export function nttSendRow(leg: NttLeg, entry: NttExtrinsicLogs | undefined, pri
   // from it (a batch of several sends and one request is not a shape the SDK builds).
   const paid = entry?.executorPaid.shift()
   if (paid) row.xcmFees = [xcmFeeLeg('relayer', EVM_GAS_ASSET_ID, paid, prices)]
+  const withdrawal = match?.withdrawal
+  if (withdrawal) {
+    row.who = accountRef(callerAccount(withdrawal.caller))
+    row.onward = zecOnward(withdrawal)
+    if (withdrawal.fee !== '0') row.xcmFees = [...row.xcmFees ?? [], xcmFeeLeg('gateway', leg.asset_id, withdrawal.fee, prices)]
+  }
   return row
+}
+
+export const zecOnward = (w: Pick<ZecWithdrawal, 'zcashAddress'>): OnwardLeg => ({
+  contract: accountRef(h160AccountId(ZEC_GATEWAY)), chain: 'Zcash',
+  account: farAccountRef({ address: w.zcashAddress, url: `${XC_DESTINATIONS.find(d => d.platform === 'zec')!.explorerAccountBase}${w.zcashAddress}` }),
+})
+
+// Every send the ZEC gateway made, for the pages of the people who made them: the send's
+// transfer leg names only the contract, so a page for one account finds its own sends here.
+const zecGatewayStore = new ZecGatewayStore({
+  marginBlocks: NTT_LOGS_FINALITY_MARGIN_BLOCKS, reanchorMs: 3_600_000,
+  onError: err => console.error('[Explorer] ZEC gateway read failed:', err instanceof Error ? err.message : err),
+})
+export async function zecGatewaySends(): Promise<ZecGatewaySend[]> {
+  const head = await indexedRawHead()
+  return cached(`explorer:zec-gateway:${head}`, 30_000, () => zecGatewayStore.sends(head, readZecGatewaySends))
+}
+async function readZecGatewaySends(after: number | null): Promise<ZecGatewaySend[]> {
+  const at = await client.query({
+    query: `SELECT DISTINCT block_height, event_index FROM price_data.evm_logs_by_contract
+            WHERE contract_address = '${ZEC_GATEWAY}' AND topic0 = '${ZEC_WITHDRAW_TOPIC}'${after != null ? ` AND block_height > ${Math.trunc(after)}` : ''}`,
+    format: 'JSONEachRow',
+  })
+  const keys = (await at.json<{ block_height: number; event_index: number }>()).map(r => `${r.block_height}:${r.event_index}`)
+  if (!keys.length) return []
+  const res = await client.query({
+    query: `SELECT block_height, event_index, extrinsic_index, contract_address, topics, data FROM price_data.raw_evm_logs
+            WHERE (block_height, event_index) IN (${blockExtrinsicTupleList(keys)}) AND extrinsic_index IS NOT NULL
+            LIMIT 1 BY block_height, event_index`,
+    format: 'JSONEachRow',
+  })
+  const found = (await res.json<{ block_height: number; event_index: number; extrinsic_index: number; contract_address: string; topics: string[]; data: string }>())
+    .flatMap(r => {
+      const withdrawal = decodeZecWithdrawal(r.contract_address, r.topics, r.data)
+      return withdrawal ? [{ block: Number(r.block_height), event: Number(r.event_index), extrinsic: Number(r.extrinsic_index), withdrawal }] : []
+    })
+  const pairs = found.map(f => [f.block, f.extrinsic] as [number, number])
+  const [signers, logs] = await Promise.all([signersFor(pairs), nttLogsFor(pairs.map(([b, x]) => `${b}:${x}`))])
+  return found.map(({ withdrawal, ...f }) => {
+    const key = `${f.block}:${f.extrinsic}`
+    return {
+      ...f, caller: withdrawal.caller, zcashAddress: withdrawal.zcashAddress, account: nttErc20Owner(withdrawal.caller, signers.get(key), []),
+      journeyId: logs.get(key)?.sent.find(s => s.withdrawal?.managerSequence === withdrawal.managerSequence)?.journeyId ?? null,
+    }
+  })
 }
 
 // An arrival as its cross-chain row — a burning manager's mint or a locking manager's
@@ -17531,6 +17620,16 @@ async function getRecentNttPalletLegs(dir: 'out' | 'in', limit: number, from?: s
     const prices = await ensurePrices()
     const pairsSql = nttLegPairsSql(scope)
     const keyList = acctList ?? [...new Set(scope.map(m => `'${m.account}'`))].join(',')
+    // The ZEC gateway holds its callers' legs, so an account's own ones are read from the
+    // gateway's key at the extrinsics they called it in.
+    const gatewaySends = dir === 'out' ? await zecGatewaySends() : []
+    const viewed = new Set((accounts ?? []).map(a => evmAddressOfAccount(a)))
+    const calls = gatewaySends.filter(s => viewed.has(s.caller)).map(s => `(${s.block},${s.extrinsic})`)
+    const byAccount = calls.length
+      ? `(account IN (${keyList}) OR (account = '${h160AccountId(ZEC_GATEWAY).toLowerCase()}' AND (block_height, extrinsic_index) IN (${calls.join(',')})))`
+      : `account IN (${keyList})`
+    const callerAccount = (block: number, extrinsic: number | null) => (h160: string): string =>
+      gatewaySends.find(s => s.block === block && s.extrinsic === extrinsic && s.caller === h160)?.account ?? h160AccountId(h160).toLowerCase()
     // `from_account` is lowercase in this read model; `to_account` is compared lowered,
     // exactly as nttLegExclusionSql spells both.
     const membership = dir === 'out' ? `(asset_id, lower(to_account)) IN (${pairsSql})` : `(asset_id, from_account) IN (${pairsSql})`
@@ -17547,7 +17646,7 @@ async function getRecentNttPalletLegs(dir: 'out' | 'in', limit: number, from?: s
                     from_account AS from_acc, to_account AS to_acc, amount, asset_id,
                     multiIf(event_name = 'Currencies.Transferred', 3, event_name = 'Tokens.Transfer', 2, 1) AS priority
                   FROM price_data.account_transfer_activity
-                  WHERE ${pageBound} AND account IN (${keyList})
+                  WHERE ${pageBound} AND ${byAccount}
                     AND ${membership}
                   ORDER BY block_height DESC, priority DESC, event_index DESC
                   LIMIT 1 BY block_height, extrinsic_index, asset_id, lower(from_acc), lower(to_acc), amount
@@ -17567,14 +17666,17 @@ async function getRecentNttPalletLegs(dir: 'out' | 'in', limit: number, from?: s
           who: (dir === 'out' ? r.from_acc : r.to_acc) || null, amount: r.amount, asset_id: Number(r.asset_id), manager: manager.manager,
         }
         const entry = r.extrinsic_index != null ? logs.get(`${r.block_height}:${r.extrinsic_index}`) : undefined
-        out.push(dir === 'out' ? nttSendRow(leg, entry, prices) : nttArrivalRow(leg, entry, prices))
+        out.push(dir === 'out' ? nttSendRow(leg, entry, prices, callerAccount(r.block_height, r.extrinsic_index)) : nttArrivalRow(leg, entry, prices))
       }
       await applyHistoricalUsd(out, activityHistPick)
       return out
     }
+    // One extrinsic can hold several callers' sends; a page keeps its own.
+    const elsewhere = (row: ActivityRow): boolean => calls.length > 0 && row.onward != null
+      && !viewed.has(ZEC_GATEWAY) && !(row.who && viewed.has(evmAddressOfAccount(row.who.accountId)))
     const rows = await fetchFilteredDeep(
       tw, want, fetchPage,
-      row => activityRowMatchesFilters(row, filters),
+      row => !elsewhere(row) && activityRowMatchesFilters(row, filters),
       row => row.blockHeight, row => row.eventIndex ?? -1,
       row => `${row.blockHeight}:${row.eventIndex}`,
     )
@@ -21589,7 +21691,7 @@ export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[]
       for (const send of sends) {
         const current = replacedSends.get(send) ?? send
         const fees = current.xcmFees ?? []
-        if (!fees.some(fee => fee.asset.assetId === swap.assetOut)) continue
+        if (!fees.some(fee => isBoughtFee(fee, swap.assetOut))) continue
         replacedSends.set(send, { ...current, xcmFees: attachFeePurchases(fees.map(fee => ({ ...fee, purchase: fee.purchase ?? null })), [swap]) })
         feePurchases.add(row)
       }
@@ -24468,7 +24570,7 @@ async function getExtrinsicActivityUnmarked(height: number, index: number, opts:
         })
       }
       for (const { leg, dir } of nttLegs.sort((a, b) => a.leg.event_index - b.leg.event_index)) {
-        rows.push(dir === 'out' ? nttSendRow(leg, entry, prices) : nttArrivalRow(leg, entry, prices))
+        rows.push(dir === 'out' ? nttSendRow(leg, entry, prices, h160 => nttErc20Owner(h160, signer ?? undefined, [])) : nttArrivalRow(leg, entry, prices))
       }
       for (const e of events) {
         if (e.event_name !== 'Currencies.Deposited') continue

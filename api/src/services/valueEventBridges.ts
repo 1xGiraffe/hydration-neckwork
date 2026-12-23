@@ -70,9 +70,11 @@ export function applyBridgeRow(marker: ValueEvent, row: ActivityRow): void {
   marker.direction = row.xcmDir
   marker.eventIndex = row.eventIndex ?? marker.eventIndex
   marker.linkable = true
-  const account = out ? row.destAccount : row.fromAccount
+  // A send a contract passes on is marked with the place its sender asked for.
+  const onward = out && row.onward?.chain ? row.onward : null
+  const account = onward ? onward.account : out ? row.destAccount : row.fromAccount
   marker.remote = {
-    chain: (out ? row.destChain : row.fromChain) ?? null,
+    chain: onward?.chain ?? (out ? row.destChain : row.fromChain) ?? null,
     address: account?.address ?? null,
     url: account?.subscanUrl ?? null,
     bridge: row.bridge ?? null,

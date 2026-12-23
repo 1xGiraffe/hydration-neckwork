@@ -1,11 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ActivityTable, activityHref, activityId } from '../src/components/ActivityTable'
 import { JourneyTimeline } from '../src/components/JourneyTimeline'
-import { isInFlight, journeyWaitsFor, shortMessageId, vaaUrl } from '../src/utils/journey'
+import { isInFlight, journeyWaitsFor, onwardNote, shortMessageId, vaaUrl } from '../src/utils/journey'
 import { parseRoute, paths } from '../src/router'
+import { Journey } from '../src/pages/Journey'
 import type { ActivityRow, JourneyDetail } from '../src/types'
+
+const loaded = vi.hoisted(() => ({ journey: null as unknown }))
+vi.mock('../src/hooks/useExplorerData', async original => ({ ...await original<object>(), useJourney: () => ({ data: loaded.journey, error: null, isLoading: false, refetch: () => {} }) }))
 
 const EMITTER = 'ab'.repeat(32)
 const SLUG = `2-${EMITTER}-2131`
@@ -89,5 +93,44 @@ describe('the timeline', () => {
     const line = (d: JourneyDetail) => renderToStaticMarkup(<JourneyTimeline journey={d} now={NOW} />)
     expect(line(detail)).not.toContain('VAA on Wormholescan')
     expect(line({ ...detail, status: 'signed', guardians: { signed: 13, quorum: 13, total: 19 } })).toContain('VAA on Wormholescan')
+  })
+})
+
+describe('a transfer that goes on from where its bridge delivers it', () => {
+  const ref = (address: string) => ({ accountId: address, address, name: null, emoji: null }) as unknown as NonNullable<JourneyDetail['from']['local']>
+  const zcash = 't1g533jXuj5sGT2uELzSuufB4L2zdpS3znF'
+  const onward: JourneyDetail = {
+    ...detail, status: 'delivered', direction: 'out', sentAt: '2026-12-22T11:50:00.000Z', receivedAt: '2026-12-22T11:51:00.000Z',
+    from: { chain: 'Hydration', parachainId: 2034, account: null, local: ref('7Person') }, to: { chain: 'NEAR', parachainId: null, account: null, local: null },
+    steps: [{ ...sent, chain: 'Hydration', finalized: true }],
+    onward: { contract: ref('7Gateway'), chain: 'Zcash', account: { kind: 'Zcash', address: zcash, raw: '', subscanUrl: `https://blockchair.com/zcash/address/${zcash}` } },
+  }
+  const page = (d: JourneyDetail) => { loaded.journey = d; return renderToStaticMarkup(<Journey id={SLUG} />) }
+
+  it('names the person, the address it is headed for and the contract between them', () => {
+    const html = page(onward)
+    expect(html).toContain('Hydration → Zcash via NEAR')
+    expect(html).toContain(`https://blockchair.com/zcash/address/${zcash}`)
+    for (const [label, value] of [['From', '7Person'], ['Sent through', '7Gateway']]) expect(html.split(`<div class="dt">${label}</div>`)[1].split('class="dt"')[0]).toContain(value)
+    expect(html).toContain(onwardNote('Zcash', 'NEAR'))
+  })
+  it('does not call the last part delivered', () => {
+    const html = renderToStaticMarkup(<JourneyTimeline journey={onward} now={NOW} />)
+    expect(html).toContain('Headed for')
+    expect(html).toContain('not tracked')
+    expect(onwardNote('Zcash', 'NEAR')).toMatch(/our view ends on NEAR; the payout on Zcash is not tracked/)
+  })
+  it('states a payout that is followed', () => {
+    const swap = (status: 'SUCCESS' | 'PROCESSING' | 'REFUNDED' | null) => page({ ...onward, onward: { ...onward.onward!, status } })
+    expect(swap('SUCCESS')).toContain('Paid out on')
+    expect(swap('REFUNDED')).toContain('Refunded instead of paid out on')
+    for (const open of ['PROCESSING', null] as const) expect(swap(open)).toContain('Headed for')
+    for (const s of ['SUCCESS', null] as const) expect(swap(s)).not.toContain('not tracked')
+  })
+  it('names only the contract while the rest of the way is unknown', () => {
+    const html = page({ ...onward, onward: { ...onward.onward!, chain: null, account: null } })
+    expect(html).toContain('Hydration → NEAR')
+    expect(html).toContain('Sent through')
+    expect(html).not.toContain('<div class="dt">Via</div>')
   })
 })

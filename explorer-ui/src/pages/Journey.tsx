@@ -4,11 +4,11 @@ import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { paths, redirect } from '../router'
 import { ApiError } from '../api/explorer'
-import { AssetChip, Crumbs, ExactAmt, LoadError, SkeletonRows, Usd } from '../components/ui'
-import { ChainBadge, HydrationBadge } from '../components/ActivityTable'
+import { AddrPill, AssetChip, Crumbs, ExactAmt, LoadError, SkeletonRows, Usd } from '../components/ui'
+import { ChainBadge, ExternalAccountPill, HydrationBadge } from '../components/ActivityTable'
 import { JourneyTag } from '../components/JourneyChips'
 import { JourneyEndPill, JourneyTimeline } from '../components/JourneyTimeline'
-import { shortMessageId, vaaUrl } from '../utils/journey'
+import { onwardNote, shortMessageId, vaaUrl } from '../utils/journey'
 import type { JourneyEnd } from '../types'
 
 function End({ end }: { end: JourneyEnd }) {
@@ -30,7 +30,7 @@ export function Journey({ id }: { id: string }) {
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Activity', to: '/activity?tab=xcm' }, { label: shortMessageId(id) }]} />
         <h1 className="page-title">Cross-chain transfer
-          {data && <span className="sub">{data.from.chain} → {data.to.chain}</span>}
+          {data && <span className="sub">{data.from.chain} → {data.onward?.chain ? `${data.onward.chain} via ${data.to.chain}` : data.to.chain}</span>}
           {data && <JourneyTag journey={data} />}
         </h1>
       </div>
@@ -47,7 +47,9 @@ export function Journey({ id }: { id: string }) {
               <div className="dd">{a.asset ? <><AssetChip asset={a.asset} /> <span className="mono"><ExactAmt raw={a.amount} dec={a.asset.decimals} /></span></> : <span className="muted">an asset Hydration does not list</span>}{a.valueUsd != null && <span className="muted mono"><Usd v={a.valueUsd} /></span>}</div>
             </Fragment>)}
             <div className="dt">From</div><div className="dd"><End end={data.from} /></div>
-            <div className="dt">To</div><div className="dd"><End end={data.to} /></div>
+            {data.onward?.chain && <><div className="dt">To</div><div className="dd"><ChainBadge chain={data.onward.chain} />{data.onward.account && <ExternalAccountPill account={data.onward.account} />}</div></>}
+            <div className="dt">{data.onward?.chain ? 'Via' : 'To'}</div><div className="dd"><End end={data.to} />{data.onward?.chain && data.onward.status === undefined && <span className="muted">{onwardNote(data.onward.chain, data.to.chain)}</span>}</div>
+            {data.onward && <><div className="dt">Sent through</div><div className="dd"><AddrPill account={data.onward.contract} /></div></>}
             {data.bridge && <><div className="dt">Bridge</div><div className="dd">{data.bridge}</div></>}
             <div className="dt">Message ID</div>
             <div className="dd mono" style={{ overflowWrap: 'anywhere' }}>{url ? <a className="hash" href={url} target="_blank" rel="noopener">{data.messageId}</a> : data.messageId}</div>

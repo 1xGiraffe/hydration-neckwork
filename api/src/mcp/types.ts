@@ -269,7 +269,7 @@ export interface ActivityRevenue {
 
 /** What an outbound cross-chain send cost besides its payload. */
 export interface XcmFeeLeg {
-  kind: 'delivery' | 'relayer'
+  kind: 'delivery' | 'relayer' | 'gateway'
   asset: AssetRef
   amount: string
   valueUsd: number | null
@@ -341,6 +341,8 @@ export interface ActivityRow {
   destChain?: string
   destParachainId?: number | null
   destAccount?: XcmAccountRef
+  /** `who` sent it through `contract`, to go on from `destAccount` to `account` on `chain`; that last part is observed only where `status` is given. */
+  onward?: { contract: AccountRef; chain: string | null; account: XcmAccountRef | null; status?: string | null }
   fromChain?: string
   fromParachainId?: number | null
   fromAccount?: XcmAccountRef

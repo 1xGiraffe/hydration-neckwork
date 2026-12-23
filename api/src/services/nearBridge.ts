@@ -101,7 +101,7 @@ function readCompactSize(b: Uint8Array, o: number): [number, number] | null {
   return [n, o + 1 + w]
 }
 
-function base58Check(payload: Uint8Array): string {
+export function base58Check(payload: Uint8Array): string {
   const once = createHash('sha256').update(payload).digest()
   const checksum = createHash('sha256').update(once).digest().subarray(0, 4)
   const full = new Uint8Array(payload.length + 4)

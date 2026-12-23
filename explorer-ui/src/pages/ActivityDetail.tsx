@@ -5,7 +5,7 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { Link, paths, redirect, ACTIVITY_SLUG_TAB, type ActivitySlug } from '../router'
 import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, bilPositionsLabel, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName, ForeignAddr } from '../components/ActivityTable'
 import { JourneyCard, JourneyStepItem } from '../components/JourneyTimeline'
-import { vaaUrl } from '../utils/journey'
+import { onwardNote, vaaUrl } from '../utils/journey'
 import { BIL_LABELS, BOND_LABELS, JUICER_LABELS, LIQ_LABELS, MM_LABELS, bondSaleLabel, intentLabel } from '../components/activityColors'
 import { bondFamilyUi } from '../bondFamilies'
 import { bondDate } from '../components/positions/bondStatus'
@@ -87,7 +87,7 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, slug.startsWith('juicer-') ? { label: 'Juicer', to: paths.juicer() } : slug.startsWith('bil-') ? { label: 'Brazilian Invoice Loans', to: paths.bil() } : bondSale?.family ? { label: bondFamilyUi(bondSale.family)?.title ?? 'Bonds', to: paths.bonds(bondSale.family) } : { label: 'Activity', to: `/activity?tab=${ACTIVITY_SLUG_TAB[slug]}` }, { label: id }]} />
         <h1 className="page-title">{title} <span className="num">{id}</span>
-          {row?.type === 'xcm' && <span className="sub">{row.xcmDir === 'in' ? `in from ${row.fromChain ?? '?'}` : `out to ${row.destChain ?? '?'}`}</span>}
+          {row?.type === 'xcm' && <span className="sub">{row.xcmDir === 'in' ? `in from ${row.fromChain ?? '?'}` : row.onward?.chain ? `out to ${row.onward.chain} via ${row.destChain ?? '?'}` : `out to ${row.destChain ?? '?'}`}</span>}
           {row?.type === 'mm' && row.mmMarket && <span className="sub">{row.mmMarket}</span>}
           {row?.type === 'staking' && row.stakingAction && <span className="sub">{row.stakingAction}</span>}
           {row?.type === 'bond' && row.bondAction && <span className="sub">{BOND_LABELS[row.bondAction]}</span>}
@@ -133,11 +133,15 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
             {row.type === 'xcm' && row.xcmTrapped && <TrappedRows row={row} />}
             {row.type === 'transfer' && row.to && <><div className="dt">To</div><div className="dd"><AddrPill account={row.to} /></div></>}
             {row.type === 'xcm' && row.xcmDir === 'in' && row.fromTxUrl && <><div className="dt">Origin transaction</div><div className="dd"><a className="ext-link" href={row.fromTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.fromTxUrl)} ↗</a></div></>}
+            {row.type === 'xcm' && row.onward?.chain && <>
+              <div className="dt">Destination</div><div className="dd"><ChainBadge chain={row.onward.chain} />{row.onward.account && <ExternalAccountPill account={row.onward.account} />}</div>
+            </>}
             {row.type === 'xcm' && row.xcmDir !== 'in' && row.destChain && <>
-              <div className="dt">Destination</div><div className="dd"><ChainBadge chain={row.destChain} />{row.destAccount && <span style={{ marginLeft: 8 }}><ExternalAccountPill account={row.destAccount} /></span>}</div>
+              <div className="dt">{row.onward?.chain ? 'Via' : 'Destination'}</div><div className="dd"><ChainBadge chain={row.destChain} />{row.destAccount && <span style={{ marginLeft: 8 }}><ExternalAccountPill account={row.destAccount} /></span>}{row.onward?.chain && <span className="muted">{onwardNote(row.onward.chain, row.destChain)}</span>}</div>
+              {row.onward && <><div className="dt">Sent through</div><div className="dd"><AddrPill account={row.onward.contract} /></div></>}
               {row.fromTxUrl && <><div className="dt">Origin transaction</div><div className="dd"><a className="ext-link" href={row.fromTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.fromTxUrl)} ↗</a></div></>}
             </>}
-            {row.type === 'xcm' && row.destTxUrl && <><div className="dt">Destination transaction</div><div className="dd"><a className="ext-link" href={row.destTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.destTxUrl)} ↗</a></div></>}
+            {row.type === 'xcm' && row.destTxUrl && <><div className="dt">{row.onward?.chain && row.destChain ? `${row.destChain} transaction` : 'Destination transaction'}</div><div className="dd"><a className="ext-link" href={row.destTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.destTxUrl)} ↗</a></div></>}
             {row.type === 'xcm' && row.messageId && <><div className="dt">Message ID</div><div className="dd mono" style={{ overflowWrap: 'anywhere' }}><MessageId id={row.messageId} /></div></>}
             {row.type === 'xcm' && row.bridge && <><div className="dt">Bridge</div><div className="dd">{row.bridge}</div></>}
             {/* The token on the far side of a Wormhole NTT transfer, as that chain's own
@@ -166,9 +170,10 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
                 asset is not a trade the sender made, so it is not a row of its own: it
                 reads here, against the fee it paid for. */}
             {row.type === 'xcm' && row.xcmFees?.map((fee, i) => <Fragment key={i}>
-              <div className="dt">{fee.kind === 'relayer' ? 'Relayer fee' : 'Delivery fee'}</div>
+              <div className="dt">{fee.kind === 'relayer' ? 'Relayer fee' : fee.kind === 'gateway' ? 'Gateway fee' : 'Delivery fee'}</div>
               <div className="dd mono xcm-fee">
                 <span><ExactAmt raw={fee.amount} dec={fee.asset.decimals} /> <AssetChip asset={fee.asset} />{fee.valueUsd != null && <span className="muted"> · <Usd v={fee.valueUsd} /></span>}</span>
+                {fee.kind === 'gateway' && <span className="muted">kept by the contract, on top of the amount sent</span>}
                 {fee.settlement === 'destination' && <span className="muted">deducted from the bridged amount at the destination</span>}
                 {fee.purchase && <span className="muted">bought with <Amt raw={fee.purchase.amount} dec={fee.purchase.asset.decimals} /> <AssetChip asset={fee.purchase.asset} />{fee.purchase.valueUsd != null && <> · <Usd v={fee.purchase.valueUsd} /></>}</span>}
               </div>

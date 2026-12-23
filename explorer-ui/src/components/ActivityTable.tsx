@@ -475,7 +475,11 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
     const destAccount = r.type === 'xcm'
       ? (r.destAccount ? <ExternalAccountPill account={r.destAccount} /> : null)
       : (r.to ? <AddrPill account={r.to} noCopy /> : null)
-    const dest = destChain || destAccount ? <>{destChain}{destAccount}</> : null
+    // A send that goes on from there names the place it is headed for, and the chain it is
+    // delivered to as the way.
+    const dest = r.type === 'xcm' && r.onward?.chain
+      ? <><ChainBadge chain={r.onward.chain} />{r.onward.account && <ExternalAccountPill account={r.onward.account} />}{destChain && <><span className="muted">via</span>{destChain}</>}</>
+      : destChain || destAccount ? <>{destChain}{destAccount}</> : null
     // Outbound needs the chain it left as much as inbound needs the one it reached,
     // and the asset sits beside it either way — it is the Hydration balance that
     // moved. A local badge only earns its place opposite a counterparty, so a plain

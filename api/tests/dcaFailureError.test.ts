@@ -79,8 +79,9 @@ describe('DCA failure errors come from the read model', () => {
     // survivors' logs by primary key — and the aTokens' transfer candidates
     // (aTokenTransferCandidateSql) and the chain-wide feeds' sends
     // (erc20GlobalCandidateSql), whose Currencies twins are read by the candidates' own
-    // keys. One subquery per page or per chart, not per row.
-    expect((explorerService.match(/\(block_height, event_index\) IN/g) ?? []).length).toBe(24)
+    // keys — and the ZEC gateway's few logs (readZecGatewaySends), read by primary key once
+    // per head. One subquery per page or per chart, not per row.
+    expect((explorerService.match(/\(block_height, event_index\) IN/g) ?? []).length).toBe(25)
     expect(schedule).not.toContain('(block_height, event_index) IN')
     // The one raw_events read left in here is DCA.Terminated's point lookup, whose
     // error genuinely has no column. Pinning the count is what keeps that true: a

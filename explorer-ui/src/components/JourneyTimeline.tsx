@@ -6,7 +6,7 @@ import { Link, paths } from '../router'
 import { useJourney } from '../hooks/useExplorerData'
 import { fmtDuration } from '../utils/dca'
 import { JOURNEY_LABEL, journeyUnderWay, journeyWaitsFor } from '../utils/journey'
-import type { JourneyDetail, JourneyEnd, JourneyStep } from '../types'
+import type { JourneyDetail, JourneyEnd, JourneyStep, OnwardLeg } from '../types'
 import '../styles/journey.css'
 
 const chainBadge = (chain: string) => (chain === 'Hydration' ? <HydrationBadge /> : <ChainBadge chain={chain} />)
@@ -61,10 +61,15 @@ function GuardianStep({ journey }: { journey: JourneyDetail }) {
   )
 }
 
+const ONWARD_END: Partial<Record<NonNullable<OnwardLeg['status']>, ['done' | 'fail', string]>> = {
+  SUCCESS: ['done', 'Paid out on'], REFUNDED: ['fail', 'Refunded instead of paid out on'], FAILED: ['fail', 'Payout failed on'],
+}
+
 /** A transfer's way from its origin to its destination. `after` adds what follows the arrival. */
 export function JourneyTimeline({ journey, now, after }: { journey: JourneyDetail; now: number; after?: ReactNode }) {
   const [sent, rest] = [journey.steps.filter(s => s.kind === 'sent'), journey.steps.filter(s => s.kind !== 'sent')]
   const live = journeyUnderWay(journey.status)
+  const onwardEnd = ONWARD_END[journey.onward?.status ?? 'PROCESSING']
   return (
     <ol className="journey-line">
       {sent.map(s => <ChainStep key="sent" step={s} now={now} />)}
@@ -72,7 +77,10 @@ export function JourneyTimeline({ journey, now, after }: { journey: JourneyDetai
       {rest.map((s, i) => <ChainStep key={`${s.kind}${i}`} step={s} now={now} />)}
       {live && <Step state="now" title={journeyWaitsFor(journey)} />}
       {(journey.status === 'unconfirmed' || journey.status === 'dropped') && <Step state={journey.status === 'dropped' ? 'fail' : 'next'} title={journeyWaitsFor(journey)} />}
-      {after}
+      {after ?? (journey.onward?.chain && journey.status !== 'dropped' && journey.status !== 'failed' && (
+        <Step state={onwardEnd?.[0] ?? 'next'}
+          title={<>{onwardEnd?.[1] ?? 'Headed for'} {chainBadge(journey.onward.chain)}{journey.onward.account && <ExternalAccountPill account={journey.onward.account} />}{journey.onward.status === undefined && <span className="muted">not tracked</span>}</>} />
+      ))}
     </ol>
   )
 }
@@ -83,10 +91,12 @@ export function JourneyCard({ id, now, after }: { id: string; now: number; after
   const { data } = useJourney(id, false)
   if (!data) return null
   const took = data.sentAt && data.receivedAt ? (Date.parse(data.receivedAt) - Date.parse(data.sentAt)) / 1000 : null
+  // Of a transfer that goes on from there, the delivery is only the part up to `to`.
+  const state = data.onward?.chain && data.status === 'delivered' ? `${JOURNEY_LABEL.delivered} on ${data.to.chain}` : JOURNEY_LABEL[data.status]
   return (
     <>
       <div className="sec-title-row"><h2 className="sec-title">Route</h2>
-        <span className="muted jl-took">{took != null && took >= 0 ? `${JOURNEY_LABEL[data.status]} in ${fmtDuration(took)}` : JOURNEY_LABEL[data.status]}</span></div>
+        <span className="muted jl-took">{took != null && took >= 0 ? `${state} in ${fmtDuration(took)}` : state}</span></div>
       <div className="detail-card"><JourneyTimeline journey={data} now={now} after={after} /></div>
     </>
   )

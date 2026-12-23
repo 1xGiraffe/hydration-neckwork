@@ -9,13 +9,15 @@ import {
   type Journey, type JourneyAsset, type JourneyPoint, type JourneySummary,
 } from './crosschainJourneys.ts'
 import { cachedFound } from './cache.ts'
+import { contractSends, type ContractSend } from './contractSends.ts'
 import {
   accountRef, activityRowMatchesFilters, applyNearOrigin, asset, decodeNttReceivedMessage, ensurePrices, externalChainRef, farAccountRef, fastRelayIndex,
   getBlockActivity, getExtrinsicActivity, h160AccountId, indexedRawHead, nttJourneyMessageId, nttManagers, originTxExplorerUrl,
-  resolveRelatedAccounts, tagMembers, usdValue, type AccountRef, type ActivityRow, type AssetRef, type PriceInfo, type ValueListFilters,
+  resolveRelatedAccounts, tagMembers, usdValue, type AccountRef, type ActivityRow, type AssetRef, type OnwardLeg, type PriceInfo, type ValueListFilters,
 } from './explorerService.ts'
 import { nearAccountOfHash, nearSendDestination, type NearSendDestination } from './nearBridge.ts'
 import { rescaleAmount } from './wormholeNtt.ts'
+import { xcmJourneySourcesFor, type XcmJourneySource } from './xcmJourneyService.ts'
 import { locationKey, xcmAssetCandidate } from './xcmLocation.ts'
 
 const REFRESH_MS = 5 * 60_000
@@ -144,9 +146,10 @@ const isSovereign = (raw: string): boolean => /^0x(7369626c|70617261)[0-9a-f]{8}
 /**
  * A journey under way as the activity it will be, or null when it is not one a feed
  * shows: a relay settlement (its delivery is the activity), traffic between the chains'
- * own accounts, or a transfer whose asset is not one of ours.
+ * own accounts, or a transfer whose asset is not one of ours. `sentFor` names who a
+ * contract's message was sent for.
  */
-export function flightRow(j: Journey, prices: Map<number, PriceInfo>, nowMs = Date.now()): ActivityRow | null {
+export function flightRow(j: Journey, prices: Map<number, PriceInfo>, nowMs = Date.now(), sentFor?: ContractSend): ActivityRow | null {
   if (!j.sent || j.settles || !RAW_ACCOUNT.test(j.recipient) || isSovereign(j.recipient)) return null
   const inbound = j.dest === HYDRATION_CHAIN
   const main = assetViews(j, prices).filter(a => a.asset && a.amount !== '0')
@@ -160,13 +163,14 @@ export function flightRow(j: Journey, prices: Map<number, PriceInfo>, nowMs = Da
     // its identity is the journey's id.
     type: 'xcm', blockHeight: 0, eventIndex: null, extrinsicIndex: null, linkBlock: null, linkIndex: null,
     timestamp: iso(j.sent.atMs).slice(0, 19).replace('T', ' '),
-    who: RAW_ACCOUNT.test(here) ? accountRef(account32(here)) : null, to: null,
+    who: sentFor?.who ?? (RAW_ACCOUNT.test(here) ? accountRef(account32(here)) : null), to: null,
     asset: main.asset, assetIn: null, assetOut: null, amount: main.amount, amountIn: null, amountOut: null, valueUsd: main.valueUsd,
     assetRefs: [main.asset.assetId],
     xcmDir: inbound ? 'in' : 'out', bridge: journeyBridge(j), messageId: j.id, finalized: false,
     ...(inbound
       ? { fromChain: far.chain, fromParachainId: far.paraId, fromAccount: far.account, fromTxUrl: originTxExplorerUrl(j.origin, j.sent.txHash || null) }
       : { destChain: far.chain, destParachainId: far.paraId, destAccount: far.account }),
+    ...(sentFor ? { onward: sentFor.onward } : {}),
     journey: journeySummary(j, journeyStatus(j, nowMs)),
   }
   applyNearOrigin(row)
@@ -189,18 +193,20 @@ function inScope(j: Journey, row: ActivityRow, scope: FlightScope): boolean {
   if (scope.assetId != null && row.asset?.assetId !== scope.assetId) return false
   if (!scope.accounts) return true
   const mine = new Set(scope.accounts.map(a => a.toLowerCase()))
-  // Either end can be the viewed account: the same key holds it on both sides.
+  // Either end can be the viewed account: the same key holds it on both sides. So can the
+  // person a contract sent it for.
   return [j.sender, j.recipient].some(raw => RAW_ACCOUNT.test(raw) && mine.has(account32(raw)))
+    || (row.onward != null && row.who != null && mine.has(row.who.accountId.toLowerCase()))
 }
 
 /** What is under way right now, newest send first. */
 export async function flightRows(scope: FlightScope = {}, limit = 50): Promise<ActivityRow[]> {
   const journeys = journeysUnderWay()
   if (!journeys.length) return []
-  const prices = await ensurePrices()
+  const [prices, sentFor] = await Promise.all([ensurePrices(), contractSends(client, journeys)])
   const out: ActivityRow[] = []
   for (const j of journeys) {
-    const row = isRouted(j.id) ? flightRow(j, prices) : null
+    const row = isRouted(j.id) ? flightRow(j, prices, Date.now(), sentFor.get(j.id)) : null
     if (row && inScope(j, row, scope)) out.push(row)
     if (out.length >= limit) break
   }
@@ -432,6 +438,8 @@ export interface JourneyDetail extends JourneySummary {
   direction: 'in' | 'out'
   from: JourneyEnd
   to: JourneyEnd
+  /** Set when a contract sent it for `from`: that contract, and where it goes after `to`. */
+  onward?: OnwardLeg
   assets: JourneyAssetView[]
   steps: JourneyStep[]
   /** Wormhole only: the message's attestation, and its page on Wormholescan. */
@@ -449,6 +457,15 @@ function endOf(chain: string, account: string, ref: ReturnType<typeof externalCh
   return { chain: ref?.chain ?? chain, parachainId: ref?.paraId ?? null, account: ref?.account ?? null, local: null }
 }
 
+/**
+ * Where a journey began, as its activity row says it: the kept ends can know a start
+ * further out than the chain our readers saw it leave (a Solana account behind Moonbeam).
+ */
+export function startOf(j: Journey, source: XcmJourneySource | undefined): JourneyEnd {
+  if (!source || j.dest !== HYDRATION_CHAIN || source.origin === HYDRATION_CHAIN || j.origin.startsWith('near:')) return endOf(j.origin, j.sender, farOrigin(j))
+  return endOf(source.origin, source.from, externalChainRef(source.origin, source.from, source.fromFormatted || undefined))
+}
+
 const stepOf = (kind: JourneyStep['kind'], p: JourneyPoint): JourneyStep => ({
   kind, chain: p.chain === HYDRATION_CHAIN ? 'Hydration' : externalChainRef(p.chain, '')?.chain ?? p.chain,
   at: iso(p.atMs), blockHeight: p.height || null, txHash: p.txHash || null,
@@ -464,8 +481,8 @@ const stepOf = (kind: JourneyStep['kind'], p: JourneyPoint): JourneyStep => ({
 export async function getJourney(id: string, locate = true): Promise<JourneyDetail | null> {
   const seen = (await journeysFor([id])).get(id)
   if (!seen || (routes && !isRouted(id))) return null
-  const [prices, activity] = await Promise.all([
-    ensurePrices(),
+  const [prices, sentFor, source, activity] = await Promise.all([
+    ensurePrices(), contractSends(client, [seen]).then(sends => sends.get(id)), xcmJourneySourcesFor([id]).then(sources => sources.get(id)),
     !locate && (seen.received || seen.dest !== HYDRATION_CHAIN) ? null : cachedFound(`explorer:journey-activity:${id}`, 60_000, () => activityOf(seen), found => found != null),
   ])
   // Our own index is the last word on an arrival, whatever a live reader missed.
@@ -480,16 +497,17 @@ export async function getJourney(id: string, locate = true): Promise<JourneyDeta
       }
     : null)
   const j: Journey = { ...seen, received }
-  const from = endOf(j.origin, j.sender, farOrigin(j))
+  const from = startOf(j, source)
   if (j.origin.startsWith('near:') && activity?.fromAccount) from.account = activity.fromAccount
   const to = endOf(j.dest, j.recipient, externalChainRef(j.dest, j.recipient))
   // Hydration names a NEAR account only by its hash.
   if (j.dest.startsWith('near:')) to.account = nearRecipient(j)
   if (j.origin.startsWith('near:')) from.account ??= nearHashRef(j.sender)
+  if (sentFor) from.local = sentFor.who
   return {
     ...journeySummary(j, journeyStatus(j, Date.now())),
     messageId: j.id, bridge: journeyBridge(j), direction: j.dest === HYDRATION_CHAIN ? 'in' : 'out',
-    from, to,
+    from, to, ...(sentFor ? { onward: sentFor.onward } : {}),
     assets: assetViews(j, prices),
     steps: [...(j.sent ? [stepOf('sent', j.sent)] : []), ...j.hops.map(h => stepOf('hop', h)), ...(received ? [stepOf('received', received)] : [])],
     signing: j.signing ? {

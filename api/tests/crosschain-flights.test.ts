@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assetIdOf, assetIdsByLocation, flightRow, isRouted, mergeFlights, nearReceiptRow } from '../src/services/crosschainFlights.ts'
+import { assetIdOf, assetIdsByLocation, flightRow, isRouted, mergeFlights, nearReceiptRow, startOf } from '../src/services/crosschainFlights.ts'
 import { factOfRow, foldJourney, journeyStatus, type JourneyFact } from '../src/services/crosschainJourneys.ts'
 import type { ActivityRow } from '../src/services/explorerService.ts'
 import { joinSources, sourceOfJourney } from '../src/services/xcmJourneyService.ts'
@@ -66,6 +66,24 @@ const fact = (over: Partial<JourneyFact>): JourneyFact => ({
   assets: [{ id: '0/GeneralIndex(0)', amount: '1000000000000' }], ok: true, detail: {}, finalized: true, dropped: false, ...over,
 })
 const journey = (over: Partial<JourneyFact> = {}) => foldJourney('0x' + 'ab'.repeat(32), [fact(over)])!
+
+describe('where a journey page says a transfer began', () => {
+  const start = (j: ReturnType<typeof journey>, kept: Partial<NonNullable<ReturnType<typeof sourceOfJourney>>> | null) =>
+    startOf(j, joinSources(sourceOfJourney(j), kept ? { ...sourceOfJourney(j)!, ...kept } : null)!)
+  it('is the start its row names, where that is known beyond the chain it was seen to leave', () => {
+    const solana = '0x' + '33'.repeat(32)
+    const fromMoonbeam = journey({ chain: 'polkadot:2004', origin: 'polkadot:2004', sender: '0x' + '0'.repeat(37) + '816' })
+    expect(start(fromMoonbeam, { origin: 'solana:101', from: solana })).toMatchObject({ chain: 'Solana', account: { raw: solana }, local: null })
+    expect(start(fromMoonbeam, null)).toMatchObject({ chain: 'Moonbeam', parachainId: 2004 })
+  })
+  it('names no account for a transfer whose sender is not read yet', () => {
+    const helped = { chain: 'ethereum:1', origin: 'ethereum:1', protocol: 'wormhole' as const, sender: '', detail: { helper: '0xhelper' } }
+    expect(start(journey(helped), null)).toMatchObject({ chain: 'Ethereum', account: null })
+    expect(flightRow(journey(helped), new Map())).toMatchObject({ fromChain: 'Ethereum', fromAccount: undefined })
+    const person = '0x' + '44'.repeat(20)
+    expect(start(journey({ ...helped, sender: person }), null).account).toMatchObject({ address: person })
+  })
+})
 
 describe('a transfer under way as an activity', () => {
   it('is an unfinalized arrival at no block yet, named by its message', () => {

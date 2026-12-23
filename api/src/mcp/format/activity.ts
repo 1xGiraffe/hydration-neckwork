@@ -354,7 +354,7 @@ export function activityAmounts(r: ActivityRow): string | null {
 const actors = (r: ActivityRow): string | null => {
   const who = r.who ? accountLabel(r.who) : null
   if (r.type === 'xcm') {
-    const far = r.xcmDir === 'in' ? r.fromAccount : r.destAccount
+    const far = r.xcmDir === 'in' ? r.fromAccount : r.onward?.account ?? r.destAccount
     const farLabel = far ? accountLabel(far) : null
     // A relay settlement mints into the pool (its `who`); the transfer went to the
     // account the pool's fast delivery paid, so that is the arrow's end.
@@ -402,7 +402,8 @@ function qualifiers(r: ActivityRow): string[] {
       break
     case 'xcm': {
       const chain = r.xcmDir === 'in' ? r.fromChain : r.destChain
-      out.push(`${r.xcmDir === 'in' ? 'in from' : 'out to'} ${chain ?? 'unknown chain'}`)
+      if (r.onward?.chain) out.push(`out to ${r.onward.chain} via ${chain ?? 'unknown chain'}`, ...(r.onward.status === undefined ? [`payout on ${r.onward.chain} not tracked`] : []))
+      else out.push(`${r.xcmDir === 'in' ? 'in from' : 'out to'} ${chain ?? 'unknown chain'}`)
       if (r.xcmExecuted === false) out.push('not executed at destination')
       if (r.journey) out.push(...journeyWords(r.journey))
       if (r.xcmTrapped) out.push('TRAPPED: failed on Hydration, not credited')
@@ -582,6 +583,9 @@ export function activityDetail(r: ActivityRow, base: string, opts: ActivityDetai
     ['Transaction', r.mempool && r.hash ? shortHash(r.hash) : null],
     ['Actor', r.who ? accountLabel(r.who, { withAddress: true }) : null],
     ['Counterparty', r.to ? accountLabel(r.to, { withAddress: true }) : null],
+    ['Headed for', r.onward?.account ? `${r.onward.account.address}${r.onward.chain ? ` on ${r.onward.chain}` : ''}` : null],
+    ['Delivered to', r.onward && r.destAccount ? `${r.destAccount.address}${r.destChain ? ` on ${r.destChain}` : ''}` : null],
+    ['Sent through', r.onward ? accountLabel(r.onward.contract, { withAddress: true }) : null],
     ['Amounts', activityAmounts(r)],
     ['Value', r.valueUsd != null ? formatUsd(r.valueUsd) : null],
     ['Market', r.mmMarket ?? null],

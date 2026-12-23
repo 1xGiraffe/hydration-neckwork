@@ -35,6 +35,9 @@ export function journeyWaitsFor(j: Pick<JourneyDetail, 'status' | 'steps' | 'to'
   }
 }
 
+/** Of a transfer that goes on after the chain it is delivered to: how far it is seen. */
+export const onwardNote = (onward: string, delivered: string): string => `our view ends on ${delivered}; the payout on ${onward} is not tracked`
+
 /** A message id short enough for a title: a VAA's sequence, or a topic's ends. */
 export function shortMessageId(id: string): string {
   const seq = /^\d+-[0-9a-f]{64}-(\d+)$/.exec(id)?.[1]

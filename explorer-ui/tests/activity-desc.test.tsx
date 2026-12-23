@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ActivityDesc, bilPositionsLabel } from '../src/components/ActivityTable'
-import type { ActivityRow, AssetRef } from '../src/types'
+import type { ActivityRow, AssetRef, OnwardLeg } from '../src/types'
 
 // A detail page states the row's context in its own header; a list row has nothing
 // above it. `headed` is what tells the shared description which surface it is on, so
@@ -106,6 +106,17 @@ describe('ActivityDesc — cross-chain', () => {
   it('puts Hydration on the sending side of an outbound hop', () => {
     const html = renderToStaticMarkup(<ActivityDesc now={0} r={out} />)
     expect(html.search(local)).toBeLessThan(html.indexOf('Moonbeam'))
+  })
+
+  it('points a send that goes on from its bridge\'s end at the chain it is headed for', () => {
+    const contract = { accountId: '0x45', address: '7Contract', name: 'Gateway', emoji: null } as unknown as OnwardLeg['contract']
+    const account = { kind: 'Zcash', address: 't1g533jXuj5sGT2uELzSuufB4L2zdpS3znF', raw: '', subscanUrl: 'https://blockchair.com/zcash/address/t1g533jXuj5sGT2uELzSuufB4L2zdpS3znF' }
+    const html = renderToStaticMarkup(<ActivityDesc now={0} r={{ ...out, destChain: 'NEAR', onward: { contract, chain: 'Zcash', account } }} />)
+    expect(html.indexOf('Zcash')).toBeGreaterThan(html.indexOf('→'))
+    expect(html).toContain(account.subscanUrl)
+    expect(html.indexOf('NEAR')).toBeGreaterThan(html.indexOf(account.address.slice(0, 4)))
+    // The account at the bridge's end is a stop on the way, not the recipient.
+    expect(html).not.toContain('0x1111111111111111111111111111111111111111')
   })
 
   it('leaves a same-chain transfer with no chain badges at all', () => {

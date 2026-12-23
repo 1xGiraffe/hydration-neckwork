@@ -1016,9 +1016,10 @@ export interface ActivityRevenue {
 // What an outbound cross-chain send cost besides its payload: the delivery fee that
 // left with the message, or a relayer paid so the transfer is claimed at the
 // destination. `purchase` is the same-extrinsic swap that bought the fee asset — the
-// feed folds that swap behind the send, and this is where it is shown instead.
+// feed folds that swap behind the send, and this is where it is shown instead. `gateway`
+// is what the contract a send went through kept of the amount it was handed.
 export interface XcmFeeLeg {
-  kind: 'delivery' | 'relayer'
+  kind: 'delivery' | 'relayer' | 'gateway'
   asset: AssetRef
   amount: string
   valueUsd: number | null
@@ -1039,6 +1040,10 @@ export interface JourneySummary {
   receivedAt: string | null
   guardians?: { signed: number; quorum: number; total: number }   // Wormhole only
 }
+// A send a contract made for the person who called it: that contract, and where the person
+// asked the money to go after the delivery we see. `status` is a swap's payout there (null
+// while open); without one nothing follows that last part.
+export interface OnwardLeg { contract: AccountRef; chain: string | null; account: ActivityRow['destAccount'] | null; status?: ActivityRow['xcswapStatus'] }
 export interface JourneyEnd { chain: string; parachainId: number | null; account: ActivityRow['destAccount'] | null; local: AccountRef | null }
 export interface JourneyStep {
   kind: 'sent' | 'hop' | 'received'
@@ -1056,6 +1061,7 @@ export interface JourneyDetail extends JourneySummary {
   direction: 'in' | 'out'
   from: JourneyEnd
   to: JourneyEnd
+  onward?: OnwardLeg
   assets: { asset: AssetRef | null; id: string; amount: string; valueUsd: number | null }[]
   steps: JourneyStep[]
   signing: { signedAt: string | null; url: string; signers: { index: number | null; name: string; address: string; at: string | null }[] } | null
@@ -1107,6 +1113,7 @@ export interface ActivityRow {
     isContract?: boolean
     contractName?: string
   }
+  onward?: OnwardLeg         // xcm outbound through a contract; destChain/destAccount stay the delivery's
   xcmDir?: 'in' | 'out'      // xcm: transfer direction relative to Hydration
   /** An inbound message that failed here: nothing credited, every asset in Hydration's asset trap. */
   xcmTrapped?: {
