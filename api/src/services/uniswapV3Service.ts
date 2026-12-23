@@ -53,8 +53,10 @@ export function tickToPrice(tick: number, decimals0: number, decimals1: number):
 }
 
 /** A pool fee in hundredths of a bip (3000 = 0.3%) as the product writes it. */
+// One formatter: toLocaleString with options builds a new one per call.
+const FEE_TIER_FORMAT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 })
 export function feeTierLabel(fee: number): string {
-  return `${(fee / 10_000).toLocaleString('en-US', { maximumFractionDigits: 4 })}%`
+  return `${FEE_TIER_FORMAT.format(fee / 10_000)}%`
 }
 
 const H160_RE = /^0x[0-9a-fA-F]{40}$/

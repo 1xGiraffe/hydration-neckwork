@@ -48,6 +48,7 @@ export const u128At = (b: Uint8Array, off: number): bigint => uintAt(b, off, 16)
 // ───────────────────────── base58 ─────────────────────────
 
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+const BASE58_LIMB = 58 ** 5
 
 /**
  * Leading zero bytes become leading '1's, as base58check requires — getting that
@@ -56,12 +57,32 @@ const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvw
  * renders as a visible token instead of an empty string.
  */
 export function base58Encode(bytes: Uint8Array): string {
-  let n = 0n
-  for (const b of bytes) n = n * 256n + BigInt(b)
+  let zeros = 0
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros++
+  // Little-endian limbs of five base58 digits each: 58^5 * 256 stays an exact double,
+  // so the value needs no BigInt (every account an answer names is encoded here).
+  const limbs: number[] = []
+  for (let i = zeros; i < bytes.length; i++) {
+    let carry = bytes[i]
+    for (let j = 0; j < limbs.length; j++) {
+      carry += limbs[j] * 256
+      const q = Math.floor(carry / BASE58_LIMB)
+      limbs[j] = carry - q * BASE58_LIMB
+      carry = q
+    }
+    if (carry > 0) limbs.push(carry)
+  }
   let out = ''
-  while (n > 0n) { out = BASE58_ALPHABET[Number(n % 58n)] + out; n /= 58n }
-  for (const b of bytes) { if (b !== 0) break; out = '1' + out }
-  return out || '1'
+  for (let j = 0; j < limbs.length; j++) {
+    let v = limbs[j]
+    // The top limb carries no leading zero digits.
+    for (let k = 0; k < 5 && (v > 0 || j < limbs.length - 1); k++) {
+      const q = Math.floor(v / 58)
+      out = BASE58_ALPHABET[v - q * 58] + out
+      v = q
+    }
+  }
+  return '1'.repeat(zeros) + out || '1'
 }
 
 /** Null on any character outside the alphabet, never a partial decode. */

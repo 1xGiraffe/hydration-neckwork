@@ -122,8 +122,11 @@ const CUSTOM_ICON_OVERRIDES: CustomIconOverride[] = [
   { address: '7Jc3x1xkaLKjgzPEN9Yy1sxbYP84kAEkn39VKr5BAmHMNMuw', discordName: 'HDX', discordId: '1419786558357377185' },
 ]
 
-let customIconOverridesByHydrationAddress: Map<string, CustomIconOverride> | null = null
+// Icons are looked up by account key (accountKey), never by address: encoding one per
+// lookup cost more than the rest of an account reference together.
+let customIconOverridesByAccount: Map<string, CustomIconOverride> | null = null
 let snakewatchEmojiSource: SnakewatchEmojiSource | null = null
+let snakewatchDegensByAccount = new Map<string, string>()
 let snakewatchEmojiSourceExpiresAt = 0
 let snakewatchEmojiSourceLoad: Promise<void> | null = null
 
@@ -138,6 +141,7 @@ function accountIdBytes(account: string): Uint8Array | null {
 }
 
 export function accountIdHex(account: string): string | null {
+  if (/^0x[0-9a-f]{64}$/.test(account)) return account
   const bytes = accountIdBytes(account) ?? ss58AccountIdBytes(account)
   return bytes ? `0x${Buffer.from(bytes).toString('hex')}` : null
 }
@@ -160,30 +164,41 @@ function ss58AccountIdBytes(account: string): Uint8Array | null {
   return decoded.subarray(prefixLength, prefixLength + 32)
 }
 
+/** One key per account whatever form it is written in; a string that names none is its own. */
+const accountKey = (account: string): string => accountIdHex(account) ?? account
+
 function customIconOverrideFor(account: string): CustomIconOverride | null {
-  const hydrationAccount = hydrationAddress(account)
-
-  if (!customIconOverridesByHydrationAddress) {
-    customIconOverridesByHydrationAddress = new Map()
-    for (const override of CUSTOM_ICON_OVERRIDES) {
-      customIconOverridesByHydrationAddress.set(override.address, override)
-    }
-  }
-
-  return customIconOverridesByHydrationAddress.get(hydrationAccount) ?? null
+  customIconOverridesByAccount ??= new Map(CUSTOM_ICON_OVERRIDES.map(o => [accountKey(o.address), o]))
+  return customIconOverridesByAccount.get(accountKey(account)) ?? null
 }
 
 function snakewatchDegenFor(account: string): string | null {
-  return snakewatchEmojiSource?.degensByHydrationAddress.get(hydrationAddress(account)) ?? null
+  return snakewatchDegensByAccount.get(accountKey(account)) ?? null
 }
 
-function ss58Address(account: string, prefix: number): string {
-  const publicKey = accountIdBytes(account) ?? ss58AccountIdBytes(account)
-  if (!publicKey) return account
+// Encoded addresses by prefix and public key: a feed names the same few accounts on
+// row after row. Two generations of at most SS58_MEMO_MAX each; an entry used from the
+// older one moves to the newer, so accounts in use stay and the rest age out.
+const SS58_MEMO_MAX = 20_000
+let ss58Memo = new Map<string, string>()
+let ss58MemoOlder = new Map<string, string>()
 
+function ss58Address(account: string, prefix: number): string {
+  const id = accountIdHex(account)
+  if (!id) return account
+  const key = prefix + id
+  const held = ss58Memo.get(key)
+  if (held !== undefined) return held
+  const address = ss58MemoOlder.get(key) ?? encodeSs58(Buffer.from(id.slice(2), 'hex'), prefix)
+  if (ss58Memo.size >= SS58_MEMO_MAX) { ss58MemoOlder = ss58Memo; ss58Memo = new Map() }
+  ss58Memo.set(key, address)
+  return address
+}
+
+function encodeSs58(publicKey: Uint8Array, prefix: number): string {
   const payload = Buffer.concat([
     Buffer.from([prefix]),
-    Buffer.from(publicKey),
+    publicKey,
   ])
   const checksum = createHash('blake2b512')
     .update(Buffer.concat([SS58_CHECKSUM_PREFIX, payload]))
@@ -269,12 +284,14 @@ export function parseSnakewatchEmojiSource(source: string): SnakewatchEmojiSourc
 export function applySnakewatchEmojiSource(source: string): SnakewatchEmojiSource {
   const parsed = parseSnakewatchEmojiSource(source)
   snakewatchEmojiSource = parsed
+  snakewatchDegensByAccount = new Map([...parsed.degensByHydrationAddress].map(([address, value]) => [accountKey(address), value]))
   snakewatchEmojiSourceExpiresAt = Date.now() + SNAKEWATCH_EMOJIFY_CACHE_MS
   return parsed
 }
 
 export function clearSnakewatchEmojiSourceForTest() {
   snakewatchEmojiSource = null
+  snakewatchDegensByAccount = new Map()
   snakewatchEmojiSourceExpiresAt = 0
   snakewatchEmojiSourceLoad = null
 }

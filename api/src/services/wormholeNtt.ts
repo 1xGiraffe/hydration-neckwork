@@ -447,15 +447,11 @@ const stripHex = (hex: string): string => (hex.startsWith('0x') || hex.startsWit
 export function hexToBytes(hex: string): Uint8Array {
   const body = stripHex(hex)
   if (body.length % 2 !== 0 || /[^0-9a-f]/.test(body)) return new Uint8Array()
-  const out = new Uint8Array(body.length / 2)
-  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(body.slice(i * 2, i * 2 + 2), 16)
-  return out
+  return Uint8Array.from(Buffer.from(body, 'hex'))
 }
 
 export function bytesToHex(bytes: Uint8Array): string {
-  let out = '0x'
-  for (const b of bytes) out += b.toString(16).padStart(2, '0')
-  return out
+  return `0x${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex')}`
 }
 
 const bigintAt = (bytes: Uint8Array, offset: number, length: number): bigint => {

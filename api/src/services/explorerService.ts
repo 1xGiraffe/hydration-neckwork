@@ -14660,8 +14660,8 @@ function externalAccountRef(raw: unknown, meta: XcmNetworkMeta | undefined): Act
     let address = h
     let chainAddress = h
     try {
-      address = encodeAddress(hexToU8a(h), 0)
-      chainAddress = encodeAddress(hexToU8a(h), meta?.ss58 ?? 0)
+      address = polkadotAddress(h)
+      chainAddress = meta?.ss58 ? encodeAddress(hexToU8a(h), meta.ss58) : address
     } catch { /* keep raw account id */ }
     const resolved = resolveDisplayAccountId(h)
     return {

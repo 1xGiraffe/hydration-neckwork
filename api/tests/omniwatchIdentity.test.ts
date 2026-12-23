@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   accountIcon,
+  accountIdHex,
   applySnakewatchEmojiSource,
   clearSnakewatchEmojiSourceForTest,
   hydrationAddress,
@@ -9,6 +10,7 @@ import {
   polkadotAddress,
   shortAccount,
 } from '../src/services/omniwatchIdentity.ts'
+import { base58Decode, base58Encode } from '../src/services/chainPrimitives.ts'
 
 afterEach(() => {
   clearSnakewatchEmojiSourceForTest()
@@ -20,6 +22,40 @@ describe('omniwatch identity helpers', () => {
       .toBe('111111111111111111111111111111111HC1')
     expect(polkadotAddress('0x6d6f646c70792f74727372790000000000000000000000000000000000000000'))
       .toBe('13UVJyLnbVp9RBZYFwFGyDvVd1y27Tt8tkntv6Q7JVPhFsTB')
+  })
+
+  it('encodes base58 exactly, whatever the length and leading zeros', () => {
+    const reference = (bytes: Uint8Array): string => {
+      const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+      let n = 0n
+      for (const b of bytes) n = n * 256n + BigInt(b)
+      let out = ''
+      while (n > 0n) { out = alphabet[Number(n % 58n)] + out; n /= 58n }
+      for (const b of bytes) { if (b !== 0) break; out = '1' + out }
+      return out || '1'
+    }
+    for (let length = 0; length <= 70; length++) {
+      for (const fill of [0, 1, 57, 58, 255, -1]) {
+        for (const zeros of [0, 1, 3]) {
+          const bytes = Uint8Array.from({ length }, (_, i) => i < zeros ? 0 : fill < 0 ? (i * 73 + length * 31) % 256 : fill)
+          expect(base58Encode(bytes)).toBe(reference(bytes))
+          if (length) expect(base58Decode(base58Encode(bytes))).toEqual(bytes)
+        }
+      }
+    }
+  })
+
+  it('gives an account one icon and one address in whatever form it is written', () => {
+    const address = '7LxFHadXE2giKvJsi7ybcvjriXjazAtGwBE1ptnUxLWDv4uy' // a built-in override
+    const hex = accountIdHex(address)!
+    for (const form of [address, hex, hex.toUpperCase().replace('0X', '0x'), hex.slice(2), polkadotAddress(hex)]) {
+      expect(accountIcon(form)).toEqual({ emoji: '🍄' })
+      expect(hydrationAddress(form)).toBe(address)
+    }
+    applySnakewatchEmojiSource(`const emojis = ['A', 'B'];\nconst degens = { '${polkadotAddress(hex)}': 'X' };`)
+    expect(accountIcon(hex)).toEqual({ emoji: 'X' })
+    expect(accountIcon(address)).toEqual({ emoji: 'X' })
+    expect(hydrationAddress('not an account')).toBe('not an account')
   })
 
   it('uses the SS58 address for short labels', () => {
