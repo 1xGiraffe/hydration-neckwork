@@ -5,8 +5,8 @@ import { HYDRATION } from './types.js'
 // being built) is missing from its journeys rather than guessed.
 //
 // CROSSCHAIN_RPC_URLS is a JSON object of chain → endpoint or list of endpoints, tried in
-// order: {"polkadot:1000": ["https://…"], "ethereum:1": "https://…"}. Chains are named by
-// their OCN urn suffix; polkadot:0 is the relay chain, whose channel queues stand in for
+// order: {"polkadot:1000": ["https://…"], "ethereum:1": "https://…"}. Chains are named
+// <consensus>:<chain id>; polkadot:0 is the relay chain, whose channel queues stand in for
 // every sibling that has no endpoint of its own.
 
 export type RpcUrls = Map<string, string[]>

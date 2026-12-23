@@ -33,8 +33,8 @@ const minters = new Map<number, string>([[20, widen(WETH_MANAGER)]])
 vi.mock('../src/services/explorerService.ts', () => ({
   nttMinterAccounts: async () => minters,
   nttMinterH160: (account: string) => '0x' + account.slice(10, 50),
-  ocnChainName: () => null,
-  WORMHOLE_CHAIN_URNS: {} as Record<number, string>,
+  journeyChainName: () => null,
+  WORMHOLE_JOURNEY_CHAINS: {} as Record<number, string>,
   accountRef: (accountId: string) => ({ accountId, address: accountId }),
   ensurePrices: async () => new Map([[20, { price: 4_400, change24h: 0 }], [0, { price: 0.01, change24h: 0 }]]),
 }))

@@ -41,7 +41,7 @@ describe('wormhole fast relay', () => {
 
   it('pairs the NTT settlement to that delivery by the NTT message id', () => {
     expect(fastRelaySettlementKeyFromInput(SETTLEMENT_INPUT)).toBe(fastRelayPairKey(2, RELAY, '152'))
-    // The settlement's own VAA is the NTT transceiver's, the id Ocelloids keys the journey by.
+    // The settlement's own VAA is the NTT transceiver's, the id its journey is keyed by.
     const vaa = vaaFromReceiveMessageInput(SETTLEMENT_INPUT)!
     expect(`${vaa.emitterChain}/${vaa.emitterAddress.slice(2)}/${vaa.sequence}`)
       .toBe('2/000000000000000000000000a108bd5dbc6ce665aebb6895351e0609c76f8efc/154')

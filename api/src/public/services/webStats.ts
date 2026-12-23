@@ -7,6 +7,7 @@ import { moneyMarketSupply } from './moneyMarketReserves.ts'
 import { foldedPlatformTvl, tvlComponents } from './platformStats.ts'
 import { DECIMAL_STRINGS, WINDOW_HOURS, nettedTradeSidesSql, readAnchor, renderUsd, routedNettedCteSql, scaledUsd } from '../../services/poolVolumes.ts'
 import { ensurePoolService } from './poolWiring.ts'
+import { buildXcmVolumeSql } from './xcmVolume.ts'
 
 // GET /hydration-web/v1/stats — the five numbers hydration.net's homepage reads.
 //
@@ -20,9 +21,6 @@ import { ensurePoolService } from './poolWiring.ts'
 // is converted to a JSON number exactly once, at the wire — the same one-way
 // concession /api/v1/fees/charts and /defillama/v1/* make to an inherited contract.
 
-/** Hydration's chain id in Ocelloids' network URN scheme. */
-const HYDRATION_URN = 'urn:ocn:polkadot:2034'
-
 /** The window every "_30d" field reports. */
 const WINDOW: '30d' = '30d'
 
@@ -31,7 +29,7 @@ export interface WebStats {
   tvl: number | null
   /** Netted routed trading volume over the rolling 30 days; null while nothing is indexed. */
   vol_30d: number | null
-  /** USD value of XCM transfers into and out of Hydration over 30 days, or null when unavailable. */
+  /** USD value of XCM transfers into and out of Hydration over 30 days; null while none is indexed. */
   xcm_vol_30d: number | null
   assets_count: number
   accounts_count: number
@@ -82,94 +80,6 @@ SELECT toString(uniqExact(account_id)) AS accounts
 FROM price_data.account_asset_latest_balances`
 
 // ---------------------------------------------------------------------------
-// XCM volume (Ocelloids)
-// ---------------------------------------------------------------------------
-
-const OCELLOIDS_URL = process.env.EXPLORER_OCELLOIDS_URL?.trim() || 'https://api.ocelloids.net'
-const OCELLOIDS_TOKEN = process.env.EXPLORER_OCELLOIDS_TOKEN?.trim()
-
-/** Ocelloids answers in well under a second; a slow hop must not hold the homepage. */
-const OCELLOIDS_TIMEOUT_MS = 3000
-const XCM_TTL_MS = 600_000
-/**
- * How long a last-known XCM figure may cover for a failing query. Three TTLs: long
- * enough that one blip or one Ocelloids restart does not blank the homepage,
- * short enough that a genuinely dead feed becomes an explicit null instead of a
- * number that quietly stopped moving.
- */
-const XCM_GRACE_MS = XCM_TTL_MS * 3
-
-let xcmCache: { value: number; at: number } | null = null
-let xcmWarnedAt = 0
-
-interface TransfersTotalItem {
-  volumeUsd?: { current?: number }
-}
-
-/**
- * 30 days of XCM transfer value in USD, from the Ocelloids `xcm` agent — the same
- * source and the same query the incumbent endpoint used, verified against it: this
- * returned $23,748,747.08 while `api.hydradx.io` served $23,722,527.86 minutes
- * earlier, a 0.11% drift over the intervening transfers.
- *
- * Notes a reader needs:
- *  * The timeframe enum has no "30 days"; "1 months" is the 30-day bucket.
- *  * The `network` criterion is bidirectional (`origin = net OR destination = net`),
- *    so this is Hydration's inbound plus outbound, counted once per journey.
- *  * Unpriced transfers are summed as zero upstream, so the figure is a floor.
- *  * An unknown op or a bad criterion returns HTTP 200 with `{"items":[]}` rather
- *    than an error, which is why an item count of exactly one is asserted instead
- *    of trusting the status.
- *
- * Without EXPLORER_OCELLOIDS_TOKEN the field is null. It is never estimated from
- * indexed data: this indexer sees Hydration's side of a journey, not the value of
- * the leg on the other chain.
- */
-export async function xcmVolume30d(now: number = Date.now()): Promise<number | null> {
-  if (xcmCache && now - xcmCache.at < XCM_TTL_MS) return xcmCache.value
-  if (!OCELLOIDS_TOKEN) return null
-  try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), OCELLOIDS_TIMEOUT_MS)
-    try {
-      const res = await fetch(`${OCELLOIDS_URL}/query/xcm`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${OCELLOIDS_TOKEN}` },
-        body: JSON.stringify({
-          args: { op: 'transfers_total', criteria: { timeframe: '1 months', network: HYDRATION_URN } },
-        }),
-        signal: controller.signal,
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const body = await res.json() as { items?: TransfersTotalItem[] }
-      const items = body.items ?? []
-      if (items.length !== 1) throw new Error(`expected one aggregate row, received ${items.length}`)
-      const value = items[0]?.volumeUsd?.current
-      if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('aggregate row carries no volumeUsd.current')
-      xcmCache = { value, at: now }
-      return value
-    } finally {
-      clearTimeout(timer)
-    }
-  } catch (error) {
-    // One line per TTL, not per request: a dead feed must be visible without
-    // drowning the log while the grace window covers for it.
-    if (now - xcmWarnedAt >= XCM_TTL_MS) {
-      xcmWarnedAt = now
-      console.warn(`[public-api] Ocelloids xcm transfers_total failed (${(error as Error).message}); `
-        + `${xcmCache ? 'serving the last known figure' : 'xcm_vol_30d is null'}`)
-    }
-    return xcmCache && now - xcmCache.at < XCM_GRACE_MS ? xcmCache.value : null
-  }
-}
-
-/** Test seam: the module-level XCM memo, which outlives a single request by design. */
-export function resetXcmCache(): void {
-  xcmCache = null
-  xcmWarnedAt = 0
-}
-
-// ---------------------------------------------------------------------------
 // TVL
 // ---------------------------------------------------------------------------
 
@@ -207,17 +117,14 @@ export async function webStats(client: ClickHouseClient): Promise<WebStats> {
       moneyMarketSupply(client),
       routedVolume(client),
       accountsCount(client),
-      xcmVolume30d(),
+      xcmVolume(client),
     ])
 
     const folded = foldedPlatformTvl(tvlComponents(index.pools, moneyMarket))
     return {
       tvl: folded == null ? null : Number(formatUsd(folded)),
       vol_30d: volume,
-      // Two decimals like its siblings: `tvl` and `vol_30d` are rounded to cents
-      // on the way out, and an upstream double printed to fifteen digits next to
-      // them would suggest a precision the aggregate does not have.
-      xcm_vol_30d: xcm == null ? null : Number(xcm.toFixed(2)),
+      xcm_vol_30d: xcm,
       assets_count: allExplorerAssets().length,
       accounts_count: accounts,
     }
@@ -240,6 +147,19 @@ async function routedVolume(client: ClickHouseClient): Promise<number | null> {
   })
   const [row] = await res.json<{ total_usd: string }>()
   return Number(renderUsd(scaledUsd(row?.total_usd)))
+}
+
+async function xcmVolume(client: ClickHouseClient): Promise<number | null> {
+  const at = await readAnchor(client)
+  if (!at) return null
+  const res = await client.query({
+    query: buildXcmVolumeSql(),
+    query_params: { anchor: at.anchor, hours: WINDOW_HOURS[WINDOW] },
+    format: 'JSONEachRow',
+    clickhouse_settings: DECIMAL_STRINGS,
+  })
+  const [row] = await res.json<{ total_usd: string; transfers: string }>()
+  return Number(row?.transfers) ? Number(renderUsd(scaledUsd(row.total_usd))) : null
 }
 
 async function accountsCount(client: ClickHouseClient): Promise<number> {

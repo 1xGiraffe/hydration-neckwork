@@ -47,7 +47,7 @@ const FINALIZED_RANK = 2 ** 43
 export const observationVersion = (finalized: boolean, observedAtMs: number): number =>
   (finalized ? FINALIZED_RANK : 0) + observedAtMs
 
-// Wormhole numbers chains itself; journeys name every chain by its OCN urn suffix.
+// Wormhole numbers chains itself; journeys name every chain <consensus>:<chain id>.
 const WORMHOLE_CHAINS: Readonly<Record<number, string>> = {
   1: 'solana:101', 2: 'ethereum:1', 6: 'ethereum:43114', 15: 'near:397', 21: 'sui:0x35834a8a',
   30: 'ethereum:8453', 47: 'ethereum:999', 72: 'ethereum:4663', 73: HYDRATION,

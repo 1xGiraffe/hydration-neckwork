@@ -1120,8 +1120,8 @@ export interface ActivityRow {
   // A Wormhole NTT transfer: the token on the far chain — where an arrival
   // came from or a send is going — as that chain's own contract.
   remoteToken?: WormholeRemoteToken | null
-  // Source account of an inbound transfer (best-effort — resolved server-side
-  // from the Ocelloids crosschain index; absent for old rows or on API outage).
+  // Source account of an inbound transfer (resolved server-side by
+  // its message id; absent when no journey is known).
   fromAccount?: ActivityRow['destAccount']
   messageId?: string | null
   // Set when our own readers saw the transfer on its way. A row with `blockHeight` 0 and

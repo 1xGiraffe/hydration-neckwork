@@ -561,28 +561,17 @@ CREATE TABLE IF NOT EXISTS price_data.xcm_event_activity_by_account (`who` Strin
 -- parent's (event_name, asset_id) prefix (12.3k rows for the same block set), and it
 -- needs the args_json this projection does not carry.
 CREATE TABLE IF NOT EXISTS price_data.xcm_inbound_walk_events (`block_height` UInt32, `event_index` UInt32, `block_timestamp` DateTime, `event_name` LowCardinality(String), `who` String, `asset_id` UInt32, `amount` String, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY (block_height, event_index) SETTINGS index_granularity = 4096;
--- Third-party enrichment, and the one table here that is neither reproducible from
--- raw nor covered by the user_* backup: it is learned from the Ocelloids crosschain
--- API over time. `origin_protocol` is that API's own name for how the journey
--- travelled (snowbridge / wh_portal / basejump / xcm), which is what lets a row say
--- Ethereum-via-Snowbridge rather than just naming the sibling that relayed it. It is
--- version-agnostic on purpose — Snowbridge v1 and v2 differ in their stop shape, not
--- in this field. Dropping this table costs every resolution it holds; see
--- ops/backup-user-tables.sh.
--- Despite the name this holds BOTH ends of a journey, keyed by the XCM topic id the
--- hop we saw carries. The topic is the only key that works in both directions: an
--- outbound Wormhole journey has one on every occurrence but an origin extrinsic hash
--- on barely half, so keying outbound by hash (as it once was) could never resolve
--- them. `*_formatted` are the API's own renderings — base58 for Solana, hex for EVM —
--- which is how a real destination account survives without re-encoding it here.
-CREATE TABLE IF NOT EXISTS price_data.xcm_journey_sources (`message_id` String, `from_hex` String, `origin_urn` String, `updated_at` DateTime DEFAULT now(), `origin_tx` String DEFAULT '', `origin_protocol` LowCardinality(String) DEFAULT '', `from_formatted` String DEFAULT '', `dest_urn` String DEFAULT '', `to_hex` String DEFAULT '', `to_formatted` String DEFAULT '', `dest_protocol` LowCardinality(String) DEFAULT '', `dest_tx` String DEFAULT '') ENGINE = ReplacingMergeTree(updated_at) ORDER BY message_id SETTINGS index_granularity = 8192;
--- Topic ids looked for and not found yet. A bridged journey reaches the index only
--- after it lands here (Snowbridge's Ethereum leg trails arrival by ~20 minutes), so
--- a single attempt at render time is the wrong shape: without this marker a miss is
--- retried on every request within a process and never targeted again after a
--- restart. `attempts` drives the backoff; the row is superseded by the resolution
--- itself once one is learned.
-CREATE TABLE IF NOT EXISTS price_data.xcm_journey_misses (`message_id` String, `attempts` UInt16, `first_seen_ms` UInt64, `last_attempt_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(last_attempt_at) ORDER BY message_id SETTINGS index_granularity = 8192;
+-- Both ends of the cross-chain journeys from before this deployment read the other chains
+-- itself (crosschain_observations, 028_crosschain.sql), keyed by the message id of the hop
+-- Hydration saw. Nothing writes it: a fresh deployment starts empty and finds its past
+-- sends on the origin chains (src/crosschain/cli.ts --backfill). It cannot be rebuilt from
+-- raw, so dropping it costs every end it holds.
+-- The message id works in both directions, which an extrinsic hash does not: it is absent
+-- from about half of the outbound bridge journeys. A chain is `<consensus>:<chain id>`;
+-- `*_formatted` is an account as its own chain writes it (base58 for Solana), so an
+-- address here needs no re-encoding; `*_protocol` is how the journey travelled at that
+-- end (snowbridge / wh_portal / basejump / xcm).
+CREATE TABLE IF NOT EXISTS price_data.xcm_journey_ends (`message_id` String, `from_hex` String, `origin_chain` LowCardinality(String), `origin_tx` String, `origin_protocol` LowCardinality(String), `from_formatted` String, `to_hex` String, `dest_chain` LowCardinality(String), `dest_tx` String, `dest_protocol` LowCardinality(String), `to_formatted` String, `updated_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(updated_at) ORDER BY message_id SETTINGS index_granularity = 1024;
 CREATE TABLE IF NOT EXISTS price_data.xyk_farm_principal_intervals (`account_id` String, `deposit_id` String, `lp_asset_id` Int32, `principal_shares_raw` String, `valid_from_block` UInt32, `valid_from_extrinsic` Int64, `valid_from_event` UInt32, `valid_from_ts` DateTime, `valid_to_block` UInt32, `valid_to_extrinsic` Int64, `valid_to_event` UInt32, `source_event_kind` LowCardinality(String), `run_id` UInt64, `ingested_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(run_id) PARTITION BY tuple() ORDER BY (account_id, deposit_id, valid_from_block, valid_from_event) SETTINGS index_granularity = 8192;
 -- Each XYK pool's LP-share supply as a step function over block height (one row per
 -- block holding an observation of its share token), a progressive bucket fold of

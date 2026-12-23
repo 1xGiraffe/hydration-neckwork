@@ -134,7 +134,6 @@ function assetViews(j: Journey, prices: Map<number, PriceInfo>): JourneyAssetVie
 
 // ─────────────────────── rows ───────────────────────
 
-const urn = (chain: string): string => `urn:ocn:${chain}`
 const iso = (ms: number): string => new Date(ms).toISOString()
 const RAW_ACCOUNT = /^0x([0-9a-f]{40}|[0-9a-f]{64})$/
 const account32 = (raw: string): string => (raw.length === 42 ? h160AccountId(raw) : raw).toLowerCase()
@@ -153,7 +152,7 @@ export function flightRow(j: Journey, prices: Map<number, PriceInfo>, nowMs = Da
   const main = assetViews(j, prices).filter(a => a.asset && a.amount !== '0')
     .reduce<JourneyAssetView | null>((best, a) => !best || (a.valueUsd ?? -1) > (best.valueUsd ?? -1) ? a : best, null)
   if (!main?.asset) return null
-  const far = inbound ? farOrigin(j) : externalChainRef(urn(j.dest), j.recipient)
+  const far = inbound ? farOrigin(j) : externalChainRef(j.dest, j.recipient)
   if (!far) return null
   const here = inbound ? j.recipient : j.sender
   const row: ActivityRow = {
@@ -166,7 +165,7 @@ export function flightRow(j: Journey, prices: Map<number, PriceInfo>, nowMs = Da
     assetRefs: [main.asset.assetId],
     xcmDir: inbound ? 'in' : 'out', bridge: journeyBridge(j), messageId: j.id, finalized: false,
     ...(inbound
-      ? { fromChain: far.chain, fromParachainId: far.paraId, fromAccount: far.account, fromTxUrl: originTxExplorerUrl(urn(j.origin), j.sent.txHash || null) }
+      ? { fromChain: far.chain, fromParachainId: far.paraId, fromAccount: far.account, fromTxUrl: originTxExplorerUrl(j.origin, j.sent.txHash || null) }
       : { destChain: far.chain, destParachainId: far.paraId, destAccount: far.account }),
     journey: journeySummary(j, journeyStatus(j, nowMs)),
   }
@@ -182,8 +181,8 @@ export function flightRow(j: Journey, prices: Map<number, PriceInfo>, nowMs = Da
 // relayer that published it; the account comes from the NEAR managers' own events
 // (applyNearOrigin) or not at all.
 const farOrigin = (j: Journey): ReturnType<typeof externalChainRef> => j.origin.startsWith('near:')
-  ? externalChainRef(urn(j.origin), '')
-  : externalChainRef(urn(j.origin), j.sender, j.senderNative || undefined)
+  ? externalChainRef(j.origin, '')
+  : externalChainRef(j.origin, j.sender, j.senderNative || undefined)
 
 export interface FlightScope { accounts?: readonly string[]; assetId?: number }
 function inScope(j: Journey, row: ActivityRow, scope: FlightScope): boolean {
@@ -411,9 +410,9 @@ function endOf(chain: string, account: string, ref: ReturnType<typeof externalCh
 }
 
 const stepOf = (kind: JourneyStep['kind'], p: JourneyPoint): JourneyStep => ({
-  kind, chain: p.chain === HYDRATION_CHAIN ? 'Hydration' : externalChainRef(urn(p.chain), '')?.chain ?? p.chain,
+  kind, chain: p.chain === HYDRATION_CHAIN ? 'Hydration' : externalChainRef(p.chain, '')?.chain ?? p.chain,
   at: iso(p.atMs), blockHeight: p.height || null, txHash: p.txHash || null,
-  txUrl: originTxExplorerUrl(urn(p.chain), p.txHash || null), ok: p.ok, finalized: p.finalized,
+  txUrl: originTxExplorerUrl(p.chain, p.txHash || null), ok: p.ok, finalized: p.finalized,
 })
 
 /**
@@ -443,7 +442,7 @@ export async function getJourney(id: string, locate = true): Promise<JourneyDeta
   const j: Journey = { ...seen, received }
   const from = endOf(j.origin, j.sender, farOrigin(j))
   if (j.origin.startsWith('near:') && activity?.fromAccount) from.account = activity.fromAccount
-  const to = endOf(j.dest, j.recipient, externalChainRef(urn(j.dest), j.recipient))
+  const to = endOf(j.dest, j.recipient, externalChainRef(j.dest, j.recipient))
   // Hydration names a NEAR account only by its hash.
   if (j.dest.startsWith('near:')) to.account = nearRecipient(j)
   if (j.origin.startsWith('near:')) from.account ??= nearHashRef(j.sender)

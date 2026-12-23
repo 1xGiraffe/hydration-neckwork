@@ -1,46 +1,46 @@
 import { describe, expect, it } from 'vitest'
-import { decodeNttReceivedMessage, nttJourneyMessageId, decodeNttTransferSent, nttDestination, nttLegExclusionSql, nttOriginChain, ocnChainName, originTxExplorerUrl } from '../src/services/explorerService.ts'
+import { decodeNttReceivedMessage, nttJourneyMessageId, decodeNttTransferSent, nttDestination, nttLegExclusionSql, nttOriginChain, journeyChainName, originTxExplorerUrl } from '../src/services/explorerService.ts'
 
-// A journey's ends are named by Ocelloids URNs, and a bridge can put either end on a
+// A journey names its ends `<consensus>:<chain id>`, and a bridge can put either end on a
 // chain this app has no other reason to know. Two things then go wrong quietly: the
 // chain id gets ignored, so every EVM chain reads as "Ethereum", and its transaction
 // links point at etherscan where it does not exist. These pin the ends the live
 // bridges actually reach — measured on Hydration's own journeys: ethereum:1,
 // ethereum:8453 (Base), solana:101 and sui.
 
-describe('ocnChainName', () => {
+describe('journeyChainName', () => {
   it('tells the EVM chains apart rather than calling them all Ethereum', () => {
-    expect(ocnChainName('urn:ocn:ethereum:1')).toBe('Ethereum')
-    expect(ocnChainName('urn:ocn:ethereum:8453')).toBe('Base')
-    expect(ocnChainName('urn:ocn:ethereum:42161')).toBe('Arbitrum')
+    expect(journeyChainName('ethereum:1')).toBe('Ethereum')
+    expect(journeyChainName('ethereum:8453')).toBe('Base')
+    expect(journeyChainName('ethereum:42161')).toBe('Arbitrum')
   })
 
   // An unmapped EVM chain says which one it is instead of claiming Ethereum; a wrong
   // name is worse than an unfamiliar one.
   it('names an unmapped EVM chain by its id', () => {
-    expect(ocnChainName('urn:ocn:ethereum:999999')).toBe('EVM chain 999999')
+    expect(journeyChainName('ethereum:999999')).toBe('EVM chain 999999')
   })
 
   // Robinhood, an Arbitrum Orbit L2: EVM chain id 4663, and Wormhole chain
   // id 72 — read off its own core bridge (chainId() at
   // 0x141fBa8AD5D61bdaB45A047cF60b5Ad9784987FB answers 0x48).
   it('names Robinhood and links its own explorer', () => {
-    expect(ocnChainName('urn:ocn:ethereum:4663')).toBe('Robinhood')
-    expect(originTxExplorerUrl('urn:ocn:ethereum:4663', '0x' + 'ab'.repeat(32)))
+    expect(journeyChainName('ethereum:4663')).toBe('Robinhood')
+    expect(originTxExplorerUrl('ethereum:4663', '0x' + 'ab'.repeat(32)))
       .toBe(`https://robinhoodchain.blockscout.com/tx/0x${'ab'.repeat(32)}`)
   })
 
   // Sui identifies itself with a hex digest, which the old numeric-only URN pattern
   // rejected outright — so a Sui journey resolved to nothing at all.
   it('accepts a non-numeric chain id', () => {
-    expect(ocnChainName('urn:ocn:sui:0x35834a8a')).toBe('Sui')
+    expect(journeyChainName('sui:0x35834a8a')).toBe('Sui')
   })
 
   it('names substrate ends and rejects nonsense', () => {
-    expect(ocnChainName('urn:ocn:polkadot:0')).toBe('Polkadot')
-    expect(ocnChainName('urn:ocn:solana:101')).toBe('Solana')
-    expect(ocnChainName('not-a-urn')).toBeNull()
-    expect(ocnChainName('')).toBeNull()
+    expect(journeyChainName('polkadot:0')).toBe('Polkadot')
+    expect(journeyChainName('solana:101')).toBe('Solana')
+    expect(journeyChainName('not-a-urn')).toBeNull()
+    expect(journeyChainName('')).toBeNull()
   })
 })
 
@@ -48,39 +48,37 @@ describe('originTxExplorerUrl', () => {
   const tx = '0x' + 'ab'.repeat(32)
 
   it('sends each EVM chain to its own explorer', () => {
-    expect(originTxExplorerUrl('urn:ocn:ethereum:1', tx)).toBe(`https://etherscan.io/tx/${tx}`)
-    expect(originTxExplorerUrl('urn:ocn:ethereum:8453', tx)).toBe(`https://basescan.org/tx/${tx}`)
-    expect(originTxExplorerUrl('urn:ocn:ethereum:42161', tx)).toBe(`https://arbiscan.io/tx/${tx}`)
+    expect(originTxExplorerUrl('ethereum:1', tx)).toBe(`https://etherscan.io/tx/${tx}`)
+    expect(originTxExplorerUrl('ethereum:8453', tx)).toBe(`https://basescan.org/tx/${tx}`)
+    expect(originTxExplorerUrl('ethereum:42161', tx)).toBe(`https://arbiscan.io/tx/${tx}`)
   })
 
   // A link is only offered where it would resolve; an unmapped chain gets none rather
   // than a plausible-looking etherscan URL for a transaction that is not there.
   it('offers no link for an unmapped EVM chain', () => {
-    expect(originTxExplorerUrl('urn:ocn:ethereum:999999', tx)).toBeNull()
+    expect(originTxExplorerUrl('ethereum:999999', tx)).toBeNull()
   })
 
   // Solana signatures are base58, so the hex test that guards the EVM/substrate
   // branches must not be applied to them.
   it('links a base58 Solana signature', () => {
     const sig = '5x7cH1kQ2pYourSignatureHere9aBcDeFgHiJkLmNoPqRsTuVwXyZ'
-    expect(originTxExplorerUrl('urn:ocn:solana:101', sig)).toBe(`https://orbmarkets.io/tx/${encodeURIComponent(sig)}`)
+    expect(originTxExplorerUrl('solana:101', sig)).toBe(`https://orbmarkets.io/tx/${encodeURIComponent(sig)}`)
   })
 
   it('links a Sui digest', () => {
-    expect(originTxExplorerUrl('urn:ocn:sui:0x35834a8a', 'AbCdEf123')).toBe('https://suiscan.xyz/mainnet/tx/AbCdEf123')
+    expect(originTxExplorerUrl('sui:0x35834a8a', 'AbCdEf123')).toBe('https://suiscan.xyz/mainnet/tx/AbCdEf123')
   })
 
   it('has nothing to link without a hash', () => {
-    expect(originTxExplorerUrl('urn:ocn:ethereum:1', null)).toBeNull()
-    expect(originTxExplorerUrl('urn:ocn:ethereum:1', 'not-hex')).toBeNull()
+    expect(originTxExplorerUrl('ethereum:1', null)).toBeNull()
+    expect(originTxExplorerUrl('ethereum:1', 'not-hex')).toBeNull()
   })
 })
 
 // Wormhole Native Token Transfers replaced Moonbeam Routed Liquidity for the venues MRL
 // served. A send burns the token here and mints it on the far chain, so it carries no
-// XCM topic, no destination junction and no sibling — and the crosschain index cannot be
-// joined to it either (none of 47 NTT journeys' origin hashes matches a Hydration
-// extrinsic hash or an EVM transaction hash). The far end is only in our own log.
+// XCM topic, no destination junction and no sibling. The far end is only in our own log.
 //
 // Decoded from a real send: 0.002 WETH at block 13405364, recipientChain 2.
 describe('decodeNttTransferSent', () => {
@@ -143,7 +141,7 @@ describe('decodeNttReceivedMessage', () => {
     expect(decodeNttReceivedMessage([topic], data)).toMatchObject({ sourceChain: 21 })
   })
 
-  // The VAA's own identity, which is how Ocelloids correlates the journey that
+  // The VAA's own identity, which is the key of the journey that
   // carried this arrival — without it an NTT row has no key to ask for and stays
   // sourceless. Read from the live arrival at block 14,637,790: chain 1 (Solana),
   // emitter 0xe97e1f56…, sequence 53.
@@ -159,10 +157,10 @@ describe('decodeNttReceivedMessage', () => {
     })
   })
 
-  // Ocelloids correlates on `chain/emitter/sequence` with slashes and no 0x — the
-  // colon form vaaKey() builds for our own redemption matching does not resolve
-  // there, so the two must not be confused.
-  it('builds the journey id in the form Ocelloids correlates on', () => {
+  // A journey's id is `chain/emitter/sequence` with slashes and no 0x — the colon form
+  // vaaKey() builds for our own redemption matching names none, so the two must not be
+  // confused.
+  it('builds the journey id in the form journeys are keyed by', () => {
     expect(nttJourneyMessageId(decodeNttReceivedMessage([topic], '0x' + 'b'.repeat(64)
       + '0000000000000000000000000000000000000000000000000000000000000001'
       + 'e97e1f562b67844adddcc4aff6a22e017596c8e612de2686a0745b6e74f196cd'
@@ -235,10 +233,10 @@ describe('nttDestination', () => {
   // An EVM destination wants the low 20 bytes; Solana and Sui need all 32, which is what
   // their encodings are built from.
   it('narrows a bytes32 recipient for EVM chains and keeps it whole otherwise', () => {
-    expect(nttDestination(sent(2))).toEqual({ urn: 'urn:ocn:ethereum:1', account: '0xe6af127259bf7f1b0539fc0a955494f48e31240b' })
-    expect(nttDestination(sent(30))).toEqual({ urn: 'urn:ocn:ethereum:8453', account: '0xe6af127259bf7f1b0539fc0a955494f48e31240b' })
+    expect(nttDestination(sent(2))).toEqual({ chain: 'ethereum:1', account: '0xe6af127259bf7f1b0539fc0a955494f48e31240b' })
+    expect(nttDestination(sent(30))).toEqual({ chain: 'ethereum:8453', account: '0xe6af127259bf7f1b0539fc0a955494f48e31240b' })
     const solRecipient = '0x' + 'ab'.repeat(32)
-    expect(nttDestination(sent(1, solRecipient))).toEqual({ urn: 'urn:ocn:solana:101', account: solRecipient })
+    expect(nttDestination(sent(1, solRecipient))).toEqual({ chain: 'solana:101', account: solRecipient })
   })
 
   // Wormhole numbers chains its own way, and an unmapped one yields no destination rather
@@ -251,7 +249,7 @@ describe('nttDestination', () => {
   // next to each other and a slip between them would send a transfer's far end to
   // the chain it left.
   it('resolves a send to Robinhood', () => {
-    expect(nttDestination(sent(72))).toEqual({ urn: 'urn:ocn:ethereum:4663', account: '0xe6af127259bf7f1b0539fc0a955494f48e31240b' })
+    expect(nttDestination(sent(72))).toEqual({ chain: 'ethereum:4663', account: '0xe6af127259bf7f1b0539fc0a955494f48e31240b' })
   })
 })
 
@@ -261,29 +259,27 @@ describe('nttDestination', () => {
 // address is ENCODED, which is unrelated to where it can be looked up.
 describe('links back to Hydration itself', () => {
   it('offers no Subscan link for Hydration, while still naming and encoding it', () => {
-    expect(ocnChainName('urn:ocn:polkadot:2034')).toBe('Hydration')
-    expect(originTxExplorerUrl('urn:ocn:polkadot:2034', '0x' + 'ab'.repeat(32))).toBeNull()
+    expect(journeyChainName('polkadot:2034')).toBe('Hydration')
+    expect(originTxExplorerUrl('polkadot:2034', '0x' + 'ab'.repeat(32))).toBeNull()
   })
 })
 
-// Kusama's side of a bridged journey. Ocelloids reports these ends as
-// urn:ocn:kusama:<para>, and with no branch for that consensus they fell through to
-// the generic one: named "Kusama 1000" and rendered with no link at all, even
-// though the journeys exist upstream (2 of 250 scanned).
+// Kusama's side of a bridged journey is `kusama:<para>`: named, and linked to its own
+// explorer.
 describe('kusama journey ends', () => {
   it('names Kusama AssetHub rather than the bare para id', () => {
-    expect(ocnChainName('urn:ocn:kusama:1000')).toBe('Kusama AssetHub')
-    expect(ocnChainName('urn:ocn:kusama:0')).toBe('Kusama')
+    expect(journeyChainName('kusama:1000')).toBe('Kusama AssetHub')
+    expect(journeyChainName('kusama:0')).toBe('Kusama')
   })
 
   it('links each to its own Subscan', () => {
     const tx = '0x' + 'cd'.repeat(32)
-    expect(originTxExplorerUrl('urn:ocn:kusama:1000', tx)).toBe(`https://assethub-kusama.subscan.io/extrinsic/${tx}`)
-    expect(originTxExplorerUrl('urn:ocn:kusama:0', tx)).toBe(`https://kusama.subscan.io/extrinsic/${tx}`)
+    expect(originTxExplorerUrl('kusama:1000', tx)).toBe(`https://assethub-kusama.subscan.io/extrinsic/${tx}`)
+    expect(originTxExplorerUrl('kusama:0', tx)).toBe(`https://kusama.subscan.io/extrinsic/${tx}`)
   })
 
   it('still names an unmapped Kusama parachain without inventing a link', () => {
-    expect(ocnChainName('urn:ocn:kusama:2222')).toBe('Kusama 2222')
-    expect(originTxExplorerUrl('urn:ocn:kusama:2222', '0x' + 'cd'.repeat(32))).toBeNull()
+    expect(journeyChainName('kusama:2222')).toBe('Kusama 2222')
+    expect(originTxExplorerUrl('kusama:2222', '0x' + 'cd'.repeat(32))).toBeNull()
   })
 })

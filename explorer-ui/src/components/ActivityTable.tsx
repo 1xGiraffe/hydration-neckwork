@@ -453,13 +453,13 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
   // from or landed. So both xcm branches below
   // ignore `headed` for the chain badges, and the detail page reads like its row.
   if (r.type === 'xcm' && r.xcmDir === 'in' && r.asset) {
-    // Inbound: origin chain (+ source account when the crosschain index resolved
-    // it), then the arrow, then the chain it landed on with the asset it credited.
+    // Inbound: origin chain (+ source account when its journey is
+    // known), then the arrow, then the chain it landed on with the asset it credited.
     const origin = <><ChainBadge chain={r.fromChain ?? ''} title={remoteTokenTitle(r, r.fromChain ?? '')} />{r.fromAccount && <ExternalAccountPill account={r.fromAccount} />}</>
     // A Wormhole Relay settlement mints into the relay's pool (its `who`); the transfer
     // went to the account the pool's fast delivery paid, so that is the one named here.
-    // On a detail page the hop names both ends: the sender (when the crosschain index
-    // knows it) and the local account it was for — a trapped arrival included, whose
+    // On a detail page the hop names both ends: the sender (when its journey is
+    // known) and the local account it was for — a trapped arrival included, whose
     // beneficiary was named but never credited. A list row has its own account column.
     const recipient = r.fastRelay?.role === 'settlement' && r.fastRelay.recipient ? <AddrPill account={r.fastRelay.recipient} noCopy />
       : headed && r.who ? <AddrPill account={r.who} noCopy /> : null

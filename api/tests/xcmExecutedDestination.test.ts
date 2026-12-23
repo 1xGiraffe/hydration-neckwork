@@ -229,7 +229,7 @@ describe('the far side of a remote program', () => {
     expect(rows[2].fromAccount).toBeUndefined()
   })
   it('is a Sui address as its bytes', () => {
-    expect(externalChainRef('urn:ocn:sui:0x35834a8a', ALICE)).toMatchObject({ chain: 'Sui', account: { address: ALICE, subscanUrl: `https://suiscan.xyz/mainnet/account/${ALICE}` } })
+    expect(externalChainRef('sui:0x35834a8a', ALICE)).toMatchObject({ chain: 'Sui', account: { address: ALICE, subscanUrl: `https://suiscan.xyz/mainnet/account/${ALICE}` } })
   })
 })
 

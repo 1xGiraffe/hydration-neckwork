@@ -108,7 +108,6 @@ Docker Compose provides working defaults. Override them in an untracked `.env` f
 | `VITE_EXPLORER_URL` | local fallback | Public Explorer URL embedded in Preis UI |
 | `VITE_PREIS_URL` | local fallback | Public Preis URL embedded in Explorer UI |
 | `EXPLORER_PUBLIC_URL` | unset; deployment host for `api-mcp` | Public Explorer origin the API and the MCP records link back to |
-| `EXPLORER_OCELLOIDS_TOKEN` | unset | Enables optional XCM journey enrichment beside the deployment's own `crosschain-watch` reader |
 | `CROSSCHAIN_RPC_URLS` | empty | The other chains `crosschain-watch` follows, as JSON of chain to endpoint or list tried in order: `{"polkadot:1000": ["https://…"], "ethereum:1": "https://…"}`. Chains are `polkadot:<para id>` (`polkadot:0` is the relay chain) and `ethereum:<chain id>`. A chain without an endpoint is not followed, so its transfers appear only once Hydration receives them |
 | `WORMHOLE_SCAN_URL` | `https://api.wormholescan.io` | Guardian signatures, and transfers of Wormhole chains with no endpoint above (Solana, Sui, NEAR); empty disables both |
 | `XCSWAP_TRADES_URL` | empty | Where the payouts of intent-placed cross-chain swaps are read from, `<url>/<trade id>`; empty leaves such a swap awaiting delivery |

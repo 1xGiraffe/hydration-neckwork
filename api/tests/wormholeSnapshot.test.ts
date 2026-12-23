@@ -45,8 +45,8 @@ const minters = new Map<number, string>()
 vi.mock('../src/services/explorerService.ts', () => ({
   nttMinterAccounts: async () => minters,
   nttMinterH160: (account: string) => '0x' + account.slice(10, 50),
-  ocnChainName: (urn: string) => (urn === 'urn:ocn:ethereum:1' ? 'Ethereum' : urn === 'urn:ocn:sui:0x35834a8a' ? 'Sui' : null),
-  WORMHOLE_CHAIN_URNS: { 2: 'urn:ocn:ethereum:1', 21: 'urn:ocn:sui:0x35834a8a' } as Record<number, string>,
+  journeyChainName: (chain: string) => (chain === 'ethereum:1' ? 'Ethereum' : chain === 'sui:0x35834a8a' ? 'Sui' : null),
+  WORMHOLE_JOURNEY_CHAINS: { 2: 'ethereum:1', 21: 'sui:0x35834a8a' } as Record<number, string>,
   accountRef: (accountId: string) => ({ accountId, address: accountId }),
   ensurePrices: async () => new Map([
     [21, { price: 1, change24h: 0 }],

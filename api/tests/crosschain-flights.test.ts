@@ -92,21 +92,21 @@ describe('who may state a transfer', () => {
   })
 })
 
-describe('our reading of a journey beside the other index', () => {
-  const theirs = { from: '0xsol', to: '', fromFormatted: 'So1', toFormatted: '', origin: 'urn:ocn:solana:101', destination: 'urn:ocn:polkadot:2034', originTx: 'sig', destTx: null, correlationId: 'c', originProtocol: 'wh_portal', destProtocol: 'xcm' }
+describe('our reading of a journey beside the kept ends', () => {
+  const kept = { from: '0xsol', to: '', fromFormatted: 'So1', toFormatted: '', origin: 'solana:101', destination: 'polkadot:2034', originTx: 'sig', destTx: null, originProtocol: 'wh_portal', destProtocol: 'xcm' }
   it('yields the start to one that saw it begin further out', () => {
-    expect(joinSources(sourceOfJourney(journey()), theirs)).toMatchObject({ origin: 'urn:ocn:solana:101', from: '0xsol', originTx: 'sig', originProtocol: 'wh_portal' })
+    expect(joinSources(sourceOfJourney(journey()), kept)).toMatchObject({ origin: 'solana:101', from: '0xsol', originTx: 'sig', originProtocol: 'wh_portal' })
   })
-  it('keeps the bridge it read itself over a hop the other index calls the origin', () => {
+  it('keeps the bridge it read itself over a hop the kept ends call the origin', () => {
     const own = sourceOfJourney(journey({ chain: 'ethereum:1', origin: 'ethereum:1', protocol: 'snowbridge', sender: '0x' + '33'.repeat(20) }))
-    expect(joinSources(own, { ...theirs, origin: 'urn:ocn:polkadot:1002', from: '0xhub', originTx: '0xhub', originProtocol: 'xcm' }))
-      .toMatchObject({ origin: 'urn:ocn:ethereum:1', from: '0x' + '33'.repeat(20), originProtocol: 'snowbridge' })
+    expect(joinSources(own, { ...kept, origin: 'polkadot:1002', from: '0xhub', originTx: '0xhub', originProtocol: 'xcm' }))
+      .toMatchObject({ origin: 'ethereum:1', from: '0x' + '33'.repeat(20), originProtocol: 'snowbridge' })
   })
   it('fills a gap only from the same end', () => {
-    expect(sourceOfJourney(journey({ stage: 'forwarded', chain: 'polkadot:0', origin: 'polkadot:2030' }))).toMatchObject({ origin: 'urn:ocn:polkadot:2030', originTx: null })
+    expect(sourceOfJourney(journey({ stage: 'forwarded', chain: 'polkadot:0', origin: 'polkadot:2030' }))).toMatchObject({ origin: 'polkadot:2030', originTx: null })
     const own = sourceOfJourney(journey({ sender: '', txHash: '' }))
-    expect(joinSources(own, { ...theirs, origin: 'urn:ocn:polkadot:1000', from: '0xme', originTx: '0xtx' })).toMatchObject({ from: '0xme', originTx: '0xtx' })
-    expect(joinSources(own, { ...theirs, origin: 'urn:ocn:polkadot:2030', from: '0xme', originTx: '0xtx' })).toMatchObject({ from: '', originTx: null })
-    expect(joinSources(null, theirs)).toBe(theirs)
+    expect(joinSources(own, { ...kept, origin: 'polkadot:1000', from: '0xme', originTx: '0xtx' })).toMatchObject({ from: '0xme', originTx: '0xtx' })
+    expect(joinSources(own, { ...kept, origin: 'polkadot:2030', from: '0xme', originTx: '0xtx' })).toMatchObject({ from: '', originTx: null })
+    expect(joinSources(null, kept)).toBe(kept)
   })
 })

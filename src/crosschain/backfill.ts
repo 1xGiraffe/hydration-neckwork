@@ -213,7 +213,7 @@ async function xcm(o: BackfillOptions, save: Save): Promise<void> {
             WHERE message_id != '' AND (from_parachain_id IS NOT NULL OR from_chain = 'Polkadot') AND account != {relay:String}
               AND block_timestamp >= toDateTime({since:String}) AND block_timestamp < toDateTime({until:String})
               AND message_id NOT IN (SELECT journey_id FROM price_data.crosschain_observations FINAL WHERE stage = 'sent' AND dropped = 0 AND sender != '')
-              AND message_id NOT IN (SELECT message_id FROM price_data.xcm_journey_sources WHERE from_hex != '' AND origin_tx != '')
+              AND message_id NOT IN (SELECT message_id FROM price_data.xcm_journey_ends WHERE from_hex != '' AND origin_tx != '')
             GROUP BY message_id ORDER BY t DESC`,
     query_params: { relay: RELAY_ACCOUNT, since: `${day(o.since, '2025-08-01')} 00:00:00`, until: `${day(o.until, '2100-01-01')} 00:00:00` },
     format: 'JSONEachRow', clickhouse_settings: { max_threads: 3, max_memory_usage: '2000000000' },

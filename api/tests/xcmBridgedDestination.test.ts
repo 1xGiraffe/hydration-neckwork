@@ -111,7 +111,7 @@ describe('a chain whose explorer is not a Subscan', () => {
   const TX = `0x${'ab'.repeat(32)}`
 
   it('sends a NeuroWeb extrinsic to NeuroWeb, in NeuroWeb\'s own path shape', () => {
-    const url = originTxExplorerUrl('urn:ocn:polkadot:2043', TX)
+    const url = originTxExplorerUrl('polkadot:2043', TX)
     expect(url).toBe(`https://neuroweb.ai/tx/${TX}`)
     // The instance Subscan retired must not come back through a default.
     expect(url).not.toContain('subscan')
@@ -119,14 +119,14 @@ describe('a chain whose explorer is not a Subscan', () => {
   })
 
   it('leaves every Subscan chain on Subscan\'s own paths', () => {
-    expect(originTxExplorerUrl('urn:ocn:polkadot:2000', TX)).toBe(`https://acala.subscan.io/extrinsic/${TX}`)
-    expect(originTxExplorerUrl('urn:ocn:polkadot:0', TX)).toBe(`https://polkadot.subscan.io/extrinsic/${TX}`)
+    expect(originTxExplorerUrl('polkadot:2000', TX)).toBe(`https://acala.subscan.io/extrinsic/${TX}`)
+    expect(originTxExplorerUrl('polkadot:0', TX)).toBe(`https://polkadot.subscan.io/extrinsic/${TX}`)
   })
 
   it('still offers nothing for a chain with no explorer at all', () => {
     // Hydration is deliberately unlinked: a pill pointing back at this chain
     // offers a reader nothing.
-    expect(originTxExplorerUrl('urn:ocn:polkadot:2034', TX)).toBeNull()
-    expect(originTxExplorerUrl('urn:ocn:polkadot:2101', TX)).toBeNull()
+    expect(originTxExplorerUrl('polkadot:2034', TX)).toBeNull()
+    expect(originTxExplorerUrl('polkadot:2101', TX)).toBeNull()
   })
 })

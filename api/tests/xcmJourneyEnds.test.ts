@@ -6,9 +6,9 @@ import { journeyIsOwnRemoteSend, journeyStartedHere } from '../src/services/expl
 // which END of a resolved journey names the counterparty — reading the origin end
 // unconditionally is what made rows render "Hydration → Hydration".
 
-const HYDRATION = 'urn:ocn:polkadot:2034'
-const ASSETHUB = 'urn:ocn:polkadot:1000'
-const ETHEREUM = 'urn:ocn:ethereum:1'
+const HYDRATION = 'polkadot:2034'
+const ASSETHUB = 'polkadot:1000'
+const ETHEREUM = 'ethereum:1'
 const ACCOUNT = '0x' + 'f2'.repeat(32)
 const TX = '0x' + 'ab'.repeat(32)
 

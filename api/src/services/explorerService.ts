@@ -13381,9 +13381,9 @@ export interface ActivityRow {
   // Chain's WETH is not Ethereum's). Read from the backing monitor's peer map
   // (wormholeRemoteTokens.ts); absent when the chain is not a known peer.
   remoteToken?: WormholeRemoteToken | null
-  // Source account of an inbound transfer, resolved from the Ocelloids
-  // crosschain index (best-effort — absent for old rows or when the API is
-  // unavailable). Same shape/semantics as destAccount.
+  // Source account of an inbound transfer, resolved by its message id
+  // (xcmJourneyService; absent when no journey is known). Same shape/semantics as
+  // destAccount.
   fromAccount?: ActivityRow['destAccount']
   messageId?: string | null  // xcm inbound: message topic id (MessageQueue.Processed)
   // xcm inbound that FAILED here: nothing was credited, and every asset it carried
@@ -13397,7 +13397,7 @@ export interface ActivityRow {
     feeAssetAccepted: boolean | null
   }
   // Origin-chain extrinsic of an inbound transfer (explorer deep link) —
-  // resolved with fromAccount from the crosschain journey index.
+  // resolved with fromAccount from the transfer's journey.
   fromTxUrl?: string | null
   // Destination-chain transaction, once the journey lands there — the far end's
   // counterpart to fromTxUrl (Basescan/Solscan/Etherscan, per chain).
@@ -13407,7 +13407,7 @@ export interface ActivityRow {
   // Absent when no reader saw it.
   journey?: JourneySummary
   // How the transfer crossed, when it crossed a bridge rather than only XCM
-  // ('Snowbridge', 'Wormhole', 'Basejump'). Resolved from the journey index with
+  // ('Snowbridge', 'Wormhole', 'Basejump'). Resolved from the journey with
   // fromChain, and deliberately not versioned: Snowbridge v1 and v2 differ in the
   // hops they take, not in being Snowbridge, and a version we cannot always
   // determine is not a fact worth showing a reader.
@@ -14840,7 +14840,7 @@ export function xcmDestinationFromCallArgs(
 
 // The account a bridged send pays, in its own consensus. Ethereum's are H160s on a
 // chain id the program names (GlobalConsensus(Ethereum { chainId })), linked to that
-// chain's explorer as the crosschain index's are; every other consensus takes its
+// chain's explorer as a journey's end is; every other consensus takes its
 // BRIDGED_NETWORK_META encoding.
 function xcmEthereumChainId(message: unknown): string | null {
   let found: string | null = null
@@ -14871,7 +14871,7 @@ function bridgedAccountRef(raw: unknown, bridged: string, message: unknown): Act
  * down its hops is the network it ends in (Ethereum, for a v5 Snowbridge send routed
  * through AssetHub — the shape wallets now build, ~900 since 2026-05, none of which
  * named a destination before), and the deepest DepositAsset is the recipient. The
- * program's own SetTopic is the message id the journey index is keyed by.
+ * program's own SetTopic is the message id journeys are keyed by.
  */
 function xcmDestinationFromProgram(program: unknown): (Pick<ActivityRow, 'destChain' | 'destParachainId' | 'destAccount'> & { messageId?: string }) | null {
   if (!Array.isArray(program)) return null
@@ -14964,7 +14964,7 @@ export interface ParsedOutboundXcm {
   // send in the same extrinsic to the same chain is what funded it.
   transact: boolean
   // The message's topic id (PolkadotXcm.Sent `messageId`; the XTokens events name
-  // none). This is the key the journey index is stored under — see outboundXcmRow.
+  // none). This is the key journeys are stored under — see outboundXcmRow.
   messageId: string | null
 }
 export function parseOutboundXcm(argsRaw: unknown): ParsedOutboundXcm | null {
@@ -16604,10 +16604,10 @@ const EVM_PARACHAINS = new Set([2004, 3369]) // Moonbeam, Mythos
 // end chain — so the badge and the account ENCODING follow that chain (SS58
 // for substrate, H160 for EVM, base58 for Solana). Returns null for unknown
 // consensus systems (row keeps its local hop display).
-export function externalChainRef(urnStr: string, account: string, formatted?: string): { chain: string; paraId: number | null; account?: ActivityRow['destAccount'] } | null {
-  const urn = /^urn:ocn:([a-z0-9-]+):([0-9a-zA-Zx]+)$/.exec(urnStr)
-  if (!urn) return null
-  const [, consensus, chainId] = urn
+export function externalChainRef(journeyChain: string, account: string, formatted?: string): { chain: string; paraId: number | null; account?: ActivityRow['destAccount'] } | null {
+  const parsed = parseJourneyChain(journeyChain)
+  if (!parsed) return null
+  const { consensus, chainId } = parsed
   const h = hexString(account)
   if (consensus === 'polkadot') {
     const paraId = Number(chainId)
@@ -16623,8 +16623,7 @@ export function externalChainRef(urnStr: string, account: string, formatted?: st
   if (consensus === 'solana') {
     let acct: ActivityRow['destAccount']
     if (h?.length === 66) {
-      // The API already renders this in the chain's own encoding; only fall back to
-      // encoding it here when it did not.
+      // Encoded here only when the address is not already in the chain's own encoding.
       let address = formatted || h
       if (!formatted) { try { address = base58Encode(hexToU8a(h)) } catch { /* keep hex */ } }
       acct = remoteAccountRef('AccountId32', h, resolveDisplayAccountId(h), address,
@@ -16640,7 +16639,7 @@ export function externalChainRef(urnStr: string, account: string, formatted?: st
       acct = remoteAccountRef('AccountKey20', h, resolveDisplayAccountId(h160AccountId(h)), h,
         meta ? `${meta.explorer}/address/${encodeURIComponent(h)}` : null)
     }
-    return { chain: ocnChainName(urnStr) ?? 'Ethereum', paraId: null, account: acct }
+    return { chain: journeyChainName(journeyChain) ?? 'Ethereum', paraId: null, account: acct }
   }
   // A Sui address is its 32 bytes in hex, with no encoding of its own.
   if (consensus === 'sui' && h?.length === 66) {
@@ -16648,12 +16647,12 @@ export function externalChainRef(urnStr: string, account: string, formatted?: st
   }
   // Chains with no account model here still name their end of the journey; the
   // formatted address is shown without a link rather than being dropped.
-  const chain = ocnChainName(urnStr)
+  const chain = journeyChainName(journeyChain)
   if (!chain) return null
   return { chain, paraId: null, account: formatted ? plainExternalAccount(formatted) : undefined }
 }
 
-// An address on a chain this app does not model: displayed as the API rendered it,
+// An address on a chain this app does not model: displayed as that chain writes it,
 // with no explorer link and no local identity, because neither can be trusted here.
 function plainExternalAccount(address: string): ActivityRow['destAccount'] {
   return { kind: 'AccountId32', accountId: '', raw: '', address, subscanUrl: null }
@@ -16663,9 +16662,6 @@ function activityRowTimestampMs(r: ActivityRow): number {
   return Date.parse(r.timestamp.replace(' ', 'T') + (r.timestamp.endsWith('Z') ? '' : 'Z')) || Date.now()
 }
 
-// Attach the source of inbound XCM rows (Ocelloids journey lookup by message
-// topic id — see xcmJourneyService). Unmatched rows keep their hop-chain badge
-// without a source pill.
 // Explorer deep link for the journey's origin transaction: Subscan for
 // substrate chains, the native explorer for other consensus systems.
 // The EVM chains reachable through the bridges, by their own chain id. Naming these
@@ -16687,13 +16683,13 @@ const EVM_CHAIN_META: Record<string, { name: string; explorer: string }> = {
 }
 // A consensus system's own chain id is not always a number — Sui names itself by a
 // hex digest — so the id stays a string and only the polkadot branch reads it as one.
-function parseOcnUrn(urnStr: string): { consensus: string; chainId: string } | null {
-  const urn = /^urn:ocn:([a-z0-9-]+):([0-9a-zA-Zx]+)$/.exec(urnStr)
-  return urn ? { consensus: urn[1], chainId: urn[2] } : null
+function parseJourneyChain(journeyChain: string): { consensus: string; chainId: string } | null {
+  const m = /^([a-z0-9-]+):([0-9a-zA-Zx]+)$/.exec(journeyChain)
+  return m ? { consensus: m[1], chainId: m[2] } : null
 }
 // Chain display name for either end of a journey, whatever consensus it sits in.
-export function ocnChainName(urnStr: string): string | null {
-  const parsed = parseOcnUrn(urnStr)
+export function journeyChainName(journeyChain: string): string | null {
+  const parsed = parseJourneyChain(journeyChain)
   if (!parsed) return null
   const { consensus, chainId } = parsed
   if (consensus === 'polkadot') {
@@ -16709,9 +16705,9 @@ export function ocnChainName(urnStr: string): string | null {
   return null
 }
 
-export function originTxExplorerUrl(urnStr: string, txHash: string | null): string | null {
+export function originTxExplorerUrl(journeyChain: string, txHash: string | null): string | null {
   if (!txHash) return null
-  const parsed = parseOcnUrn(urnStr)
+  const parsed = parseJourneyChain(journeyChain)
   if (!parsed) return null
   const { consensus, chainId } = parsed
   const isHex = /^0x[0-9a-fA-F]+$/.test(txHash)
@@ -16734,10 +16730,9 @@ export function originTxExplorerUrl(urnStr: string, txHash: string | null): stri
   return null
 }
 
-// Our own chain, as the crosschain index names it. A journey with Hydration at an
+// Our own chain, as a journey names it. A journey with Hydration at an
 // end says nothing about a counterparty there — it names us.
 const HYDRATION_JOURNEY_CHAIN = 'polkadot:2034'
-const HYDRATION_JOURNEY_URN = `urn:ocn:${HYDRATION_JOURNEY_CHAIN}`
 
 // A message topic id travels with every leg that carries it, so the journey a row's
 // id resolves to is not always the leg the row represents: it can be one that STARTED
@@ -16745,12 +16740,12 @@ const HYDRATION_JOURNEY_URN = `urn:ocn:${HYDRATION_JOURNEY_CHAIN}`
 // pins a local account to a remote pill — the mirror of the guard applyXcmOutDests
 // already applies to its own side.
 export function journeyStartedHere(src: Pick<XcmJourneySource, 'origin'>): boolean {
-  return src.origin === HYDRATION_JOURNEY_URN
+  return src.origin === HYDRATION_JOURNEY_CHAIN
 }
 
 // Whether a Hydration-origin journey is the extrinsic-less row's OWN send rather than
 // some other row's. The HOLLAR AssetHub round trip is the case: an inbound message
-// makes Hydration send one straight back, and the crosschain index records that leg
+// makes Hydration send one straight back, and the journey records that leg
 // with Hydration as the origin and the real counterparty at the DESTINATION end.
 // A journey a local extrinsic signed cannot be it — the rows this decides for have no
 // extrinsic, so their own send carries neither an origin account nor an origin tx.
@@ -16758,7 +16753,7 @@ export function journeyIsOwnRemoteSend(
   src: Pick<XcmJourneySource, 'origin' | 'destination' | 'from' | 'originTx'>,
 ): boolean {
   return journeyStartedHere(src) && !src.from && !src.originTx
-    && !!src.destination && src.destination !== HYDRATION_JOURNEY_URN
+    && !!src.destination && src.destination !== HYDRATION_JOURNEY_CHAIN
 }
 
 // A program the relay chain runs here pays its fee from the relay's own account and refunds
@@ -16778,20 +16773,18 @@ export function applyRelayOwnAccount(rows: readonly ActivityRow[]): void {
 // left without a sender rather than given this one.
 export function returnedFrom(row: Pick<ActivityRow, 'who' | 'fromParachainId'>, src: Pick<XcmJourneySource, 'from'>): ActivityRow['fromAccount'] {
   if (row.fromParachainId == null || !src.from || row.who?.accountId.toLowerCase() !== src.from.toLowerCase()) return undefined
-  return externalChainRef(`urn:ocn:polkadot:${row.fromParachainId}`, src.from)?.account
+  return externalChainRef(`polkadot:${row.fromParachainId}`, src.from)?.account
 }
 
+// The source of inbound XCM rows, looked up by message topic id (xcmJourneyService).
+// Unmatched rows keep their hop-chain badge without a source pill.
 async function applyXcmInSources(rows: ActivityRow[]): Promise<void> {
-  // An arrival from NEAR is never asked: the journey index names the relayer that
+  // An arrival from NEAR is never asked: its journey can name the relayer that
   // published its VAA as the sender (applyNearOrigin reads the real one).
   const inRows = rows.filter(r => r.type === 'xcm' && r.xcmDir === 'in' && r.messageId && !r.fromAccount
     && !r.messageId.startsWith(`${NEAR_WORMHOLE_CHAIN_ID}/`))
   if (!inRows.length) return
-  const sources = await xcmJourneySourcesFor(inRows.map(r => ({
-    messageId: r.messageId!,
-    timestampMs: activityRowTimestampMs(r),
-    bridge: looksBridged(r),
-  })))
+  const sources = await xcmJourneySourcesFor(inRows.map(r => r.messageId!))
   for (const r of inRows) {
     const src = sources.get(r.messageId!)
     if (!src) continue
@@ -16810,17 +16803,6 @@ async function applyXcmInSources(rows: ActivityRow[]): Promise<void> {
   }
 }
 
-// A cheap local guess that an inbound hop began outside this consensus system: the
-// asset it credited is native to another ecosystem, so SOMETHING bridged it here
-// at some point. Used only to aim the enrichment budget and widen its search window
-// — a bridged asset held on AssetHub and forwarded from there is indistinguishable
-// from a fresh bridge arrival at this end, so this can never stand in for the origin
-// the journey index reports.
-function looksBridged(r: ActivityRow): boolean {
-  const ecosystem = r.asset?.origin?.ecosystem
-  return !!ecosystem && ecosystem !== 'polkadot'
-}
-
 // Remote-initiated outbound rows (HOLLAR-class): the transfer was initiated FROM
 // the destination chain, so there's no local extrinsic and applyXcmOutDests
 // (extrinsic-hash keyed) can't reach them — but they carry the triggering
@@ -16830,9 +16812,7 @@ function looksBridged(r: ActivityRow): boolean {
 async function applyXcmOutRemoteSources(rows: ActivityRow[]): Promise<void> {
   const remoteRows = rows.filter(r => r.type === 'xcm' && r.xcmDir === 'out' && r.extrinsicIndex == null && r.messageId && !r.destAccount)
   if (!remoteRows.length) return
-  const sources = await xcmJourneySourcesFor(remoteRows.map(r => ({
-    messageId: r.messageId!, timestampMs: activityRowTimestampMs(r), bridge: looksBridged(r),
-  })))
+  const sources = await xcmJourneySourcesFor(remoteRows.map(r => r.messageId!))
   for (const r of remoteRows) {
     const src = sources.get(r.messageId!)
     if (!src) continue
@@ -16872,8 +16852,7 @@ async function applyXcmOutRemoteSources(rows: ActivityRow[]): Promise<void> {
 // which names the beneficiary authoritatively.
 async function applyXcmOutDests(rows: ActivityRow[]): Promise<void> {
   // A row that already knows its bridge was built complete (Wormhole NTT reads its far
-  // end from our own logs), and the journey index has no key for it anyway — measured,
-  // none of 47 NTT journeys' origin hashes matches an extrinsic or EVM tx hash.
+  // end from our own logs).
   const outRows = rows.filter(r => r.type === 'xcm' && r.xcmDir === 'out' && r.extrinsicIndex != null && r.bridge == null)
   if (!outRows.length) return
   // Two keys, because neither covers outbound alone. The topic id is carried by every
@@ -16882,11 +16861,7 @@ async function applyXcmOutDests(rows: ActivityRow[]): Promise<void> {
   // what is left — the XTokens shape names no topic — but it is absent from roughly
   // half of outbound BRIDGE journeys, and it costs both a read here and an unsorted
   // scan of the journey table, so it is only ever asked for the remainder.
-  const byTopic = await xcmJourneySourcesFor(outRows
-    .filter(r => r.messageId)
-    .map(r => ({ messageId: r.messageId!, timestampMs: activityRowTimestampMs(r), bridge: looksBridged(r) })))
-  // The topic hit is the more complete of the two when both answer, since it carries
-  // the API's own rendering of the destination account.
+  const byTopic = await xcmJourneySourcesFor(outRows.flatMap(r => r.messageId ? [r.messageId] : []))
   const byRow = new Map<ActivityRow, XcmJourneySource>()
   for (const r of outRows) {
     const hit = r.messageId ? byTopic.get(r.messageId) : undefined
@@ -16904,10 +16879,7 @@ async function applyXcmOutDests(rows: ActivityRow[]): Promise<void> {
     for (const e of await res.json<{ block_height: number; extrinsic_index: number; extrinsic_hash: string }>()) {
       if (e.extrinsic_hash) hashByPair.set(`${e.block_height}:${e.extrinsic_index}`, e.extrinsic_hash.toLowerCase())
     }
-    const keys = needHash
-      .map(r => ({ txHash: hashByPair.get(`${r.blockHeight}:${r.extrinsicIndex}`) ?? '', timestampMs: activityRowTimestampMs(r) }))
-      .filter(k => k.txHash)
-    const journeys = keys.length ? await xcmJourneysByOriginTx(keys) : new Map<string, XcmJourneySource[]>()
+    const journeys = await xcmJourneysByOriginTx([...hashByPair.values()])
     for (const r of needHash) {
       const hash = hashByPair.get(`${r.blockHeight}:${r.extrinsicIndex}`)
       // An extrinsic batching several journeys names them all under one hash and they
@@ -16932,7 +16904,7 @@ async function applyXcmOutDests(rows: ActivityRow[]): Promise<void> {
 }
 
 // Remote-side enrichment of a final PAGE of activity rows — at most a page worth
-// of lookups per request; both passes share the journey cache.
+// of lookups per request.
 async function applyXcmJourneys(rows: ActivityRow[]): Promise<void> {
   await refreshSettlingAnnotations(rows)
   await nameOwnSends(rows)
@@ -16993,8 +16965,8 @@ async function applyJourneyState(rows: ActivityRow[]): Promise<void> {
       : r.destTxUrl ? 'delivered' : journeyStatus(j, now)
     r.journey = journeySummary(j, status)
     if (r.xcmDir === 'in') r.journey.receivedAt ??= new Date(activityRowTimestampMs(r)).toISOString()
-    if (r.xcmDir === 'out' && j.received?.txHash) r.destTxUrl ??= originTxExplorerUrl(`urn:ocn:${j.received.chain}`, j.received.txHash)
-    if (r.xcmDir === 'in' && j.sent?.txHash) r.fromTxUrl ??= originTxExplorerUrl(`urn:ocn:${j.sent.chain}`, j.sent.txHash)
+    if (r.xcmDir === 'out' && j.received?.txHash) r.destTxUrl ??= originTxExplorerUrl(j.received.chain, j.received.txHash)
+    if (r.xcmDir === 'in' && j.sent?.txHash) r.fromTxUrl ??= originTxExplorerUrl(j.sent.chain, j.sent.txHash)
   }
 }
 
@@ -17005,32 +16977,30 @@ async function applyJourneyState(rows: ActivityRow[]): Promise<void> {
 // asset to the NTT minter registered for it (EVMAccounts.NttMinterSet), followed by a
 // burn from that minter — which is why these arrive in the feed looking like transfers.
 //
-// The far end is NOT resolvable through the crosschain index: measured against the live
-// index, none of 47 NTT journeys' origin hashes matches a Hydration extrinsic hash or an
-// EVM transaction hash, and there is no topic to key on. It IS in our own data, in the
-// manager's TransferSent log, so it is read from there and no other chain is indexed.
+// The far end is in our own data, in the manager's TransferSent log, so it is read from
+// there and no other chain is asked.
 const NTT_TRANSFER_SENT_TOPIC = '0xe54e51e42099622516fa3b48e9733581c9dbdcb771cafb093f745a0532a35982'
 
-// Wormhole's own chain numbering → the URN the rest of this file names chains by, so a
+// Wormhole's own chain numbering → the id the rest of this file names chains by, so a
 // destination gets its display name, address encoding and explorer link from
 // externalChainRef rather than a second mapping that could disagree with it.
-export const WORMHOLE_CHAIN_URNS: Record<number, string> = {
-  1: 'urn:ocn:solana:101',
-  2: 'urn:ocn:ethereum:1',
-  4: 'urn:ocn:ethereum:56',       // BNB Chain
-  5: 'urn:ocn:ethereum:137',      // Polygon
-  15: 'urn:ocn:near:mainnet',     // NEAR
-  16: 'urn:ocn:polkadot:2004',    // Moonbeam
-  21: 'urn:ocn:sui:0x35834a8a',
-  23: 'urn:ocn:ethereum:42161',   // Arbitrum
-  24: 'urn:ocn:ethereum:10',      // Optimism
-  30: 'urn:ocn:ethereum:8453',    // Base
+export const WORMHOLE_JOURNEY_CHAINS: Record<number, string> = {
+  1: 'solana:101',
+  2: 'ethereum:1',
+  4: 'ethereum:56',       // BNB Chain
+  5: 'ethereum:137',      // Polygon
+  15: 'near:mainnet',     // NEAR
+  16: 'polkadot:2004',    // Moonbeam
+  21: 'sui:0x35834a8a',
+  23: 'ethereum:42161',   // Arbitrum
+  24: 'ethereum:10',      // Optimism
+  30: 'ethereum:8453',    // Base
   // Robinhood. Read off its own core bridge rather than a doc page:
   // chainId() at 0x141fBa8AD5D61bdaB45A047cF60b5Ad9784987FB answers 0x48. It sits
   // directly below Hydration's own 73, so the two are easy to transpose.
-  72: 'urn:ocn:ethereum:4663',
+  72: 'ethereum:4663',
   // HyperEVM: its EVM chain id is 999 (eth_chainId 0x3e7), its Wormhole id 47.
-  47: 'urn:ocn:ethereum:999',
+  47: 'ethereum:999',
 }
 
 export interface NttTransferSent {
@@ -17079,11 +17049,11 @@ export function decodeNttMessagePublished(topics: string[], data: string): NttMe
 
 // The destination as this file names chains and accounts. An EVM chain takes the low 20
 // bytes of the bytes32; Solana and Sui take all 32, which is what their encodings need.
-export function nttDestination(sent: NttTransferSent): { urn: string; account: string } | null {
-  const urn = WORMHOLE_CHAIN_URNS[sent.recipientChain]
-  if (!urn) return null
-  const evm = urn.startsWith('urn:ocn:ethereum:') || urn === 'urn:ocn:polkadot:2004'
-  return { urn, account: evm ? '0x' + sent.recipient.slice(-40) : sent.recipient }
+export function nttDestination(sent: Pick<NttTransferSent, 'recipient' | 'recipientChain'>): { chain: string; account: string } | null {
+  const chain = WORMHOLE_JOURNEY_CHAINS[sent.recipientChain]
+  if (!chain) return null
+  const evm = chain.startsWith('ethereum:') || chain === 'polkadot:2004'
+  return { chain, account: evm ? '0x' + sent.recipient.slice(-40) : sent.recipient }
 }
 
 // Transceiver.ReceivedMessage(bytes32 digest, uint16 emitterChainId, bytes32 emitterAddress,
@@ -17113,11 +17083,11 @@ export function decodeNttReceivedMessage(topics: string[], data: string): NttRec
 }
 
 /**
- * The id Ocelloids correlates a bridged journey on: `chain/emitter/sequence`, with
- * slashes and no `0x`.
+ * The id a bridged journey is keyed by: `chain/emitter/sequence`, with slashes and
+ * no `0x`.
  *
  * Deliberately not `vaaKey()`, which builds the COLON form our own redemption
- * matching uses — the two look alike and only this one resolves upstream.
+ * matching uses — the two look alike and only this one names a journey.
  */
 export function nttJourneyMessageId(received: NttReceivedMessage): string | null {
   if (!received.emitterAddress || received.sequence == null) return null
@@ -17128,10 +17098,10 @@ export function nttJourneyMessageId(received: NttReceivedMessage): string | null
 // destination, so both ends of the bridge are named from one table; an unmapped chain
 // yields nothing rather than a plausible wrong name.
 export function nttOriginChain(sourceChain: number): Pick<ActivityRow, 'fromChain' | 'fromParachainId'> | null {
-  const urn = WORMHOLE_CHAIN_URNS[sourceChain]
-  const chain = urn ? ocnChainName(urn) : null
+  const journeyChain = WORMHOLE_JOURNEY_CHAINS[sourceChain]
+  const chain = journeyChain ? journeyChainName(journeyChain) : null
   if (!chain) return null
-  const parsed = parseOcnUrn(urn)
+  const parsed = parseJourneyChain(journeyChain)
   const paraId = parsed?.consensus === 'polkadot' ? Number(parsed.chainId) : null
   return { fromChain: chain, fromParachainId: paraId }
 }
@@ -17263,7 +17233,7 @@ export interface NttExtrinsicLogs {
   sent: NttSentLog[]
   redeemed: Set<string>     // manager H160s that logged TransferRedeemed here
   sourceChains: number[]    // one entry per decoded ReceivedMessage
-  // The VAA id of each of those messages, in the form Ocelloids correlates on.
+  // The VAA id of each of those messages, in the form journeys are keyed by.
   // One per arrival, so a redeem batch naming several has no single journey.
   journeyIds: string[]
   // WETH paid to the Wormhole Executor (RequestForExecution.amtPaid), one per request —
@@ -17403,7 +17373,7 @@ export function nttSendRow(leg: NttLeg, entry: NttExtrinsicLogs | undefined, pri
     match.claimed = true
     if (match.journeyId) row.messageId = match.journeyId
     const dest = nttDestination(match.sent)
-    const ref = dest ? externalChainRef(dest.urn, dest.account) : null
+    const ref = dest ? externalChainRef(dest.chain, dest.account) : null
     if (ref) {
       row.destChain = ref.chain
       row.destParachainId = ref.paraId
@@ -17430,7 +17400,7 @@ export function nttArrivalRow(leg: NttLeg, entry: NttExtrinsicLogs | undefined, 
   // for this row rather than guessing which message delivered it.
   const chains = [...new Set(entry?.sourceChains ?? [])]
   const origin = chains.length === 1 ? nttOriginChain(chains[0]) : null
-  // The VAA this arrival redeemed, which is how Ocelloids correlates the journey that
+  // The VAA this arrival redeemed, which is the key of the journey that
   // carried it — and the only key that can name the sender on the far chain, since an
   // NTT arrival carries no XCM message id. A redeem batch naming several messages names
   // no single journey, exactly as for the chain.
@@ -18043,17 +18013,13 @@ async function nameRetiredRelayMessages(rows: ActivityRow[]): Promise<void> {
 
 // A delivery's sender and origin transaction are the settlement's: the fast message does
 // not name its sender, but the one origin transaction published both messages, and the
-// NTT half is what Ocelloids indexes. Runs before applyXcmInSources, which then leaves a
+// NTT half is the one journeys are keyed by. Runs before applyXcmInSources, which then leaves a
 // row it resolved alone.
 async function applyFastRelaySources(rows: ActivityRow[]): Promise<void> {
   await nameRetiredRelayMessages(rows)
   const deliveries = rows.filter(r => r.fastRelay?.role === 'delivery' && r.fastRelay.pairMessageId && !r.fromAccount)
   if (!deliveries.length) return
-  const sources = await xcmJourneySourcesFor(deliveries.map(r => ({
-    messageId: r.fastRelay!.pairMessageId!,
-    timestampMs: activityRowTimestampMs(r),
-    bridge: true,
-  })))
+  const sources = await xcmJourneySourcesFor(deliveries.map(r => r.fastRelay!.pairMessageId!))
   for (const r of deliveries) {
     const src = sources.get(r.fastRelay!.pairMessageId!)
     if (!src || journeyStartedHere(src)) continue

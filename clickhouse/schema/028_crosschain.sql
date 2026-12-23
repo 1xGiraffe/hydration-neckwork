@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS price_data.crosschain_observations
     `journey_id` String,
     -- 'sent' | 'forwarded' | 'signature' | 'vaa' | 'received'
     `stage` LowCardinality(String),
-    -- Where it happened, as an OCN urn suffix: 'polkadot:1000', 'ethereum:8453', 'solana:101'.
+    -- Where it happened, as <consensus>:<chain id>: 'polkadot:1000', 'ethereum:8453', 'solana:101'.
     `chain` LowCardinality(String),
     -- Separates several facts of one stage on one chain: a guardian's address, or the
     -- second-hand reader ('relay', 'wormholescan') that saw what the chain's own did not.

@@ -32,9 +32,9 @@ export const PUBLIC_CACHE_CONTROL: Array<[RegExp, number]> = [
   // repeat visit onto one computation each.
   [/^\/api\/v1\/fees\/charts$/, 300],
   // The two other inherited facades, matching the TTLs their incumbents held in
-  // Redis: the homepage stats are a 10-minute figure whose 30-day volume fold and
-  // Ocelloids call are both far too heavy to repeat per visitor, and the lending
-  // caps are watched while a borrow is placed.
+  // Redis: the homepage stats are a 10-minute figure whose 30-day volume folds are
+  // far too heavy to repeat per visitor, and the lending caps are watched while a
+  // borrow is placed.
   [/^\/hydration-web\/v1\/stats$/, 600],
   [/^\/lending\/v1\/caps$/, 60],
   // Anchored to the routes that exist rather than left as prefixes: a future

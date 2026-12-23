@@ -850,8 +850,6 @@ services:
       # runtime metadata; empty keeps that read. (The deposit-fuse period is
       # derived from the runtime's block time and has no override.)
       - GIGA_UNBONDING_BLOCKS=${GIGA_UNBONDING_BLOCKS:-}
-      - EXPLORER_OCELLOIDS_URL=${EXPLORER_OCELLOIDS_URL:-https://api.ocelloids.net}
-      - EXPLORER_OCELLOIDS_TOKEN=${EXPLORER_OCELLOIDS_TOKEN:-}
       # Defuse 1Click, which resolves the destination leg of a cross-chain swap
       # (which asset, which recipient, how much arrived — none of it is on chain).
       # Unset leaves the resolution off and the swap shows its on-chain half only.
@@ -947,8 +945,6 @@ services:
       - CLICKHOUSE_HOST=http://clickhouse:8123
       - CLICKHOUSE_USER=${CLICKHOUSE_APP_USER:-default}
       - CLICKHOUSE_PASSWORD=${CLICKHOUSE_APP_PASSWORD:-${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}}
-      - EXPLORER_OCELLOIDS_URL=${EXPLORER_OCELLOIDS_URL:-https://api.ocelloids.net}
-      - EXPLORER_OCELLOIDS_TOKEN=${EXPLORER_OCELLOIDS_TOKEN:-}
       # Defuse 1Click, which resolves the destination leg of a cross-chain swap
       # (which asset, which recipient, how much arrived — none of it is on chain).
       # Unset leaves the resolution off and the swap shows its on-chain half only.
@@ -1017,11 +1013,6 @@ services:
       # Same asset-registry snapshot as `api` (aToken aliases feed /v1/assets).
       - EXPLORER_EXTRA_ATOKEN_UNDERLYING=${EXPLORER_EXTRA_ATOKEN_UNDERLYING:-}
       - EXPLORER_EXTRA_MM_CONTRACT_ASSET=${EXPLORER_EXTRA_MM_CONTRACT_ASSET:-}
-      # XCM volume for /hydration-web/v1/stats, from the same Ocelloids account the
-      # explorer's journey enrichment uses. Without the token that one field is
-      # served as null; the rest of the response is unaffected.
-      - EXPLORER_OCELLOIDS_URL=${EXPLORER_OCELLOIDS_URL:-https://api.ocelloids.net}
-      - EXPLORER_OCELLOIDS_TOKEN=${EXPLORER_OCELLOIDS_TOKEN:-}
       # Defuse 1Click, which resolves the destination leg of a cross-chain swap
       # (which asset, which recipient, how much arrived — none of it is on chain).
       # Unset leaves the resolution off and the swap shows its on-chain half only.

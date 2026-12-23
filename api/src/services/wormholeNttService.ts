@@ -3,7 +3,7 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { nodeFetch } from './nodeGate.ts'
 import { SUBSTRATE_RPC_URL, substrateStorageBatch } from './substrateRpc.ts'
 import { cachedSwr } from './cache.ts'
-import { accountRef, ensurePrices, nttMinterAccounts, nttMinterH160, ocnChainName, WORMHOLE_CHAIN_URNS, type PriceInfo } from './explorerService.ts'
+import { accountRef, ensurePrices, nttMinterAccounts, nttMinterH160, journeyChainName, WORMHOLE_JOURNEY_CHAINS, type PriceInfo } from './explorerService.ts'
 import { usdOfRaw } from './assetValue.ts'
 import { assetIdFromPrecompile, erc20Precompile } from './chainPrimitives.ts'
 import { setWormholeBridges, type WormholeAssetBridge, type WormholeBridgePeer } from './wormholeRemoteTokens.ts'
@@ -2264,13 +2264,13 @@ async function readSolanaQueued(
   return { queued: out, executed: answered ? executed : null }
 }
 
-// The chain table names the chains it knows; the explorer's URN map names the
+// The chain table names the chains it knows; the explorer's journey map names the
 // rest, so a chain the bridge reaches but the table does not list still gets a
 // name rather than a number.
 const chainName = (chainId: number): string => {
   if (WORMHOLE_CHAINS[chainId]) return wormholeChainName(chainId)
-  const urn = WORMHOLE_CHAIN_URNS[chainId]
-  return (urn ? ocnChainName(urn) : null) ?? wormholeChainName(chainId)
+  const journeyChain = WORMHOLE_JOURNEY_CHAINS[chainId]
+  return (journeyChain ? journeyChainName(journeyChain) : null) ?? wormholeChainName(chainId)
 }
 
 // ───────────────────────────── Wormholescan ─────────────────────────────

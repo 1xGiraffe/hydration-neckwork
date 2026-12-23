@@ -8,10 +8,8 @@
 -- row (measured: 0 of 988,879), and the asset landing appears only as a bare
 -- `Tokens.Deposited` with no XCM marker on it.
 --
--- The external journey enrichment does not close it: it resolves the ORIGIN sender
--- well (`from_hex` 97.5% filled) and the destination poorly (`to_hex` 17.2%), because
--- the origin is a signed extrinsic on the sending chain while the destination is in
--- that same un-emitted instruction.
+-- Reading the other chains does not close it: the ORIGIN sender signed an extrinsic
+-- there, while the destination is in that same un-emitted instruction.
 --
 -- WHERE THE ROWS COME FROM. The activity feed has always decoded these, at request
 -- time, by walking back from a barrier event over the credits it terminates

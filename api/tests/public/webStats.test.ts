@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
 
 // GET /hydration-web/v1/stats — the hydration.net homepage feed.
@@ -6,8 +6,7 @@ import type { FastifyInstance } from 'fastify'
 // This is a drop-in for HydraDX-api's endpoint, so what is pinned here is
 // everything a base-URL swap must not change (path, the five field names, JSON
 // numbers) plus the three places this indexer's definitions deliberately differ:
-// netted volume, the de-duplicated TVL, and an XCM figure that goes null rather
-// than being estimated.
+// netted volume, the de-duplicated TVL, and an XCM figure read from its own index.
 
 type Row = Record<string, unknown>
 
@@ -68,14 +67,11 @@ const SHARE_POOL_ROWS: Row[] = [{
   ss: JSON.stringify({ pools: [{ pool_id: 690, assets: [5], reserves: ['80000000000'], amplification: '100', fee: 690, total_issuance: '3000000000000000000' }] }),
 }]
 
-const XCM_VOLUME = 23_748_747.0802
-/** What the wire carries: the upstream double rounded to cents, like `tvl` and `vol_30d`. */
-const XCM_VOLUME_ROUNDED = 23_748_747.08
-
 function fakeClient(overrides: Record<string, Row[]> = {}) {
   const byMarker: Record<string, Row[]> = {
     '-- pub:vol:anchor': [ANCHOR_ROW],
     '-- pub:webstats:volume': [{ total_usd: '20252129.000501492452' }],
+    '-- pub:webstats:xcm': [{ total_usd: '29032725.459562549211', transfers: '8721' }],
     '-- pub:webstats:accounts': [{ accounts: '115318' }],
     '-- mm:reserve-state': RESERVE_ROWS,
     '-- mm:reserve-cold': [],
@@ -109,28 +105,14 @@ function fakeClient(overrides: Record<string, Row[]> = {}) {
   }
 }
 
-/** Ocelloids' `transfers_total` answer, in its own shape. */
-function ocelloidsOk() {
-  return vi.fn(async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      items: [{
-        current: 16375,
-        volumeUsd: { current: XCM_VOLUME, previous: 28_064_985.3925, diff: -4_316_238.31 },
-      }],
-    }),
-  }))
-}
-
 /**
  * Every module this endpoint touches keeps process-global state — the response
- * cache, the asset registry, and the XCM memo that deliberately outlives one
- * request — so each case is built on a fresh module graph.
+ * cache and the asset registry — so each case is built on a fresh module graph. Every
+ * figure is this index's own, so a request to anywhere else fails the case.
  */
-async function freshApp(client: unknown, fetchImpl: unknown) {
+async function freshApp(client: unknown) {
   vi.resetModules()
-  vi.stubGlobal('fetch', fetchImpl)
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('no upstream') }))
   const assets = await import('../../src/services/explorerAssets.ts')
   await assets.loadExplorerAssets(client as never)
   const { buildPublicApp } = await import('../../src/public/app.ts')
@@ -138,19 +120,12 @@ async function freshApp(client: unknown, fetchImpl: unknown) {
   return { app, stop: assets.stopExplorerAssetsRefresh }
 }
 
-beforeAll(() => {
-  // Read at module load, so it must be set before the first dynamic import.
-  process.env.EXPLORER_OCELLOIDS_URL = 'https://ocelloids.test'
-  process.env.EXPLORER_OCELLOIDS_TOKEN = 'test-token'
-})
-
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('GET /hydration-web/v1/stats', () => {
   it('serves the incumbent\'s five fields, de-duplicating pool-share collateral out of TVL', async () => {
     const client = fakeClient()
-    const fetchMock = ocelloidsOk()
-    const { app, stop } = await freshApp(client, fetchMock)
+    const { app, stop } = await freshApp(client)
     try {
       const res = await app.inject('/hydration-web/v1/stats')
       expect(res.statusCode).toBe(200)
@@ -160,20 +135,11 @@ describe('GET /hydration-web/v1/stats', () => {
         // 15 100) and the $250 of aDOT the Omnipool supplies (already in the 1 150).
         tvl: 15_600,
         vol_30d: 20_252_129,
-        // Rounded to cents at the wire: the upstream reports four decimals, and
-        // its two sibling USD fields are cents.
-        xcm_vol_30d: XCM_VOLUME_ROUNDED,
+        xcm_vol_30d: 29_032_725.46,
         assets_count: ASSET_ROWS.length,
         accounts_count: 115_318,
       })
       expect(res.headers['cache-control']).toBe('public, max-age=600')
-
-      // The XCM figure is the incumbent's own query, not an approximation of it.
-      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }]
-      expect(url).toBe('https://ocelloids.test/query/xcm')
-      expect(JSON.parse(init.body)).toEqual({
-        args: { op: 'transfers_total', criteria: { timeframe: '1 months', network: 'urn:ocn:polkadot:2034' } },
-      })
     } finally { await app.close(); stop() }
   })
 
@@ -185,7 +151,7 @@ describe('GET /hydration-web/v1/stats', () => {
   // five keys in that order, three USD floats and two integer counts.
   it('carries the incumbent\'s five keys, in its order, as JSON numbers', async () => {
     const client = fakeClient()
-    const { app, stop } = await freshApp(client, ocelloidsOk())
+    const { app, stop } = await freshApp(client)
     try {
       const res = await app.inject('/hydration-web/v1/stats')
       const body = res.json() as Record<string, unknown>
@@ -219,47 +185,20 @@ describe('GET /hydration-web/v1/stats', () => {
     expect(nettedTradeScaled('500', '505.5')).toBe(larger('500', '505.5'))
   })
 
-  it('serves xcm_vol_30d as null when the XCM query fails, and still serves the rest', async () => {
-    const client = fakeClient()
-    const failing = vi.fn(async () => { throw new Error('upstream down') })
-    const { app, stop } = await freshApp(client, failing)
+  it('reports no indexed transfer as a null XCM volume, over the same window as the trades', async () => {
+    const client = fakeClient({ '-- pub:webstats:xcm': [{ total_usd: '0', transfers: '0' }] })
+    const { app, stop } = await freshApp(client)
     try {
-      const res = await app.inject('/hydration-web/v1/stats')
-      expect(res.statusCode).toBe(200)
-      expect(res.json().xcm_vol_30d).toBeNull()
-      expect(res.json().vol_30d).toBe(20_252_129)
+      expect((await app.inject('/hydration-web/v1/stats')).json()).toMatchObject({ xcm_vol_30d: null, vol_30d: 20_252_129 })
+      const paramsOf = (marker: string) => client.seen.find(q => q.query.includes(marker))?.params
+      expect(paramsOf('-- pub:webstats:xcm')).toEqual({ anchor: ANCHOR_ROW.anchor, hours: 720 })
+      expect(paramsOf('-- pub:webstats:xcm')).toEqual(paramsOf('-- pub:webstats:volume'))
     } finally { await app.close(); stop() }
-  })
-
-  it('treats an empty Ocelloids result as a failure, because a bad query returns 200 with no items', async () => {
-    vi.resetModules()
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) })))
-    const { xcmVolume30d, resetXcmCache } = await import('../../src/public/services/webStats.ts')
-    resetXcmCache()
-    expect(await xcmVolume30d()).toBeNull()
-  })
-
-  it('covers a failing XCM query with the last known figure, but only for a bounded grace window', async () => {
-    vi.resetModules()
-    let answer: () => unknown = () => ({ ok: true, status: 200, json: async () => ({ items: [{ volumeUsd: { current: 12 } }] }) })
-    vi.stubGlobal('fetch', vi.fn(async () => answer()))
-    const { xcmVolume30d, resetXcmCache } = await import('../../src/public/services/webStats.ts')
-    resetXcmCache()
-
-    const t0 = 1_000_000_000_000
-    expect(await xcmVolume30d(t0)).toBe(12)
-    // Inside the 10-minute TTL the upstream is not asked again at all.
-    answer = () => { throw new Error('down') }
-    expect(await xcmVolume30d(t0 + 60_000)).toBe(12)
-    // Past the TTL the query runs, fails, and the last figure covers for it.
-    expect(await xcmVolume30d(t0 + 900_000)).toBe(12)
-    // Past the grace window a dead feed becomes an explicit null.
-    expect(await xcmVolume30d(t0 + 1_900_000)).toBeNull()
   })
 
   it('reconciles to the cent with the components /v1/stats/platform publishes', async () => {
     const client = fakeClient()
-    const { app, stop } = await freshApp(client, ocelloidsOk())
+    const { app, stop } = await freshApp(client)
     try {
       const platform = (await app.inject('/v1/stats/platform')).json().tvl
       const headline = (await app.inject('/hydration-web/v1/stats')).json().tvl
@@ -278,9 +217,9 @@ describe('GET /hydration-web/v1/stats', () => {
 
   it('reports an empty leg projection as a null window, not a zero one', async () => {
     const client = fakeClient({ '-- pub:vol:anchor': [{ legs: '0', anchor: '2026-08-12 18:22:36', block_height: 0 }] })
-    const { app, stop } = await freshApp(client, ocelloidsOk())
+    const { app, stop } = await freshApp(client)
     try {
-      expect((await app.inject('/hydration-web/v1/stats')).json().vol_30d).toBeNull()
+      expect((await app.inject('/hydration-web/v1/stats')).json()).toMatchObject({ vol_30d: null, xcm_vol_30d: null })
     } finally { await app.close(); stop() }
   })
 })
