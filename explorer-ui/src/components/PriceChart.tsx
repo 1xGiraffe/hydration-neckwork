@@ -194,10 +194,11 @@ export function PriceChart({ data, dates, price, change24h, liquidations, asset,
 
   // The performance chips and the headline price read the FULL series — their
   // windows (24H, 7D, …) are calendar claims that must not follow the zoom.
+  // They are percents; the api's change24h is a fraction.
   const perfItems = useMemo(() => {
     if (!data || data.length < 2) return []
     return [
-      ...(change24h != null ? [{ label: '24H', value: change24h }] : []),
+      ...(change24h != null ? [{ label: '24H', value: change24h * 100 }] : []),
       ...performancePoints(data, dates && dates.length === data.length ? dates : undefined),
     ]
   }, [data, dates, change24h])
