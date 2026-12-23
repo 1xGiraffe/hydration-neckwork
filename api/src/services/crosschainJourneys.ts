@@ -1,5 +1,6 @@
 // Cross-chain journeys from our own readers' facts (price_data.crosschain_observations,
-// written by src/crosschain; the schema file says what one fact is).
+// written by src/crosschain and, for payouts on NEAR, by crosschainFlights.ts; the schema
+// file says what one fact is).
 //
 // A journey's state is a pure fold of its facts, so the order they arrive in, a replay
 // or a second reader of the same chain never changes the answer. Requests read the

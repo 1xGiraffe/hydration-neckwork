@@ -34,8 +34,8 @@ const FETCH_TIMEOUT_MS = 10_000
 const MAX_PAGES_PER_SYNC = 20
 const TX_BATCH = 20 // the API's own limit per /v0/transactions request
 const ACCOUNT_PAGE_SIZE = 50
-// A 429 without a Retry-After waits 30 s, doubling per refusal up to 15 min; a
-// Retry-After is honoured up to an hour. Nothing is sent while it runs.
+// A 429 without a Retry-After, or with one of 0, waits 30 s, doubling per refusal up to
+// 15 min; a longer one is honoured up to an hour. Nothing is sent while it runs.
 const BACKOFF_BASE_MS = 30_000
 const BACKOFF_MAX_MS = 15 * 60_000
 const RETRY_AFTER_MAX_MS = 3_600_000
@@ -154,7 +154,30 @@ export function zcashInputAddresses(tx: Uint8Array): string[] | null {
 // The slice of a FastNear transaction this module reads.
 export interface FastNearTx {
   transaction: { hash: string; signer_id: string; receiver_id: string; actions: unknown[] }
-  receipts: { execution_outcome: { block_height?: number; block_timestamp?: number; outcome: { executor_id: string; logs: string[] } } }[]
+  execution_outcome?: { block_timestamp?: number; outcome: { receipt_ids?: string[] } }
+  receipts: { receipt?: { receipt_id: string }; execution_outcome: { block_height?: number; block_timestamp?: number; outcome: { executor_id: string; logs: string[]; receipt_ids?: string[] } } }[]
+}
+
+/** The receipts a transaction's own outcomes name that its answer does not carry. */
+export function missingReceipts(tx: FastNearTx): number {
+  const have = new Set(tx.receipts.map(r => r.receipt?.receipt_id))
+  const named = [tx.execution_outcome, ...tx.receipts.map(r => r.execution_outcome)].flatMap(o => o?.outcome.receipt_ids ?? [])
+  return named.filter(id => !have.has(id)).length
+}
+
+// A NEAR transaction runs over several blocks, and FastNear serves it from the first: an
+// answer can lack the receipt that carries the manager's event, and can hold an early and
+// a whole copy of one transaction side by side. Each is read once, from its whole copy;
+// one still incomplete is left for a later sync, until it is so old that no more will come.
+const INCOMPLETE_GRACE_MS = 10 * 60_000
+export function wholeTransactions(txs: readonly FastNearTx[], nowMs: number): FastNearTx[] {
+  const best = new Map<string, FastNearTx>()
+  for (const tx of txs) {
+    const held = best.get(tx.transaction.hash)
+    if (!held || missingReceipts(tx) < missingReceipts(held)) best.set(tx.transaction.hash, tx)
+  }
+  return [...best.values()].filter(tx => missingReceipts(tx) === 0
+    || nowMs - (tx.execution_outcome?.block_timestamp ?? 0) / 1e6 > INCOMPLETE_GRACE_MS)
 }
 
 function functionCallArgs(tx: FastNearTx, method: string): Record<string, unknown> | null {
@@ -272,7 +295,7 @@ function retryAfterMs(value: string | null, now: number): number | null {
   if (!value) return null
   const seconds = Number(value)
   const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - now
-  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, RETRY_AFTER_MAX_MS) : null
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, RETRY_AFTER_MAX_MS) : null
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
@@ -329,10 +352,16 @@ async function accountTxs(account: string, fromHeight: number): Promise<AccountT
   return out.sort((a, b) => a.tx_block_height - b.tx_block_height)
 }
 
+// A batch refused after others were answered ends the read with those: a manager's first
+// read is many batches, and starting over at each refusal would never get to the end.
 async function transactions(hashes: string[]): Promise<FastNearTx[]> {
   const out: FastNearTx[] = []
   for (let i = 0; i < hashes.length; i += TX_BATCH) {
-    const res = await post<{ transactions: FastNearTx[] }>('/v0/transactions', { tx_hashes: hashes.slice(i, i + TX_BATCH) })
+    const res = await post<{ transactions: FastNearTx[] }>('/v0/transactions', { tx_hashes: hashes.slice(i, i + TX_BATCH) }).catch(err => {
+      if (!out.length) throw err
+      return null
+    })
+    if (!res) break
     out.push(...(res.transactions ?? []).filter(t => t?.transaction?.hash))
   }
   return out
@@ -342,12 +371,13 @@ async function transactions(hashes: string[]): Promise<FastNearTx[]> {
  * The account's transactions not read before, oldest first. The cursor stays at the
  * last height read — a later transaction in that block may not be indexed yet, and
  * `seen` keeps the overlap from folding twice — and never moves past a transaction
- * the details endpoint did not return, which the next sync then asks for again.
+ * the details endpoint did not return whole, which the next sync then asks for again.
  */
 async function readNew(account: string, cursor: Cursor): Promise<FastNearTx[]> {
   const list = (await accountTxs(account, cursor.nextHeight)).filter(t => !cursor.seen.has(t.transaction_hash))
   if (!list.length) return []
-  const txs = (await transactions(list.map(t => t.transaction_hash))).filter(t => !cursor.seen.has(t.transaction.hash))
+  const answered = await transactions([...new Set(list.map(t => t.transaction_hash))])
+  const txs = wholeTransactions(answered, Date.now()).filter(t => !cursor.seen.has(t.transaction.hash))
   for (const t of txs) cursor.seen.add(t.transaction.hash)
   const missing = list.filter(t => !cursor.seen.has(t.transaction_hash)).map(t => t.tx_block_height)
   cursor.nextHeight = Math.max(cursor.nextHeight, missing.length ? Math.min(...missing) : Math.max(...list.map(t => t.tx_block_height)))

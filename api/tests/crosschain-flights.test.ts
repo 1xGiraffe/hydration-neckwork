@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { assetIdOf, assetIdsByLocation, flightRow, isRouted, mergeFlights } from '../src/services/crosschainFlights.ts'
-import { foldJourney, type JourneyFact } from '../src/services/crosschainJourneys.ts'
+import { assetIdOf, assetIdsByLocation, flightRow, isRouted, mergeFlights, nearReceiptRow } from '../src/services/crosschainFlights.ts'
+import { factOfRow, foldJourney, journeyStatus, type JourneyFact } from '../src/services/crosschainJourneys.ts'
 import type { ActivityRow } from '../src/services/explorerService.ts'
 import { joinSources, sourceOfJourney } from '../src/services/xcmJourneyService.ts'
 import { locationKey, xcmAssetCandidate } from '../src/services/xcmLocation.ts'
@@ -108,5 +108,28 @@ describe('our reading of a journey beside the kept ends', () => {
     expect(joinSources(own, { ...kept, origin: 'polkadot:1000', from: '0xme', originTx: '0xtx' })).toMatchObject({ from: '0xme', originTx: '0xtx' })
     expect(joinSources(own, { ...kept, origin: 'polkadot:2030', from: '0xme', originTx: '0xtx' })).toMatchObject({ from: '', originTx: null })
     expect(joinSources(null, kept)).toBe(kept)
+  })
+})
+
+describe('a payout on NEAR', () => {
+  it('is stored as a receipt that closes the journey, whatever this process remembers', () => {
+    const id = `73/${'ab'.repeat(32)}/113`
+    const sent = fact({ journeyId: id, chain: 'polkadot:2034', origin: 'polkadot:2034', dest: 'near:397', protocol: 'wormhole' })
+    const open = foldJourney(id, [sent])!
+    const now = sent.timeMs + 3_600_000
+    expect(journeyStatus(open, now, () => true)).toBe('sent')
+
+    const payout = { txHash: 'HxTx', height: 221_000_000, atMs: sent.timeMs + 61_180 }
+    const stored = nearReceiptRow({ journey: open, payout }, now)
+    const { block_time, version, ...columns } = stored
+    expect(block_time).toBe('2026-12-22 10:01:01.180')
+    // Above every unfinalized reading, below what a JSON number holds exactly.
+    expect(version).toBeGreaterThan(2 ** 43)
+    expect(Number.isSafeInteger(version)).toBe(true)
+
+    const read = factOfRow({ ...columns, time_ms: payout.atMs } as unknown as Parameters<typeof factOfRow>[0])
+    const closed = foldJourney(id, [sent, read])!
+    expect(journeyStatus(closed, now, () => true)).toBe('delivered')
+    expect(closed.received).toMatchObject({ chain: 'near:397', atMs: payout.atMs, txHash: 'HxTx', finalized: true })
   })
 })

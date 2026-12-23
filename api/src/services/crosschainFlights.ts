@@ -275,8 +275,43 @@ async function arrivedJourneys(journeys: readonly Journey[]): Promise<ReadonlySe
   for (const id of arrivals.keys()) out.add(id)
   const delivered = new Set([...relayed?.deliveryOf.values() ?? []].map(d => d.vaaId))
   for (const j of messages) if (redeemed.has(j.id) || delivered.has(j.id)) out.add(j.id)
-  for (const j of journeys) if (nearDestination(j)?.payout) out.add(j.id)
+  const payouts = nearPayouts(journeys)
+  for (const { journey } of payouts) out.add(journey.id)
+  await keepNearPayouts(payouts)
   return out
+}
+
+interface NearPayout { journey: Journey; payout: NonNullable<NearSendDestination['payout']> }
+const nearPayouts = (journeys: readonly Journey[]): NearPayout[] => journeys.flatMap(journey => {
+  const payout = nearDestination(journey)?.payout
+  return payout ? [{ journey, payout }] : []
+})
+
+/** A NEAR payout as the receipt a chain's own reader would have written of it. */
+export function nearReceiptRow({ journey: j, payout }: NearPayout, nowMs: number): Record<string, unknown> {
+  const time = (ms: number): string => new Date(ms).toISOString().replace('T', ' ').replace('Z', '')
+  return {
+    journey_id: j.id, stage: 'received', chain: j.dest, sub: '', protocol: j.protocol, origin_chain: j.origin, dest_chain: j.dest,
+    block_height: payout.height, block_hash: '', block_time: time(payout.atMs), event_index: 0, tx_hash: payout.txHash,
+    sender: '', recipient: '', assets: '[]', ok: 1, detail: '{}', finalized: 1, dropped: 0,
+    // A finalized fact's rank, as src/crosschain/types.ts gives it.
+    version: 2 ** 43 + nowMs, observed_at: time(nowMs),
+  }
+}
+
+// The watcher has no reader on NEAR, and what nearBridge.ts reads there lives in this
+// process: a payout is stored like any other receipt, so that a restart, which takes
+// minutes to read NEAR again, does not show a delivered transfer as under way.
+async function keepNearPayouts(payouts: readonly NearPayout[]): Promise<void> {
+  const fresh = payouts.filter(p => !p.journey.received)
+  if (!fresh.length) return
+  const now = Date.now()
+  try {
+    await client.insert({ table: 'price_data.crosschain_observations', values: fresh.map(p => nearReceiptRow(p, now)), format: 'JSONEachRow' })
+  } catch (error) {
+    // Still delivered for this process; the next pass finds it without a receipt and tries again.
+    console.error('[crosschain] NEAR receipts not stored:', error instanceof Error ? error.message : error)
+  }
 }
 
 // NEAR's receipts are read by nearBridge.ts, from the managers' own events there.

@@ -92,6 +92,48 @@ describe('FastNear backoff', () => {
   })
 })
 
+describe('a first read FastNear refuses halfway', () => {
+  const ZEC = 'ntt-zec.hydration-whm.near'
+  const start = Date.parse('2026-12-23T00:12:00Z')
+  const credit = (n: number) => ({
+    transaction: { hash: `Tx${n}`, signer_id: 'relayer.near', receiver_id: ZEC, actions: [] },
+    receipts: [{ execution_outcome: { block_height: n, block_timestamp: start * 1e6, outcome: { executor_id: ZEC,
+      logs: [`EVENT_JSON:{"standard":"whm-ntt","version":"1.0.0","event":"transfer_received","data":[{"account":"c${n}.near","amount":"${n}","source_chain":73,"wormhole_sequence":${n}}]}`] } } }],
+  })
+  const paid = (bridge: { nearSendDestination: (r: string, a: string, id: string) => { payout?: { txHash: string } | null } | null }, n: number) =>
+    bridge.nearSendDestination(createHash('sha256').update(`c${n}.near`).digest('hex'), String(n), `73/${'0'.repeat(64)}/${n}`)?.payout?.txHash
+
+  it('keeps what was answered, waits although the refusal says 0, and goes on from there', async () => {
+    vi.useFakeTimers({ now: start, toFake: ['Date'] })
+    const all = Array.from({ length: 30 }, (_, i) => i + 1), asked: string[][] = []
+    let refuse = true
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { account_id?: string; desc?: boolean; tx_hashes?: string[] }
+      if (body.tx_hashes) {
+        asked.push(body.tx_hashes)
+        if (asked.length === 2 && refuse) return tooMany('0')
+        return Response.json({ transactions: body.tx_hashes.map(h => credit(Number(h.slice(2)))) })
+      }
+      const list = (body.desc ? [...all].reverse() : all).map(n => ({ transaction_hash: `Tx${n}`, tx_block_height: n }))
+      return Response.json({ account_txs: body.account_id === ZEC ? list : [] })
+    }))
+    const bridge = await freshBridge()
+    paid(bridge, 1)
+    await vi.waitFor(() => expect(paid(bridge, 20)).toBe('Tx20'))
+    expect(paid(bridge, 21)).toBeUndefined()
+
+    refuse = false
+    vi.setSystemTime(start + 25_000) // another sync is due, but the refusal still holds
+    paid(bridge, 21)
+    await new Promise(r => setTimeout(r, 20))
+    expect(asked).toHaveLength(2)
+
+    vi.setSystemTime(start + 60_000)
+    await vi.waitFor(() => expect(paid(bridge, 30)).toBe('Tx30'))
+    expect(asked[2]).toEqual(all.slice(20).map(n => `Tx${n}`))
+  })
+})
+
 describe('a payout FastNear does not flag as an event log', () => {
   it('is read all the same, and names the send it settles', async () => {
     const credit = {
@@ -117,5 +159,62 @@ describe('a payout FastNear does not flag as an event log', () => {
     // The next transfer of that account is named from the start.
     expect(nearAccountOfHash(`0x${recipient}`)).toMatchObject({ address: 'a.near' })
     expect(nearAccountOfHash(createHash('sha256').update('zcash-connector.bridge.near').digest('hex'))).toBeNull()
+  })
+})
+
+describe('a payout FastNear serves before all of its receipts have run', () => {
+  const ZEC = 'ntt-zec.hydration-whm.near'
+  const event = 'EVENT_JSON:{"standard":"whm-ntt","version":"1.0.0","event":"transfer_received","data":[{"account":"b.near","amount":"152018213","source_chain":73,"wormhole_sequence":120}]}'
+  const recipient = createHash('sha256').update('b.near').digest('hex')
+  const id = `73/${'0'.repeat(64)}/120`
+  const start = Date.parse('2026-12-22T22:20:26Z')
+  const receipt = (receiptId: string, next: string[], logs: string[] = []) => ({
+    receipt: { receipt_id: receiptId },
+    execution_outcome: { block_height: 143, block_timestamp: start * 1e6, outcome: { executor_id: ZEC, logs, receipt_ids: next } },
+  })
+  const tx = (receipts: unknown[]) => ({
+    transaction: { hash: 'PayoutHash', signer_id: 'relayer.near', receiver_id: ZEC, actions: [] },
+    execution_outcome: { block_height: 140, block_timestamp: start * 1e6, outcome: { receipt_ids: ['r1'] } },
+    receipts,
+  })
+  const early = tx([receipt('r1', ['r2'])])
+  const whole = tx([receipt('r1', ['r2']), receipt('r2', [], [event])])
+  const answering = (answers: unknown[][]) => {
+    let asked = 0
+    const fetch = vi.fn(async (url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { account_id?: string }
+      if (url.endsWith('/v0/transactions')) return Response.json({ transactions: answers[Math.min(asked++, answers.length - 1)] })
+      return Response.json({ account_txs: body.account_id === ZEC ? [{ transaction_hash: 'PayoutHash', tx_block_height: 140 }] : [] })
+    })
+    vi.stubGlobal('fetch', fetch)
+    return () => asked
+  }
+
+  it('asks for it again until the credit is there', async () => {
+    vi.useFakeTimers({ now: start, toFake: ['Date'] })
+    const asked = answering([[early], [whole]])
+    const { nearSendDestination } = await freshBridge()
+    expect(nearSendDestination(recipient, '152018213', id)).toBeNull()
+    await vi.waitFor(() => expect(asked()).toBe(1))
+    await new Promise(r => setTimeout(r, 20))
+    expect(nearSendDestination(recipient, '152018213', id)).toBeNull()
+    vi.setSystemTime(start + 25_000)
+    await vi.waitFor(() => expect(nearSendDestination(recipient, '152018213', id)?.payout?.txHash).toBe('PayoutHash'))
+  })
+
+  it('counts one credit when an answer holds the transaction twice', async () => {
+    vi.useFakeTimers({ now: start, toFake: ['Date'] })
+    // The copies differ in how far the transaction had run, the credit being in both.
+    const later = tx([receipt('r1', ['r2']), receipt('r2', ['r3'], [event])])
+    answering([[later, tx([receipt('r1', ['r2']), receipt('r2', ['r3'], [event]), receipt('r3', [])])]])
+    const { nearSendDestination } = await freshBridge()
+    expect(nearSendDestination(recipient, '152018213', id)).toBeNull()
+    await vi.waitFor(() => expect(nearSendDestination(recipient, '152018213', id)?.payout?.txHash).toBe('PayoutHash'))
+  })
+
+  it('takes a transaction as it stands once no more of it will come', async () => {
+    const { wholeTransactions } = await freshBridge()
+    expect(wholeTransactions([early as never], start + 60_000)).toEqual([])
+    expect(wholeTransactions([early as never], start + 11 * 60_000)).toEqual([early])
   })
 })
