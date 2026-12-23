@@ -1,4 +1,5 @@
 import type { ClickHouseClient } from '../db/client.ts'
+import { nodeFetch } from './nodeGate.ts'
 import { SUBSTRATE_RPC_URL } from './substrateRpc.ts'
 import { loadPinnedBlock } from './pinnedBlock.ts'
 import { CORE_MM_MARKET, assetIdFromMmAddress } from './explorerAssets.ts'
@@ -64,13 +65,10 @@ async function tolerantEthCall(calls: Call[], at: EthBlockAt): Promise<(string |
   const out: (string | null)[] = calls.map(() => null)
   for (let start = 0; start < calls.length; start += 50) {
     const chunk = calls.slice(start, start + 50)
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 10_000)
     try {
-      const res = await fetch(SUBSTRATE_RPC_URL, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal,
+      const res = await nodeFetch(SUBSTRATE_RPC_URL, {
         body: JSON.stringify(chunk.map((c, id) => ({ jsonrpc: '2.0', id, method: 'eth_call', params: [{ to: c.to, data: c.data }, at] }))),
-      })
+      }, 10_000)
       if (!res.ok) continue
       const json = await res.json() as unknown
       for (const item of Array.isArray(json) ? json : []) {
@@ -78,7 +76,7 @@ async function tolerantEthCall(calls: Call[], at: EthBlockAt): Promise<(string |
         if (!Number.isInteger(id) || (id as number) < 0 || (id as number) >= chunk.length) continue
         if (typeof result === 'string' && /^0x[0-9a-f]*$/i.test(result)) out[start + (id as number)] = result
       }
-    } catch { /* chunk stays null */ } finally { clearTimeout(timer) }
+    } catch { /* chunk stays null */ }
   }
   return out
 }

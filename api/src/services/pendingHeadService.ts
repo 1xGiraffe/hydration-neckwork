@@ -1,7 +1,8 @@
-import { ApiPromise, HttpProvider } from '@polkadot/api'
+import { ApiPromise } from '@polkadot/api'
 import { decodeAddress } from '@polkadot/util-crypto'
 import { u8aToHex } from '@polkadot/util'
 import type { ClickHouseClient } from '../db/client.ts'
+import { NodeProvider } from './nodeGate.ts'
 import { SUBSTRATE_RPC_URL } from './substrateRpc.ts'
 import { chTimestampMs } from './clickhouseTime.ts'
 
@@ -869,7 +870,7 @@ export function initPendingHeadService(c: ClickHouseClient): void {
 
 export function startPendingHeadService(): void {
   if (timer) return
-  void ApiPromise.create({ provider: new HttpProvider(SUBSTRATE_RPC_URL), noInitWarn: true, throwOnConnect: false })
+  void ApiPromise.create({ provider: new NodeProvider(SUBSTRATE_RPC_URL), noInitWarn: true, throwOnConnect: false })
     .then(created => {
       api = created
       timer = setInterval(() => { void tick() }, POLL_MS)

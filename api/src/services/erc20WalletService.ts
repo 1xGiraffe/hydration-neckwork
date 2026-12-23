@@ -1,4 +1,5 @@
 import type { ClickHouseClient } from '../db/client.ts'
+import { nodeFetch } from './nodeGate.ts'
 import { SUBSTRATE_RPC_URL } from './substrateRpc.ts'
 import { loadPinnedSubstrateBlock, withEthBlockHash } from './pinnedBlock.ts'
 import { reservedH160AccountId } from './addressIdentity.ts'
@@ -357,10 +358,8 @@ async function ethCallBalances(assetId: number, h160s: string[], at: { blockHash
   for (let start = 0; start < h160s.length; start += 80) {
     const chunk = h160s.slice(start, start + 80)
     const calls = chunk.map((h, id) => ({ jsonrpc: '2.0', id, method: 'eth_call', params: [{ to, data: `0x${ERC20_BALANCE_OF}${'0'.repeat(24)}${h.slice(2).toLowerCase()}` }, at] }))
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 8000)
     try {
-      const res = await fetch(SUBSTRATE_RPC_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal, body: JSON.stringify(calls) })
+      const res = await nodeFetch(SUBSTRATE_RPC_URL, { body: JSON.stringify(calls) })
       if (!res.ok) continue
       const json = await res.json() as unknown
       for (const item of Array.isArray(json) ? json : []) {
@@ -370,7 +369,7 @@ async function ethCallBalances(assetId: number, h160s: string[], at: { blockHash
         if (typeof result !== 'string' || !/^0x[0-9a-f]+$/i.test(result)) continue
         out.set(chunk[id as number], BigInt(result))
       }
-    } catch { /* chunk skipped; counted unread by the audit */ } finally { clearTimeout(timer) }
+    } catch { /* chunk skipped; counted unread by the audit */ }
   }
   return out
 }

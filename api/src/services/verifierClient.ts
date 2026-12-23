@@ -1,3 +1,4 @@
+import { nodeFetch } from './nodeGate.ts'
 import { SUBSTRATE_RPC_URL } from './substrateRpc.ts'
 
 // Client for Blockscout's `smart-contract-verifier` microservice, which does the
@@ -178,15 +179,8 @@ function isStringMap(v: unknown): v is Record<string, string> {
 // Hydration's per-asset ERC-20 precompiles return exactly that one byte, so a
 // bare `code !== '0x'` test would classify nearly every asset as a contract.
 export async function fetchDeployedBytecode(address: string): Promise<string | null> {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 8_000)
   try {
-    const res = await fetch(SUBSTRATE_RPC_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: ctrl.signal,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getCode', params: [address, 'latest'] }),
-    })
+    const res = await nodeFetch(SUBSTRATE_RPC_URL, { body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getCode', params: [address, 'latest'] }) })
     if (!res.ok) return null
     const json = (await res.json()) as { result?: unknown }
     const code = typeof json.result === 'string' ? json.result : null
@@ -194,8 +188,6 @@ export async function fetchDeployedBytecode(address: string): Promise<string | n
     return isEmptyCode(code) ? null : code
   } catch {
     return null
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -217,23 +209,14 @@ export type CreationTransactionResult =
   | { ok: false; code: 'invalid_parameter' | 'internal_error'; message: string }
 
 async function ethRpc(method: string, params: unknown[]): Promise<{ ok: true; result: unknown } | { ok: false }> {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 8_000)
   try {
-    const res = await fetch(SUBSTRATE_RPC_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: ctrl.signal,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    })
+    const res = await nodeFetch(SUBSTRATE_RPC_URL, { body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
     if (!res.ok) return { ok: false }
     const json = (await res.json()) as { result?: unknown; error?: unknown }
     if (json.error || !('result' in json)) return { ok: false }
     return { ok: true, result: json.result }
   } catch {
     return { ok: false }
-  } finally {
-    clearTimeout(timer)
   }
 }
 

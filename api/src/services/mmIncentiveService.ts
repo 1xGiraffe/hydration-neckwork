@@ -9,6 +9,7 @@ import { DISTRIBUTOR_ROW_ASSET, REWARDS_PROGRAM_MARKET, distributorOwed, readDis
 import { pendingNodeApi } from './pendingHeadService.ts'
 import { queryTag } from './queryTag.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
+import { nodeFetch } from './nodeGate.ts'
 import { SUBSTRATE_RPC_URL, rpc } from './substrateRpc.ts'
 import { loadIndexedHead as loadIndexedHeadShared, loadPinnedBlock as loadPinnedBlockShared, type PinnedBlock, type RpcFn } from './pinnedBlock.ts'
 
@@ -89,7 +90,7 @@ export type EthCall = (calls: EthCallRequest[], blockTag: EthBlockRef) => Promis
  * Batched eth_call at `blockTag`, 50 per JSON-RPC batch, retried twice. Throws
  * when any call in a batch has no result: an unread balance is not a zero one.
  */
-export function makeEthCall(url: string = SUBSTRATE_RPC_URL, fetchImpl: typeof fetch = fetch): EthCall {
+export function makeEthCall(url: string = SUBSTRATE_RPC_URL, post: typeof nodeFetch = nodeFetch): EthCall {
   return async (calls, blockTag) => {
     const out: string[] = new Array(calls.length)
     for (let start = 0; start < calls.length; start += 50) {
@@ -97,10 +98,8 @@ export function makeEthCall(url: string = SUBSTRATE_RPC_URL, fetchImpl: typeof f
       const body = JSON.stringify(chunk.map((c, id) => ({ jsonrpc: '2.0', id, method: 'eth_call', params: [{ to: c.to, data: c.data }, blockTag] })))
       let lastError: unknown = null
       for (let attempt = 0; attempt < 3; attempt++) {
-        const ctrl = new AbortController()
-        const timer = setTimeout(() => ctrl.abort(), 20_000)
         try {
-          const res = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal, body })
+          const res = await post(url, { body }, 20_000)
           if (!res.ok) throw new Error(`HTTP ${res.status}`)
           const json = await res.json() as Array<{ id: number; result?: string; error?: { message?: string } }>
           if (!Array.isArray(json) || json.length !== chunk.length) throw new Error('short batch response')
@@ -112,7 +111,7 @@ export function makeEthCall(url: string = SUBSTRATE_RPC_URL, fetchImpl: typeof f
           break
         } catch (err) {
           lastError = err
-        } finally { clearTimeout(timer) }
+        }
       }
       if (lastError) throw new Error(`[mm-incentives] eth_call batch at ${start} failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`)
     }

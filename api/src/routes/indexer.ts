@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import type { ClickHouseClient } from '../db/client.ts'
+import { nodeFetch } from '../services/nodeGate.ts'
 import { SUBSTRATE_RPC_URL } from '../services/substrateRpc.ts'
 
 interface IndexerStatus {
@@ -29,12 +30,7 @@ function uintValue(value: unknown): number {
 async function fetchChainBlockHeight(): Promise<number | null> {
   // The node the rest of the api already reads chain state from.
   try {
-    const response = await fetch(SUBSTRATE_RPC_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'chain_getHeader', params: [] }),
-      signal: AbortSignal.timeout(3_000),
-    })
+    const response = await nodeFetch(SUBSTRATE_RPC_URL, { body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'chain_getHeader', params: [] }) }, 3_000)
     if (!response.ok) return null
     const json = await response.json() as { result?: { number?: unknown } }
     const encoded = json.result?.number

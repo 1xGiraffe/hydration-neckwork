@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ClickHouseClient } from '../db/client.ts'
+import { nodeFetch } from './nodeGate.ts'
 import { SUBSTRATE_RPC_URL, substrateStorageBatch } from './substrateRpc.ts'
 import { cachedSwr } from './cache.ts'
 import { accountRef, ensurePrices, nttMinterAccounts, nttMinterH160, ocnChainName, WORMHOLE_CHAIN_URNS, type PriceInfo } from './explorerService.ts'
@@ -1029,19 +1030,14 @@ async function throttle(): Promise<void> {
 
 async function hydrationEthCall(to: string, data: string): Promise<string | null> {
   await throttle()
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), HYDRATION_RPC_TIMEOUT_MS)
   try {
-    const res = await fetch(SUBSTRATE_RPC_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: ctrl.signal,
+    const res = await nodeFetch(SUBSTRATE_RPC_URL, {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }),
-    })
+    }, HYDRATION_RPC_TIMEOUT_MS)
     if (!res.ok) return null
     const json = await res.json() as { result?: unknown }
     return typeof json.result === 'string' && json.result !== '0x' ? json.result : null
-  } catch { return null } finally { clearTimeout(timer) }
+  } catch { return null }
 }
 
 interface EvmCall { to: string; data: string }
@@ -1055,15 +1051,10 @@ interface EvmCall { to: string; data: string }
 async function hydrationEthCallBatch(calls: readonly EvmCall[], block = 'latest'): Promise<(string | null)[]> {
   if (!calls.length) return []
   await throttle()
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), HYDRATION_RPC_TIMEOUT_MS)
   try {
-    const res = await fetch(SUBSTRATE_RPC_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: ctrl.signal,
+    const res = await nodeFetch(SUBSTRATE_RPC_URL, {
       body: JSON.stringify(calls.map((call, id) => ({ jsonrpc: '2.0', id, method: 'eth_call', params: [call, block] }))),
-    })
+    }, HYDRATION_RPC_TIMEOUT_MS)
     if (!res.ok) return calls.map(() => null)
     const json = await res.json() as unknown
     if (!Array.isArray(json)) return calls.map(() => null)
@@ -1074,26 +1065,21 @@ async function hydrationEthCallBatch(calls: readonly EvmCall[], block = 'latest'
       byId.set(entry.id as number, typeof entry.result === 'string' && entry.result !== '0x' ? entry.result : null)
     }
     return calls.map((_, id) => byId.get(id) ?? null)
-  } catch { return calls.map(() => null) } finally { clearTimeout(timer) }
+  } catch { return calls.map(() => null) }
 }
 
 // The block hash the pinned state reads are taken at. Null when the node cannot
 // resolve it, which fails the cycle rather than silently reading the head.
 async function hydrationBlockHash(blockNumber: number): Promise<string | null> {
   await throttle()
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), HYDRATION_RPC_TIMEOUT_MS)
   try {
-    const res = await fetch(SUBSTRATE_RPC_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: ctrl.signal,
+    const res = await nodeFetch(SUBSTRATE_RPC_URL, {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'chain_getBlockHash', params: [blockNumber] }),
-    })
+    }, HYDRATION_RPC_TIMEOUT_MS)
     if (!res.ok) return null
     const json = await res.json() as { result?: unknown }
     return typeof json.result === 'string' && /^0x[0-9a-f]{64}$/i.test(json.result) ? json.result : null
-  } catch { return null } finally { clearTimeout(timer) }
+  } catch { return null }
 }
 
 /**

@@ -5,6 +5,7 @@ import { storagePrefix, twox64Concat, u32At, u32Le, u64At, u128At } from './chai
 // The Omnipool hub asset (H2O) is exempt from every per-block limit and cannot
 // have one; its id comes from the module that owns the Omnipool's own math.
 import { HUB_ASSET_ID } from './lpMath.ts'
+import { nodeFetch } from './nodeGate.ts'
 import { substrateStorageBatch, substrateAllKeys, SUBSTRATE_RPC_URL } from './substrateRpc.ts'
 import { loadPinnedBlock } from './pinnedBlock.ts'
 import { cachedSwr } from './cache.ts'
@@ -522,16 +523,13 @@ async function ethCallPerUser<T>(pool: string, selector: string, users: string[]
       jsonrpc: '2.0', id, method: 'eth_call',
       params: [{ to: pool, data: `${selector}${'0'.repeat(24)}${user.slice(2).toLowerCase()}` }, at],
     }))
-    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 8000)
-    try {
-      const res = await fetch(SUBSTRATE_RPC_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal, body: JSON.stringify(body) })
-      if (!res.ok) throw new Error(`eth_call ${selector} failed: ${res.status}`)
-      for (const item of await res.json() as { id?: number; result?: unknown }[]) {
-        if (!Number.isInteger(item?.id) || typeof item.result !== 'string') continue
-        const value = decode(BigInt(item.result))
-        if (value !== null) out.set(chunk[item.id as number].toLowerCase(), value)
-      }
-    } finally { clearTimeout(timer) }
+    const res = await nodeFetch(SUBSTRATE_RPC_URL, { body: JSON.stringify(body) })
+    if (!res.ok) throw new Error(`eth_call ${selector} failed: ${res.status}`)
+    for (const item of await res.json() as { id?: number; result?: unknown }[]) {
+      if (!Number.isInteger(item?.id) || typeof item.result !== 'string') continue
+      const value = decode(BigInt(item.result))
+      if (value !== null) out.set(chunk[item.id as number].toLowerCase(), value)
+    }
   }
   return out
 }
@@ -540,13 +538,10 @@ async function ethCallPerUser<T>(pool: string, selector: string, users: string[]
 // list — the index the user configuration bitmap is keyed on.
 async function readIsolationReserves(pool: string, at: EthBlockAt): Promise<boolean[]> {
   const call = async (data: string) => {
-    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 8000)
-    try {
-      const res = await fetch(SUBSTRATE_RPC_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctrl.signal, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: pool, data }, at] }) })
-      const json = await res.json() as { result?: unknown }
-      if (typeof json.result !== 'string') throw new Error(`eth_call ${data.slice(0, 10)} returned no result`)
-      return json.result
-    } finally { clearTimeout(timer) }
+    const res = await nodeFetch(SUBSTRATE_RPC_URL, { body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: pool, data }, at] }) })
+    const json = await res.json() as { result?: unknown }
+    if (typeof json.result !== 'string') throw new Error(`eth_call ${data.slice(0, 10)} returned no result`)
+    return json.result
   }
   const listRaw = await call(RESERVES_LIST_SELECTOR)
   const count = Number(BigInt('0x' + listRaw.slice(66, 130)))
