@@ -20,6 +20,13 @@ describe('sealed months of the source watermark', () => {
     expect(sealedPartitionsBelow(parts, 202608)).toEqual([])
   })
 
+  it('seals only the years before the head year of a table partitioned by year', () => {
+    const years = new Map([['2024', 'a'], ['2025', 'b'], ['2026', 'c']])
+    expect(sealedPartitionsBelow(years, 202612)).toEqual(['2024', '2025'])
+    expect(sealedPartitionsBelow(years, 202601)).toEqual(['2024', '2025'])
+    expect(sealedPartitionsBelow(years, 202412)).toEqual([])
+  })
+
   it('seals nothing for a head with no month', () => {
     expect(sealedPartitionsBelow(parts, undefined)).toEqual([])
   })

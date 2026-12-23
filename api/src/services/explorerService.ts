@@ -34477,8 +34477,9 @@ async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accounts: str
 //
 // The watermark is read at each entry's own head over the entity's whole history,
 // FINAL — every 15 minutes, for every watched entity, ~2 GB a read and ~10k CPU-s a
-// day, though only the newest month ever moves. Every source table partitions by
-// the block's month and FINAL is per partition (no identity spans two months), so
+// day, though only the newest rows ever move. A source table partitions by the
+// block's month, or by its year (account_activity_v3, account_money_market_activity:
+// read "year" for "month" below), and FINAL is per partition (no identity spans two), so
 // each mark is a fold of per-month marks: identities add, an XOR fingerprint XORs,
 // a max-stamp takes the later. A month that ended before the head's own month holds
 // only rows below the head, so its part is the same at every head of that month and
@@ -34524,11 +34525,14 @@ async function readPartitionSignatures(table: string): Promise<Map<string, strin
   })
   return new Map((await res.json<{ p: string; sig: string }>()).map(r => [r.p, r.sig]))
 }
-// The month partitions that ended before `headMonth` (a table not partitioned by
-// month has none), oldest first.
+// The month (YYYYMM) or year (YYYY) partitions that ended before `headMonth`, oldest
+// first. A table partitioned by neither has none.
 export function sealedPartitionsBelow(partitions: ReadonlyMap<string, string>, headMonth: number | undefined): string[] {
   if (headMonth == null) return []
-  return [...partitions.keys()].filter(p => /^\d{6}$/.test(p) && Number(p) < headMonth).sort()
+  const headYear = Math.floor(headMonth / 100)
+  return [...partitions.keys()]
+    .filter(p => (/^\d{6}$/.test(p) && Number(p) < headMonth) || (/^\d{4}$/.test(p) && Number(p) < headYear))
+    .sort()
 }
 // One id's sealed months: the part signature each month was read at (shared by the ids
 // read together) and its mark in the months it has rows in. A month whose parts moved
