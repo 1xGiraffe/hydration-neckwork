@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bridgedNetworkMeta, bridgedXcmNetwork, originTxExplorerUrl, xcmFinalBeneficiary } from '../src/services/explorerService.ts'
+import { applyMrlCall, bridgedNetworkMeta, bridgedXcmNetwork, originTxExplorerUrl, xcmFinalBeneficiary, type ActivityRow, type MrlCall } from '../src/services/explorerService.ts'
 
 // A send's top-level `destination` is the first hop only. A bridge hands the assets
 // to an intermediary whose own program forwards them into another consensus system,
@@ -128,5 +128,26 @@ describe('a chain whose explorer is not a Subscan', () => {
     // offers a reader nothing.
     expect(originTxExplorerUrl('polkadot:2034', TX)).toBeNull()
     expect(originTxExplorerUrl('polkadot:2101', TX)).toBeNull()
+  })
+})
+
+// A Moonbeam Routed Liquidity send hands the asset to Moonbeam and, in a second message of
+// the same extrinsic, has it make the Wormhole transfer that states where it really goes.
+describe('applyMrlCall', () => {
+  const evm = '0x' + '00'.repeat(12) + '36675cb19cb6c796b02d3b842595c72e7da4aea8'
+  const call = (over: Partial<MrlCall> = {}): MrlCall => ({ block: 13391683, extrinsicIndex: 2, amount: '2007766', recipientChain: 2, recipient: evm, ...over })
+  const send = (over: Partial<ActivityRow> = {}) => ({ type: 'xcm', xcmDir: 'out', blockHeight: 13391683, extrinsicIndex: 2, amount: '2007766', destChain: 'Moonbeam', destParachainId: 2004, ...over }) as ActivityRow
+
+  it('names the final chain, recipient and bridge', () => {
+    const row = send()
+    applyMrlCall(row, [call({ extrinsicIndex: 3, recipientChain: 30 }), call()])
+    expect(row).toMatchObject({ destChain: 'Ethereum', destParachainId: null, bridge: 'Wormhole', destAccount: { address: '0x36675cb19cb6c796b02d3b842595c72e7da4aea8' } })
+  })
+  it('leaves the row at Moonbeam when the call is another amount, two places, or a chain with no name here', () => {
+    for (const calls of [[], [call({ amount: '1' })], [call(), call({ recipientChain: 30 })], [call({ recipientChain: 9999 })]]) {
+      const row = send()
+      applyMrlCall(row, calls)
+      expect(row).toEqual(send())
+    }
   })
 })

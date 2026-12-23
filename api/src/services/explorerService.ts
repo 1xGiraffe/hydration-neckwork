@@ -15110,7 +15110,7 @@ export function decodeExecutorRequest(topics: string[], data: string): { amountP
 // the bridged amount at the destination (290 of 2,008 MRL sends set one); it is in the
 // token's own units, which mirror Hydration's registry decimals for every MRL asset.
 const MRL_TRANSFER_TOKENS_SELECTOR = '0f5287b0'
-export function decodeMrlTransferTokens(encodedHex: string): { amount: string; recipientChain: number; arbiterFee: string } | null {
+export function decodeMrlTransferTokens(encodedHex: string): { amount: string; recipientChain: number; recipient: string; arbiterFee: string } | null {
   const hex = (encodedHex ?? '').replace(/^0x/, '').toLowerCase()
   const at = hex.indexOf(MRL_TRANSFER_TOKENS_SELECTOR)
   if (at < 0) return null
@@ -15120,7 +15120,7 @@ export function decodeMrlTransferTokens(encodedHex: string): { amount: string; r
   const amount = BigInt('0x' + word(1)).toString()
   const recipientChain = Number(BigInt('0x' + word(2)))
   const arbiterFee = BigInt('0x' + word(4)).toString()
-  return { amount, recipientChain, arbiterFee }
+  return { amount, recipientChain, recipient: `0x${word(3)}`, arbiterFee }
 }
 // Whether a PolkadotXcm.Sent's message is a remote call (see ParsedOutboundXcm.transact).
 function sentMessageIsTransact(argsRaw: unknown): boolean {
@@ -16905,6 +16905,42 @@ async function applyXcmOutDests(rows: ActivityRow[]): Promise<void> {
   }
 }
 
+export interface MrlCall { block: number; extrinsicIndex: number; amount: string; recipientChain: number; recipient: string }
+/** Names an outbound row that stops at Moonbeam by the Wormhole transfer its own extrinsic had Moonbeam make. */
+export function applyMrlCall(row: ActivityRow, calls: readonly MrlCall[]): void {
+  const own = calls.filter(c => c.block === row.blockHeight && c.extrinsicIndex === row.extrinsicIndex && c.amount === row.amount)
+  const places = new Set(own.map(c => `${c.recipientChain}:${c.recipient}`))
+  const dest = places.size === 1 ? nttDestination(own[0]) : null
+  const far = dest && externalChainRef(dest.chain, dest.account)
+  if (!far) return
+  row.destChain = far.chain
+  row.destParachainId = far.paraId
+  row.destAccount = far.account ?? row.destAccount
+  row.bridge = 'Wormhole'
+}
+
+// A Moonbeam Routed Liquidity send is two messages: the asset to Moonbeam, and a remote
+// call that has Moonbeam bridge it on by Wormhole. The junctions of the first name only a
+// forwarding account; the second states the final chain and recipient.
+async function applyMrlDests(rows: ActivityRow[]): Promise<void> {
+  const routed = rows.filter(r => r.type === 'xcm' && r.xcmDir === 'out' && r.destParachainId === 2004 && r.extrinsicIndex != null && r.bridge == null)
+  if (!routed.length) return
+  const res = await client.query({
+    query: `SELECT block_height, extrinsic_index, args_json FROM price_data.raw_xcm_activity
+            WHERE block_height IN {blocks:Array(UInt32)} AND source_kind = 'event' AND name = 'PolkadotXcm.Sent'
+              AND extrinsic_index IS NOT NULL AND position(args_json, '${MRL_TRANSFER_TOKENS_SELECTOR}') > 0`,
+    query_params: { blocks: [...new Set(routed.map(r => r.blockHeight))] }, format: 'JSONEachRow', clickhouse_settings: { max_threads: 2 },
+  })
+  const calls: MrlCall[] = []
+  for (const e of await res.json<{ block_height: number; extrinsic_index: number; args_json: string }>()) {
+    for (const [, encoded] of e.args_json.matchAll(/"encoded":"(0x[0-9a-fA-F]+)"/g)) {
+      const call = decodeMrlTransferTokens(encoded)
+      if (call) calls.push({ block: e.block_height, extrinsicIndex: e.extrinsic_index, ...call })
+    }
+  }
+  for (const r of routed) applyMrlCall(r, calls)
+}
+
 // Remote-side enrichment of a final PAGE of activity rows — at most a page worth
 // of lookups per request.
 async function applyXcmJourneys(rows: ActivityRow[]): Promise<void> {
@@ -16915,6 +16951,7 @@ async function applyXcmJourneys(rows: ActivityRow[]): Promise<void> {
   await applyXcmInSources(rows)
   await applyXcmOutRemoteSources(rows)
   await applyXcmOutDests(rows)
+  await applyMrlDests(rows)
   applyRelayOwnAccount(rows)
   await applyJourneyState(rows)
 }

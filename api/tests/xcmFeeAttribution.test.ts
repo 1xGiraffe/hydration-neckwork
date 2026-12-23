@@ -89,8 +89,10 @@ describe('MRL arbiter fee', () => {
     + '00000000000000000000000036675cb19cb6c796b02d3b842595c72e7da4aea8'
     + '0000000000000000000000000000000000000000000000000000000000000000'
     + '0000000000000000000000000000000000000000000000000000000000000000'
-  it('decodes the bridged amount, chain and arbiter fee', () => {
-    expect(decodeMrlTransferTokens(CALL)).toEqual({ amount: '9080874080832233932062', recipientChain: 2, arbiterFee: '0' })
+  it('decodes the bridged amount, chain, recipient and arbiter fee', () => {
+    expect(decodeMrlTransferTokens(CALL)).toEqual({
+      amount: '9080874080832233932062', recipientChain: 2, recipient: '0x00000000000000000000000036675cb19cb6c796b02d3b842595c72e7da4aea8', arbiterFee: '0',
+    })
   })
   it('reads a nonzero arbiter fee (290 of the 2,008 MRL sends set one)', () => {
     const withFee = CALL.replace('0000000000000000000000000000000000000000000000000000000000000000' + '0000000000000000000000000000000000000000000000000000000000000000',
