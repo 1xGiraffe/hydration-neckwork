@@ -167,7 +167,9 @@ export function journeyStatus(j: Journey, nowMs: number, reads: (chain: string) 
   if (j.dropped) return 'dropped'
   if (j.hops.some(h => !h.ok)) return 'failed'
   const start = j.sent?.atMs ?? j.hops[0]?.atMs ?? 0
-  if (nowMs - start > ROUTE_LIMIT_MS[j.protocol] || !reads(j.dest)) return 'unconfirmed'
+  // A send from here to Ethereum is an XCM message at first and Snowbridge's after that.
+  const route = j.protocol === 'xcm' && journeyBridge(j) === 'Snowbridge' ? 'snowbridge' : j.protocol
+  if (nowMs - start > ROUTE_LIMIT_MS[route] || !reads(j.dest)) return 'unconfirmed'
   if (j.signing?.signedAtMs != null) return 'signed'
   if (j.hops.length) return 'forwarded'
   return j.signing?.signers.length ? 'signing' : 'sent'

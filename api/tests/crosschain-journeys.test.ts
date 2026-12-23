@@ -76,6 +76,16 @@ describe('folding a journey from its facts', () => {
     expect(journeyStatus(j, T + 3 * 3_600_000, everywhere)).toBe('unconfirmed')
     expect(journeyStatus(j, T + 30_000, chain => chain !== 'polkadot:3369')).toBe('unconfirmed')
   })
+
+  it('gives a send to Ethereum the time its bridge takes, not that of an XCM message', () => {
+    const j = foldJourney(TOPIC, [
+      fact({ chain: 'polkadot:2034', origin: 'polkadot:2034', dest: 'ethereum:1' }),
+      fact({ stage: 'forwarded', chain: 'polkadot:1000', origin: 'polkadot:2034', dest: 'ethereum:1', timeMs: T + 12_000 }),
+    ])!
+    expect(j.protocol).toBe('xcm')
+    expect(journeyStatus(j, T + 4 * 3_600_000, everywhere)).toBe('forwarded')
+    expect(journeyStatus(j, T + 25 * 3_600_000, everywhere)).toBe('unconfirmed')
+  })
 })
 
 describe('guardian signatures', () => {
