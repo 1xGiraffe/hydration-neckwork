@@ -5,7 +5,7 @@ test('a transfer on its way leads the cross-chain list and opens its timeline', 
   await page.goto('/activity?tab=xcm')
   const group = page.locator('.in-flight-group')
   await expect(group).toContainText('In flight · 1')
-  await expect(group.locator('.guardian-chip')).toContainText('8/19')
+  await expect(group.locator('.guardian-chip')).toContainText('8/13')
   await group.locator('tbody tr').first().locator('td').last().click()
   await expect(page).toHaveURL(new RegExp(`/journey/${MOCK_JOURNEY_ID}$`))
   await expect(page.locator('.journey-line')).toContainText('Waiting for 5 more signatures')
@@ -28,7 +28,7 @@ test('a cross-chain swap has a page with its whole route', async ({ page }) => {
   await expect(page.locator('.detail-card').first()).toContainText('Delivered')
   const steps = page.locator('.jl-step')
   await expect(steps).toHaveCount(4)
-  await expect(steps.nth(1)).toContainText('13/19')
+  await expect(steps.nth(1)).toContainText('13/13')
   await expect(steps.nth(3)).toContainText('Paid out on')
 })
 

@@ -375,7 +375,7 @@ const actors = (r: ActivityRow): string | null => {
 function journeyWords(j: NonNullable<ActivityRow['journey']>): string[] {
   const state = ({ sent: 'in flight', signing: 'in flight, guardians signing', signed: 'in flight, signed by the guardians', forwarded: 'in flight, relayed',
     failed: 'FAILED on the way', dropped: 'DROPPED: its origin block was reorganized away', unconfirmed: 'no arrival seen' } as Record<string, string>)[j.status]
-  return [state, state && j.guardians ? `${j.guardians.signed}/${j.guardians.total} guardian signatures (${j.guardians.quorum} needed)` : null].filter((s): s is string => !!s)
+  return [state, state && j.guardians ? `${j.guardians.signed}/${j.guardians.quorum} guardian signatures (${j.guardians.total} guardians)` : null].filter((s): s is string => !!s)
 }
 
 /** The per-family detail that changes what the line MEANS, not just decorates it. */

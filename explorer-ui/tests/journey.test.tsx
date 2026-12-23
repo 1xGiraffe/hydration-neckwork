@@ -28,7 +28,7 @@ describe('a transfer under way in a list', () => {
   })
   it('counts the guardians, links the VAA, and is marked rather than dimmed', () => {
     const html = table([flight])
-    expect(html).toContain('5/19')
+    expect(html).toContain('5/13')
     expect(html).toContain(`https://wormholescan.io/#/tx/2/${EMITTER}/2131`)
     expect(html).toContain('Signing')
     expect(html).toContain('in-flight')
@@ -37,7 +37,8 @@ describe('a transfer under way in a list', () => {
   })
   it('keeps the guardians on one that arrived and drops the state', () => {
     const html = table([{ ...flight, blockHeight: 100, eventIndex: 4, finalized: undefined, journey: { ...flight.journey!, status: 'delivered', guardians: { signed: 13, quorum: 13, total: 19 } } }])
-    expect(html).toContain('13/19')
+    expect(html).toContain('13/13')
+    expect(table([{ ...flight, journey: { ...flight.journey!, guardians: { signed: 18, quorum: 13, total: 19 } } }])).toContain('18/13')
     expect(html).not.toContain('journey-tag')
     expect(html).toContain('data-activity="cross-chain/100-e4"')
   })
@@ -81,7 +82,7 @@ describe('the timeline', () => {
     const html = renderToStaticMarkup(<JourneyTimeline journey={detail} now={NOW} />)
     expect(html).toContain('Pending')
     expect(html.indexOf('Sent on')).toBeLessThan(html.indexOf('Guardian signatures'))
-    expect(html).toContain('5/19')
+    expect(html).toContain('5/13')
     expect(html).toContain('>Wormholescan ↗<')
   })
   it('names the VAA only once the guardians have signed one', () => {

@@ -49,9 +49,9 @@ function GuardianStep({ journey }: { journey: JourneyDetail }) {
   const met = guardians.signed >= guardians.quorum
   const signers = [...(signing?.signers ?? [])].sort((a, b) => (a.at ?? '~').localeCompare(b.at ?? '~') || (a.index ?? 99) - (b.index ?? 99))
   return (
-    <Step state={met ? 'done' : guardians.signed ? 'now' : 'next'} title={<>Guardian signatures <span className="mono jl-count">{guardians.signed}/{guardians.total}</span></>}>
+    <Step state={met ? 'done' : guardians.signed ? 'now' : 'next'} title={<>Guardian signatures <span className="mono jl-count">{guardians.signed}/{guardians.quorum}</span></>}>
       <GuardianBar guardians={guardians} />
-      <span className="muted">{met ? `quorum of ${guardians.quorum} reached` : `${guardians.quorum} needed`}{signing?.signedAt && signing.signedAt !== journey.sentAt && <> · <span title={F.datetime(signing.signedAt)}>{fmtDuration(Math.max(0, (Date.parse(signing.signedAt) - Date.parse(journey.sentAt ?? signing.signedAt)) / 1000))} after the send</span></>}</span>
+      <span className="muted">{`${guardians.signed} of ${guardians.total} guardians signed, ${guardians.quorum} needed`}{signing?.signedAt && signing.signedAt !== journey.sentAt && <> · <span title={F.datetime(signing.signedAt)}>{fmtDuration(Math.max(0, (Date.parse(signing.signedAt) - Date.parse(journey.sentAt ?? signing.signedAt)) / 1000))} after the send</span></>}</span>
       {signing && <a className="ext-link" href={signing.url} target="_blank" rel="noopener">{met || signing.signedAt ? 'VAA on Wormholescan' : 'Wormholescan'} ↗</a>}
       {signers.length > 0 && <button type="button" className="jl-more" aria-expanded={open} onClick={() => setOpen(v => !v)}>{open ? 'Hide signers' : 'Show signers'}</button>}
       {open && <ul className="jl-signers">{signers.map(s => (

@@ -894,7 +894,7 @@ describe('activity vocabulary', () => {
     } as ActivityRow
     expect(activityUrlFor(flight, BASE)).toBe(`${BASE}/journey/${id}`)
     const line = activityLine(flight, BASE, NOW)
-    expect(line).toContain('5/19 guardian signatures (13 needed)')
+    expect(line).toContain('5/13 guardian signatures (19 guardians)')
     expect(line).toContain('**unconfirmed**')
     const said = unconfirmedNote([flight])!
     expect(said).toContain('NOT ARRIVED')

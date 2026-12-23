@@ -4,7 +4,7 @@ import { isInFlight, JOURNEY_LABEL, journeyUnderWay, vaaUrl } from '../utils/jou
 const GUARDIANS = 19
 const QUORUM = 13
 
-/** Wormhole's attestation in one chip: how many guardians signed, linked to the VAA. */
+/** Wormhole's attestation in one chip, linked to the VAA: signatures against those needed, as Wormholescan counts them, so more than enough reads 18/13. */
 export function GuardianChip({ messageId, guardians }: { messageId: string | null | undefined; guardians?: JourneySummary['guardians'] }) {
   const url = vaaUrl(messageId)
   if (!url) return null
@@ -13,7 +13,7 @@ export function GuardianChip({ messageId, guardians }: { messageId: string | nul
     : 'Signed by the Wormhole guardians'
   return (
     <a className="guardian-chip" href={url} target="_blank" rel="noopener" data-no-hover="true" title={`${text} · opens the VAA on Wormholescan`} aria-label={`${text}. Open the VAA on Wormholescan`}>
-      {guardians ? <><GuardianBar guardians={guardians} />{guardians.signed}/{guardians.total}</> : 'VAA'}
+      {guardians ? <><GuardianBar guardians={guardians} />{guardians.signed}/{guardians.quorum}</> : 'VAA'}
     </a>
   )
 }
