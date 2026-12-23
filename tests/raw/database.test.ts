@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { LONE_WRITER_SETTINGS } from '../../src/db/client.ts'
 import { RawDatabase, rawResumeHead } from '../../src/raw/database.ts'
 
 class FakeRawStore {
@@ -155,5 +157,15 @@ describe('RawDatabase flush accumulation', () => {
     await transact(database, 100, false)
 
     expect(store.calls).toEqual(['flushAll', 'saveCheckpoint:raw-live:100:0x100:archive'])
+  })
+})
+
+describe('RawDatabase insert settings', () => {
+  // The live pipeline is the only writer of the raw tables at the head, so the server's
+  // async-insert buffer only delays its rows; parallel range workers keep the default.
+  it('writes the live pipeline past the async-insert buffer, range workers through it', () => {
+    expect(LONE_WRITER_SETTINGS).toEqual({ async_insert: 0 })
+    const source = readFileSync(new URL('../../src/raw/database.ts', import.meta.url), 'utf8')
+    expect(source).toContain('createClickHouseClient(this.finalizeRangeBounds == null ? LONE_WRITER_SETTINGS : {})')
   })
 })

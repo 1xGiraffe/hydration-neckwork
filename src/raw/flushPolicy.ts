@@ -6,8 +6,9 @@
 // the merges that fold those into 3-41 GiB tables re-read ~128 GiB/day
 // (uncompressed) to write ~9 GiB.
 //
-// ClickHouse's own answer to this, async_insert, cannot help here and is already
-// enabled: async_insert=1 and wait_for_async_insert=1 are 26.3 server defaults.
+// ClickHouse's own answer to this, async_insert (with wait_for_async_insert, a 26.3
+// server default), cannot help here, and the live pipeline turns it off
+// (LONE_WRITER_SETTINGS in db/client.ts).
 // Measured over 6 hours (2026-07, at the chain's 6 s block time), the gap between
 // consecutive raw_blocks INSERTs is 4.99 s at p10 and 10.02 s at the median, and not
 // one gap was under 3 s — no buffer short enough to be safe can coalesce anything,

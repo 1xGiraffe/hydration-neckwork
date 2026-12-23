@@ -1,7 +1,15 @@
 import { createClient } from '@clickhouse/client'
 import { config } from '../config.js'
 
-export function createClickHouseClient() {
+/**
+ * For a lone writer whose inserts run one after another, each already a whole batch:
+ * the server's async-insert buffer (on by default) finds nothing to merge them with and
+ * only holds each for its busy timeout (about 50 ms) before writing the same part. The
+ * acknowledgement means the same either way: the rows are written.
+ */
+export const LONE_WRITER_SETTINGS = { async_insert: 0 } as const
+
+export function createClickHouseClient(settings: Partial<typeof LONE_WRITER_SETTINGS> = {}) {
   return createClient({
     url: config.CLICKHOUSE_URL,
     database: config.CLICKHOUSE_DB,
@@ -9,6 +17,7 @@ export function createClickHouseClient() {
     password: config.CLICKHOUSE_PASSWORD,
     clickhouse_settings: {
       do_not_merge_across_partitions_select_final: 1,
+      ...settings,
     },
   })
 }
