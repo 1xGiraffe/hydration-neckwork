@@ -36310,11 +36310,12 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
       // rebuild once the lane has filled what this build skipped (the fills are
       // cached, so the rebuild finds them). A fill the full queue refused is a wait
       // for the queue to drain (deferRowFill), so the rebuild computes it rather
-      // than the page passing for complete.
+      // than the page passing for complete. The reader is answered by then, so the
+      // rebuild runs on its own lane (DIRECTORY_REBUILD_LANE), never on theirs.
       page.pending = true
       const generationAtBuild = accountValueGenerationEpoch
-      void Promise.allSettled(deferred).then(() =>
-        cacheRefresh(pageKey, ACCOUNTS_FRESH_MS, pageStaleMs, () => build(true), generationAtBuild))
+      void Promise.allSettled(deferred).then(() => inDirectoryRebuildLane(() =>
+        cacheRefresh(pageKey, ACCOUNTS_FRESH_MS, pageStaleMs, () => build(true), generationAtBuild)))
         .catch(err => console.error('[accounts] deferred page rebuild failed:', err))
       return page
     }
@@ -36745,6 +36746,15 @@ async function exactRowTopAssets(
 // once, a bounded queue. The page that asked is rebuilt once its fills settle.
 // Their reads are named `accounts:row-fill` in the query log.
 const directoryRowFills = createBackgroundLane(2, 400, 'accounts:row-fill')
+
+// The slots the follow-up rebuilds of partial directory pages share. One such rebuild
+// computes every row its fills were refused for, thousands of reads for a 200-row page,
+// long after its reader was answered: on the request lane a client paging the directory
+// held every reader's slots for minutes. Named `accounts:page-rebuild` in the query log.
+const DIRECTORY_REBUILD_LANE = createLimiter(3, 120_000, 4_000)
+export function inDirectoryRebuildLane<T>(fn: () => T): T {
+  return asBackground(() => inQueryLane(DIRECTORY_REBUILD_LANE, () => withQueryLogComment('accounts:page-rebuild', fn)))
+}
 
 // Queues one deferred fill for a cold page build. A fill the lane REFUSES (its
 // queue is full) is tracked as a wait for the queue to drain rather than dropped:

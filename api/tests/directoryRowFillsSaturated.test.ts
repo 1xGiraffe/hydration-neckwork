@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { createBackgroundLane, deferRowFill } from '../src/services/explorerService.ts'
+import { createBackgroundLane, deferRowFill, inDirectoryRebuildLane } from '../src/services/explorerService.ts'
 import { withLogComment } from '../src/db/client.ts'
-import { createLimiter, inQueryLane, registerRouteLogComment } from '../src/db/admission.ts'
+import { createLimiter, currentRequestLimiter, inQueryLane, registerRouteLogComment } from '../src/db/admission.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 
@@ -50,6 +50,24 @@ describe('a saturated directory fill lane', () => {
       void inQueryLane(createLimiter(1, 1_000, 1), () => lane.offer('a', fill)!.then(resolve))
     }))
     expect(seen).toEqual(['accounts:row-fill'])
+  })
+
+  // The rebuild that follows a partial page outlives its request by minutes when fills
+  // were refused: it takes neither the readers' slots nor the route's name.
+  it('rebuilds a partial page on a lane of its own', async () => {
+    const readers = createLimiter(1, 1_000, 1)
+    const hooks: Array<(req: unknown, reply: unknown, done: () => void) => void> = []
+    registerRouteLogComment({ addHook: (_: string, h: (req: unknown, reply: unknown, done: () => void) => void) => { hooks.push(h) } } as never, 'api')
+    const seen = await new Promise<unknown>(resolve => hooks[0]({ method: 'GET', routeOptions: { url: '/explorer/accounts' } }, {}, () => {
+      inQueryLane(readers, () => resolve(inDirectoryRebuildLane(() => ({
+        lane: currentRequestLimiter(),
+        comment: withLogComment({ query: 'SELECT 1', clickhouse_settings: {} }).clickhouse_settings as { log_comment?: string },
+      }))))
+    })) as { lane?: unknown; comment: { log_comment?: string } }
+    expect(seen.lane).toBeDefined()
+    expect(seen.lane).not.toBe(readers)
+    expect(seen.comment.log_comment).toBe('accounts:page-rebuild')
+    expect(explorerService).toMatch(/Promise\.allSettled\(deferred\)\.then\(\(\) => inDirectoryRebuildLane\(\(\) =>\s+cacheRefresh\(pageKey/)
   })
 
   it('resolves drained() at once when nothing is queued', async () => {
