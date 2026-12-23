@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { eventValueFilterSql, feedWindowBoundSql, feedWindowSinceSql } from '../src/services/explorerService.ts'
+import { candidateRanges, eventValueFilterSql, feedWindowBoundSql, feedWindowSinceSql } from '../src/services/explorerService.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 
@@ -43,14 +43,33 @@ describe('the cross-chain arms fold only the closes their rows can match', () =>
       "(SELECT if(count() = 0, toDateTime('2000-01-01 00:00:00'), min(block_timestamp)) FROM price_data.blocks WHERE block_timestamp >= now() - INTERVAL 168 HOUR)")
   })
 
-  it('hands each walk the floor of its own bound', () => {
+  // A close is labelled with the hour's end, so one known by `until` opened before it.
+  it('stops the closes at the latest moment a row can carry', () => {
+    const until = "toDateTime('2025-09-10 00:00:00')"
+    const both = eventValueFilterSql('asset_id', 'amount', 'block_timestamp', usd, new Map(), 'p', { since: "toDateTime('2025-09-09 00:00:00')", until })
+    expect(both.joinSql).toContain(`interval_start >= toStartOfHour(toDateTime('2025-09-09 00:00:00')) - INTERVAL 1 HOUR AND interval_start < ${until}`)
+    const oldest = eventValueFilterSql('asset_id', 'amount', 'block_timestamp', usd, new Map(), 'p', { until })
+    expect(oldest.joinSql).toContain(`AND interval_start < ${until} GROUP BY`)
+  })
+
+  it('hands each read the floor and ceiling of its own bound', () => {
     const body = fn('fetchDecodedXcmDeep')
-    expect(body).toContain('const candidates = await fetchBlocks(bound, pageSize, since)')
-    expect(body).toContain("if (base !== '1') return walk(base, baseSince)")
-    expect(body).toContain('const recent = await walk(feedWindowBoundSql(), feedWindowSinceSql())')
-    // The whole-history walk has no floor.
-    expect(body.match(/walk\('1', undefined\)/g)).toHaveLength(2)
-    expect(body).not.toMatch(/walk\('1'\)/)
+    expect(body).toContain('limit - candidates.length, since, until)')
+    expect(body).toContain("if (base !== '1') return walk([{ bound: base, since: window.since, until: window.until }])")
+    expect(body).toContain('bound: `${feedWindowBoundSql()} AND block_timestamp >= ${recentSince}`, since: recentSince')
+  })
+
+  // Read in turn, the ranges are all of history once: each starts where the one before ended.
+  it('splits all of history into adjoining ranges, newest first', () => {
+    const ranges = candidateRanges(Date.parse('2026-12-22T12:00:00Z'))
+    expect(ranges[0]).toEqual({ bound: "block_timestamp >= toDateTime('2026-11-24 12:00:00')", since: "toDateTime('2026-11-24 12:00:00')", until: undefined })
+    for (const [i, range] of ranges.entries()) {
+      if (i === 0) continue
+      expect(range.until).toBe(ranges[i - 1]!.since)
+      expect(range.bound).toContain(`block_timestamp < ${ranges[i - 1]!.since}`)
+    }
+    expect(ranges.at(-1)!.since).toBeUndefined()
+    expect(ranges.at(-1)!.bound).not.toContain('>=')
   })
 
   it.each([
@@ -59,11 +78,11 @@ describe('the cross-chain arms fold only the closes their rows can match', () =>
     ['getRecentXcmIn', 'xcm_in_price', 2],
   ])('%s builds its value join per page from that floor and its token set', (name, alias, pages) => {
     const body = fn(name)
-    expect(body).toContain(`'${alias}', { since, narrowTo: closesNarrowedTo(tokenIds) })`)
-    expect(body.match(/const candidateValue = candidateValueFor\(since\)/g)).toHaveLength(pages)
+    expect(body).toContain(`'${alias}', { since, until, narrowTo: closesNarrowedTo(tokenIds) })`)
+    expect(body.match(/const candidateValue = candidateValueFor\(since, until\)/g)).toHaveLength(pages)
     // No join built once for every walk.
     expect(body).not.toMatch(/const candidateValue = eventValueFilterSql/)
-    // A dated window's walk is floored at the window's opening moment.
-    expect(body).toContain('timeWindowSinceSql(from),\n    )')
+    // A dated window's walk is limited to the window's own moments.
+    expect(body).toContain('since: timeWindowSinceSql(from), until: timeWindowUntilSql(to)')
   })
 })
