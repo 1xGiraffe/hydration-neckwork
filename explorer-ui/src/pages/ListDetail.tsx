@@ -8,6 +8,7 @@ import { useSession } from '../session'
 import { requestConnect } from '../connectDialog'
 import { useList, useTagMembersMutation, useUserMutation } from '../hooks/useUser'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { listTitle } from '../pageTitles'
 import { Link, navigate, paths, setQuery, useQueryValue } from '../router'
 import { AddrPill, Crumbs, DetailTabs, ProfilePageSkeleton, TagIcon, noAutofill } from '../components/ui'
 import { ConfirmDialog } from '../components/ConfirmDialog'
@@ -425,7 +426,7 @@ function useTagBatches(total: number, resetKey: string): [number, () => void, (e
 export function ListDetail({ listId }: { listId: string }) {
   const session = useSession()
   const { data, isLoading, isError } = useList(listId, !!session)
-  useDocumentTitle(data?.name)
+  useDocumentTitle(data ? listTitle(data.name) : null)
   const isOwner = !!session && !!data && session.accountId === data.owner.accountId
   // Owner-only tabs (Tags/Subscribers); deep-links via ?view= like Account.tsx's
   // profile tabs. The non-owner view has no tabs, only its stats panel. A stale

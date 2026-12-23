@@ -1,6 +1,7 @@
 import { useEventAt, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { eventTitle } from '../pageTitles'
 import { Link, paths } from '../router'
 import { Crumbs, AddrPill, CallPill, StatusBadge, FinalizedBadge, MomentLink, ParamsTable, SkeletonRows, AwaitingBlockCard } from '../components/ui'
 import { blockOf } from '../utils/activityIds'
@@ -8,7 +9,7 @@ import { useAwaitingBlock } from '../hooks/useAwaitingBlock'
 import { EvmLogView } from '../components/EvmDecoded'
 
 export function EventDetail({ id }: { id: string }) {
-  useDocumentTitle(`Event ${id}`)
+  useDocumentTitle(eventTitle(id))
   const validId = /^\d+-\d+$/.test(id)
   const { data, isLoading, isError, failureReason } = useEventAt(validId ? id : null)
   const awaiting = useAwaitingBlock(blockOf(id), isError || failureReason != null, failureReason)

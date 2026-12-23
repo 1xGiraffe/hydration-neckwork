@@ -38,11 +38,11 @@ export interface BondFamily { key: string; underlyingId: number; title: string; 
 export const BOND_FAMILIES: readonly BondFamily[] = [
   {
     key: 'hollar', underlyingId: HOLLAR_ASSET_ID, title: 'HOLLAR Bonds', appUrl: 'https://app.hydration.net/strategies/hollar-bonds',
-    description: 'HOLLAR Bonds on Hydration: fixed-yield bonds the Treasury sells below face, redeemable 1:1 for HOLLAR at maturity. Every round’s fixed yield and APR, sale progress, rollovers, redemptions, holders and every purchase, transfer and redemption.',
+    description: 'HOLLAR Bonds: sold by the Hydration Treasury below face and redeemed 1:1 for HOLLAR at maturity. Each round’s yield, sale, redemptions and holders.',
   },
   {
     key: 'hdx', underlyingId: HDX_ASSET_ID, title: 'HDX Bonds', appUrl: null,
-    description: 'HDX Bonds on Hydration: one-year bonds the Treasury sold for DOT through liquidity bootstrapping pools, redeemable 1:1 for HDX at maturity. Every round’s LBP sale — price curve, fills, buyers, discount and APR in HDX — redemptions, holders and every purchase, transfer and redemption.',
+    description: 'HDX Bonds: one-year bonds the Hydration Treasury sold for DOT and redeems 1:1 for HDX. Each round’s sale price, discount, redemptions and holders.',
   },
 ]
 export const bondFamily = (key: string): BondFamily | undefined => BOND_FAMILIES.find(f => f.key === key)

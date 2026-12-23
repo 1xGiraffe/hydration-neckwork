@@ -117,3 +117,13 @@ describe('the API is never indexed on its own', () => {
     }
   })
 })
+
+describe('nginx serves each page\'s preview picture', () => {
+  it.each(['/og/index.png', '/og/account/0xa45417b858c5f874f3a21a7ec6260b090a7f0cc9.png', '/og/oracle/dia:0x48f6b3a9e8da1fb1d0ceafd8e1d1c3c5ba3b7d93:DOT/USD.png'])('sends %s to the og service', path => {
+    const loc = selectLocation(path)
+    expect(loc.pattern).toBe('/og/')
+    expect(loc.body).toContain('proxy_pass http://$og_upstream')
+    // Down or refused: the static card, never the app's HTML.
+    expect(loc.body).toMatch(/error_page 429 500 502 503 504 =200 @og_default/)
+  })
+})

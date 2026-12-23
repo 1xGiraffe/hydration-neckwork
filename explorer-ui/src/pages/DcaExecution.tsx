@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useDcaExecution, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { rowTitle } from '../pageTitles'
 import { Link, paths, redirect } from '../router'
 import { Crumbs, Usd, AddrPill, AssetChip, AssetAmount, StatusBadge, FinalizedBadge, FailureReasonRow, SkeletonRows, MomentLink, AwaitingBlockCard } from '../components/ui'
 import { isAwaitingBlock } from '../queryRetry'
@@ -16,7 +17,7 @@ export function DcaExecution({ height, eventIndex }: { height: number; eventInde
   const { data, isLoading, isError, failureReason } = useDcaExecution(height, eventIndex)
   const { data: stats } = useStats(!!data)
   const now = useNow()
-  useDocumentTitle(`DCA execution ${height}-e${eventIndex}`)
+  useDocumentTitle(rowTitle('DCA execution', `${height}-e${eventIndex}`))
   const canonical = canonicalDcaExecutionPath(height, eventIndex, data)
   useEffect(() => { if (canonical) redirect(canonical) }, [canonical])
 

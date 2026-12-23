@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { BOND_FAMILIES, bondFamilyPath } from '../services/bonds.ts'
 import { routePage, SUBJECT_ROUTES } from './routePages.ts'
 import { pageApiReads } from './pageReads.ts'
+import { ogImagePath, ogVersion, type OgCadence } from './ogImage.ts'
 import { chunkPreloadLink } from './routePreloads.ts'
 import { iconPreconnectLinks } from './pagePreconnects.ts'
 import { accountRef, directoryKnowsAccount, knownIndexedRawHead, peekAssetsDirectory, resolveDisplayAccountId, xcDestinationBySlug } from '../services/explorerService.ts'
@@ -19,8 +20,9 @@ import { pendingBestHeight } from '../services/pendingHeadService.ts'
 import { peekHdxDashboard } from '../services/hdxService.ts'
 import { peekPoolsIndex, type PoolListEntry } from '../services/poolService.ts'
 import { peekCached } from '../services/cache.ts'
+import { emojiNameFor } from '../services/omniwatchIdentity.ts'
 import { v3PoolName, type V3Registry } from '../services/uniswapV3Service.ts'
-import { PAGE_TITLES, SITE_NAME, accountTitle, shortAddress, assetTitle, documentTitle, holdersTitle, poolTitle, postTitle, referendumTitle, securityTitle, xcDestinationTitle } from './pageTitles.ts'
+import { PAGE_TITLES, SITE_NAME, accountTitle, shortAddress, assetTitle, blockTitle, documentTitle, eventTitle, extrinsicTitle, holdersTitle, journeyTitle, listTitle, poolTitle, postTitle, referendumTitle, rowTitle, securityTitle, tagTitle, xcDestinationTitle } from './pageTitles.ts'
 
 // The explorer is a client-rendered SPA: nginx answers every page URL with one
 // static index.html, and the real title only appears once React has run. That is
@@ -266,6 +268,12 @@ export interface PageMeta {
   // where the ranking is in hand (directoryKnowsAccount): a cold cache says
   // nothing about the account.
   thin?: boolean
+  // What a chat shows of a shared link, where that should differ from the search result:
+  // og:title (never with the site's name, which unfurlers print beside it from
+  // og:site_name) and og:description. Absent: the title and description above.
+  share?: { title?: string; description?: string }
+  // When the preview picture changes (ogImage.ts); absent: daily.
+  picture?: OgCadence
   // A session-only surface that IS reachable logged out — the notification
   // centre and the API-token page, which a crawler only ever sees as the
   // logged-out teaser. Kept out of the index with a robots meta tag rather than
@@ -276,48 +284,48 @@ export interface PageMeta {
 // Hub pages: fixed copy, no lookup. Keyed by the exact path.
 const HUBS: Record<string, { title: string; description: string }> = {
   '/': { title: PAGE_TITLES['/'], description: DEFAULT_DESCRIPTION },
-  '/activity': { title: PAGE_TITLES['/activity'], description: 'Every classified action on Hydration — swaps, transfers, liquidity, lending, cross-chain, governance — newest first.' },
-  '/blocks': { title: PAGE_TITLES['/blocks'], description: 'Hydration blocks as they are produced, with their extrinsics, events and authoring collator.' },
-  '/extrinsics': { title: PAGE_TITLES['/extrinsics'], description: 'Hydration extrinsics with their call, origin, result and fee.' },
-  '/events': { title: PAGE_TITLES['/events'], description: 'Runtime events emitted on Hydration, filterable by pallet and event name.' },
-  '/accounts': { title: PAGE_TITLES['/accounts'], description: 'The Hydration accounts directory, ranked by portfolio value, lending, trading volume, protocol revenue and activity.' },
-  '/contracts': { title: PAGE_TITLES['/contracts'], description: 'EVM contracts deployed on Hydration, with verified sources where available.' },
-  '/assets': { title: PAGE_TITLES['/assets'], description: 'Every asset in the Hydration registry — price, 24-hour volume, liquidity, holders and origin chain.' },
-  '/governance': { title: PAGE_TITLES['/governance'], description: 'Hydration OpenGov and Democracy referenda, technical committee motions and treasury spending.' },
-  '/discussions': { title: PAGE_TITLES['/discussions'], description: 'The Hydration governance forum: proposals in the making, community debate and the full history of Hydration’s governance discussions.' },
-  '/tags': { title: PAGE_TITLES['/tags'], description: 'Named accounts and cohorts on Hydration — exchanges, protocol pots, pools and treasuries.' },
+  '/activity': { title: PAGE_TITLES['/activity'], description: 'Everything that happens on Hydration, newest first: swaps, transfers, liquidity, lending, cross-chain transfers, staking and votes.' },
+  '/blocks': { title: PAGE_TITLES['/blocks'], description: 'The newest Hydration blocks as they are produced: how many extrinsics and events each holds, its time and the collator that authored it.' },
+  '/extrinsics': { title: PAGE_TITLES['/extrinsics'], description: 'Every extrinsic sent to Hydration, newest first: its call, who signed it, whether it succeeded and its fee. Filter by call, result or origin.' },
+  '/events': { title: PAGE_TITLES['/events'], description: 'Every event the Hydration runtime emits, newest first, with its values and the extrinsic behind it. Filter by pallet and event name.' },
+  '/accounts': { title: PAGE_TITLES['/accounts'], description: 'Every account on Hydration with its value, holdings, health factor, supplied and borrowed sums, trading volume and activity, sortable by each.' },
+  '/contracts': { title: PAGE_TITLES['/contracts'], description: 'Every EVM contract deployed on Hydration: who deployed it and when, whether its source is verified, its value, transactions and logs.' },
+  '/assets': { title: PAGE_TITLES['/assets'], description: 'Every asset on Hydration with its price, 24-hour and 7-day change, holders, 24-hour volume and the value held here, sortable by each.' },
+  '/governance': { title: PAGE_TITLES['/governance'], description: 'What Hydration is deciding now: open referenda with their approval, support and time left, technical committee motions, treasury spending and voting records.' },
+  '/discussions': { title: PAGE_TITLES['/discussions'], description: 'Ideas before they become referenda, and the debate around them: every thread of the Hydration governance forum, the most recently active first.' },
+  '/tags': { title: PAGE_TITLES['/tags'], description: 'Hydration accounts by name: the built-in tags for exchanges, protocol pots, pools and treasuries, and public lists to subscribe to.' },
   '/tags/hydration': { title: PAGE_TITLES['/tags/hydration'], description: 'The protocol\u2019s own accounts: Omnipool, treasury, staking, money market and the pallet pots behind them.' },
-  '/lists': { title: PAGE_TITLES['/lists'], description: 'Public account lists curated on the Hydration Explorer.' },
-  '/omnipool': { title: PAGE_TITLES['/omnipool'], description: 'Hydration Omnipool composition, asset weights, liquidity, volume and fees.' },
+  '/lists': { title: PAGE_TITLES['/lists'], description: 'Public lists of named Hydration accounts: who made each one, how many tags and accounts it holds, and how many people subscribe to it.' },
+  '/omnipool': { title: PAGE_TITLES['/omnipool'], description: 'The Omnipool: one pool for every listed asset, each paired with H2O. Weights and caps, TVL, volume, fees to liquidity providers and APR.' },
   '/liquidity': { title: PAGE_TITLES['/liquidity'], description: 'Liquidity across the Omnipool, stableswap and XYK pools on Hydration, with each pool\u2019s TVL and 24-hour volume.' },
-  '/hdx': { title: PAGE_TITLES['/hdx'], description: 'HDX price, supply, staking, treasury buybacks and Omnipool position.' },
-  '/hollar': { title: PAGE_TITLES['/hollar'], description: 'HOLLAR supply, the stability module, collateral and peg behaviour.' },
-  '/juicer': { title: PAGE_TITLES['/juicer'], description: 'Juicer, Hydration\u2019s leveraged PRIME-loop strategy: deposit an asset (GETH, tBTC), earn in it. TVL and capacity, the estimated APY, the vault\u2019s money-market position, the PRIME loop, positions, withdrawal requests and every deposit, withdrawal, harvest and rebalance.' },
-  '/bil': { title: PAGE_TITLES['/bil'], description: 'Brazilian Invoice Loans (BIL) on Hydration: HOLLAR lent to fixed-rate 60-day Decentral invoice-receivable positions at 18% APY. NAV and realized APY, TVL and capacity, the maturity ladder, the redemption queue and its wait, the BIL/HOLLAR pool\u2019s premium or discount to NAV, holders and every deposit, redemption, settlement and claim.' },
+  '/hdx': { title: PAGE_TITLES['/hdx'], description: 'HDX, Hydration’s native token: price, supply and who holds it, staking and locks, upcoming unlocks and treasury buybacks.' },
+  '/hollar': { title: PAGE_TITLES['/hollar'], description: 'HOLLAR, Hydration’s own stablecoin: its price against the $1 peg since launch, supply, holders, stability-module collateral and borrowing.' },
+  '/juicer': { title: PAGE_TITLES['/juicer'], description: 'Juicer: deposit GETH or tBTC and earn in the same asset through a leveraged PRIME loop. APY, capacity, leverage, positions and withdrawals.' },
+  '/bil': { title: PAGE_TITLES['/bil'], description: 'Brazilian Invoice Loans: HOLLAR lent on invoices at a fixed 18% APY for 60 days. NAV, capacity, maturity ladder, redemption queue and holders.' },
   // One hub per bond family (bonds.ts BOND_FAMILIES): /hollar-bonds, …
   ...Object.fromEntries(BOND_FAMILIES.map(f => [bondFamilyPath(f.key), { title: f.title, description: f.description }])),
-  '/intents': { title: PAGE_TITLES['/intents'], description: 'Limit orders and DCA intents on Hydration, settled by the ICE solver: the open book, fills matched or routed through the pools, execution quality, top traders and the matched-volume fee.' },
-  '/revenue': { title: PAGE_TITLES['/revenue'], description: 'Revenue on Hydration, live: User Revenue — what users earn, net — and Protocol Revenue — what the protocol earns — over 24 hours, 7 days, 30 days and all time.' },
-  '/revenue/users': { title: PAGE_TITLES['/revenue/users'], description: 'What users earn on Hydration, net: LP fees, lending interest and incentives, farm rewards, token accrual and staking yield, less borrow interest and fees paid — by stream and top earners, through the last closed hour.' },
-  '/revenue/protocol': { title: PAGE_TITLES['/revenue/protocol'], description: 'Protocol Revenue on Hydration by stream — trading fees, the money market, HOLLAR and liquidations — with its top payers and the staker distributions.' },
-  '/volume': { title: PAGE_TITLES['/volume'], description: 'Trading volume on Hydration — every trade once, and per venue, pool and asset, with top pools, assets and traders.' },
-  '/oracles': { title: PAGE_TITLES['/oracles'], description: 'The prices Hydration reads — money-market oracles, stableswap pegs, DIA and push feeds, the EMA oracle — who delivers them, how fresh they are and how far they sit from the market.' },
-  '/security': { title: PAGE_TITLES['/security'], description: 'Hydration\u2019s live safety controls: circuit breakers, cross-chain limits, oracle health, freezes and guardians.' },
-  '/mcp': { title: PAGE_TITLES['/mcp'], description: 'Connect an AI agent to live Hydration data over the Model Context Protocol.' },
+  '/intents': { title: PAGE_TITLES['/intents'], description: 'Limit orders and DCA intents on Hydration, settled by the ICE solver: the open book, how fills are matched or routed, execution quality and top traders.' },
+  '/revenue': { title: PAGE_TITLES['/revenue'], description: 'User Revenue, what people earn net of what they pay, and Protocol Revenue, what Hydration itself earns: live, by day, week, month and all time.' },
+  '/revenue/users': { title: PAGE_TITLES['/revenue/users'], description: 'What people earn on Hydration, net of the interest and fees they pay: liquidity, lending, farming, yield-bearing tokens and staking, with top earners.' },
+  '/revenue/protocol': { title: PAGE_TITLES['/revenue/protocol'], description: 'Where Hydration’s own income comes from: HOLLAR interest, trading fees, borrowing and liquidations, who pays the most, and what goes to stakers.' },
+  '/volume': { title: PAGE_TITLES['/volume'], description: 'How much is traded on Hydration, day by day: every trade counted once, then split by venue, with the top pools, assets and traders.' },
+  '/oracles': { title: PAGE_TITLES['/oracles'], description: 'The prices Hydration reads: money-market, stableswap peg, DIA, push and EMA feeds, who delivers them, how fresh they are and how far from the market.' },
+  '/security': { title: PAGE_TITLES['/security'], description: 'What protects Hydration right now: how much of each limit is used, what is frozen or paused, whether bridged tokens are backed, and who holds each switch.' },
+  '/mcp': { title: PAGE_TITLES['/mcp'], description: 'Connect Claude, Cursor or another AI agent to Hydration: one read-only MCP endpoint for accounts, prices, trades, pools and governance.' },
 }
 
 // Session-only pages a logged-out reader (and so a crawler) can still open.
 // /admin/ and /link-device are closed in robots.txt instead and do not come
 // through here — one mechanism per URL.
 const SESSION_PAGES: Record<string, { title: string; description: string }> = {
-  '/notifications': { title: PAGE_TITLES['/notifications'], description: 'Alerts for Hydration accounts, assets and the protocol, delivered as browser push or on Telegram.' },
-  '/api-tokens': { title: PAGE_TITLES['/api-tokens'], description: 'Create and manage tokens for the Hydration Data API.' },
+  '/notifications': { title: PAGE_TITLES['/notifications'], description: 'Get told when an account moves, a price is crossed, a loan nears liquidation or a vote opens on Hydration, by browser push or on Telegram.' },
+  '/api-tokens': { title: PAGE_TITLES['/api-tokens'], description: 'Create a token for the Hydration Data API: REST access to balances, trades, pools, prices and governance, from the first block to the last.' },
   // Personal: the referenda the reader's own accounts have not voted on, their votes and locks.
-  '/governance/me': { title: PAGE_TITLES['/governance/me'], description: 'What needs your vote on Hydration, your conviction votes, locks and unlock dates.' },
+  '/governance/me': { title: PAGE_TITLES['/governance/me'], description: 'The referenda your accounts still have to vote on, how you voted, the HDX your votes lock and the day each lock ends.' },
   // The proposal wizard (it signs with a connected wallet).
-  '/governance/propose': { title: PAGE_TITLES['/governance/propose'], description: 'Propose a Hydration referendum: describe it, build the call, store its preimage and submit it to a track.' },
+  '/governance/propose': { title: PAGE_TITLES['/governance/propose'], description: 'Propose a Hydration referendum step by step: describe it, build the call, store its preimage, choose a track and submit it from your wallet.' },
   // The editor for a new forum discussion (signed in).
-  '/discussions/new': { title: PAGE_TITLES['/discussions/new'], description: 'Start a discussion in the Hydration governance forum.' },
+  '/discussions/new': { title: PAGE_TITLES['/discussions/new'], description: 'Write to the Hydration governance forum: an idea before it becomes a referendum, a question for the community, or a debate. Drafts stay in your browser.' },
 }
 
 const CRUMB_GOVERNANCE: [string, string] = ['Governance', '/governance']
@@ -370,12 +378,13 @@ function forumPageMeta(postId: string, fallbackTitle: string, about: string, cru
   if (!post) return missing(crumbs)
   // A hidden or deleted item renders as a stub: no title or text of its own reaches the head.
   if (post.hidden || post.deleted) return { title: fallbackTitle, description: `${fallbackTitle} — hidden by moderation.`, notFound: true, crumbs }
-  const title = post.title.trim() || fallbackTitle
   return {
     ...(archive && isThinArchivePost(post) ? { thin: true } : {}),
     title: postTitle(post.title, fallbackTitle),
     ...(post.bodyText ? { bodyText: post.bodyText } : {}),
-    description: clamp(post.excerpt.trim() ? `${title} — ${post.excerpt}` : `${title} — ${about}`),
+    // The title stands beside it; a short opening is told what it opens.
+    description: clamp(post.excerpt.trim().length >= 80 ? post.excerpt : `${post.excerpt.trim()} ${about}`),
+    picture: 'text',
     crumbs,
     ...(post.createdAt ? { article: { publishedTime: new Date(post.createdAt).toISOString(), modifiedTime: post.editedAt ? new Date(post.editedAt).toISOString() : null } } : {}),
     ...(posting ? { entity: postingEntity(post, `/discussions/${postId}`, postTitle(post.title, fallbackTitle)) } : {}),
@@ -507,7 +516,7 @@ function hdxMeta(): PageMeta {
   const staked = d.locks.types.find(t => t.key === 'staking')?.totalHdx ?? null
   return {
     title: hub.title,
-    description: clamp(`HDX, Hydration's native token: ${d.price != null ? `${priceUsd(d.price)}, ` : ''}${hdx(d.supply.totalHdx)} in existence across ${num(d.supply.holders)} holders${staked ? `, ${hdx(staked)} staked` : ''} — supply, staking, treasury buybacks and the Omnipool position.`),
+    description: clamp(`HDX, Hydration's native token: ${d.price != null ? `${priceUsd(d.price)}, ` : ''}${hdx(d.supply.totalHdx)} in existence across ${num(d.supply.holders)} holders${staked ? `, ${hdx(staked)} staked` : ''}. Who holds it, locks and buybacks.`),
     facts: [
       ...(d.price != null ? [['Price', priceUsd(d.price)] as [string, string]] : []),
       ['Supply', hdx(d.supply.totalHdx)],
@@ -526,6 +535,15 @@ export const FIXED_PAGE_PATHS = [...Object.keys(HUBS), ...Object.keys(SESSION_PA
 export const SECURITY_SECTIONS: Record<string, string> = {
   'cross-chain': 'Cross-chain', wormhole: 'Wormhole', omnipool: 'Omnipool',
   'money-market': 'Money market', freezes: 'Freezes', ledger: 'Ledger', guardians: 'Guardians',
+}
+const SECURITY_ABOUT: Record<string, string> = {
+  'cross-chain': 'what caps the value entering and leaving the chain, and how much of each limit is used.',
+  wormhole: 'whether every bridged token still has custody behind it, and what is in flight.',
+  omnipool: 'what the pool allows in each block, and when a breaker turned a trade away.',
+  'money-market': 'its solvency, bad debt and liquidations, and how much sits close to one.',
+  freezes: 'which calls and assets are switched off right now, and since when.',
+  ledger: 'every pause, freeze, lockdown and limit change on the record, newest first.',
+  guardians: 'who can pause, freeze or change each limit, and what can never be paused.',
 }
 
 // One page per block, per extrinsic, per event, per activity row — tens of
@@ -597,7 +615,7 @@ export const ACTIVITY_PAGES: Record<string, { label: string; about: string }> = 
   'bil-deposit': { label: 'BIL deposit', about: 'the HOLLAR deposited into the Brazilian Invoice Loans vault, the BIL it minted and the depositor' },
   'bil-redeem': { label: 'BIL redemption requested', about: 'the uBIL put into the redemption queue and the request number' },
   'bil-cancel': { label: 'BIL redemption cancelled', about: 'the unsettled uBIL a cancelled redemption request returned' },
-  'bil-settle': { label: 'BIL redemption settled', about: 'the queued uBIL a settlement rate-locked and the HOLLAR it fixed for the request (the uBIL is burned when that HOLLAR is claimed)' },
+  'bil-settle': { label: 'BIL redemption settled', about: 'the queued uBIL a settlement rate-locked and the HOLLAR it fixed for the request' },
   'bil-claim': { label: 'BIL redemption claimed', about: 'the settled HOLLAR claimed, the uBIL that claim burned, and who received it' },
   'bil-reinvest': { label: 'BIL reinvested', about: 'the HOLLAR the BIL vault reinvested in a new fixed-rate Decentral position' },
   'bil-interest': { label: 'Decentral interest received', about: 'the fixed interest a matured Decentral position paid the BIL vault' },
@@ -669,6 +687,9 @@ export function beyondHead(height: number | null, head = Math.max(knownIndexedRa
 // The height of a `<height>-<index>` id (an extrinsic's or event's); null for a hash.
 const heightOf = (id: string): number | null => (/^\d{1,15}-\d{1,6}$/.test(id) ? Number(id.split('-')[0]) : null)
 
+// A tag's or list's own note where it says enough for a description, else the page's words with the note after them.
+const noted = (note: string | null | undefined, words: string): string => clamp(note && note.trim().length >= 80 ? note : `${words} ${note ?? ''}`)
+
 export function pageMeta(path: string): PageMeta {
   const clean = path.length > 1 ? path.replace(/\/+$/, '') : path
   if (clean === '/volume') return volumeMeta()
@@ -695,15 +716,15 @@ export function pageMeta(path: string): PageMeta {
   // finality lag could explain. Unknown head (0): nothing is claimed.
   if (head === 'block' && a) {
     if (!/^\d{1,15}$/.test(a) || beyondHead(Number(a))) return missing([CRUMB_HOME, ['Blocks', '/blocks']])
-    return { title: `Block #${num(Number(a))}`, description: `Hydration block ${num(Number(a))}: its extrinsics, events, author and timestamp.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Blocks', '/blocks']] }
+    return { title: blockTitle(Number(a)), share: { title: `Block ${num(Number(a))}` }, description: `Hydration block ${num(Number(a))}: when it was produced and by whom, every extrinsic with its signer and result, and the events it emitted.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Blocks', '/blocks']] }
   }
   if (head === 'extrinsic' && a) {
     if (beyondHead(heightOf(a))) return missing([CRUMB_HOME, ['Extrinsics', '/extrinsics']])
-    return { title: `Extrinsic ${a}`, description: `Hydration extrinsic ${a}: call, origin, signer, fee, result and the events it emitted.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Extrinsics', '/extrinsics']] }
+    return { title: extrinsicTitle(a), description: `Hydration extrinsic ${a}: call, origin, signer, fee, result and the events it emitted.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Extrinsics', '/extrinsics']] }
   }
   if (head === 'event' && a) {
     if (beyondHead(heightOf(a))) return missing([CRUMB_HOME, ['Events', '/events']])
-    return { title: `Event ${a}`, description: `Hydration runtime event ${a}, with its decoded arguments and the extrinsic that emitted it.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Events', '/events']] }
+    return { title: eventTitle(a), description: `Hydration runtime event ${a}, with its decoded arguments and the extrinsic that emitted it.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, ['Events', '/events']] }
   }
 
   // A DCA is a SCHEDULE, not a single fill: /dca/<id> is the schedule's page,
@@ -716,20 +737,22 @@ export function pageMeta(path: string): PageMeta {
       return { title: `DCA schedule #${a}`, description: `DCA schedule #${a} on Hydration — what it sells and buys, how often, its budget and progress, and every execution it has made.`, crawlerExcluded: true, crumbs }
     }
     if (/^\d+-e\d+$/.test(a)) {
-      return { title: `DCA execution ${a}`, description: `DCA execution ${a} on Hydration — one execution of a DCA schedule: what it sold, what it bought, at what price, and the schedule it belongs to.`, crawlerExcluded: true, crumbs }
+      return { title: rowTitle('DCA execution', a), description: `DCA execution ${a} on Hydration — one execution of a DCA schedule: what it sold, what it bought, at what price, and the schedule it belongs to.`, crawlerExcluded: true, crumbs }
     }
-    return { title: `DCA ${a}`, description: `The DCA schedule Hydration extrinsic ${a} set up — what it sells and buys, how often, and its executions.`, crawlerExcluded: true, crumbs }
+    return { title: rowTitle('DCA order', a), description: `The DCA schedule Hydration extrinsic ${a} set up — what it sells and buys, how often, and its executions.`, crawlerExcluded: true, crumbs }
   }
   // An ICE intent's order page: a limit order or a DCA intent, addressed by its
   // u128 id. Which of the two it is takes a ClickHouse read this route does not
   // make, so the description names both.
   if (head === 'intent' && a) {
-    return { title: `ICE intent ${a}`, description: `ICE intent ${a} on Hydration — a limit order or DCA intent: what it asked for, how much of that has filled, who placed it and how the solver settled it.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
+    // The low 64 bits of the id are the order's number, as its page shows it.
+    const name = /^\d{1,39}$/.test(a) ? `ICE intent #${BigInt(a) & 0xffff_ffff_ffff_ffffn}` : `ICE intent ${a}`
+    return { title: name, description: `${name} on Hydration: a limit order or DCA intent. What it asks for, how much has filled, who placed it and how the solver settled it.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
   }
 
   // A cross-chain transfer by its message id, while it is still on its way.
   if (head === 'journey' && a) {
-    return { title: 'Cross-chain transfer', description: 'A cross-chain transfer to or from Hydration: where it was sent, the bridge it crosses, and how far it has got.', crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
+    return { title: journeyTitle(a), description: 'A cross-chain transfer to or from Hydration: where it was sent, the bridge it crosses, and how far it has got.', crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
   }
 
   if (head === 'account' && a) {
@@ -767,6 +790,13 @@ export function pageMeta(path: string): PageMeta {
         : name
           ? `${name} on Hydration (${shown}) — balances, liquidity, lending, trading volume and history, and governance votes.`
           : `Hydration account ${shown} — balances, liquidity, lending, trading volume and history, and governance votes.`,
+      // A chat's reader wants the name on the card, which for most accounts is their emoji's.
+      share: {
+        title: accountTitle(name ?? ref.emojiName ?? emojiNameFor(ref.emoji) ?? 'Account', shown),
+        description: contract
+          ? 'A contract on Hydration: its source, calls and events, what it holds and its value over time.'
+          : 'What this Hydration account holds, lends, trades and votes on, and its value over time.',
+      },
       facts: [...(name ? [['Name', name] as [string, string]] : []), ...forms],
       // One account answers at every one of those strings, so each URL names the
       // one form the app canonicalises to and the sitemap lists: the H160 of an EVM
@@ -789,6 +819,7 @@ export function pageMeta(path: string): PageMeta {
     const where = dest.name === dest.chainName ? '' : ` on ${dest.chainName}`
     return {
       title: xcDestinationTitle(dest.symbol),
+      share: { title: `Swap from Hydration into ${dest.symbol}` },
       description: `${dest.name} (${dest.symbol})${where} — a cross-chain swap destination reachable from Hydration: its reference price and the swaps that delivered it.`,
       facts: [['Symbol', dest.symbol], ['Name', dest.name], ['Chain', dest.chainName]],
       ...(b !== dest.platform ? { canonicalPath: `/asset/xc/${dest.platform}` } : {}),
@@ -825,8 +856,9 @@ export function pageMeta(path: string): PageMeta {
         facts: [['Symbol', asset.symbol], ...(asset.name ? [['Name', asset.name] as [string, string]] : []), ['Asset ID', String(id)], ...figures] as [string, string][],
         // Without a name the symbol stands alone, never next to the word "null".
         title: holders ? holdersTitle(asset.symbol) : assetTitle(asset.symbol, asset.name),
+        share: { title: holders ? `${asset.symbol} holders` : asset.name && asset.name !== asset.symbol ? `${asset.symbol} · ${asset.name}` : `${asset.symbol} on Hydration` },
         description: holders
-          ? `Who holds ${asset.symbol}${asset.name ? ` (${asset.name})` : ''} on Hydration, largest first.`
+          ? clamp(`Who holds ${asset.symbol}${asset.name && asset.name !== asset.symbol ? ` (${asset.name})` : ''} on Hydration${f?.holderCount ? `: ${num(f.holderCount)} ${f.holderCount === 1 ? 'account' : 'accounts'}` : ''}, largest first, with each one\u2019s balance, its value and its share of the total.`)
           : clamp(`${asset.name && asset.name !== asset.symbol ? `${asset.name} (${asset.symbol})` : asset.symbol} on Hydration${figureText}: price, volume, liquidity, holders, pools and recent trades.`),
         crumbs: [CRUMB_HOME, ['Assets', '/assets']],
       }
@@ -843,10 +875,13 @@ export function pageMeta(path: string): PageMeta {
     if (tag) {
       const count = tag.members.length
       const note = 'note' in tag && tag.note ? tag.note : null
+      const accounts = `${num(count)} ${count === 1 ? 'account' : 'accounts'}`
       return {
-        title: tag.name,
+        title: tagTitle(tag.name, count),
+        heading: tag.name,
+        share: { title: `${tag.name} · ${accounts}` },
         facts: [['Tag', tag.name], ['Accounts', num(count)], ...(note ? [['Note', note] as [string, string]] : [])],
-        description: clamp(note ?? `${tag.name} on Hydration — ${num(count)} tagged ${count === 1 ? 'account' : 'accounts'}, their combined balances, trading volume, activity and governance votes.`),
+        description: noted(note, `${tag.name} on Hydration — ${accounts}, ${count === 1 ? 'with its' : 'their combined'} value over time, holdings, trading volume, activity and governance votes.`),
         crumbs: [CRUMB_HOME, ['Tags', '/tags']],
       }
     }
@@ -862,8 +897,9 @@ export function pageMeta(path: string): PageMeta {
     const list = publicListSummary(a)
     if (list) {
       return {
-        title: list.name,
-        description: clamp(list.note || `${list.name} — a public account list on Hydration with ${num(list.tagCount)} tags across ${num(list.accountCount)} accounts.`),
+        title: listTitle(list.name),
+        heading: list.name,
+        description: noted(list.note, `${list.name} — a public account list on Hydration with ${num(list.tagCount)} ${list.tagCount === 1 ? 'tag' : 'tags'} across ${num(list.accountCount)} ${list.accountCount === 1 ? 'account' : 'accounts'}.`),
         crumbs: [CRUMB_HOME, ['Lists', '/lists']],
       }
     }
@@ -876,7 +912,7 @@ export function pageMeta(path: string): PageMeta {
   if (head === 'discussions' && a && parts.length === 2) {
     const crumbs: [string, string][] = [CRUMB_HOME, CRUMB_GOVERNANCE, ['Discussions', '/discussions']]
     if (!/^[A-Za-z0-9]{1,40}$/.test(a)) return missing(crumbs)
-    return forumPageMeta(a, 'Discussion', 'a Hydration governance discussion and its comments.', crumbs, true)
+    return forumPageMeta(a, 'Discussion', 'A discussion in the Hydration governance forum: the post, its comments and the accounts that wrote them.', crumbs, true)
   }
 
   if (head === 'governance' && a) {
@@ -886,7 +922,7 @@ export function pageMeta(path: string): PageMeta {
     if (subject && id) {
       const crumbs: [string, string][] = [CRUMB_HOME, CRUMB_GOVERNANCE]
       if (!subject.idRe.test(id)) return missing(crumbs)
-      return forumPageMeta(`${subject.prefix}:${id}`, `${subject.label} ${id.length > 20 ? `${id.slice(0, 10)}…` : `#${id}`}`, `a ${subject.label.toLowerCase()} from Hydration's governance archive and its discussion.`, crumbs, false, true)
+      return forumPageMeta(`${subject.prefix}:${id}`, `${subject.label} ${id.length > 20 ? `${id.slice(0, 10)}…` : `#${id}`}`, `${subject.label} in the archive of Hydration governance: what was proposed, by whom, and what was said about it.`, crumbs, false, true)
     }
   }
 
@@ -896,7 +932,9 @@ export function pageMeta(path: string): PageMeta {
       const label = a === 'opengov' ? 'OpenGov' : 'Democracy'
       const highest = highestReferendumIndex(a)
       // null = the titles have not loaded, so there is no range to be outside.
-      if (index < 0 || (highest != null && index > highest)) {
+      // A referendum the chain has and the forum has not described yet is a page all the same.
+      refreshReferendumStatuses()
+      if (index < 0 || (highest != null && index > highest && !referendumStatuses?.has(`${a}:${index}`))) {
         return missing([CRUMB_HOME, ['Governance', '/governance']])
       }
       const title = referendumTitleFor(a, index)
@@ -905,17 +943,20 @@ export function pageMeta(path: string): PageMeta {
       const post = forumReady() ? forumPost(`${a}:${index}`) : null
       const shown = post && !post.hidden && !post.deleted ? post : null
       const excerpt = shown ? shown.excerpt.trim() : ''
-      // The verdict leads the card's text, so a link shared mid-vote says where it stands.
-      refreshReferendumStatuses()
+      // The verdict leads the card's text, in the page's word, so a link shared mid-vote says where it stands.
       const status = referendumStatuses?.get(`${a}:${index}`) ?? null
-      const verdict = status ? `${status.charAt(0).toUpperCase()}${status.slice(1)}. ` : ''
+      const word = status === 'executed' || status === 'passed' ? 'approved' : status === 'not passed' ? 'rejected' : status
+      const verdict = word ? `${word.charAt(0).toUpperCase()}${word.slice(1)}. ` : ''
+      const track = referendumTracks.get(`${a}:${index}`)
       return {
         title: referendumTitle(a, index, title),
         // `/referendum/opengov/0433` is the same referendum as `/…/433`.
         ...(b !== String(index) ? { canonicalPath: `/referendum/${a}/${index}` } : {}),
-        description: named
-          ? clamp(excerpt ? `${named} — ${verdict}${excerpt}` : `${named} — ${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`)
-          : clamp(`${verdict}Hydration ${label} referendum #${index}: votes, support, turnout and the accounts behind them.`),
+        share: { title: `${a === 'opengov' ? 'Referendum' : 'Democracy referendum'} #${index}${named ? `: ${named}` : ''}` },
+        // Its status and its tally move while its text stands still.
+        picture: 'text',
+        description: clamp(excerpt.length >= 60 ? `${verdict}${excerpt}`
+          : `${verdict}Hydration ${label} referendum #${index}${track ? ` on the ${track} track` : ''}: what it does, how each account voted, and the aye and nay votes behind it.`),
         heading: named ?? `${label} referendum #${index}`,
         entity: {
           '@type': 'Article',
@@ -930,7 +971,7 @@ export function pageMeta(path: string): PageMeta {
         ...(status ? {
           facts: [
             ['Referendum', `${label} #${index}`], ['Status', status],
-            ...(referendumTracks.has(`${a}:${index}`) ? [['Track', referendumTracks.get(`${a}:${index}`)!] as [string, string]] : []),
+            ...(track ? [['Track', track] as [string, string]] : []),
           ] as [string, string][],
         } : {}),
         ...(shown?.bodyText ? { bodyText: shown.bodyText } : {}),
@@ -980,6 +1021,7 @@ export function pageMeta(path: string): PageMeta {
       return {
         ...canonical,
         title: poolTitle(name),
+        share: { title: `${name} pool` },
         heading: `${name} pool`,
         description: clamp(`${name}, a concentrated-liquidity (Uniswap v3) pool on Hydration${entry?.tvlUsd != null ? ` holding ${usd(entry.tvlUsd)}` : ''} — its price range, liquidity, volume, fees and positions.`),
         facts: [['Pool', name], ['Contract', address], ...(entry?.tvlUsd != null ? [['TVL', usd(entry.tvlUsd)] as [string, string]] : [])],
@@ -1008,6 +1050,7 @@ export function pageMeta(path: string): PageMeta {
     return {
       ...(page !== `/pool/${id}` ? { canonicalPath: page } : {}),
       title: poolTitle(poolName),
+      share: { title: `${poolName} pool` },
       heading: `${poolName} pool`,
       description: clamp(`${named}, ${kind} on Hydration${entry?.tvlUsd != null ? ` holding ${usd(entry.tvlUsd)}` : ''} — its reserves, volume, fees and the liquidity providers behind them.`),
       facts: [['Pool', poolName], ...(share?.name ? [['Name', share.name] as [string, string]] : []), ['Share token ID', String(id)], ...(entry?.tvlUsd != null ? [['TVL', usd(entry.tvlUsd)] as [string, string]] : [])],
@@ -1018,7 +1061,7 @@ export function pageMeta(path: string): PageMeta {
   if (head === 'security' && a && Object.hasOwn(SECURITY_SECTIONS, a)) {
     return {
       title: securityTitle(SECURITY_SECTIONS[a]),
-      description: `${SECURITY_SECTIONS[a]} safety controls on Hydration: current limits, what they are measured against and when they last moved.`,
+      description: `${SECURITY_SECTIONS[a]} on Hydration’s security page: ${SECURITY_ABOUT[a]}`,
       crumbs: [CRUMB_HOME, ['Security', '/security']],
     }
   }
@@ -1033,7 +1076,7 @@ export function pageMeta(path: string): PageMeta {
     const page = bond ?? ACTIVITY_PAGES[head]
     const label = page?.label ?? head.replace(/-/g, ' ').replace(/^./, c => c.toUpperCase())
     const about = page?.about ?? 'what moved, between whom, and what it cost'
-    return { title: `${label} ${a}`, description: `${label} ${a} on Hydration — ${about}.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
+    return { title: rowTitle(label, a), description: `${label} ${a} on Hydration — ${about}.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
   }
 
   // An URL shape this does not recognise at all. Every recognised shape above
@@ -1047,11 +1090,38 @@ export function pageMeta(path: string): PageMeta {
 // with a better title, it is a page whose title a crawler has to guess.
 const MANAGED_TAG_RE = /[ \t]*<(?:title[^>]*>[\s\S]*?<\/title|meta[^>]*(?:name="(?:description|robots|twitter:[^"]*)"|property="(?:og|article):[^"]*")[^>]*\/?|link[^>]*rel="canonical"[^>]*\/?|link[^>]*\bdata-route\b[^>]*\/?)>\n?/g
 
+// Blocks this far below the head are final and indexed, so a row in them is done moving.
+const SETTLED_BLOCKS = 300
+// A cross-chain row also moves while its transfer is on its way, up to a week.
+const DELIVERED_BLOCKS = 302_400
+
+/** The page a chat shows for this URL: two routes rendering one page are that page, but an
+ *  asset's holders, whose canonical is the asset's page, are a preview of their own. */
+function sharedPath(meta: PageMeta, path: string): string {
+  const clean = path.replace(/\/+$/, '') || '/'
+  return clean.startsWith('/holders/') ? clean : meta.canonicalPath || clean
+}
+
+/** The page's preview picture, by path; a page that names nothing has the site's own. */
+export function pagePicture(meta: PageMeta, path: string, now = new Date(), head = Math.max(knownIndexedRawHead(), pendingBestHeight())): string {
+  if (meta.notFound) return '/og-image.png'
+  const clean = path.replace(/\/+$/, '') || '/', [first = '', id = ''] = clean.slice(1).split('/')
+  const of = sharedPath(meta, path).split(/[?#]/)[0]
+  // /dca/<height>-e<index> is one trade and settles; every other /dca is its schedule, which moves on.
+  const height = first in ACTIVITY_PAGES || first === 'block' || first === 'extrinsic' || first === 'event' || (first === 'dca' && id.includes('-e')) ? /^(\d{1,15})(?:-|$)/.exec(id)?.[1] : undefined
+  const settled = first === 'cross-chain' || first === 'cross-chain-swap' ? DELIVERED_BLOCKS : SETTLED_BLOCKS
+  const moving = first === 'journey' || first === 'intent' || (first === 'extrinsic' && id.startsWith('0x'))
+  const cadence = meta.picture ?? (moving ? 'hour' : height ? (head > 0 && head - Number(height) > settled ? 'fixed' : 'hour') : meta.article ? 'text' : 'day')
+  return ogImagePath(of, ogVersion(cadence, now, `${meta.title}\n${meta.description}\n${(meta.facts ?? []).flat().join('\n')}`))
+}
+
 export function renderHead(meta: PageMeta, path: string): string {
   const canonical = `${PUBLIC_URL}${meta.canonicalPath ?? (path === '/' ? '/' : path)}`
   // The site name is a suffix, not a repetition: a title that already opens with
   // it (the home page) must not end with it too.
   const title = documentTitle(meta.title)
+  const shareTitle = meta.share?.title ?? meta.title, shareText = meta.share?.description ?? meta.description
+  const picture = `${PUBLIC_URL}${pagePicture(meta, path)}`
   const lines = [
     `<title>${esc(title)}</title>`,
     `<meta name="description" content="${esc(meta.description)}" />`,
@@ -1062,9 +1132,9 @@ export function renderHead(meta: PageMeta, path: string): string {
     // the logged-out teaser (see PageMeta.sessionOnly).
     // And for an address the chain has never shown (see PageMeta.thin).
     ...(meta.notFound || meta.sessionOnly || meta.thin ? ['<meta name="robots" content="noindex" />'] : []),
-    `<meta property="og:title" content="${esc(title)}" />`,
-    `<meta property="og:description" content="${esc(meta.description)}" />`,
-    `<meta property="og:url" content="${esc(canonical)}" />`,
+    `<meta property="og:title" content="${esc(shareTitle)}" />`,
+    `<meta property="og:description" content="${esc(shareText)}" />`,
+    `<meta property="og:url" content="${esc(`${PUBLIC_URL}${sharedPath(meta, path)}`)}" />`,
     `<meta property="og:type" content="${meta.article ? 'article' : 'website'}" />`,
     ...(meta.article
       ? [
@@ -1073,15 +1143,16 @@ export function renderHead(meta: PageMeta, path: string): string {
       ]
       : []),
     `<meta property="og:site_name" content="${esc(SITE_NAME)}" />`,
-    `<meta property="og:image" content="${PUBLIC_URL}/og-image.png" />`,
+    `<meta property="og:image" content="${esc(picture)}" />`,
+    `<meta property="og:image:type" content="image/png" />`,
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
-    `<meta property="og:image:alt" content="${esc(SITE_NAME)}" />`,
+    `<meta property="og:image:alt" content="${esc(shareTitle)}" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${esc(title)}" />`,
-    `<meta name="twitter:description" content="${esc(meta.description)}" />`,
+    `<meta name="twitter:title" content="${esc(shareTitle)}" />`,
+    `<meta name="twitter:description" content="${esc(shareText)}" />`,
     // X resolves twitter:image only as an absolute URL.
-    `<meta name="twitter:image" content="${PUBLIC_URL}/og-image.png" />`,
+    `<meta name="twitter:image" content="${esc(picture)}" />`,
   ]
   const breadcrumb = breadcrumbJsonLd(meta, path)
   if (breadcrumb) lines.push(breadcrumb)

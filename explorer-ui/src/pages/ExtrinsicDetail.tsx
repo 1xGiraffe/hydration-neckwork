@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useEvmReceipt, useExtrinsic, useExtrinsicActivity, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { extrinsicTitle } from '../pageTitles'
 import { Link, paths, navigate, redirect } from '../router'
 import { Crumbs, Usd, Amt, F, AddrPill, AssetAmount, CallPill, FeeAmount, hasGas, StatusBadge, MempoolResultBadge, FinalizedBadge, FailureReasonRow, Copy, CopyTextButton, JsonView, ParamsTable, SkeletonRows, AwaitingBlockCard } from '../components/ui'
 import { blockOf } from '../utils/activityIds'
@@ -142,7 +143,7 @@ export function ExtrinsicDetail({ id }: { id: string }) {
   // pool → unfinalized → finalized in place, without a refresh.
   const inPool = data?.mempool === true
   // Prefer the resolved height-index id; while a 0x-hash id loads, show the short hash.
-  useDocumentTitle(`Extrinsic ${data && !inPool ? `${data.blockHeight}-${data.index}` : id.startsWith('0x') ? F.shortAddr(id) : id}`)
+  useDocumentTitle(extrinsicTitle(data && !inPool ? `${data.blockHeight}-${data.index}` : id))
   // "Next extrinsic" only asks whether index+1 exists in this block. Asking the
   // sibling directly answers it in ~1–3 kB and lands under the very query key that
   // page reads, so the arrow opens an already-loaded extrinsic; taking the answer

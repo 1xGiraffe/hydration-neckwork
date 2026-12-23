@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import { getAllAssets } from '../services/assetsService.ts'
+import { getAllAssets, getAssetById } from '../services/assetsService.ts'
+import type { Asset } from '../types.ts'
+import { ogImagePath, ogVersion } from './ogImage.ts'
 
 // The same problem the explorer had, on the charts app: every pair at every
 // interval is one client-rendered shell with one title, so a link to the HDX
@@ -20,7 +22,6 @@ const SHELL_TTL_MS = 60_000
 // pages. Mirrors DEFAULT_BASE_ID/DEFAULT_QUOTE_ID in preis-ui/src/App.tsx.
 const DEFAULT_INTERVAL = '1h'
 const DEFAULT_PAIR = '0-10'
-const INTERVALS = new Set(['5min', '15min', '30min', '1h', '4h', '1d', '1w', '1M'])
 const PAIR_RE = /^(0|[1-9]\d*)-(0|[1-9]\d*)$/
 
 let shell: { html: string; at: number } | null = null
@@ -46,9 +47,16 @@ async function loadShell(): Promise<string> {
 const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const esc = (s: string): string => s.replace(/[&<>"']/g, c => ESCAPES[c])
 
-const symbolOf = (id: number): string | null => getAllAssets().find(a => a.assetId === id)?.symbol ?? null
+// The chart's own names for a pair (preis-ui pairs.ts): a dollar token as the quote is the dollar.
+const quoteName = (a: Asset): string => (a.isUsdPegged ? 'USD' : a.symbol)
+// Several assets carry one symbol (USDC over Wormhole and from Asset Hub), so those go by name.
+const baseName = (a: Asset): string => (a.name && getAllAssets().some(o => o.symbol === a.symbol && o.assetId !== a.assetId) ? a.name : a.symbol)
+const INTERVAL_NAMES: Record<string, string> = { '5min': '5 minute', '15min': '15 minute', '30min': '30 minute', '1h': '1 hour', '4h': '4 hour', '1d': 'daily', '1w': 'weekly', '1M': 'monthly' }
 
-export interface PreisMeta { title: string; description: string; canonicalPath: string; notFound?: boolean }
+// `picturePath` is the chart as shared: its own interval, where the canonical names the default one.
+// og:url names it too, because some apps read the title and picture from that address instead.
+// `shareTitle` is what a chat shows, where that should say more or less than the search result.
+export interface PreisMeta { title: string; shareTitle?: string; description: string; canonicalPath: string; picturePath?: string; notFound?: boolean }
 
 export function preisMeta(path: string): PreisMeta {
   const clean = path.length > 1 ? path.replace(/\/+$/, '') : path
@@ -61,14 +69,14 @@ export function preisMeta(path: string): PreisMeta {
 
   const [, pair, interval] = clean.split('/')
   const match = pair ? PAIR_RE.exec(pair) : null
-  if (!match || (interval && !INTERVALS.has(interval))) {
+  if (!match || (interval && !Object.hasOwn(INTERVAL_NAMES, interval))) {
     // The app rewrites an unparseable pair to its default chart, so the URL
     // names no page of its own. Marked rather than described, for the same
     // soft-404 reason as the explorer's unresolvable ids.
     return { ...home, notFound: true }
   }
-  const base = symbolOf(Number(match[1]))
-  const quote = symbolOf(Number(match[2]))
+  const base = getAssetById(Number(match[1]))
+  const quote = getAssetById(Number(match[2]))
   const canonicalPath = `/${pair}/${DEFAULT_INTERVAL}`
   // Only the asset list can say whether a numerically valid pair is a real one,
   // so an unloaded list means "cannot say" and claims neither way. The canonical
@@ -81,32 +89,42 @@ export function preisMeta(path: string): PreisMeta {
       : { ...home, canonicalPath }
   }
   return {
-    title: `${base}/${quote} price chart`,
-    description: `${base}/${quote} on Hydration — live price, candlesticks and volume across every interval, indexed from the chain.`,
+    title: `${baseName(base)}/${quoteName(quote)} price chart`,
+    shareTitle: `${baseName(base)}/${quoteName(quote)} · ${INTERVAL_NAMES[interval ?? DEFAULT_INTERVAL]} chart`,
+    description: `${base.name && base.name !== base.symbol && baseName(base) === base.symbol ? `${base.name} (${base.symbol})` : baseName(base)} price in ${quote.isUsdPegged ? 'US dollars' : quote.symbol} on Hydration: live candles and volume from 5 minutes to monthly, straight from the chain.`,
     // Every interval of a pair collapses onto the default one: same chart, same
     // data, one page worth indexing.
     canonicalPath,
+    picturePath: `/${pair}/${interval ?? DEFAULT_INTERVAL}`,
   }
 }
 
 const MANAGED_TAG_RE = /[ \t]*<(?:title[^>]*>[\s\S]*?<\/title|meta[^>]*(?:name="(?:description|robots|twitter:[^"]*)"|property="og:[^"]*")[^>]*\/?|link[^>]*rel="canonical"[^>]*\/?)>\n?/g
 
-export function renderPreisHead(meta: PreisMeta): string {
+export function renderPreisHead(meta: PreisMeta, now = new Date()): string {
+  const picture = esc(`${PUBLIC_URL}${meta.notFound ? '/og-image.png' : ogImagePath(meta.picturePath ?? '/', ogVersion('hour', now))}`)
   const canonical = `${PUBLIC_URL}${meta.canonicalPath}`
   const title = meta.title.startsWith(SITE_NAME) ? meta.title : `${meta.title} · ${SITE_NAME}`
+  const shareTitle = esc(meta.shareTitle ?? meta.title)
   return [
     `<title>${esc(title)}</title>`,
     `<meta name="description" content="${esc(meta.description)}" />`,
     `<link rel="canonical" href="${esc(canonical)}" />`,
     ...(meta.notFound ? ['<meta name="robots" content="noindex" />'] : []),
-    `<meta property="og:title" content="${esc(title)}" />`,
+    `<meta property="og:title" content="${shareTitle}" />`,
     `<meta property="og:description" content="${esc(meta.description)}" />`,
-    `<meta property="og:url" content="${esc(canonical)}" />`,
+    `<meta property="og:url" content="${esc(`${PUBLIC_URL}${meta.notFound ? meta.canonicalPath : meta.picturePath ?? meta.canonicalPath}`)}" />`,
     `<meta property="og:type" content="website" />`,
     `<meta property="og:site_name" content="${esc(SITE_NAME)}" />`,
+    `<meta property="og:image" content="${picture}" />`,
+    `<meta property="og:image:type" content="image/png" />`,
+    `<meta property="og:image:width" content="1200" />`,
+    `<meta property="og:image:height" content="630" />`,
+    `<meta property="og:image:alt" content="${shareTitle}" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${esc(title)}" />`,
+    `<meta name="twitter:title" content="${shareTitle}" />`,
     `<meta name="twitter:description" content="${esc(meta.description)}" />`,
+    `<meta name="twitter:image" content="${picture}" />`,
   ].map(l => `    ${l}`).join('\n')
 }
 

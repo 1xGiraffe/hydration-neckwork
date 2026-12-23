@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../src/services/explorerAssets.ts'
 import { setForumSnapshotForTest, type ForumPostMeta } from '../src/services/forumStore.ts'
 import { ICON_ORIGIN } from '../src/routes/pagePreconnects.ts'
-import { pageMeta, renderHead, renderPage, renderBody, pagePreloads, parseRouteChunks, renderPreloads, PUBLIC_URL, UNBOUNDED_PREFIXES, ACTIVITY_PAGES, FIXED_PAGE_PATHS, __testing, setReferendumStatusesForTest } from '../src/routes/seo.ts'
+import { pageMeta, pagePicture, renderHead, renderPage, renderBody, pagePreloads, parseRouteChunks, renderPreloads, PUBLIC_URL, SECURITY_SECTIONS, UNBOUNDED_PREFIXES, ACTIVITY_PAGES, FIXED_PAGE_PATHS, __testing, setReferendumStatusesForTest } from '../src/routes/seo.ts'
 
 // The real shell this rewrites, not a stand-in: what matters is that the regex
 // finds the tags THIS file actually ships, so the test has to read it.
@@ -15,8 +15,8 @@ const HOST = 'https://hydration-explorer.neckwork.net'
 
 describe('pageMeta names the page', () => {
   it('describes a hub from fixed copy', () => {
-    expect(pageMeta('/accounts').title).toBe('Accounts')
-    expect(pageMeta('/accounts').description).toMatch(/directory/i)
+    expect(pageMeta('/accounts').title).toBe('Hydration accounts: top holders by value')
+    expect(pageMeta('/accounts').description).toMatch(/^Every account on Hydration/)
     expect(pageMeta('/accounts').crawlerExcluded).toBeUndefined()
   })
 
@@ -26,7 +26,8 @@ describe('pageMeta names the page', () => {
 
   it('names a block from its id alone, and marks the class crawlers are kept out of', () => {
     const meta = pageMeta('/block/14871261')
-    expect(meta.title).toBe('Block #14,871,261')
+    expect(meta.title).toBe('Hydration block 14,871,261')
+    expect(meta.share?.title).toBe('Block 14,871,261')
     expect(meta.crawlerExcluded).toBe(true)
   })
 
@@ -44,17 +45,26 @@ describe('pageMeta names the page', () => {
     // schedule, an execution and a fill, all spelled as no one spells them.
     expect(pageMeta('/dca/37917').title).toBe('DCA schedule #37917')
     expect(pageMeta('/dca/37917').description).toMatch(/^DCA schedule #37917 on Hydration — .*execution/)
-    expect(pageMeta('/dca/15027912-e35').title).toBe('DCA execution 15027912-e35')
+    expect(pageMeta('/dca/15027912-e35').title).toBe('DCA execution in block 15,027,912 · event 35')
     expect(pageMeta('/dca/15027912-e35').description).toContain('one execution of a DCA schedule')
-    expect(pageMeta('/dca/15027912-35').title).toBe('DCA 15027912-35')
+    expect(pageMeta('/dca/15027912-35').title).toBe('DCA order in block 15,027,912 · extrinsic 35')
     expect(pageMeta('/dca/15027912-35').description).toContain('extrinsic 15027912-35')
-    expect(pageMeta('/otc-fill/14940263-e14').title).toBe('OTC order filled 14940263-e14')
-    expect(pageMeta('/otc-pull/1-e2').title).toBe('OTC order pulled 1-e2')
-    expect(pageMeta('/intent-place/1-e2').title).toBe('Limit order placed 1-e2')
-    expect(pageMeta('/intent-dca-trade/1-e2').title).toBe('DCA intent trade 1-e2')
-    expect(pageMeta('/cross-chain/1-e2').title).toBe('Cross-chain transfer 1-e2')
-    expect(pageMeta('/intent/340282366920938463463374607431768211456').title).toBe('ICE intent 340282366920938463463374607431768211456')
+    expect(pageMeta('/otc-fill/14940263-e14').title).toBe('OTC order filled in block 14,940,263 · event 14')
+    expect(pageMeta('/otc-pull/1-e2').title).toBe('OTC order pulled in block 1 · event 2')
+    expect(pageMeta('/intent-place/1-e2').title).toBe('Limit order placed in block 1 · event 2')
+    expect(pageMeta('/intent-dca-trade/1-e2').title).toBe('DCA intent trade in block 1 · event 2')
+    expect(pageMeta('/cross-chain/1-e2').title).toBe('Cross-chain transfer in block 1 · event 2')
+    // The number the order's own page shows: the low 64 bits of its id.
+    expect(pageMeta('/intent/33166845660863838750555242516370').title).toBe('ICE intent #20370')
     expect(pageMeta('/intent/1').description).toMatch(/limit order or DCA intent/)
+  })
+
+  it('names an extrinsic, an event and a transfer under way by where they are', () => {
+    expect(pageMeta('/extrinsic/14871261-2').title).toBe('Extrinsic 2 in block 14,871,261')
+    expect(pageMeta(`/extrinsic/0x${'ab'.repeat(32)}`).title).toBe('Extrinsic 0xabab…abab')
+    expect(pageMeta('/event/14871261-7').title).toBe('Event 7 in block 14,871,261')
+    expect(pageMeta(`/journey/73-${'0'.repeat(64)}-120`).title).toBe('Cross-chain transfer #120')
+    expect(pageMeta(`/journey/0x${'cd'.repeat(32)}`).title).toBe('Cross-chain transfer 0xcdcd…cdcd')
   })
 
   it('has a product word for every activity slug, in the product’s own spelling', () => {
@@ -77,7 +87,8 @@ describe('pageMeta names the page', () => {
 
   it('describes a cross-chain destination from the constant list, and calls an unknown one missing', () => {
     const zec = pageMeta('/asset/xc/zec')
-    expect(zec.title).toBe('ZEC · cross-chain')
+    expect(zec.title).toBe('ZEC cross-chain swaps from Hydration')
+    expect(zec.share?.title).toBe('Swap from Hydration into ZEC')
     expect(zec.notFound).toBeUndefined()
     // The chain is named only when the asset's name has not already said it.
     expect(zec.description).toMatch(/^Zcash \(ZEC\) — /)
@@ -88,6 +99,28 @@ describe('pageMeta names the page', () => {
     expect(pageMeta('/asset/xc/ZEC').canonicalPath).toBe('/asset/xc/zec')
     // The list is a constant, so absence from it is known, not "not loaded yet".
     expect(pageMeta('/asset/xc/doge').notFound).toBe(true)
+  })
+
+  it('describes the asset hubs in a length a search result shows whole', () => {
+    for (const path of ['/assets', '/omnipool', '/liquidity', '/hdx', '/hollar', '/juicer', '/bil', '/oracles', '/hollar-bonds', '/hdx-bonds']) {
+      const { description } = pageMeta(path)
+      expect(description.length, path).toBeGreaterThanOrEqual(80)
+      expect(description.length, path).toBeLessThanOrEqual(160)
+    }
+  })
+
+  it('gives the site\u2019s own pages and the security sections a specific title and a description a chat shows whole', () => {
+    __testing.setVolumeSnapshot(null)
+    const sections = Object.keys(SECURITY_SECTIONS).map(s => `/security/${s}`)
+    const paths = ['/', '/volume', '/revenue', '/revenue/users', '/revenue/protocol', '/security', ...sections, '/mcp', '/notifications', '/api-tokens']
+    for (const path of paths) {
+      const { title, description } = pageMeta(path)
+      expect(title.length, path).toBeLessThanOrEqual(60)
+      expect(description.length, path).toBeGreaterThanOrEqual(80)
+      expect(description.length, path).toBeLessThanOrEqual(160)
+    }
+    expect(new Set(paths.map(p => pageMeta(p).description)).size).toBe(paths.length)
+    expect(pageMeta('/security/wormhole').title).toBe('Wormhole \u00b7 Hydration security')
   })
 
   it('names a pool by its share token, and says nothing about one an unloaded registry lacks', () => {
@@ -168,7 +201,7 @@ describe('fixed pages', () => {
 
   it('states /volume\u2019s figures once its snapshot is resident, and its fixed copy before', () => {
     __testing.setVolumeSnapshot(null)
-    expect(pageMeta('/volume')).toMatchObject({ title: 'Volume', crumbs: [['Home', '/']] })
+    expect(pageMeta('/volume')).toMatchObject({ title: 'Hydration trading volume by venue, pool and asset', crumbs: [['Home', '/']] })
     expect(pageMeta('/volume').facts).toBeUndefined()
     __testing.setVolumeSnapshot({
       asOf: '2026-10-02T08:00:00.000Z', d1: 2_576_474, d7: 17_300_000, d30: 60_120_000, trades1: 24_310,
@@ -243,11 +276,11 @@ describe('renderHead', () => {
 
 describe('the Revenue overview and its two subpages', () => {
   it('names each page by its metric, under the overview in the trail', () => {
-    expect(pageMeta('/revenue')).toMatchObject({ title: 'Revenue', crumbs: [['Home', '/']] })
+    expect(pageMeta('/revenue')).toMatchObject({ title: 'Hydration revenue: what users and the protocol earn', crumbs: [['Home', '/']] })
     expect(pageMeta('/revenue').description).toMatch(/User Revenue.*Protocol Revenue/)
-    expect(pageMeta('/revenue/users')).toMatchObject({ title: 'User Revenue', crumbs: [['Home', '/'], ['Revenue', '/revenue']] })
+    expect(pageMeta('/revenue/users')).toMatchObject({ title: 'User Revenue: what people earn on Hydration', crumbs: [['Home', '/'], ['Revenue', '/revenue']] })
     expect(pageMeta('/revenue/users').description).toMatch(/net/)
-    expect(pageMeta('/revenue/protocol')).toMatchObject({ title: 'Protocol Revenue', crumbs: [['Home', '/'], ['Revenue', '/revenue']] })
+    expect(pageMeta('/revenue/protocol')).toMatchObject({ title: 'Protocol Revenue: what Hydration earns, by source', crumbs: [['Home', '/'], ['Revenue', '/revenue']] })
   })
 
   // What a hard navigation (a crawler, a chat preview, a reload) is served:
@@ -256,7 +289,7 @@ describe('the Revenue overview and its two subpages', () => {
     for (const path of ['/revenue/users', '/revenue/protocol']) {
       const meta = pageMeta(path)
       const html = renderPage(shell, path)
-      expect(html.match(/<title>[^<]*<\/title>/g), path).toEqual([`<title>${meta.title} · Hydration Explorer</title>`])
+      expect(html.match(/<title>[^<]*<\/title>/g), path).toEqual([`<title>${meta.title}</title>`])
       expect(html, path).toContain(`<meta name="description" content="${meta.description.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" />`)
       expect(html, path).toContain(`<link rel="canonical" href="${PUBLIC_URL}${path}" />`)
     }
@@ -282,7 +315,7 @@ describe('renderPage rewrites the shell rather than appending to it', () => {
   it('drops the shell’s generic copy for the page’s own', () => {
     expect(shell).toContain('Explore Hydration: accounts, assets, pools, governance and cross-chain activity, block by block.')
     expect(out).not.toContain('Explore Hydration: accounts, assets, pools, governance and cross-chain activity, block by block.')
-    expect(out).toContain('<title>Block #14,871,261 · Hydration Explorer</title>')
+    expect(out).toContain('<title>Hydration block 14,871,261</title>')
   })
 
   it('keeps everything else in the shell — the bundle, the icons, the theme script', () => {
@@ -361,6 +394,15 @@ describe('every form of an address is stated, not just the one the page shows', 
     const meta = pageMeta(`/account/${POLKADOT}`)
     expect(meta.title).toBe('Hydration account 14gxC4…1ebc')
     expect(meta.description).toContain(POLKADOT)
+  })
+
+  it('gives a chat the name the page shows: the emoji’s, for an account without one', () => {
+    const meta = pageMeta(`/account/${POLKADOT}`)
+    expect(meta.share!.title).toMatch(/^[A-Z][A-Za-z -]+ · 14gxC4…1ebc$/)
+    expect(meta.share!.title).not.toContain('Hydration')
+    const head = renderHead(meta, `/account/${POLKADOT}`)
+    expect(head).toContain(`<meta property="og:title" content="${meta.share!.title}" />`)
+    expect(head).toContain('<title>Hydration account 14gxC4…1ebc</title>')
   })
 
   it('points every form of the address at the one canonical URL the sitemap lists', () => {
@@ -507,7 +549,8 @@ describe('asset head without a registry name', () => {
     expect(meta.title).toBe('XYZ price, liquidity and holders on Hydration')
     expect(meta.heading).toBe('XYZ')
     expect(meta.description).toMatch(/^XYZ on Hydration: /)
-    expect(pageMeta('/holders/77777').description).toBe('Who holds XYZ on Hydration, largest first.')
+    expect(pageMeta('/holders/77777').description).toBe('Who holds XYZ on Hydration, largest first, with each one’s balance, its value and its share of the total.')
+    expect(pageMeta('/holders/77777').share?.title).toBe('XYZ holders')
   })
 })
 
@@ -556,6 +599,7 @@ describe('governance forum pages', () => {
     ]) })
     const empty = pageMeta('/governance/motion/tc/462')
     expect(empty.thin).toBe(true)
+    expect(empty.title).toBe('Technical committee motion #462')
     expect(renderHead(empty, '/governance/motion/tc/462')).toContain('<meta name="robots" content="noindex" />')
     expect(pageMeta('/governance/motion/tc/12').thin).toBeUndefined()
     // Only the archive is judged so: a discussion's page is its thread.
@@ -589,6 +633,40 @@ describe('governance forum pages', () => {
       expect(ref.description.startsWith('Confirming. ')).toBe(true)
       expect(ref.facts).toContainEqual(['Status', 'confirming'])
       expect(renderHead(ref, '/referendum/opengov/411')).toContain('content="website"')
+      // The page's word for a passed one, and a picture whose address moves with the status and by the day.
+      const now = new Date('2026-12-22T10:00:00Z'), picture = pagePicture(ref, '/referendum/opengov/411', now)
+      expect(pagePicture(ref, '/referendum/opengov/411', new Date('2026-12-23T10:00:00Z'))).not.toBe(picture)
+      setReferendumStatusesForTest(new Map([['opengov:411', 'executed']]))
+      const passed = pageMeta('/referendum/opengov/411')
+      expect(passed.description.startsWith('Approved. ')).toBe(true)
+      expect(pagePicture(passed, '/referendum/opengov/411', now)).not.toBe(picture)
+    } finally {
+      setReferendumStatusesForTest(null)
+    }
+  })
+
+  it('moves a post\'s picture when its title changes and gives a hidden one the site\'s', () => {
+    const now = new Date('2026-12-22T10:00:00Z')
+    const picture = (p: Partial<ForumPostMeta>) => {
+      setForumSnapshotForTest({ posts: new Map([['s8', meta({ postId: 's8', title: 'First', ...p })]]) })
+      return pagePicture(pageMeta('/discussions/s8'), '/discussions/s8', now)
+    }
+    const first = picture({})
+    expect(first).toMatch(/^\/og\/discussions\/s8\.png\?v=\d+\.20261222-[0-9a-f]{8}$/)
+    expect(picture({})).toBe(first)
+    expect(picture({ title: 'Second' })).not.toBe(first)
+    expect(picture({ hidden: true })).toBe('/og-image.png')
+    expect(picture({ deleted: true })).toBe('/og-image.png')
+  })
+
+  it('knows a referendum the chain has before the forum describes it, and names it shortly in a chat', () => {
+    setForumSnapshotForTest({ posts: new Map([['opengov:433', meta({ postId: 'opengov:433', kind: 'opengov', title: 'Convert WBTC' })]]) })
+    setReferendumStatusesForTest(new Map([['opengov:434', 'submitted']]))
+    try {
+      expect(pageMeta('/referendum/opengov/433').share?.title).toBe('Referendum #433: Convert WBTC')
+      expect(pageMeta('/referendum/opengov/434').notFound).toBeUndefined()
+      expect(pageMeta('/referendum/opengov/434').share?.title).toBe('Referendum #434')
+      expect(pageMeta('/referendum/opengov/435').notFound).toBe(true)
     } finally {
       setReferendumStatusesForTest(null)
     }

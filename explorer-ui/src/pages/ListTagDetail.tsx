@@ -4,6 +4,7 @@ import { useListTag, useListTagActivityCounts, useListTagListCount, useListTagMe
 import { useSession } from '../session'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { tagTitle } from '../pageTitles'
 import { paths, useQueryValue, setQuery, Link } from '../router'
 import { Crumbs, AddrPill, Copy, ProfilePageSkeleton, DetailTabs, TableSkeleton, TagIcon, accountHref, rowNav } from '../components/ui'
 import { AccountsTable } from '../components/AccountsTable'
@@ -72,7 +73,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
   const activityTotal = useListTagListCount(listId, tagId, activityListCount('all', '', {}))
   const votesTotal = useListTagListCount(listId, tagId, voteListCount())
   const valueEvents = useListTagValueEvents(listId, tagId)
-  useDocumentTitle(data?.name)
+  useDocumentTitle(data ? tagTitle(data.name, data.members?.length ?? 0) : null)
   const now = useNow()
   const { data: stats } = useStats(!!data?.activeDcas?.length)
   const headBlock = stats?.headBlock ?? 0

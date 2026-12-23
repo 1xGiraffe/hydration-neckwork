@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { FIXED_PAGE_PATHS, pageMeta, renderHead } from '../src/routes/seo.ts'
-import { PAGE_TITLES, accountTitle, documentTitle, referendumTitle } from '../src/routes/pageTitles.ts'
+import { PAGE_TITLES, accountTitle, documentTitle, listTitle, referendumTitle, tagTitle } from '../src/routes/pageTitles.ts'
 
 // The head renderer and the app title a page from one module, copied into each
 // image's own build context. A crawler indexes the title the app leaves behind, so
@@ -26,6 +26,13 @@ describe('page titles', () => {
     const meta = pageMeta('/assets')
     expect(renderHead(meta, '/assets')).toContain(`<title>${documentTitle(meta.title)}</title>`)
     expect(documentTitle(PAGE_TITLES['/'])).toBe(PAGE_TITLES['/'])
+  })
+
+  it('tell a tag from the pool or asset of the same name', () => {
+    expect(tagTitle('Omnipool', 1)).toBe('Omnipool account on Hydration')
+    expect(tagTitle('Kraken', 7)).toBe('Kraken accounts on Hydration')
+    expect(tagTitle('Hydration Multisig', 2)).toBe('Hydration Multisig accounts')
+    expect(listTitle('whales')).toBe('whales · account list')
   })
 
   it('name an account and a referendum the way the head does', () => {

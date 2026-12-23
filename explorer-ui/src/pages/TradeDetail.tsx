@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useTrade } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { rowTitle } from '../pageTitles'
 import { Link, paths, redirect } from '../router'
 import { Crumbs, Usd, ExactAmt, CopyValue, AddrPill, AssetChip, FeeAmount, hasTip, hasGas, StatusBadge, FinalizedBadge, MomentLink, PoolBadge, poolHref, SkeletonRows, AwaitingBlockCard } from '../components/ui'
 import { blockOf } from '../utils/activityIds'
@@ -99,7 +100,7 @@ export function TradeDetailPage({ id, slug = 'swap' }: { id: string; slug?: 'swa
   const bondPage = bondSale?.family ? `${paths.bonds(bondSale.family)}${bondSale.round != null ? `#round-${bondSale.round}` : ''}` : null
   // Until the trade is known the title stays as the page arrived (the server names a
   // bond purchase as one), rather than guessing "Swap".
-  useDocumentTitle(data ? `${label} ${id}` : null)
+  useDocumentTitle(data ? rowTitle(label, id) : null)
   // Canonicalize /swap ↔ /dca once the data says which it is.
   useEffect(() => {
     if (!data) return

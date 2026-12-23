@@ -2,6 +2,7 @@ import { Fragment, useEffect } from 'react'
 import { useBlockActivity, useEventAt, useExtrinsic, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { rowTitle } from '../pageTitles'
 import { Link, paths, redirect, ACTIVITY_SLUG_TAB, type ActivitySlug } from '../router'
 import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, bilPositionsLabel, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName, ForeignAddr } from '../components/ActivityTable'
 import { JourneyCard, JourneyStepItem } from '../components/JourneyTimeline'
@@ -77,7 +78,7 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
   const bondSale = row?.bondSale ?? null
   const title = (row && bondSaleLabel(row)) ?? label
   const bondPage = bondSale?.family ? `${paths.bonds(bondSale.family)}${bondSale.round != null ? `#round-${bondSale.round}` : ''}` : null
-  useDocumentTitle(`${title} ${id}`)
+  useDocumentTitle(rowTitle(title === 'Cross-chain' ? 'Cross-chain transfer' : title, id))
   const voteSub = row?.type === 'vote'
     ? [voteSideLabel(row.voteSide), convictionLabel(row.voteConviction),
       row.voteRef ? voteSubjectLabel(row.voteRef, row.voteRefPallet, row.voteRefTitle) : null].filter(Boolean).join(' · ')

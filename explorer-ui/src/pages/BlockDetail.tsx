@@ -3,6 +3,7 @@ import { useBlock, useBlockActivity, useStats } from '../hooks/useExplorerData'
 import { foldIcePotTrades } from '../utils/extrinsicActivity'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { blockTitle } from '../pageTitles'
 import { Link, paths, navigate } from '../router'
 import { Crumbs, F, AddrPill, CallPill, StatusBadge, FinalizedBadge, JsonView, SkeletonRows, EmptyRow, Dash, AwaitingBlockCard } from '../components/ui'
 import { useAwaitingBlock } from '../hooks/useAwaitingBlock'
@@ -60,7 +61,7 @@ function FutureBlock({ height, head, headTime, now, blockSec }: { height: number
 }
 
 export function BlockDetail({ height }: { height: number }) {
-  useDocumentTitle(`Block #${height.toLocaleString('en-US')}`)
+  useDocumentTitle(blockTitle(height))
   const { data: stats } = useStats()
   const headBlock = stats?.headBlock ?? 0
   const isFuture = headBlock > 0 && height > headBlock

@@ -109,7 +109,7 @@ describe('robots.txt and the sitemap are written from one list', () => {
   it('closes account pages to ExaSearchBot only, keeping every rule `*` has', () => {
     for (const text of [robotsTxt(), robots]) {
       const groups = robotsGroups(text)
-      expect([...groups.keys()]).toEqual(['*', 'ExaSearchBot'])
+      expect([...groups.keys()]).toEqual(['*', 'Twitterbot', 'ExaSearchBot'])
       const all = groups.get('*')!
       const exa = groups.get('ExaSearchBot')!
       expect(all).not.toContain('Disallow: /account/')

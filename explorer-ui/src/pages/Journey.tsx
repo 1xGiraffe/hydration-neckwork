@@ -2,6 +2,7 @@ import { Fragment, useEffect } from 'react'
 import { useJourney } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { journeyTitle } from '../pageTitles'
 import { paths, redirect } from '../router'
 import { ApiError } from '../api/explorer'
 import { AddrPill, AssetChip, Crumbs, ExactAmt, LoadError, SkeletonRows, Usd } from '../components/ui'
@@ -20,7 +21,7 @@ function End({ end }: { end: JourneyEnd }) {
 export function Journey({ id }: { id: string }) {
   const { data, error, isLoading, refetch } = useJourney(id)
   const now = useNow()
-  useDocumentTitle(`Cross-chain transfer ${shortMessageId(id)}`)
+  useDocumentTitle(journeyTitle(id))
   const home = data?.activity ? paths.activityDetail('cross-chain', `${data.activity.blockHeight}-e${data.activity.eventIndex}`) : null
   useEffect(() => { if (home) redirect(home) }, [home])
   const url = vaaUrl(id)

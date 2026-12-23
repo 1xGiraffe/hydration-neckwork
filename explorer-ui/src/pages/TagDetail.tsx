@@ -5,6 +5,7 @@ import { useTag, useTagActivityCounts, useTagListCount, useTagMembers, useTagVal
 import { WithNow } from '../hooks/useNow'
 import { api, PUBLIC_LIST_TAG } from '../api/explorer'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
+import { tagTitle } from '../pageTitles'
 import { paths, useQueryValue, setQuery } from '../router'
 import { Crumbs, AddrPill, Copy, ProfilePageSkeleton, DetailTabs, TableSkeleton, TagIcon, accountHref, rowNav } from '../components/ui'
 import { AccountsTable } from '../components/AccountsTable'
@@ -129,7 +130,7 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
   // mark moves (useActivityMark.ts); without a mark it polls.
   const markFeed = typeof data?.activityMark === 'number' ? markFeedOf({ kind: 'tag', tagId }) : undefined
   useActivityMarkRefresh(markFeed ?? null, data?.activityMark)
-  useDocumentTitle(data?.name)
+  useDocumentTitle(data ? tagTitle(data.name, data.members?.length ?? 0) : null)
   const { data: stats } = useStats(!!data?.activeDcas?.length)
   const headBlock = stats?.headBlock ?? 0
   const rawView = useQueryValue('view', 'overview')
