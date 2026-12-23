@@ -17,6 +17,8 @@ import { watch } from './watch.js'
 //   --backfill=xcm         the origin of each arrival still without a sender,
 //                          --since=YYYY-MM-DD, --until=YYYY-MM-DD, --chain=polkadot:1000,
 //                          --pace-ms=600 (the least time between requests to one chain)
+//   --backfill=senders     the person behind each transfer recorded under a helper contract or
+//                          a bridge's relayer, --chain=ethereum:1
 //   --dry-run              with --backfill: read and count, write nothing
 //
 // Every mode writes the same replay-safe facts, so any of them can be repeated or run
@@ -33,7 +35,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => 
 try {
   const backfill = stringOption('backfill')
   if (backfill) {
-    if (!['wormhole', 'snowbridge', 'receipts', 'relay', 'xcm'].includes(backfill)) throw new Error(`unknown --backfill=${backfill}`)
+    if (!['wormhole', 'snowbridge', 'receipts', 'relay', 'xcm', 'senders'].includes(backfill)) throw new Error(`unknown --backfill=${backfill}`)
     await runBackfill(backfill as BackfillName, {
       client, urls, hydrationUrl: config.RPC_URL, wormholescanUrl, log, signal: stop.signal, dryRun: hasFlag('dry-run'),
       fromBlock: integerOption('from-block', 0), toBlock: integerOption('to-block', 0),

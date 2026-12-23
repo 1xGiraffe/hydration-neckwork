@@ -5,9 +5,10 @@ import {
 } from './evm.js'
 import { resumeAt, type FollowerContext, type FollowerStatus } from './followSubstrate.js'
 import { RpcLagging, type RpcCall, type RpcPool } from './rpc.js'
+import { helperCaller, type SendReceipt } from './sendHelpers.js'
 import { TentativeFacts } from './tentative.js'
 import type { Transceivers } from './transceivers.js'
-import { HYDRATION, observation, wormholeIdOf, type Observation } from './types.js'
+import { factKey, HYDRATION, observation, wormholeIdOf, type Observation } from './types.js'
 import { instructionsOf, readOnwardMessage } from './xcm.js'
 
 /**
@@ -27,6 +28,8 @@ const hexOf = (n: number): string => '0x' + n.toString(16)
 // Faster than any followed chain makes blocks, with room for endpoints that disagree a little.
 const FASTEST_BLOCK_MS = 50
 const HEAD_LEAP = 5_000
+/** How long an endpoint is asked for a receipt it does not have. */
+const UNNAMED_FOR_MS = 86_400_000
 
 /** One EVM chain's reader: the bridge contracts' logs, newest blocks first, then finality. */
 export class EvmFollower {
@@ -40,6 +43,9 @@ export class EvmFollower {
   private readonly maxCatchUp: number
   private readonly tentative = new TentativeFacts(0)
   private readonly blockTimes = new Map<string, number>()
+  /** Transfers shown before it is known who called the helper that made them, and those callers by transaction. */
+  private readonly unnamed = new Map<string, Observation>()
+  private readonly callers = new Map<string, string>()
   private cursor: number
   private lastHead = 0
   private lastHeadAtMs = 0
@@ -109,6 +115,7 @@ export class EvmFollower {
       this.status = { reader: this.readerName, height: to, head, headTimeMs: this.ctx.now() }
     }
     this.status = { reader: this.readerName, height: this.cursor, head, headTimeMs: this.ctx.now() }
+    await this.nameCallers()
   }
 
   /** Every fact in a block range, read in spans the endpoints accept. */
@@ -202,9 +209,33 @@ export class EvmFollower {
     })
   }
 
+  // The transfer is on its way to the page already; a read that fails here holds nothing up
+  // and is made again by the next tick.
+  private async nameCallers(): Promise<void> {
+    const now = this.ctx.now()
+    for (const [key, f] of this.unnamed) if (now - f.blockTimeMs > UNNAMED_FOR_MS) this.unnamed.delete(key)
+    const waiting = [...this.unnamed.values()].slice(0, 20)
+    if (!waiting.length) return
+    const receipts = await this.rpc.batch<SendReceipt | null>(waiting.map((f): RpcCall => ['eth_getTransactionReceipt', [f.txHash]])).catch(() => [])
+    const named = waiting.filter((f, i) => {
+      const receipt = receipts[i]
+      if (!receipt) return false
+      const caller = helperCaller(receipt, String(f.detail.helper))
+      if (caller) this.callers.set(f.txHash, caller)
+      else this.unnamed.delete(factKey(f))
+      return caller !== ''
+    })
+    while (this.callers.size > 2_000) this.callers.delete(this.callers.keys().next().value!)
+    this.write(named, true)
+  }
+
   private write(facts: Observation[], settled = false): void {
-    const fresh = settled ? facts : this.tentative.accept(facts)
+    const fresh = (settled ? facts : this.tentative.accept(facts)).map(f => f.detail.helper && !f.sender ? { ...f, sender: this.callers.get(f.txHash) ?? '' } : f)
     if (!fresh.length) return
+    for (const f of fresh) {
+      if (f.detail.helper && !f.sender && !f.dropped) this.unnamed.set(factKey(f), f)
+      else this.unnamed.delete(factKey(f))
+    }
     this.ctx.book.note(fresh)
     this.ctx.emit(fresh)
   }

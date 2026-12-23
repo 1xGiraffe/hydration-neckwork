@@ -132,6 +132,8 @@ const field = (args: unknown, name: string): unknown => (args as Record<string, 
 const hex = (v: unknown): string | null => typeof v === 'string' ? v.toLowerCase() : null
 
 const ASSET_HUB = 1000
+// Its transactions deliver other networks' messages: who signed one only carried it.
+const BRIDGE_HUB = 'polkadot:1002'
 /** The relay chain, where a message's recipient is named by parachain. */
 export const RELAY = 0
 
@@ -207,7 +209,7 @@ function sendFact(s: SendFact): Observation {
     blockHeight: block.height, blockHash: block.hash, blockTimeMs: block.timeMs, eventIndex: event?.index ?? 0,
     // Hook-dispatched sends have no transaction; naming the block's inherent would be wrong.
     txHash: signer && extrinsic ? blake2AsHex(extrinsic, 256) : '',
-    sender: hop ? '' : (sent ? accountOf(field(sent.args, 'origin')) : null) ?? facts.sender ?? signer ?? '',
+    sender: hop ? '' : (sent ? accountOf(field(sent.args, 'origin')) : null) ?? facts.sender ?? (s.chain === BRIDGE_HUB ? null : signer) ?? '',
     recipient: facts.recipient ?? '',
     assets: facts.assets,
     detail: { messageHash: s.hash, ...(index == null ? {} : { extrinsicIndex: index }), ...(s.via ? { via: s.via } : {}) },

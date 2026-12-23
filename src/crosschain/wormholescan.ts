@@ -16,6 +16,7 @@ interface Operation {
 }
 
 const NATIVE_ACCOUNT = /^[\w.:-]{1,128}$/
+const EVM_ACCOUNT = /^0x[0-9a-f]{40}$/i
 const VAA_ID = /^\d{1,5}\/[0-9a-f]{64}\/\d{1,20}$/
 const str = (v: unknown): string => typeof v === 'string' ? v : ''
 const time = (v: unknown): number => { const t = Date.parse(str(v)); return Number.isFinite(t) ? t : 0 }
@@ -57,17 +58,17 @@ export function operationFacts(raw: unknown, transceivers: Pick<Transceivers, 'h
   const ntt = decodeNttPayload(vaa.payload)
   if (!ntt || (vaa.emitterChain !== HYDRATION_WORMHOLE_ID && ntt.toChain !== HYDRATION_WORMHOLE_ID)) return []
   const chain = wormholeChain(vaa.emitterChain)
-  const fields = nttSentFields(ntt, chain)
+  const from = str(op.sourceChain?.from)
+  const fields = nttSentFields(ntt, chain, EVM_ACCOUNT.test(from) ? from.toLowerCase() : '')
   const stated = time(op.sourceChain?.timestamp)
   const sentAt = Math.abs(stated - vaa.timestampMs) < NEAR_MS ? stated : vaa.timestampMs
-  const from = str(op.sourceChain?.from)
   const out = [
     observation({
       ...fields, journeyId: id, stage: 'sent', chain, sub: 'wormholescan', blockTimeMs: sentAt,
       txHash: txHash(op.sourceChain?.transaction?.txHash, vaa.emitterChain),
       // Wormholescan names the source account in its chain's own notation (a base58 Solana
       // address), which the 32-byte payload field cannot be turned back into for every chain.
-      detail: { nttMessageId: ntt.messageId, ...(NATIVE_ACCOUNT.test(from) ? { senderNative: from } : {}) },
+      detail: { ...fields.detail, ...(NATIVE_ACCOUNT.test(from) ? { senderNative: from } : {}) },
       finalized: true,
     }),
     vaaFact(id, vaa, chain, vaa.timestampMs),

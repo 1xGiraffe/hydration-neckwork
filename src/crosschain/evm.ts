@@ -1,3 +1,4 @@
+import { isSendHelper } from './sendHelpers.js'
 import { HYDRATION, HYDRATION_PARA_ID, HYDRATION_WORMHOLE_ID, observation, wormholeChain, type JourneyAsset, type Observation } from './types.js'
 
 // Reading EVM logs for transfers to and from Hydration: the Snowbridge gateway on
@@ -229,11 +230,16 @@ export function decodePublished(log: EvmLog, wormholeId: number): PublishedMessa
   return { journeyId: `${wormholeId}/${emitter}/${sequence}`, emitter, sequence: sequence.toString(), payload, consistency: Number(consistency) }
 }
 
-/** One NTT transfer as a 'sent' fact, whoever reported it. */
-export function nttSentFields(ntt: NttPayload, fromChain: string): Pick<Observation, 'protocol' | 'originChain' | 'destChain' | 'sender' | 'recipient' | 'assets'> {
+/**
+ * One NTT transfer as a 'sent' fact, whoever reported it. A transfer made through a helper
+ * is its caller's, who is '' until known; `detail.helper` says which contract stood between.
+ */
+export function nttSentFields(ntt: NttPayload, fromChain: string, caller = ''): Pick<Observation, 'protocol' | 'originChain' | 'destChain' | 'sender' | 'recipient' | 'assets' | 'detail'> {
+  const sender = wormholeAddress(ntt.sender)
+  const helped = isSendHelper(fromChain, sender)
   return {
     protocol: 'wormhole', originChain: fromChain, destChain: wormholeChain(ntt.toChain),
-    sender: wormholeAddress(ntt.sender), recipient: wormholeAddress(ntt.to),
+    sender: helped ? caller : sender, recipient: wormholeAddress(ntt.to), detail: { nttMessageId: ntt.messageId, ...(helped ? { helper: sender } : {}) },
     assets: [{ id: `ntt:${wormholeAddress(ntt.toChain === HYDRATION_WORMHOLE_ID ? ntt.recipientManager : ntt.sourceManager)}`, amount: ntt.amount, decimals: ntt.decimals }],
   }
 }
@@ -267,7 +273,7 @@ export function wormholeFacts(logs: readonly EvmLog[], wormholeId: number, ctx: 
       const fields = nttSentFields(ntt!, context.chain)
       out.push(observation({
         ...fields, ...place(log, context), journeyId: message.journeyId, stage: 'sent',
-        detail: { nttMessageId: ntt!.messageId, consistency: message.consistency, ...(relayed ? { settles: relayed.fast.message.journeyId } : {}) },
+        detail: { ...fields.detail, consistency: message.consistency, ...(relayed ? { settles: relayed.fast.message.journeyId } : {}) },
       }))
       if (!relayed) continue
       out.push(observation({

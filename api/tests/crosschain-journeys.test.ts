@@ -42,6 +42,14 @@ describe('folding a journey from its facts', () => {
     expect(j).toMatchObject({ sender: SENDER, senderNative: 'native', sent: { txHash: '0xscan', finalized: true } })
   })
 
+  it('names the sender as soon as any reading does, when the transfer came first', () => {
+    const shown = wormhole({ sender: '', finalized: false, detail: { helper: '0xhelper' } })
+    const listed = wormhole({ sub: 'wormholescan', sender: USER, detail: { helper: '0xhelper', senderNative: USER } })
+    expect(foldJourney(VAA, [shown])).toMatchObject({ sender: '', sent: { txHash: '0xaa' } })
+    expect(foldJourney(VAA, [shown, listed])!.sender).toBe(USER)
+    expect(foldJourney(VAA, [{ ...shown, sender: SENDER, finalized: true }, listed])!.sender).toBe(SENDER)
+  })
+
   it('starts a journey where its id was seen first, not at an answer under the same topic', () => {
     const j = foldJourney(TOPIC, [fact({ chain: 'polkadot:2034', origin: 'polkadot:2034', dest: 'polkadot:1000', timeMs: T + 12_000 }), fact({})])!
     expect(j).toMatchObject({ origin: 'polkadot:1000', dest: 'polkadot:2034' })

@@ -1,6 +1,7 @@
 import type { ClickHouseClient } from '../db/client.js'
 import { factKey, observationVersion, type JourneyAsset, type Observation, type Stage } from './types.js'
 import type { FollowerStatus } from './followSubstrate.js'
+import { sendHelpers } from './sendHelpers.js'
 import type { Guardian } from './wormholescan.js'
 
 const time = (ms: number): string => new Date(ms).toISOString().replace('T', ' ').replace('Z', '')
@@ -75,7 +76,8 @@ export class CrosschainStore {
     const run = async (): Promise<void> => {
       while (this.queue.length) {
         const batch = this.queue.slice(0, BATCH)
-        await this.write(batch)
+        // One fact queued twice gets one version for both rows, so only its last reading goes.
+        await this.write([...new Map(batch.map(o => [`${factKey(o)}|${o.finalized}`, o])).values()])
         // Facts may have been queued behind these meanwhile; none before them.
         this.queue.splice(0, batch.length)
       }
@@ -121,6 +123,23 @@ export class CrosschainStore {
               FROM price_data.crosschain_observations FINAL
               WHERE journey_id IN (SELECT journey_id FROM price_data.crosschain_observations_recent WHERE stage = 'sent' AND block_time > now64(3) - toIntervalDay({days:UInt32}))`,
       query_params: { days }, format: 'JSONEachRow',
+      clickhouse_settings: { max_threads: 2, max_memory_usage: '1000000000' },
+    })
+    return (await res.json<StoredRow>()).map(fromRow)
+  }
+
+  /** The sends whose sender is still the helper contract that made them, or nobody. */
+  async sendsByHelper(): Promise<Observation[]> {
+    const helpers = sendHelpers()
+    const res = await this.client.query({
+      query: `SELECT journey_id, stage, chain, sub, protocol, origin_chain, dest_chain, block_height, block_hash,
+                     toUnixTimestamp64Milli(block_time) AS t, event_index, tx_hash, sender, recipient, assets, ok, detail, finalized, dropped
+              FROM price_data.crosschain_observations FINAL
+              WHERE stage = 'sent' AND dropped = 0 AND protocol = 'wormhole'
+                AND ((chain, sender) IN (SELECT tupleElement(h, 1), tupleElement(h, 2) FROM (SELECT arrayJoin(arrayZip({chains:Array(String)}, {addresses:Array(String)})) AS h))
+                  OR (sender = '' AND JSONExtractString(detail, 'helper') != ''))
+              ORDER BY block_time DESC, journey_id, sub`,
+      query_params: { chains: helpers.map(h => h.chain), addresses: helpers.map(h => h.address) }, format: 'JSONEachRow',
       clickhouse_settings: { max_threads: 2, max_memory_usage: '1000000000' },
     })
     return (await res.json<StoredRow>()).map(fromRow)

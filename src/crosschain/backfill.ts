@@ -1,17 +1,18 @@
 import type { ClickHouseClient } from '../db/client.js'
 import { JourneyBook } from './book.js'
 import { evmSettings, type RpcUrls } from './config.js'
-import { TOPIC } from './evm.js'
+import { TOPIC, wormholeFacts } from './evm.js'
 import { EvmFollower } from './followEvm.js'
 import { ChainHistory, mergeWindows, type TimeWindow } from './history.js'
 import { retiredRelayFacts } from './retiredRelay.js'
+import { helperCaller, type SendReceipt } from './sendHelpers.js'
 import { CrosschainStore } from './store.js'
 import { Transceivers } from './transceivers.js'
-import type { Observation } from './types.js'
+import { wormholeIdOf, type Observation } from './types.js'
 import { createPools, snowbridgeResolver } from './watch.js'
 import { LISTED_BY_EMITTER, messageFacts, operationFacts, Wormholescan } from './wormholescan.js'
 
-export type BackfillName = 'wormhole' | 'snowbridge' | 'receipts' | 'relay' | 'xcm'
+export type BackfillName = 'wormhole' | 'snowbridge' | 'receipts' | 'relay' | 'xcm' | 'senders'
 
 export interface BackfillOptions {
   client: ClickHouseClient; urls: RpcUrls; hydrationUrl: string; wormholescanUrl: string
@@ -34,6 +35,7 @@ export async function runBackfill(name: BackfillName, o: BackfillOptions): Promi
   else if (name === 'snowbridge') await snowbridge(o, save)
   else if (name === 'receipts') await receipts(o, store, save)
   else if (name === 'relay') await relay(o, save)
+  else if (name === 'senders') await senders(o, store, save)
   else await xcm(o, save)
   o.log(`backfill ${name}: ${written} facts${o.dryRun ? ' (dry run, nothing written)' : ''}`)
 }
@@ -87,6 +89,58 @@ async function relay(o: BackfillOptions, save: Save): Promise<void> {
   const base = createPools(o.urls, o.hydrationUrl).get('ethereum:8453')
   if (!o.wormholescanUrl || !base) throw new Error('needs WORMHOLE_SCAN_URL and an ethereum:8453 endpoint')
   await save(await retiredRelayFacts(o.client, new Wormholescan(o.wormholescanUrl), base, o.log))
+}
+
+// Transfers recorded under the contract or relayer that carried them, given to the person
+// who sent them. Each is looked for by that name, so what a run has settled the next one
+// no longer finds.
+async function senders(o: BackfillOptions, store: CrosschainStore, save: Save): Promise<void> {
+  const pools = createPools(o.urls, o.hydrationUrl, o.paceMs)
+  const transceivers = new Transceivers(await store.knownTransceivers())
+  const journeys = new Map<string, Observation[]>()
+  for (const f of await store.sendsByHelper()) if (!o.chain || o.chain === f.chain) journeys.set(f.journeyId, [...(journeys.get(f.journeyId) ?? []), f])
+  const counts = new Map<string, { receipt: number; wormholescan: number; unknown: number }>()
+  for (const stored of journeys.values()) {
+    if (o.signal.aborted) return
+    const [first] = stored
+    const receipt = await pools.get(first.chain)?.call<SendReceipt | null>('eth_getTransactionReceipt', [first.txHash]).catch(() => null) ?? null
+    const facts = namedSends(stored, receipt, transceivers)
+    const count = counts.get(first.chain) ?? { receipt: 0, wormholescan: 0, unknown: 0 }
+    count[!facts.length ? 'unknown' : receipt ? 'receipt' : 'wormholescan']++
+    counts.set(first.chain, count)
+    await save(facts)
+  }
+  for (const [chain, c] of counts) o.log(`${chain}: ${c.receipt} senders from the chain, ${c.wormholescan} from Wormholescan, ${c.unknown} still unknown`)
+  if (!o.chain || o.chain === 'polkadot:1002') await bridgeHubSends(o, pools, save)
+}
+
+/** One journey's stored sends with the helper's caller as their sender; none where nobody names them. */
+export function namedSends(stored: readonly Observation[], receipt: SendReceipt | null, transceivers: Pick<Transceivers, 'on'>): Observation[] {
+  const [first] = stored
+  const helper = String(first.detail.helper ?? first.sender)
+  // Without the receipt, Wormholescan's word for who signed.
+  const signer = stored.map(f => String(f.detail.senderNative ?? '').toLowerCase()).find(s => /^0x[0-9a-f]{40}$/.test(s)) ?? ''
+  const sender = receipt ? helperCaller(receipt, helper) : signer
+  if (!sender) return []
+  const named = stored.map(f => ({ ...f, sender, detail: { ...f.detail, helper } }))
+  if (!receipt || stored.some(f => f.sub === '')) return named
+  // The chain's own reading outlasts a later listing by Wormholescan that names nobody.
+  const id = wormholeIdOf(first.chain)!
+  const own = wormholeFacts(receipt.logs, id, () => ({ chain: first.chain, timeMs: first.blockTimeMs, finalized: true }), transceivers.on(id))
+  return [...named, ...own.filter(f => f.journeyId === first.journeyId).map(f => ({ ...f, sender }))]
+}
+
+// BridgeHub's transactions are signed by relayers. Reading a send there again leaves the
+// relayer out.
+async function bridgeHubSends(o: BackfillOptions, pools: ReturnType<typeof createPools>, save: Save): Promise<void> {
+  const res = await o.client.query({
+    query: `SELECT journey_id AS message_id, chain, intDiv(toUnixTimestamp64Milli(block_time), 1000) + 1 AS t
+            FROM price_data.crosschain_observations FINAL
+            WHERE stage = 'sent' AND dropped = 0 AND chain = 'polkadot:1002' AND sender != '' ORDER BY t DESC`,
+    format: 'JSONEachRow', clickhouse_settings: { max_threads: 2, max_memory_usage: '1000000000' },
+  })
+  const sends = await res.json<Arrival>()
+  if (sends.length) await search(o, pools, new Map(), new Map([['polkadot:1002', sends]]), save, (history, ids, windows) => history.onwardSends(ids, windows))
 }
 
 // Snowbridge first carried a transfer toward Hydration in mid 2024.
