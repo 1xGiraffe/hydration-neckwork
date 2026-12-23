@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- activity table exports slug/id/label helpers alongside its components */
-import { useMemo } from 'react'
+import { createContext, memo, useContext, useMemo } from 'react'
 import { Link, paths } from '../router'
 import type { ActivitySlug } from '../router'
 import { F, Amt, Usd, AddrPill, AssetChip, AssetAmount, AssetIcon, rowNav, Ago, Waiting, AccountEmoji, ShortAddr, TagIcon, tagMemberSuffix, VoteSideBadge, TableSkeleton, Dash, EmptyRow, ErrorRow, pendingRows, LiveAnchor, ContractGlyph, NATIVE_ASSET } from './ui'
@@ -639,6 +639,61 @@ function activityKey(r: ActivityRow): string {
     r.assetOut?.assetId ?? '', r.amountIn ?? r.amount ?? '', r.who?.accountId ?? '', r.mmMarketKey ?? ''].join('|')
 }
 
+// The table's clock, for the two parts of a row that state a relative time. Rows are
+// memoized on their own data, so a tick renders those parts and not the whole table.
+const RowClock = createContext(0)
+function RowTime({ ts, mempool }: { ts: string; mempool: boolean }) {
+  const now = useContext(RowClock)
+  return mempool ? <><PoolChip /><Waiting ts={ts} now={now} /></> : <Ago ts={ts} now={now} />
+}
+function ClockedDesc({ r }: { r: ActivityRow }) {
+  return <ActivityDesc r={r} now={useContext(RowClock)} />
+}
+
+const TableRow = memo(function TableRow({ r, noActor, fresh, dcaExecutionLinks }: { r: ActivityRow; noActor?: boolean; fresh: boolean; dcaExecutionLinks?: boolean }) {
+  const slug = activitySlug(r)
+  const aid = activityId(r, dcaExecutionLinks)
+  // De-emphasise low-/zero-value activity (null treated as low) so high-value rows stand out. Not hidden — just muted via the .dim class.
+  // A row that names an amount of a known asset but no value (a Juicer withdrawal
+  // request: shares, valued only when its unwind fixes them) is not dust.
+  const unvaluedAmount = r.valueUsd == null && r.asset != null && r.amount != null && r.amount !== '0'
+  const dim = !unvaluedAmount && (r.valueUsd == null || r.valueUsd < 10)
+  // Mempool rows are dry-run PROJECTIONS of transactions no block
+  // holds yet — specially marked (not dimmed like unfinalized: the
+  // point is to stand out), non-navigable, replaced by their
+  // unfinalized row on inclusion. Their hash link is the one
+  // navigation that already works.
+  const mempool = r.mempool === true
+  // Unfinalized rows ARE navigable: the block, extrinsic, trade and
+  // activity detail lookups all answer from the same pending layer
+  // this row came from, so the page opens (marked unfinalized) and
+  // upgrades itself when the block settles. A row with no
+  // coordinates to link — a hook-phase swap — still has no target.
+  // Sent on another chain, not here yet: a real transaction, only not one of
+  // ours, so it is marked rather than dimmed and opens its own page.
+  const inFlight = isInFlight(r)
+  const unfinalized = r.finalized === false && !mempool && !inFlight
+  const nav = aid && !mempool ? rowNav(activityHref(r, aid)) : null
+  const className = [nav?.className, dim ? 'dim' : null, fresh ? 'row-new' : null, unfinalized ? 'unfinalized' : null, inFlight ? 'in-flight' : null, mempool ? 'mempool' : null].filter(Boolean).join(' ') || undefined
+  const title = mempool ? 'In the transaction pool — the outcome shown is a dry-run projection, not yet in any block'
+    : inFlight ? r.journey?.status === 'delivered' ? 'Arrived in a block that is not final yet'
+      : r.xcmDir === 'out' ? 'Sent from Hydration, not arrived on its destination yet' : 'Sent on its origin chain, not arrived on Hydration yet'
+    : unfinalized ? 'Awaiting finality — may still reorganize' : undefined
+  const showExt = slug !== 'swap' && slug !== 'dca' && r.extrinsicIndex != null && !mempool
+  return (
+    <tr {...(nav ?? {})} className={className} title={title} {...(aid && !mempool && !inFlight ? { 'data-activity': `${slug}/${aid}` } : {})} {...(showExt ? { 'data-ext': `${r.blockHeight}-${r.extrinsicIndex}` } : {})}>
+      <td data-label="Type"><ActivityBadge r={r} /></td>
+      {!noActor && <td data-label="Account">{r.who ? <AddrPill account={r.who} noCopy /> : <Dash />}</td>}
+      <td data-label="Activity">{r.intentDeadline ? <ClockedDesc r={r} /> : <ActivityDesc r={r} now={0} />}</td>
+      {/* A dash is "not booked yet", never "$0": the revenue model trails
+          the head, and the field is only present once the block is booked. */}
+      <td data-label="Protocol Revenue" className="r mono muted">{r.revenue ? <Usd v={r.revenue.protocolUsd} /> : <Dash />}</td>
+      <td data-label="Value" className="r mono">{r.valueUsd != null ? <Usd v={r.valueUsd} /> : <Dash />}</td>
+      <td data-label="Time" className="r mono muted"><RowTime ts={r.timestamp} mempool={mempool} /></td>
+    </tr>
+  )
+})
+
 // `pageSize` sizes the loading skeleton, so a paged feed reserves the height it is
 // about to fill and the pager beneath it does not jump. Unpaged surfaces (a block's
 // or extrinsic's own activity) show whatever the record holds and leave it unset.
@@ -656,57 +711,14 @@ export function ActivityTable({ rows, noActor, now, live, anchorRef, loading, pe
   }, [rows])
   const fresh = useNewRows(keys, !!live)
   return (
-    <div className="panel"><LiveAnchor anchorRef={anchorRef} /><table className="tbl">
+    <RowClock.Provider value={now}><div className="panel"><LiveAnchor anchorRef={anchorRef} /><table className="tbl">
       <thead><tr><th>Type</th>{!noActor && <th>Account</th>}<th>Activity</th><th className="r" title="Protocol Revenue — what this extrinsic paid to the protocol">P. Revenue</th><th className="r">Value</th><th className="r">Time</th></tr></thead>
       <tbody {...pendingRows(pending)}>
         {loading && !rows.length ? <TableSkeleton cols={cols} rows={pageSize} />
           : error && !rows.length ? <ErrorRow cols={cols} title="Couldn’t load activity" error={error} onRetry={onRetry} />
             : !rows.length ? <EmptyRow cols={cols}>{emptyText || 'No activity'}</EmptyRow>
-              : rows.map((r, i) => {
-                const slug = activitySlug(r)
-                const aid = activityId(r, dcaExecutionLinks)
-                // De-emphasise low-/zero-value activity (null treated as low) so high-value rows stand out. Not hidden — just muted via the .dim class.
-                // A row that names an amount of a known asset but no value (a Juicer withdrawal
-                // request: shares, valued only when its unwind fixes them) is not dust.
-                const unvaluedAmount = r.valueUsd == null && r.asset != null && r.amount != null && r.amount !== '0'
-                const dim = !unvaluedAmount && (r.valueUsd == null || r.valueUsd < 10)
-                // Mempool rows are dry-run PROJECTIONS of transactions no block
-                // holds yet — specially marked (not dimmed like unfinalized: the
-                // point is to stand out), non-navigable, replaced by their
-                // unfinalized row on inclusion. Their hash link is the one
-                // navigation that already works.
-                const mempool = r.mempool === true
-                // Unfinalized rows ARE navigable: the block, extrinsic, trade and
-                // activity detail lookups all answer from the same pending layer
-                // this row came from, so the page opens (marked unfinalized) and
-                // upgrades itself when the block settles. A row with no
-                // coordinates to link — a hook-phase swap — still has no target.
-                // Sent on another chain, not here yet: a real transaction, only not one of
-                // ours, so it is marked rather than dimmed and opens its own page.
-                const inFlight = isInFlight(r)
-                const unfinalized = r.finalized === false && !mempool && !inFlight
-                const nav = aid && !mempool ? rowNav(activityHref(r, aid)) : null
-                const k = keys[i]
-                const className = [nav?.className, dim ? 'dim' : null, fresh.has(k) ? 'row-new' : null, unfinalized ? 'unfinalized' : null, inFlight ? 'in-flight' : null, mempool ? 'mempool' : null].filter(Boolean).join(' ') || undefined
-                const title = mempool ? 'In the transaction pool — the outcome shown is a dry-run projection, not yet in any block'
-                  : inFlight ? r.journey?.status === 'delivered' ? 'Arrived in a block that is not final yet'
-                    : r.xcmDir === 'out' ? 'Sent from Hydration, not arrived on its destination yet' : 'Sent on its origin chain, not arrived on Hydration yet'
-                  : unfinalized ? 'Awaiting finality — may still reorganize' : undefined
-                const showExt = slug !== 'swap' && slug !== 'dca' && r.extrinsicIndex != null && !mempool
-                return (
-                  <tr key={k} {...(nav ?? {})} className={className} title={title} {...(aid && !mempool && !inFlight ? { 'data-activity': `${slug}/${aid}` } : {})} {...(showExt ? { 'data-ext': `${r.blockHeight}-${r.extrinsicIndex}` } : {})}>
-                    <td data-label="Type"><ActivityBadge r={r} /></td>
-                    {!noActor && <td data-label="Account">{r.who ? <AddrPill account={r.who} noCopy /> : <Dash />}</td>}
-                    <td data-label="Activity"><ActivityDesc r={r} now={now} /></td>
-                    {/* A dash is "not booked yet", never "$0": the revenue model trails
-                        the head, and the field is only present once the block is booked. */}
-                    <td data-label="Protocol Revenue" className="r mono muted">{r.revenue ? <Usd v={r.revenue.protocolUsd} /> : <Dash />}</td>
-                    <td data-label="Value" className="r mono">{r.valueUsd != null ? <Usd v={r.valueUsd} /> : <Dash />}</td>
-                    <td data-label="Time" className="r mono muted">{mempool ? <><PoolChip /><Waiting ts={r.timestamp} now={now} /></> : <Ago ts={r.timestamp} now={now} />}</td>
-                  </tr>
-                )
-              })}
+              : rows.map((r, i) => <TableRow key={keys[i]} r={r} noActor={noActor} fresh={fresh.has(keys[i])} dcaExecutionLinks={dcaExecutionLinks} />)}
       </tbody>
-    </table></div>
+    </table></div></RowClock.Provider>
   )
 }

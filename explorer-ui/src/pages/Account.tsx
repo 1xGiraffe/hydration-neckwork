@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { lazyView } from '../lazyWithReload'
 import { blockRangeForWindow } from '../utils/chartRefine'
 import { useAccountBil, useAccountBonds, useAccountJuicer, useAddress, useAddressHistory, useAddressValueEvents, useAccountActivityCounts, useAccountListCount, useStats } from '../hooks/useExplorerData'
-import { useNow } from '../hooks/useNow'
+import { WithNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
 import { canonicalNamedByDetail, derivedCanonicalAddress, provenCanonicalAddress, seedCanonicalDetail } from '../canonicalAccount'
 import { useIdleGate } from '../hooks/useIdleGate'
@@ -68,7 +68,6 @@ export function Account({ address }: { address: string }) {
   const me = useMe()
   const [editOpen, setEditOpen] = useState(false)
   const [editMounted, setEditMounted] = useState(false)
-  const now = useNow()
   // Both the DCA countdowns and the proxy announcement delays are block counts
   // the page states in time, so they convert at the chain's measured pace.
   const { data: stats } = useStats(!!data?.activeDcas?.length || !!data?.proxy)
@@ -299,11 +298,11 @@ export function Account({ address }: { address: string }) {
               })()}
 
               <SectionBoundary label="Contract" resetKey={address}>
-                <ContractSection contract={data.contract} now={now} />
+                <WithNow>{now => <ContractSection contract={data.contract} now={now} />}</WithNow>
               </SectionBoundary>
 
               <SectionBoundary label="Proxy and multisig" resetKey={address}>
-                <ProxyMultisigSection proxy={data.proxy} multisig={data.multisig} memberships={data.multisigMemberships} now={now} blockSec={stats?.avgBlockSec} />
+                <WithNow>{now => <ProxyMultisigSection proxy={data.proxy} multisig={data.multisig} memberships={data.multisigMemberships} now={now} blockSec={stats?.avgBlockSec} />}</WithNow>
               </SectionBoundary>
 
               <SectionBoundary label="Close accounts" resetKey={address}>
@@ -341,8 +340,8 @@ export function Account({ address }: { address: string }) {
                 )}
 
                 {activeView === 'orders' && (
-                  <OrdersTab scope={{ kind: 'account', address: canonicalAddress ?? address }} activeDcas={data.activeDcas ?? []} openLimitOrders={data.openLimitOrders ?? []}
-                    headBlock={headBlock} headTime={stats?.headTime} now={now} blockSec={stats?.avgBlockSec} />
+                  <WithNow>{now => <OrdersTab scope={{ kind: 'account', address: canonicalAddress ?? address }} activeDcas={data.activeDcas ?? []} openLimitOrders={data.openLimitOrders ?? []}
+                    headBlock={headBlock} headTime={stats?.headTime} now={now} blockSec={stats?.avgBlockSec} />}</WithNow>
                 )}
 
                 {activeView === 'liquidity' && (

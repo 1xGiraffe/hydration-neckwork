@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { lazyView } from '../lazyWithReload'
 import { blockRangeForWindow } from '../utils/chartRefine'
 import { useTag, useTagActivityCounts, useTagListCount, useTagMembers, useTagValueEvents, useStats } from '../hooks/useExplorerData'
-import { useNow } from '../hooks/useNow'
+import { WithNow } from '../hooks/useNow'
 import { api, PUBLIC_LIST_TAG } from '../api/explorer'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { paths, useQueryValue, setQuery } from '../router'
@@ -130,7 +130,6 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
   const markFeed = typeof data?.activityMark === 'number' ? markFeedOf({ kind: 'tag', tagId }) : undefined
   useActivityMarkRefresh(markFeed ?? null, data?.activityMark)
   useDocumentTitle(data?.name)
-  const now = useNow()
   const { data: stats } = useStats(!!data?.activeDcas?.length)
   const headBlock = stats?.headBlock ?? 0
   const rawView = useQueryValue('view', 'overview')
@@ -245,8 +244,8 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
                 )}
 
                 {activeView === 'orders' && (
-                  <OrdersTab scope={{ kind: 'tag', tagId }} activeDcas={activeDcas} openLimitOrders={limitOrders} showOwner
-                    headBlock={headBlock} headTime={stats?.headTime} now={now} blockSec={stats?.avgBlockSec} />
+                  <WithNow>{now => <OrdersTab scope={{ kind: 'tag', tagId }} activeDcas={activeDcas} openLimitOrders={limitOrders} showOwner
+                    headBlock={headBlock} headTime={stats?.headTime} now={now} blockSec={stats?.avgBlockSec} />}</WithNow>
                 )}
 
                 {activeView === 'liquidity' && (

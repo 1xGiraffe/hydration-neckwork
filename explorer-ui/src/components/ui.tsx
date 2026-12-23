@@ -15,6 +15,20 @@ import type { ResolvedTag } from '../userTags'
 import { useTagScope } from './tagScopeContext'
 
 /* ============ shared formatters ============ */
+// One formatter per shape: `toLocaleString` with options builds a new one on every
+// call, about 40 times the cost of formatting with one that exists. Made on first use,
+// because the first one a page makes also loads the number rules, which can wait until
+// after the first paint.
+const formatter = (options?: Intl.NumberFormatOptions) => {
+  let f: Intl.NumberFormat | undefined
+  return (v: number) => (f ??= new Intl.NumberFormat('en-US', options)).format(v)
+}
+const fmtInt = formatter()
+const fmtWhole = formatter({ maximumFractionDigits: 0 })
+const fmtMax2 = formatter({ maximumFractionDigits: 2 })
+const fmtCents = formatter({ minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const fmtSubDollar = formatter({ minimumFractionDigits: 2, maximumFractionDigits: 6 })
+const fmtSig15 = formatter({ maximumSignificantDigits: 15 })
 const SUBSCRIPT = '₀₁₂₃₄₅₆₇₈₉'
 const subscript = (n: number) => String(n).split('').map(d => SUBSCRIPT[+d]).join('')
 
@@ -35,7 +49,7 @@ function priceStr(price: number): string {
   if (price <= 0) return '0'
   // One decimal in the hundreds, none when it is zero ($800, not $800.0); a value that
   // rounds up to 1,000 takes the thousands form ($1,000, not $1000.0).
-  if (price >= 999.95) return price.toLocaleString('en-US', { maximumFractionDigits: 0 })
+  if (price >= 999.95) return fmtWhole(price)
   if (price >= 100) return price.toFixed(1).replace(/\.0$/, '')
   if (price >= 1) return price.toFixed(2)
   if (price >= 0.01) return price.toFixed(4)
@@ -102,10 +116,10 @@ function compactCount(v: number): string {
   const abs = Math.abs(v)
   if (abs >= 1e6) return compact(v)
   if (abs >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, '') + 'k'
-  return Math.round(v).toLocaleString('en-US')
+  return fmtInt(Math.round(v))
 }
 export const F = {
-  int: (n: number) => (Number.isFinite(n) ? n : 0).toLocaleString('en-US'),
+  int: (n: number) => fmtInt(Number.isFinite(n) ? n : 0),
   count: compactCount,
   shortHash: (h?: string | null) => !h ? '—' : h.length > 18 ? h.slice(0, 8) + '…' + h.slice(-6) : h,
   shortAddr: (a?: string | null) => !a ? '—' : a.length > 14 ? a.slice(0, 6) + '…' + a.slice(-5) : a,
@@ -120,7 +134,7 @@ export const F = {
     if (raw == null || raw === '') return '—'
     const v = Number(raw) / 10 ** dec
     if (!Number.isFinite(v)) return '—'
-    if (v >= 1e3) return v.toLocaleString('en-US', { maximumFractionDigits: 2 })
+    if (v >= 1e3) return fmtMax2(v)
     if (v === 0) return '0'
     if (v >= 1) return v.toFixed(4)
     return v.toFixed(6)
@@ -376,7 +390,7 @@ export function PriceUsd({ v }: { v?: number | null }) {
 // and copies that, and says nothing about digits nobody has.
 function usdFull(v: number): string {
   const a = Math.abs(v)
-  return (v < 0 ? '-$' : '$') + a.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: a < 1 ? 6 : 2 })
+  return (v < 0 ? '-$' : '$') + (a < 1 ? fmtSubDollar : fmtCents)(a)
 }
 export function Usd({ v }: { v?: number | null }) {
   if (v == null || !Number.isFinite(v)) return <>—</>
@@ -395,7 +409,7 @@ export function Num({ v, suffix = '', digits }: { v?: number | null; suffix?: st
   // Significant digits, not decimal places: these fields span 201,000,000 HDX and
   // a sub-cent dust balance, and a fixed decimal count reads one of them as "0".
   // Fifteen is what a double actually carries — asking for more prints its noise.
-  const full = v.toLocaleString('en-US', { maximumSignificantDigits: 15 })
+  const full = fmtSig15(v)
   const shown = digits != null ? v.toLocaleString('en-US', { maximumSignificantDigits: digits }) : compactAmount(v)
   // The unit stays outside the copied text — a pasted "1,234.5 HDX" is not a number.
   return <><CopyValue full={full + suffix} plain={String(v)}>{shown}</CopyValue>{suffix}</>

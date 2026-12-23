@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { lazyView } from '../lazyWithReload'
 import { useActivityCount, useAsset, useAssetActivity, useAssetDcas, useAssetLimitOrders, useHolders, useMmMarkets, useStats } from '../hooks/useExplorerData'
-import { useNow } from '../hooks/useNow'
+import { WithNow } from '../hooks/useNow'
 import { api } from '../api/explorer'
 import { useYields } from '../hooks/usePositions'
 import { AssetCrumbs, AssetFamilyNav, useFamilyPage } from '../components/AssetFamilyNav'
@@ -58,7 +58,6 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
   const { data, isLoading, isError } = useAsset(assetId)
   // The head's own title (no live price: a crawler indexes what the app leaves).
   useDocumentTitle(data ? (initialTab === 'holders' ? holdersTitle(data.asset.symbol) : assetTitle(data.asset.symbol, data.asset.name)) : null)
-  const now = useNow()
   const q = useQuery()
   // On a product's page a missing `tab` means the dashboard, so the first tab is named there.
   const bareTab = useFamilyPage()?.family.product ? 'activity' : null
@@ -211,8 +210,8 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
             {tab === 'activity' && <>
               <ActivityChips value={activityType} onChange={v => setQuery({ type: v === 'all' ? null : v, action: null, page: null })} />
               <FilterZone fields={activityFilterFields(activityType, [], false)} values={{ ...activityFilters.values, action: activityAction }} onChange={activityFilters.onChange} onClear={activityFilters.onClear} />
-              <ActivityTable rows={assetActivity} now={now} live={activityPage === 0} anchorRef={activity.anchorRef} loading={activity.isFetching && !assetActivity.length} pending={activity.isPlaceholderData} pageSize={ACTIVITY_PAGE}
-                error={activity.error} onRetry={() => { void activity.refetch() }} />
+              <WithNow>{now => <ActivityTable rows={assetActivity} now={now} live={activityPage === 0} anchorRef={activity.anchorRef} loading={activity.isFetching && !assetActivity.length} pending={activity.isPlaceholderData} pageSize={ACTIVITY_PAGE}
+                error={activity.error} onRetry={() => { void activity.refetch() }} />}</WithNow>
               <Pager page={activityPage} hasNext={activityPages.hasNext} note={activityPages.note} onPage={p => setQuery({ page: p > 0 ? String(p) : null })} />
             </>}
 
@@ -249,7 +248,7 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
                 ? <div className="panel"><table className="tbl"><tbody><TableSkeleton cols={8} rows={6} /></tbody></table></div>
                 : dcas.isError
                   ? <LoadError title="Couldn’t load the DCA orders" onRetry={() => { void dcas.refetch() }} />
-                  : <>
+                  : <WithNow>{now => <>
                     {/* scrollMarginTop keeps a scrolled-to section title clear of
                         the 61px sticky topbar. */}
                     <div id="dca-buys" style={{ scrollMarginTop: 74 }}>
@@ -262,7 +261,7 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
                         title={<>Sells · {dcaSells.length} <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· ongoing orders selling {a.symbol}</span></>}
                         emptyText={`No ongoing DCA orders selling ${a.symbol}`} />
                     </div>
-                  </>
+                  </>}</WithNow>
             )}
 
             {/* Resting limit orders (unfilled swap intents) as a two-sided book.

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { vibrantColor } from '../src/utils/iconColor'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { SAMPLE_WINDOW_MS, createSampleBatch, vibrantColor } from '../src/utils/iconColor'
 
 // Build an RGBA buffer from a list of [r,g,b,a] pixels.
 function rgba(pixels: [number, number, number, number][]): Uint8ClampedArray {
@@ -57,5 +57,38 @@ describe('vibrantColor — dominant saturated color from icon pixels', () => {
     expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(24) // grey (near-neutral)
     expect(Math.min(r, g, b)).toBeGreaterThan(150) // visible, not black
     expect(Math.max(r, g, b)).toBeLessThan(232)    // not near-white
+  })
+})
+
+describe('createSampleBatch — landed icon colors redraw the charts together', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('shows samples that land close together once, within the window of the first', () => {
+    const show = vi.fn()
+    let underWay = 5
+    const landed = createSampleBatch(show, () => underWay)
+    underWay = 4; landed(true)
+    vi.advanceTimersByTime(SAMPLE_WINDOW_MS - 1)
+    underWay = 3; landed(true)
+    expect(show).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(show).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(SAMPLE_WINDOW_MS * 5)
+    expect(show).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the last sample under way at once, and nothing when no color changed', () => {
+    const show = vi.fn()
+    let underWay = 1
+    const landed = createSampleBatch(show, () => underWay)
+    landed(false)
+    vi.advanceTimersByTime(SAMPLE_WINDOW_MS)
+    expect(show).not.toHaveBeenCalled()
+    landed(true)
+    underWay = 0; landed(false)
+    expect(show).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(SAMPLE_WINDOW_MS)
+    expect(show).toHaveBeenCalledTimes(1)
   })
 })

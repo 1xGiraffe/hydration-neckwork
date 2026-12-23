@@ -113,6 +113,27 @@ const listeners = new Set<() => void>()
 function notify() { generation++; for (const l of [...listeners]) l() }
 function subscribeColors(l: () => void): () => void { listeners.add(l); return () => { listeners.delete(l) } }
 function colorGeneration(): number { return generation }
+// Icons land one by one, and each landed color redraws every chart on the page, so
+// colors that land within this window show together. The last sample under way shows
+// at once.
+export const SAMPLE_WINDOW_MS = 100
+export function createSampleBatch(show: () => void, underWay: () => number, windowMs = SAMPLE_WINDOW_MS): (changed: boolean) => void {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let waiting = false
+  const flush = () => {
+    if (timer) clearTimeout(timer)
+    timer = null
+    if (!waiting) return
+    waiting = false
+    show()
+  }
+  return changed => {
+    waiting ||= changed
+    if (!underWay()) flush()
+    else if (waiting) timer ??= setTimeout(flush, windowMs)
+  }
+}
+const sampleLanded = createSampleBatch(notify, () => inflight.size)
 
 let resolvedAt = -1
 let resolvedColors = new Map<string, string>()
@@ -139,7 +160,7 @@ function ensureSample(asset: AssetRef): Promise<string> {
     p = extract(asset).then(c => {
       const v = c ?? fallback
       cache.set(key, v); inflight.delete(key)
-      if (v !== fallback) notify() // the fallback was already the resolver's input
+      sampleLanded(v !== fallback) // the fallback was already the resolver's input
       return v
     })
     inflight.set(key, p)

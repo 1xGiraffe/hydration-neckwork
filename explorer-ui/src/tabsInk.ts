@@ -20,16 +20,13 @@ function activeButton(bar: HTMLElement): HTMLElement | null {
   return null
 }
 
-function position(bar: HTMLElement): void {
-  const active = activeButton(bar)
-  if (!active) {
+function position(bar: HTMLElement, at: { left: number; width: number } | null): void {
+  if (!at) {
     bar.classList.remove('has-ink')
     return
   }
-  // offsetLeft is layout-relative (scroll-independent) and the ink renders
-  // inside the scrollport, so a horizontally scrolled bar keeps it under its tab.
-  bar.style.setProperty('--ink-left', `${active.offsetLeft}px`)
-  bar.style.setProperty('--ink-width', `${active.offsetWidth}px`)
+  bar.style.setProperty('--ink-left', `${at.left}px`)
+  bar.style.setProperty('--ink-width', `${at.width}px`)
   // First placement must not slide in from 0: enable the transition only after
   // the initial position has been committed in a separate frame.
   if (!bar.classList.contains('has-ink')) {
@@ -38,8 +35,16 @@ function position(bar: HTMLElement): void {
   }
 }
 
+// Every bar is measured before any is written: a write between two reads makes the
+// browser lay the page out again for the next one.
 function positionAll(): void {
-  document.querySelectorAll<HTMLElement>(BAR_SELECTOR).forEach(position)
+  const bars = [...document.querySelectorAll<HTMLElement>(BAR_SELECTOR)].map(bar => {
+    const active = activeButton(bar)
+    // offsetLeft is layout-relative (scroll-independent) and the ink renders
+    // inside the scrollport, so a horizontally scrolled bar keeps it under its tab.
+    return { bar, at: active && { left: active.offsetLeft, width: active.offsetWidth } }
+  })
+  for (const { bar, at } of bars) position(bar, at)
 }
 
 let scheduled = false

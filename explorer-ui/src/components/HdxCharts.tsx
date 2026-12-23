@@ -338,12 +338,13 @@ export function lineRuns(values: (number | null)[]): [number, number][] {
 // are finer than a day. A daily series zoomed under two days would otherwise
 // label every tick "Sep 3 00:00" — a clock the data does not carry, which reads
 // as intraday precision that isn't there.
+let monthDay: Intl.DateTimeFormat | undefined, monthYear: Intl.DateTimeFormat | undefined
 export function axisTick(key: string, spanSec: number, grainSec = 0): string {
   const t = parseUtcTimestamp(key)
   if (!Number.isFinite(t)) return key
   const d = new Date(t)
-  const day = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
-  if (!(spanSec > 0) || spanSec > 150 * 86_400) return d.toLocaleDateString('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' }).replace(' ', ' ’')
+  const day = (monthDay ??= new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })).format(d)
+  if (!(spanSec > 0) || spanSec > 150 * 86_400) return (monthYear ??= new Intl.DateTimeFormat('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' })).format(d).replace(' ', ' ’')
   if (spanSec > 2 * 86_400 || grainSec >= 86_400) return day
   return `${day} ${d.toISOString().slice(11, 16)}`
 }
@@ -415,18 +416,56 @@ export function StackedAreaChart({ buckets, series, h = 220, yFmt = compactAmoun
   // A refined grid replaces the coarse slice wholesale: buckets and every band
   // come from one fetch, so they cannot end up drawn on different grids.
   const refined = useZoomRefineValue(zoom, refine, 180, acceptGrid)
-  const rawBuckets = refined?.buckets ?? (zoom.zoomed ? buckets.slice(zoom.lo, zoom.hi + 1) : buckets)
-  const rawSeries = refined?.series ?? (zoom.zoomed ? series.map(s => ({ ...s, values: s.values.slice(zoom.lo, zoom.hi + 1) })) : series)
-  // Clip to the window: a bucket outside it maps past this chart's axis gutter and
-  // draws to the container edge, and a coarse slice with a couple of interior
-  // points would cover part of the width until the refined grid arrives.
-  const clip = zoom.zoomed ? bracketToView(bucketSecs(rawBuckets), zoom.view, rawSeries.map(s => s.values)) : null
-  const useClip = clip != null && clip.times.length >= 2
-  const vBuckets = useClip ? clip.times.map(utcStamp) : rawBuckets
-  const vSeries = useClip ? rawSeries.map((s, i) => ({ ...s, values: clip.series[i] })) : rawSeries
-  const n = vBuckets.length
-  const { tops, max: rawMax } = stackSeries(vSeries)
-  if (n < 2 || !vSeries.length || !(rawMax > 0)) {
+  const { zoomed, lo, hi } = zoom
+  const { from: viewFrom, to: viewTo } = zoom.view
+  // The drawn shape, kept across hovers: a pointer move redraws the hover line and
+  // tooltip, not every band's path.
+  const plot = useMemo(() => {
+    const plotH = h - padT - padB
+    const rawBuckets = refined?.buckets ?? (zoomed ? buckets.slice(lo, hi + 1) : buckets)
+    const rawSeries = refined?.series ?? (zoomed ? series.map(s => ({ ...s, values: s.values.slice(lo, hi + 1) })) : series)
+    // Clip to the window: a bucket outside it maps past this chart's axis gutter and
+    // draws to the container edge, and a coarse slice with a couple of interior
+    // points would cover part of the width until the refined grid arrives.
+    const clip = zoomed ? bracketToView(bucketSecs(rawBuckets), { from: viewFrom, to: viewTo }, rawSeries.map(s => s.values)) : null
+    const useClip = clip != null && clip.times.length >= 2
+    const vBuckets = useClip ? clip.times.map(utcStamp) : rawBuckets
+    const vSeries = useClip ? rawSeries.map((s, i) => ({ ...s, values: clip.series[i] })) : rawSeries
+    const n = vBuckets.length
+    const { tops, max: rawMax } = stackSeries(vSeries)
+    if (n < 2 || !vSeries.length || !(rawMax > 0)) return null
+    const max = niceAxisMax(rawMax)
+    // Positions come from the view's TIME domain, the same one the zoom window and
+    // its selection shade use — index spacing would put the line and the shade on
+    // different axes, which is the mismatch this whole model exists to remove. It
+    // falls back to index spacing when the buckets are not a usable time axis.
+    const vTimes = bucketSecs(vBuckets)
+    const viewSpan = viewTo - viewFrom
+    const timeAxis = viewSpan > 0 && vTimes.length === n && vTimes.every(Number.isFinite)
+    // The drawn points' own spacing bounds how precisely a label may name them.
+    const grainSec = timeAxis ? seriesGrainSec(vTimes) : 0
+    // Clamped into the plot: the slice deliberately keeps the point on each side of
+    // the window so the line reaches both edges, and this chart's plot is inset by a
+    // y-axis gutter — unclamped, those points draw over the axis and out to the
+    // container edge. Only the DRAWN x is clamped; the tooltip still names the
+    // point's real time, and for a forward-filled series the bracketing value is
+    // the correct value at the edge anyway.
+    const xf = (i: number) => Math.min(1, Math.max(0, timeAxis ? (vTimes[i] - viewFrom) / viewSpan : n > 1 ? i / (n - 1) : 0))
+    const sx = (i: number) => padL + xf(i) * plotW
+    const sy = (v: number) => padT + (1 - v / max) * plotH
+    const xs = vTimes.map((_, i) => sx(i).toFixed(1))
+    const bands = vSeries.map((s, k) => {
+      const top = tops[k].map(v => sy(v).toFixed(1))
+      const bottom = k === 0 ? null : tops[k - 1]
+      const fwd = top.map((y, i) => `${i ? 'L' : 'M'} ${xs[i]} ${y}`).join(' ')
+      const back = bottom
+        ? [...bottom.keys()].reverse().map(i => `L ${xs[i]} ${sy(bottom[i]).toFixed(1)}`).join(' ')
+        : `L ${xs[n - 1]} ${sy(0).toFixed(1)} L ${xs[0]} ${sy(0).toFixed(1)}`
+      return { s, area: `${fwd} ${back} Z`, edge: fwd }
+    })
+    return { vBuckets, vSeries, n, max, viewSpan, timeAxis, grainSec, xf, sx, sy, bands }
+  }, [buckets, series, refined, zoomed, lo, hi, viewFrom, viewTo, h, plotW, padL])
+  if (!plot) {
     return (
       <div className="muted" style={{ padding: '24px 0', fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12, position: 'relative' }}>
         Not enough history.
@@ -434,35 +473,7 @@ export function StackedAreaChart({ buckets, series, h = 220, yFmt = compactAmoun
       </div>
     )
   }
-  const max = niceAxisMax(rawMax)
-  const plotH = h - padT - padB
-  // Positions come from the view's TIME domain, the same one the zoom window and
-  // its selection shade use — index spacing would put the line and the shade on
-  // different axes, which is the mismatch this whole model exists to remove. It
-  // falls back to index spacing when the buckets are not a usable time axis.
-  const vTimes = bucketSecs(vBuckets)
-  const viewSpan = zoom.view.to - zoom.view.from
-  const timeAxis = viewSpan > 0 && vTimes.length === n && vTimes.every(Number.isFinite)
-  // The drawn points' own spacing bounds how precisely a label may name them.
-  const grainSec = timeAxis ? seriesGrainSec(vTimes) : 0
-  // Clamped into the plot: the slice deliberately keeps the point on each side of
-  // the window so the line reaches both edges, and this chart's plot is inset by a
-  // y-axis gutter — unclamped, those points draw over the axis and out to the
-  // container edge. Only the DRAWN x is clamped; the tooltip still names the
-  // point's real time, and for a forward-filled series the bracketing value is
-  // the correct value at the edge anyway.
-  const xf = (i: number) => Math.min(1, Math.max(0, timeAxis ? (vTimes[i] - zoom.view.from) / viewSpan : n > 1 ? i / (n - 1) : 0))
-  const sx = (i: number) => padL + xf(i) * plotW
-  const sy = (v: number) => padT + (1 - v / max) * plotH
-  const bands = vSeries.map((s, k) => {
-    const top = tops[k]
-    const bottom = k === 0 ? null : tops[k - 1]
-    const fwd = top.map((v, i) => `${i ? 'L' : 'M'} ${sx(i).toFixed(1)} ${sy(v).toFixed(1)}`).join(' ')
-    const back = bottom
-      ? [...bottom.keys()].reverse().map(i => `L ${sx(i).toFixed(1)} ${sy(bottom[i]).toFixed(1)}`).join(' ')
-      : `L ${sx(n - 1).toFixed(1)} ${sy(0).toFixed(1)} L ${sx(0).toFixed(1)} ${sy(0).toFixed(1)}`
-    return { s, area: `${fwd} ${back} Z`, edge: fwd }
-  })
+  const { vBuckets, vSeries, n, max, viewSpan, timeAxis, grainSec, xf, sx, sy, bands } = plot
   function onMove(e: React.PointerEvent) {
     if (zoom.selecting || zoom.pinching) return
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()

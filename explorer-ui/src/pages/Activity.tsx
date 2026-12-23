@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- page + its smol-filter helpers */
 import { useActivity, useActivityCount, useDaily, useAssetFilterOptions, useMmMarkets } from '../hooks/useExplorerData'
-import { useNow } from '../hooks/useNow'
+import { WithNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
 import { paths, usePageParam, setPage, useQueryValue, setQuery } from '../router'
@@ -130,7 +130,6 @@ export function Activity() {
   // The daily histogram mirrors the active tab + action/token/market filters.
   const { data: daily } = useDaily('activity', { type, action: action || undefined, token: f.token || undefined, market })
   const assets = useAssetFilterOptions()
-  const now = useNow()
 
   const rows = data ?? []
   const pages = offeredPages({ page, rowsOnPage: rows.length, rowCount: count?.total, maxOffset: count?.maxOffset })
@@ -158,8 +157,10 @@ export function Activity() {
               title={`Alert me on ${notifiable.kind === 'large-transfer' ? 'transfers' : 'trades'} matching these filters`} />}
           </span>
         } />
-      {type === 'xcm' && page === 0 && !action && !Object.values(f).some(Boolean) && <InFlight scope={GLOBAL_SCOPE} shown={rows} minUsd={hideSmol ? SMOL_USD : undefined} now={now} />}
-      <ActivityTable rows={rows} now={now} live={page === 0} anchorRef={anchorRef} loading={isFetching && rows.length === 0} pending={isPlaceholderData} pageSize={PAGE} error={error} onRetry={() => { void refetch() }} />
+      <WithNow>{now => <>
+        {type === 'xcm' && page === 0 && !action && !Object.values(f).some(Boolean) && <InFlight scope={GLOBAL_SCOPE} shown={rows} minUsd={hideSmol ? SMOL_USD : undefined} now={now} />}
+        <ActivityTable rows={rows} now={now} live={page === 0} anchorRef={anchorRef} loading={isFetching && rows.length === 0} pending={isPlaceholderData} pageSize={PAGE} error={error} onRetry={() => { void refetch() }} />
+      </>}</WithNow>
       <Pager page={page} totalPages={pages.totalPages} hasNext={pages.hasNext} note={pages.note} onPage={setPage} />
     </div>
   )
