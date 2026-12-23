@@ -375,7 +375,7 @@ async function publishedAt(id: string): Promise<RedemptionPlace | null> {
 const CLOCK_SLACK_BLOCKS = 300
 
 /** The activity a journey is on Hydration, once our index holds it. */
-async function activityOf(j: Journey): Promise<ActivityRow | null> {
+export async function activityOf(j: Journey, arrivals = arrivalBlocks): Promise<ActivityRow | null> {
   const rowsAt = (block: number, extrinsic: number | null): Promise<ActivityRow[]> => extrinsic == null
     ? getBlockActivity(block, { revenue: false }) : getExtrinsicActivity(block, extrinsic, { revenue: false })
   const own = (rows: readonly ActivityRow[]): ActivityRow | null => rows.find(r => r.messageId === j.id) ?? null
@@ -389,7 +389,12 @@ async function activityOf(j: Journey): Promise<ActivityRow | null> {
       const place = (await redemptions(near - CLOCK_SLACK_BLOCKS)).get(j.id)
       return place ? own(await rowsAt(place.block, place.extrinsic)) : null
     }
-    const block = near ? (await arrivalBlocks([j.id], near - CLOCK_SLACK_BLOCKS)).get(j.id) : null
+    // The reader names the block it saw the arrival in, minutes before `xcm_arrivals` is rebuilt.
+    if (j.received?.height && j.received.height <= await indexedRawHead()) {
+      const row = own(await rowsAt(j.received.height, null))
+      if (row) return row
+    }
+    const block = near ? (await arrivals([j.id], near - CLOCK_SLACK_BLOCKS)).get(j.id) : null
     return block ? own(await rowsAt(block, null)) : null
   }
   if (j.origin !== HYDRATION_CHAIN || !j.sent) return null
