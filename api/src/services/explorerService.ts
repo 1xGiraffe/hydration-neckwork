@@ -22367,6 +22367,11 @@ export function activityRowMatchesAction(r: ActivityRow, action?: string): boole
     default: return true
   }
 }
+const TRADE_ACTIONS = new Set(['swap', 'dca', 'dca-failed', 'xcswap', 'Place', 'Pull', 'Fill', 'Purchase', 'SellBack', 'SaleOpen', 'SaleClose', 'Rollover'])
+/** Whether any row under the Trade chip (activityTypeMatchesFamily) can answer to `action` in activityRowMatchesAction. */
+export function tradeActionExists(action: string): boolean {
+  return TRADE_ACTIONS.has(resolveOtcAction(action) ?? action) || resolveIntentActions(action) !== undefined
+}
 // A candidate window ClickHouse refuses to READ means the same thing to the reader
 // as one too broad to assemble: this depth needs a narrower filter or date range.
 // Its own guards — result rows, query text size, execution time — otherwise arrive
@@ -22420,6 +22425,9 @@ async function getRecentActivityUnmarked(limit: number, from?: string, to?: stri
   // entry point, so every caller — the explorer route, the authenticated route and
   // the notification evaluator — is covered by the one guard.
   if (activityTokenFilterMatchesNothing(filters)) return []
+  // Likewise an action no row under the Trade chip can carry: the walk for it would
+  // read the whole trade history and then fail.
+  if (normalizeActivityTypeKey(type) === 'trade' && action && !tradeActionExists(action)) return []
   try {
     return await recentActivityPage(limit, from, to, offset, type, filters, action, opts)
   } catch (error) {
