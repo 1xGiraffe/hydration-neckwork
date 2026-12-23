@@ -761,9 +761,11 @@ export function accountTradeVolumeStaleBucketsSql(table = ACCOUNT_TRADE_VOLUME_T
       GROUP BY bucket
     ),
     late_orders AS (
-      -- The newest order ingest behind each bucket's ICE fills.
+      -- The newest order ingest behind each bucket's ICE fills. No DISTINCT on the
+      -- fills: a max needs none, and hashing (UInt128 id, block) pairs took most of
+      -- the statement's time.
       SELECT intDiv(f.block_height, ${B}) AS bucket, max(o.order_ingest) AS dep_ingest
-      FROM (SELECT DISTINCT intent_id, block_height FROM price_data.intent_events
+      FROM (SELECT intent_id, block_height FROM price_data.intent_events
             WHERE event_name IN (${INTENT_FILL_EVENTS}) AND block_height >= ${ICE_MIN_BLOCK}) AS f
       INNER JOIN (SELECT intent_id, max(ingested_at) AS order_ingest FROM price_data.intent_orders GROUP BY intent_id) AS o
         ON o.intent_id = f.intent_id

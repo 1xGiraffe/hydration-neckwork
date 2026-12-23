@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import {
   AGGREGATED_UPGRADE_SETTINGS, DATA_UPGRADES, DATA_UPGRADE_CHECKS_TABLE, DATA_UPGRADE_CHUNK_BLOCKS, HOUR_MARGIN_BLOCKS, RAW_CHANGE_MARGIN_SECONDS, RAW_ROW_KEY,
   applyDataUpgrades, applySchema, dataUpgradeChunks, dataUpgradeFingerprint, dataUpgradeState, declaredObjects, mergeRanges, replayRanges,
-  selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql,
+  TABLE_CHUNKS_SETTINGS, selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql,
 } from '../src/db/schemaBootstrap.ts'
 import { HOUR_CLOSE_SQL } from '../src/services/hourCloses.ts'
 
@@ -376,6 +376,19 @@ describe('data upgrade verification memo', () => {
       } else {
         expect(key.tableChunks).toContain(`cityHash64(${key.columns.split(',').map(c => `t.${c.trim()}`).join(', ')})`)
       }
+    }
+  })
+
+  // Hashing the table's side of the hour join reaches the memory cap; an unreadable
+  // fingerprint re-checks every chunk.
+  it('hashes the hour list, never the table, when it fingerprints a joined table', () => {
+    expect(TABLE_CHUNKS_SETTINGS.query_plan_join_swap_table).toBe('false')
+    const bootstrap = readFileSync(new URL('../src/db/schemaBootstrap.ts', import.meta.url), 'utf8')
+    const at = bootstrap.indexOf('async function tableChunkFingerprints(')
+    expect(bootstrap.slice(at, bootstrap.indexOf('\n}\n', at))).toContain('clickhouse_settings: TABLE_CHUNKS_SETTINGS')
+    for (const u of DATA_UPGRADES) {
+      const chunks = u.key?.tableChunks
+      if (chunks != null) expect(chunks.replace(/\s+/g, ' '), u.table).toMatch(new RegExp(`FROM ${u.table} AS t (FINAL )?INNER JOIN \\(`))
     }
   })
 

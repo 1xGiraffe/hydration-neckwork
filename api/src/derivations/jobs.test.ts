@@ -357,6 +357,8 @@ describe('accountTradeVolumeStaleBucketsSql', () => {
     expect(flat).toContain('SELECT intDiv(f.block_height, 1800) AS bucket, max(o.order_ingest) AS dep_ingest')
     expect(flat).toContain('SELECT intent_id, max(ingested_at) AS order_ingest FROM price_data.intent_orders GROUP BY intent_id')
     expect(flat).toContain('greatest(wm.wm_ingest, lo.dep_ingest) AS src_ingest')
+    // A max over the fills needs them neither distinct nor paid for as such.
+    expect(flat).toContain('FROM (SELECT intent_id, block_height FROM price_data.intent_events')
   })
 
   it('re-values a bucket whose registry fingerprint moved, the v3 inputs included where it holds direct v3 swaps', () => {

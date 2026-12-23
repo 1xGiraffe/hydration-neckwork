@@ -744,6 +744,13 @@ export const AGGREGATED_UPGRADE_SETTINGS = { ...DATA_UPGRADE_SETTINGS, max_bytes
  * of 1,024 rows and above 3 GB without.
  */
 const LARGE_ROW_UPGRADE_SETTINGS = { ...DATA_UPGRADE_SETTINGS, max_block_size: '1024' } as const
+/**
+ * A tableChunks joins the whole table (tens of millions of keys) to a small list of
+ * hours. The planner may hash either side, and hashing the table's reaches the memory
+ * cap, which leaves the fingerprint unreadable and every chunk to be checked again: the
+ * list is always the hashed side.
+ */
+export const TABLE_CHUNKS_SETTINGS = { ...DATA_UPGRADE_SETTINGS, query_plan_join_swap_table: 'false' } as const
 const settingsOf = (u: DataUpgrade): Record<string, string | number> =>
   u.groupBy != null ? AGGREGATED_UPGRADE_SETTINGS : u.source === 'raw_calls' ? LARGE_ROW_UPGRADE_SETTINGS : DATA_UPGRADE_SETTINGS
 
@@ -878,7 +885,7 @@ async function tableChunkFingerprints(client: ClickHouseClient, u: DataUpgrade, 
   try {
     const res = await client.query({
       query: `SELECT chunk, toString(count()) AS n, toString(groupBitXor(h)) AS x FROM (SELECT DISTINCT chunk, h FROM (${tableChunksSql(u)})) GROUP BY chunk`,
-      query_params: { first, head, size: DATA_UPGRADE_CHUNK_BLOCKS }, format: 'JSONEachRow', clickhouse_settings: DATA_UPGRADE_SETTINGS,
+      query_params: { first, head, size: DATA_UPGRADE_CHUNK_BLOCKS }, format: 'JSONEachRow', clickhouse_settings: TABLE_CHUNKS_SETTINGS,
     })
     return new Map((await res.json<{ chunk: number | string; n: string; x: string }>()).map(r => [Number(r.chunk), { n: String(r.n), x: String(r.x) }]))
   } catch (error) {
