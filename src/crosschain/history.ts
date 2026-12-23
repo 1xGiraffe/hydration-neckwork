@@ -175,14 +175,14 @@ export class ChainHistory {
   }
 
   /** Where the named messages were processed. */
-  async receipts(ids: ReadonlySet<string>, windows: readonly TimeWindow[]): Promise<Observation[]> {
+  async receipts(awaited: ReadonlyMap<string, string>, windows: readonly TimeWindow[]): Promise<Observation[]> {
     const { keys } = await this.ready()
     const out: Observation[] = []
     for await (const blocks of this.blocks(windows, 10)) {
       const events = await this.rpc.batch<string | null>(blocks.map((b): RpcCall => ['state_getStorage', [keys.events, b.hash]]))
       for (const [i, b] of blocks.entries()) {
-        if (!namesAny(events[i], ids)) continue
-        out.push(...receiptFacts(await readBlock(this.rpc, await this.runtimes.at(b.hash), b.height, b.hash), this.chain, ids, true))
+        if (!namesAny(events[i], awaited.keys())) continue
+        out.push(...receiptFacts(await readBlock(this.rpc, await this.runtimes.at(b.hash), b.height, b.hash), this.chain, awaited, true))
       }
     }
     return out

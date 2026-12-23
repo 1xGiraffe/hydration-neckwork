@@ -8,6 +8,7 @@ import { BlockClock, ChainHistory, mergeWindows } from '../../src/crosschain/his
 import { RpcPool, RpcUnavailable } from '../../src/crosschain/rpc.js'
 import { CrosschainStore, observationRow } from '../../src/crosschain/store.js'
 import { TentativeFacts } from '../../src/crosschain/tentative.js'
+import { receiptFacts } from '../../src/crosschain/substrate.js'
 import { Transceivers } from '../../src/crosschain/transceivers.js'
 import { observation, observationVersion, type Observation } from '../../src/crosschain/types.js'
 import { GuardianWatch, MissedReceipts } from '../../src/crosschain/watch.js'
@@ -95,13 +96,27 @@ describe('JourneyBook', () => {
   it('awaits a message where it goes and where it passes through, until finalized receipts', () => {
     const book = new JourneyBook()
     book.note([sent({ chain: 'polkadot:2034', originChain: 'polkadot:2034', destChain: 'ethereum:1', detail: { via: 'polkadot:1000' } })])
-    expect([...book.awaitedOn('polkadot:1000')]).toEqual(['0xaa'])
-    expect([...book.awaitedOn('ethereum:1')]).toEqual(['0xaa'])
+    expect([...book.awaitedOn('polkadot:1000').keys()]).toEqual(['0xaa'])
+    expect([...book.awaitedOn('ethereum:1').keys()]).toEqual(['0xaa'])
     book.note([received({ chain: 'polkadot:1000', finalized: false })])
     expect(book.awaitedOn('polkadot:1000').size).toBe(1)
     book.note([received({ chain: 'polkadot:1000' })])
     expect(book.awaitedOn('polkadot:1000').size).toBe(0)
     expect(book.awaitedOn('ethereum:1').size).toBe(1)
+  })
+
+  it('knows a message by its hash as well, on the chain that gets it as sent', () => {
+    const book = new JourneyBook()
+    book.note([sent({ chain: 'polkadot:2034', originChain: 'polkadot:2034', destChain: 'polkadot:2094', detail: { messageHash: '0xcc' } })])
+    const awaited = book.awaitedOn('polkadot:2094')
+    expect([...awaited]).toEqual([['0xaa', '0xaa'], ['0xcc', '0xaa']])
+    const processed = { name: 'MessageQueue.Processed', args: { id: '0xcc', success: true }, extrinsicIndex: null, index: 7 }
+    expect(receiptFacts({ height: 5, hash: '0x5', timeMs: 9, events: [processed] }, 'polkadot:2094', awaited, true))
+      .toMatchObject([{ journeyId: '0xaa', stage: 'received', chain: 'polkadot:2094', eventIndex: 7, ok: true }])
+
+    book.note([sent({ journeyId: '0xbb', chain: 'polkadot:2034', originChain: 'polkadot:2034', destChain: 'ethereum:1', detail: { via: 'polkadot:1000', messageHash: '0xdd' } })])
+    expect(book.awaitedOn('polkadot:1000').get('0xdd')).toBe('0xbb')
+    expect(book.awaitedOn('ethereum:1').has('0xdd')).toBe(false)
   })
 
   it('keeps the earliest start, forgets a dropped one and stops waiting eventually', () => {

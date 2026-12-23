@@ -246,7 +246,8 @@ export class MissedReceipts {
       // The longest waiting first; the rest have their turn a minute later.
       for (const j of journeys.sort((a, b) => a.sentAtMs - b.sentAtMs).slice(0, 20)) {
         try {
-          out.push(...await history.receipts(new Set([j.journeyId]), [{ fromMs: j.sentAtMs - 12_000, toMs: Math.min(at, j.sentAtMs + 10 * 60_000) }]))
+          const names = new Map([...this.book.awaitedOn(chain)].filter(([, id]) => id === j.journeyId))
+          out.push(...await history.receipts(names, [{ fromMs: j.sentAtMs - 12_000, toMs: Math.min(at, j.sentAtMs + 10 * 60_000) }]))
         } catch (error) {
           // Not looked at, so not an attempt: a chain that does not answer waits for the next round.
           if (error instanceof RpcUnavailable) break

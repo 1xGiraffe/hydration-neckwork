@@ -12,6 +12,8 @@ export interface OpenJourney {
   via: string | null
   sentAtMs: number
   sentTx: string
+  /** blake2-256 of the message as sent, for runtimes that name what they process by it. */
+  messageHash: string | null
   /** Chains whose receipt has been read from a finalized block. */
   receivedOn: Set<string>
 }
@@ -34,7 +36,8 @@ export class JourneyBook {
         this.open.set(f.journeyId, {
           journeyId: f.journeyId, protocol: f.protocol, originChain: f.originChain, destChain: f.destChain,
           via: typeof f.detail.via === 'string' ? f.detail.via : null,
-          sentAtMs: f.blockTimeMs, sentTx: f.txHash, receivedOn: known?.receivedOn ?? new Set(),
+          sentAtMs: f.blockTimeMs, sentTx: f.txHash,
+          messageHash: typeof f.detail.messageHash === 'string' ? f.detail.messageHash : null, receivedOn: known?.receivedOn ?? new Set(),
         })
       } else if (f.stage === 'received' && f.finalized) {
         known?.receivedOn.add(f.chain)
@@ -44,12 +47,15 @@ export class JourneyBook {
 
   isClosed(j: OpenJourney): boolean { return j.receivedOn.has(j.destChain) }
 
-  /** Message ids this chain has still to process. */
-  awaitedOn(chain: string): Set<string> {
-    const out = new Set<string>()
+  /** What this chain may call the messages it has still to process → their journeys. */
+  awaitedOn(chain: string): Map<string, string> {
+    const out = new Map<string, string>()
     for (const j of this.open.values()) {
       if (j.protocol === 'wormhole' || j.protocol === 'basejump') continue
-      if ((j.destChain === chain || j.via === chain) && !j.receivedOn.has(chain)) out.add(j.journeyId)
+      if ((j.destChain !== chain && j.via !== chain) || j.receivedOn.has(chain)) continue
+      out.set(j.journeyId, j.journeyId)
+      // Only the first chain gets the message as it was sent; from there a new one travels on.
+      if (j.messageHash && (j.via ?? j.destChain) === chain) out.set(j.messageHash, j.journeyId)
     }
     return out
   }

@@ -241,15 +241,18 @@ export function hydrationSendFacts(runtime: Runtime, block: SubstrateBlock, mess
   })
 }
 
-/** The awaited messages this block processed: the receipt each journey is waiting for. */
-export function receiptFacts(block: Pick<SubstrateBlock, 'height' | 'hash' | 'timeMs' | 'events'>, chain: string, awaited: ReadonlySet<string>, finalized: boolean): Observation[] {
+/**
+ * The awaited messages this block processed: the receipt each journey is waiting for. A
+ * runtime names a message by its topic or by its hash, so `awaited` maps either to the journey.
+ */
+export function receiptFacts(block: Pick<SubstrateBlock, 'height' | 'hash' | 'timeMs' | 'events'>, chain: string, awaited: ReadonlyMap<string, string>, finalized: boolean): Observation[] {
   const out: Observation[] = []
   for (const e of block.events) {
     if (e.name !== 'MessageQueue.Processed' && e.name !== 'MessageQueue.ProcessingFailed') continue
-    const id = hex(field(e.args, 'id'))
-    if (!id || !awaited.has(id)) continue
+    const journeyId = awaited.get(hex(field(e.args, 'id')) ?? '')
+    if (!journeyId) continue
     out.push(observation({
-      journeyId: id, stage: 'received', chain, protocol: 'xcm',
+      journeyId, stage: 'received', chain, protocol: 'xcm',
       blockHeight: block.height, blockHash: block.hash, blockTimeMs: block.timeMs, eventIndex: e.index,
       ok: e.name === 'MessageQueue.Processed' && field(e.args, 'success') === true,
       finalized,

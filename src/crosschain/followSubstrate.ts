@@ -137,9 +137,9 @@ export class SubstrateFollower {
     }
   }
 
-  private newlyNamed(known: SeenBlock, awaited: Set<string>): boolean {
+  private newlyNamed(known: SeenBlock, awaited: ReadonlyMap<string, string>): boolean {
     const stated = new Set(known.facts.filter(f => f.stage === 'received').map(f => f.journeyId))
-    return namesAny(known.events, [...awaited].filter(id => !stated.has(id)))
+    return namesAny(known.events, [...awaited].filter(([, journeyId]) => !stated.has(journeyId)).map(([name]) => name))
   }
 
   private async scan(blocks: readonly { height: number; hash: string }[], finalized: boolean): Promise<Map<number, SeenBlock>> {
@@ -153,7 +153,7 @@ export class SubstrateFollower {
       : blocks.map(() => null)
     for (const [i, b] of blocks.entries()) {
       const sent = sends[i] && sends[i] !== '0x00'
-      const received = namesAny(events[i], awaited)
+      const received = namesAny(events[i], awaited.keys())
       const facts = !sent && !received ? [] : await this.unreadable.read(this.chain, b.height, b.hash, async () => {
         const runtime = await this.runtimes.at(b.hash)
         const messages = sent ? this.messagesOfInterest(runtime, sends[i]!) : []
