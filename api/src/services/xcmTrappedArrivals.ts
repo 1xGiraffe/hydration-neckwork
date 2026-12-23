@@ -24,6 +24,7 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { blake2AsHex } from '@polkadot/util-crypto'
 import { hexToU8a } from '@polkadot/util'
 import { pendingNodeApi } from './pendingHeadService.ts'
+import { substrateStorageAtBlocks } from './substrateRpc.ts'
 
 // MessageQueue era: the barrier names the origin and the message id. (Older barriers
 // name neither, so their traps could not be tied to a message.)
@@ -32,6 +33,7 @@ const MESSAGE_QUEUE_MIGRATION_BLOCK = 5_433_625
 // enqueued it; search that far back for it.
 const ENQUEUE_SEARCH_BLOCKS = 10
 const REFRESH_MS = 60_000
+const FIRST_BUILD_WAIT_MS = 10_000
 
 export interface TrappedAsset {
   /** Registry asset at the trapped location, null when none is registered there. */
@@ -242,23 +244,36 @@ async function refresh(client: ClickHouseClient): Promise<void> {
       feeAssetAccepted: feeAssetId === 0 ? true : null,
     })
   }
-  // Was the fee asset accepted in the block before the failure? An archive read per
-  // arrival, a few at a time (the first build reads every one since the migration).
-  const toCheck = out.filter(a => a.feeAssetId != null && a.feeAssetId !== 0 && blockHashes.has(a.blockHeight - 1))
-  for (let i = 0; i < toCheck.length; i += 16) {
-    await Promise.all(toCheck.slice(i, i + 16).map(async a => {
-      try {
-        const raw = await api.rpc.state.getStorage(api.query.multiTransactionPayment.acceptedCurrencies.key(a.feeAssetId!), blockHashes.get(a.blockHeight - 1)!)
-        a.feeAssetAccepted = (raw as unknown as { toHex(): string }).toHex() !== '0x'
-      } catch { failedBlocks.add(a.blockHeight) }
-    }))
-  }
+  const acceptedKey = (assetId: number): string => api.query.multiTransactionPayment.acceptedCurrencies.key(assetId)
+  for (const block of await readFeeAssetAccepted(out, blockHashes, acceptedKey)) failedBlocks.add(block)
   // Keep everything below the first block with a failed lookup; that block and the
   // rest are read again next time (the watermark stops just short of it).
   const firstFailed = failedBlocks.size ? Math.min(...failedBlocks) : null
   arrivals = [...arrivals, ...(firstFailed == null ? out : out.filter(a => a.blockHeight < firstFailed))]
   watermark = firstFailed == null ? traps[traps.length - 1].block_height : firstFailed - 1
   if (firstFailed != null) console.warn(`[xcm-trapped] node lookups failed from block ${firstFailed}; those arrivals are retried on the next refresh`)
+}
+
+/**
+ * Marks whether each arrival's fee asset was accepted in the block before the failure,
+ * and names the blocks whose read went unanswered. The first build reads every arrival
+ * since the migration, at blocks of some forty runtimes, so these are plain storage
+ * reads: the polkadot.js client asks for each block's runtime version first, and
+ * answering that makes the node compile every one of those runtimes.
+ */
+export async function readFeeAssetAccepted(
+  arrivals: readonly Pick<TrappedArrival, 'blockHeight' | 'feeAssetId' | 'feeAssetAccepted'>[],
+  blockHashes: ReadonlyMap<number, string>, storageKey: (assetId: number) => string,
+): Promise<number[]> {
+  const asked = arrivals.filter(a => a.feeAssetId != null && a.feeAssetId !== 0 && blockHashes.has(a.blockHeight - 1))
+  const values = await substrateStorageAtBlocks(asked.map(a => ({ key: storageKey(a.feeAssetId!), at: blockHashes.get(a.blockHeight - 1)! })))
+  const unanswered: number[] = []
+  asked.forEach((a, i) => {
+    const value = values[i]
+    if (value === undefined) unanswered.push(a.blockHeight)
+    else a.feeAssetAccepted = value !== null && value !== '0x'
+  })
+  return unanswered
 }
 
 // The decoded program of the message `messageId` from that origin, looked up in the
@@ -300,21 +315,25 @@ function findProgram(
   return null
 }
 
-// Start the next extension when one is due; the refresh this call started, else null.
-function extend(client: ClickHouseClient): Promise<void> | null {
-  if (Date.now() - lastRefresh <= REFRESH_MS || inflight) return null
+// Start the next extension when one is due and none runs.
+function extend(client: ClickHouseClient): void {
+  if (Date.now() - lastRefresh <= REFRESH_MS || inflight) return
   lastRefresh = Date.now()
   inflight = refresh(client)
     .catch(err => { console.warn('[xcm-trapped] refresh failed:', err instanceof Error ? err.message : err); lastRefresh = 0 })
     .finally(() => { inflight = null })
-  return inflight
 }
 
 /** Every trapped inbound arrival known so far, oldest first; extends itself in the background. */
 export async function trappedArrivals(client: ClickHouseClient): Promise<readonly TrappedArrival[]> {
-  const started = extend(client)
-  // The first build is awaited, so a cold process does not answer "nothing trapped".
-  if (started && watermark < MESSAGE_QUEUE_MIGRATION_BLOCK) await started
+  extend(client)
+  // The first build is awaited by every reader, not only the one that started it, so a
+  // cold process does not answer "nothing trapped".
+  // Not for longer than the wait, though: a node that does not answer must not hold every
+  // list, and a page built meanwhile is replaced within its minute.
+  if (inflight && watermark < MESSAGE_QUEUE_MIGRATION_BLOCK) {
+    await Promise.race([inflight, new Promise<void>(resolve => { setTimeout(resolve, FIRST_BUILD_WAIT_MS).unref() })])
+  }
   return arrivals
 }
 

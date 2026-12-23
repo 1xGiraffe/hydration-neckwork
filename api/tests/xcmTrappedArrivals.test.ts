@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { localAssetId, programFacts, sqdToCodecJson } from '../src/services/xcmTrappedArrivals.ts'
 
 // The EWT transfer that motivated this (Energy Web X → Hydration, 2026-10-23): it
@@ -60,5 +60,62 @@ describe('localAssetId', () => {
     expect(localAssetId(EWT)).toBeNull()
     expect(localAssetId({ parents: 1, interior: { x2: [{ parachain: 1000 }, { generalIndex: 1984 }] } })).toBeNull()
     expect(localAssetId({ parents: 1, interior: { here: null } })).toBeNull()
+  })
+})
+
+describe('readFeeAssetAccepted', () => {
+  afterEach(() => { vi.doUnmock('../src/services/nodeGate.ts'); vi.resetModules() })
+
+  it('reads each fee asset in the block before the failure, asking for storage only', async () => {
+    const asked: { method: string; params: string[] }[] = []
+    const answers: Record<string, object> = { h9: { result: '0x01' }, h19: { result: null }, h29: { error: { code: 4003 } } }
+    vi.resetModules()
+    vi.doMock('../src/services/nodeGate.ts', () => ({
+      nodeFetch: async (_url: string, { body }: { body: string }) => {
+        const calls = JSON.parse(body) as { id: number; method: string; params: string[] }[]
+        asked.push(...calls)
+        return { ok: true, json: async () => calls.map(c => ({ id: c.id, ...answers[c.params[1]] })) }
+      },
+    }))
+    const { readFeeAssetAccepted } = await import('../src/services/xcmTrappedArrivals.ts')
+    const at = (blockHeight: number, feeAssetId: number | null) => ({ blockHeight, feeAssetId, feeAssetAccepted: null as boolean | null })
+    const rows = [at(10, 5), at(20, 7), at(30, 7), at(40, 0), at(50, null), at(60, 5)]
+    const unanswered = await readFeeAssetAccepted(rows, new Map([[9, 'h9'], [19, 'h19'], [29, 'h29'], [39, 'h39'], [49, 'h49']]), id => `k${id}`)
+    expect(asked.map(c => [c.method, ...c.params])).toEqual([['state_getStorage', 'k5', 'h9'], ['state_getStorage', 'k7', 'h19'], ['state_getStorage', 'k7', 'h29']])
+    expect(rows.map(r => r.feeAssetAccepted)).toEqual([true, false, null, null, null, null])
+    expect(unanswered).toEqual([30])
+  })
+})
+
+describe('trappedArrivals, before the first build is done', () => {
+  afterEach(() => { vi.useRealTimers(); vi.doUnmock('../src/services/pendingHeadService.ts'); vi.resetModules() })
+  const cold = async (isReady: Promise<unknown>) => {
+    vi.resetModules()
+    vi.doMock('../src/services/pendingHeadService.ts', () => ({ pendingNodeApi: () => ({ isReady }) }))
+    const { trappedArrivals } = await import('../src/services/xcmTrappedArrivals.ts')
+    const client = { query: async () => ({ json: async () => [] }) } as never
+    const answered: number[] = []
+    const read = (i: number) => trappedArrivals(client).then(() => { answered.push(i) })
+    return { answered, reads: [read(1), read(2)] }
+  }
+
+  it('keeps every reader waiting, not only the one that started it', async () => {
+    let ready = () => {}
+    const { answered, reads } = await cold(new Promise<void>(resolve => { ready = resolve }))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(answered).toEqual([])
+    ready()
+    await Promise.all(reads)
+    expect(answered).toHaveLength(2)
+  })
+
+  it('answers after a while when the node does not', async () => {
+    vi.useFakeTimers()
+    const { answered, reads } = await cold(new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(answered).toEqual([])
+    await vi.advanceTimersByTimeAsync(2_000)
+    await Promise.all(reads)
+    expect(answered).toHaveLength(2)
   })
 })
