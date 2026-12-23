@@ -761,30 +761,27 @@ async function assetLiquidityHistory(
   const xykAccounts = (await xykRegRes.json<{ pool_account: string }>()).map(r => r.pool_account)
   if (xykAccounts.length) {
     const res = await client.query({
-      query: `SELECT pool_account, ${grain.keySql('block_timestamp')} AS d,
-                     toString(argMax(if(asset_a = {id:Int32}, toUInt256OrZero(reserve_a_raw), toUInt256OrZero(reserve_b_raw)), block_height)) AS v,
-                     argMax(if(asset_a = {id:Int32}, asset_b, asset_a), block_height) AS partner,
-                     toUnixTimestamp(max(block_timestamp)) AS last_ts
-              FROM price_data.xyk_pool_reserve_history
-              WHERE pool_account IN {accs:Array(String)} AND (asset_a = {id:Int32} OR asset_b = {id:Int32}) ${upTo}
-              GROUP BY pool_account, d ORDER BY pool_account, d`,
+      // One row per pool: DOT's pools have over 100k daily samples together, more rows than
+      // one result may hold (max_result_rows in db/client.ts).
+      query: `SELECT pool_account, groupArray(d) AS ds, groupArray(v) AS vs, argMax(pair, d) AS partner, max(ts) AS last_ts
+              FROM (
+                SELECT pool_account, ${grain.keySql('block_timestamp')} AS d,
+                       toString(argMax(if(asset_a = {id:Int32}, toUInt256OrZero(reserve_a_raw), toUInt256OrZero(reserve_b_raw)), block_height)) AS v,
+                       argMax(if(asset_a = {id:Int32}, asset_b, asset_a), block_height) AS pair,
+                       toUnixTimestamp(max(block_timestamp)) AS ts
+                FROM price_data.xyk_pool_reserve_history
+                WHERE pool_account IN {accs:Array(String)} AND (asset_a = {id:Int32} OR asset_b = {id:Int32}) ${upTo}
+                GROUP BY pool_account, d ORDER BY pool_account, d
+              ) GROUP BY pool_account ORDER BY pool_account`,
       query_params: { id: assetId, accs: xykAccounts }, format: 'JSONEachRow',
     })
-    const byAccount = new Map<string, { partner: number; points: Map<string, number>; lastTs: number }>()
-    for (const r of await res.json<{ pool_account: string; d: string; v: string; partner: number; last_ts: number }>()) {
-      let e = byAccount.get(r.pool_account)
-      if (!e) { e = { partner: r.partner, points: new Map(), lastTs: 0 }; byAccount.set(r.pool_account, e) }
-      e.partner = r.partner
-      e.lastTs = Math.max(e.lastTs, Number(r.last_ts))
-      e.points.set(r.d, Number(BigInt(r.v)) / 10 ** dec)
-    }
-    for (const [account, e] of byAccount) {
+    for (const r of await res.json<{ pool_account: string; ds: string[]; vs: string[]; partner: number; last_ts: number }>()) {
       seriesPoints.push({
-        key: `xyk:${account.slice(2, 10)}`,
-        label: xykName(assetId, e.partner),
-        live: pools.xykByAccount.has(account),
-        points: e.points,
-        lastTs: e.lastTs,
+        key: `xyk:${r.pool_account.slice(2, 10)}`,
+        label: xykName(assetId, r.partner),
+        live: pools.xykByAccount.has(r.pool_account),
+        points: new Map(r.ds.map((d, i) => [d, Number(BigInt(r.vs[i])) / 10 ** dec])),
+        lastTs: Number(r.last_ts),
       })
     }
   }
