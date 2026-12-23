@@ -260,7 +260,8 @@ export async function queryPairVolume(
   // The stored rows end where the tail starts, so no trade is counted twice — and
   // a window starting at or after the tail's start has none to read. Their reads
   // are over 5-minute starts: a bucket starting at toSec runs at most a month
-  // further.
+  // further. `hour` is the start's own hour and the partition key: bounding it too is
+  // what keeps the read off every other month's parts.
   if (!tail || options.fromSec < tail.from) {
     const readEnd = options.toSec + 32 * 86_400
     const res = await client.query({
@@ -270,6 +271,7 @@ SELECT ${pairVolumeBucketSql(options.interval, 'interval_start')} AS t, toString
 FROM ${PAIR_VOLUME_5MIN_TABLE} FINAL
 WHERE asset_lo = {lo:UInt32} AND asset_hi = {hi:UInt32}
   AND interval_start >= toDateTime({from:UInt32}) AND interval_start < toDateTime({end:UInt32})
+  AND hour >= toStartOfHour(toDateTime({from:UInt32})) AND hour < toDateTime({end:UInt32})
 GROUP BY t`,
       query_params: { lo, hi, from: options.fromSec, end: tail ? Math.min(readEnd, tail.from) : readEnd },
       format: 'JSONEachRow',

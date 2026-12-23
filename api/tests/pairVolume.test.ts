@@ -144,6 +144,8 @@ describe('queryPairVolume', () => {
     expect(tail.params).toEqual({ from: 6 * 3_600, to: head.time })
     const stored = c.seen.find(s => s.query.startsWith('-- pair-volume:stored\n'))!
     expect(stored.params.end).toBe(6 * 3_600)
+    // `hour` is the partition key: without its own bound every month's parts are read.
+    expect(stored.query).toContain('hour >= toStartOfHour(toDateTime({from:UInt32})) AND hour < toDateTime({end:UInt32})')
   })
 
   it('reads the tail for any window reaching the hours the tail covers, closed buckets included, and never for an older one', () => {
