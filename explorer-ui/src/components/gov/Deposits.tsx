@@ -59,7 +59,7 @@ export function ReferendumDepositsLine({ data, fallback }: { data: ReferendumDet
         <button type="button" className="gov-btn" onClick={() => openVote({ kind: 'actions', items: [action], title: 'Place the decision deposit' })}>
           Place decision deposit ({hdx(data.trackInfo.decisionDeposit)})
         </button>
-        <span className="gov-dep-note">Anyone can place it; it is refunded when the referendum concludes.</span>
+        <span className="gov-dep-note">Anyone can place it. It can be refunded after the referendum ends, unless the referendum is killed.</span>
       </div>
     )
   }
@@ -120,7 +120,7 @@ function PreimageRow({ p }: { p: PreimageDeposit }) {
       <span className="gov-dep-main">
         <span className="gov-dep-hash"><span className="mono" title={p.hash}>Preimage {shortHash(p.hash)}</span>{p.usedBy[0] && <> <Link to={paths.referendum('opengov', p.usedBy[0].index)} className="hash">for #{p.usedBy[0].index}</Link></>}</span>
         <span className="gov-dep-meta">
-          {p.len != null ? `${F.int(p.len)} bytes · ` : ''}{hdx(p.amount)} · {p.blocked ? <>stays while {use ?? 'a referendum'} runs</> : <span className="gov-dep-open">refundable</span>}{p.legacy ? ' · old format' : ''}
+          {p.len != null ? `${F.int(p.len)} bytes · ` : ''}{hdx(p.amount)} · {p.blocked ? <>held while {use ?? 'a referendum'} runs</> : <span className="gov-dep-open">refundable</span>}
         </span>
       </span>
       {refund && <span className="gov-dep-acts"><RefundButton action={refund} title="Refund preimage deposit" /><CartToggle action={refund} /></span>}
@@ -147,9 +147,9 @@ export function AccountDepositsSection({ deposits }: { deposits: AccountDeposits
   const totals = heldAndKept(deposits)
   return (
     <section className="gov-section gov-deposits-sec">
-      <h3 className="gov-h3">Deposits <span className="gov-h2-sub">· {hdx(totals.held.toString())} held{totals.kept > 0n ? ` · ${hdx(totals.kept.toString())} kept by the chain` : ''}</span>
+      <h3 className="gov-h3">Deposits <span className="gov-h2-sub">· {hdx(totals.held.toString())} held{totals.kept > 0n ? ` · ${hdx(totals.kept.toString())} not refundable` : ''}</span>
         <InfoTip label="About deposits">
-          Proposing a referendum reserves a submission deposit, deciding it a decision deposit, and storing a call a preimage deposit. A concluded referendum’s deposits are refunded by anyone’s signature, always to whoever placed them; a rejected or timed-out referendum keeps its submission deposit. Only the account that stored a preimage can remove it and take its deposit back, and not while a running referendum still needs it.
+          Proposing holds a submission deposit, a decision deposit and one for the preimage (the stored proposal). After the referendum ends, anyone can sign a refund; it always pays the account that placed the deposit. The submission deposit is not refunded if the referendum was rejected or timed out, and a killed referendum loses both. Only the account that stored a preimage can take that deposit back.
         </InfoTip>
       </h3>
       {everything.length > 0 && (

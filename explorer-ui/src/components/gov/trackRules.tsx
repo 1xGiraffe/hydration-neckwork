@@ -18,9 +18,9 @@ export function TrackFacts({ t, msPerBlock }: { t: GovernanceTrackInfo; msPerBlo
       <GovDetails summary="More rules" className="gov-track-more">
         <dl className="gov-track-facts">
           <div><dt>Before deciding</dt><dd>at least {days(t.preparePeriod, msPerBlock)}, and a decision deposit of <Amt raw={t.decisionDeposit} dec={12} /> HDX</dd></div>
-          <div><dt>To pass</dt><dd>both bars held for {days(t.confirmPeriod, msPerBlock)} in a row (confirmation), within the decision period of {days(t.decisionPeriod, msPerBlock)}</dd></div>
-          <div><dt>After passing</dt><dd>enacted no sooner than {days(t.minEnactmentPeriod, msPerBlock)} later</dd></div>
-          <div><dt>At once</dt><dd>up to {t.maxDeciding} {t.maxDeciding === 1 ? 'referendum decides' : 'referenda decide'} at a time ({t.deciding} now)</dd></div>
+          <div><dt>To pass</dt><dd>above both bars for {days(t.confirmPeriod, msPerBlock)} in a row (confirmation), within the decision period of {days(t.decisionPeriod, msPerBlock)}</dd></div>
+          <div><dt>After passing</dt><dd>takes effect at least {days(t.minEnactmentPeriod, msPerBlock)} later</dd></div>
+          <div><dt>At the same time</dt><dd>up to {t.maxDeciding} {t.maxDeciding === 1 ? 'referendum' : 'referenda'} being decided ({t.deciding} now)</dd></div>
         </dl>
       </GovDetails>
     </>

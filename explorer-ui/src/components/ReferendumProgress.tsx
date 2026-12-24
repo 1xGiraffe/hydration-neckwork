@@ -6,7 +6,7 @@ import { Link, paths } from '../router'
 import { perbillPct } from './gov/GovUi'
 import type { ExplorerStats, ReferendumProgress, ReferendumTimelineEntry, ReferendumTrackRef } from '../types'
 
-// Where a running OpenGov referendum stands on its track — the Subsquare-style
+// Where a running OpenGov referendum stands on its track — the
 // progress view: the three lifecycle phases with their clocks, and the two
 // threshold gauges (approval and support against the track's decaying curves).
 //
@@ -79,10 +79,10 @@ export function ReferendumProgressCard({ progress, track, stats, now, gauges = t
       key: 'prepare', label: 'Prepare', state: 'current',
       pct: clampPct(((head - progress.submittedBlock) / Math.max(target - progress.submittedBlock, 1)) * 100),
       note: !progress.decisionDepositPlaced
-        ? <>awaiting decision deposit{progress.timeoutBlock != null && <> · <Countdown target={progress.timeoutBlock} stats={stats} now={now} prefix="times out" /></>}</>
+        ? <>needs a decision deposit{progress.timeoutBlock != null && <> · <Countdown target={progress.timeoutBlock} stats={stats} now={now} prefix="times out" /></>}</>
         : head < target
           ? <Countdown target={target} stats={stats} now={now} prefix="decision opens" />
-          : <>waiting for a free track slot</>,
+          : <>waiting for a free slot on its track</>,
     })
   }
 
@@ -143,8 +143,8 @@ export function ReferendumProgressCard({ progress, track, stats, now, gauges = t
       </div>
       {gauges && (progress.approval || progress.support) && (
         <div className="ref-gauges">
-          {progress.approval && <Gauge label="Approval" hint="conviction-weighted ayes as a share of all votes" gauge={progress.approval} projection={progress.projection} stats={stats} now={now} />}
-          {progress.support && <Gauge label="Support" hint="pre-conviction capital behind the referendum, as a share of active issuance" gauge={progress.support} projection={progress.projection} stats={stats} now={now} />}
+          {progress.approval && <Gauge label="Approval" hint="The share of the voting power that said aye" gauge={progress.approval} projection={progress.projection} stats={stats} now={now} />}
+          {progress.support && <Gauge label="Support" hint="HDX that voted aye or abstain, as a share of all HDX" gauge={progress.support} projection={progress.projection} stats={stats} now={now} />}
         </div>
       )}
     </div>
@@ -168,7 +168,7 @@ function Gauge({ label, hint, gauge, projection, stats, now }: {
       <div className="ref-gauge-head">
         <span className="ref-gauge-label">{label}</span>
         <span className="ref-gauge-nums mono">
-          {current != null ? <span className="ref-gauge-current">{perbillPct(current, gauge.thresholdPerbill)}</span> : <span className="muted">not measurable</span>}
+          {current != null ? <span className="ref-gauge-current">{perbillPct(current, gauge.thresholdPerbill)}</span> : <span className="muted">not known</span>}
           <span className="muted"> · needs ≥ {perbillPct(gauge.thresholdPerbill, current)}</span>
         </span>
       </div>
@@ -180,7 +180,7 @@ function Gauge({ label, hint, gauge, projection, stats, now }: {
         <div className="ref-gauge-note below">below today’s bar · <Countdown target={projection.confirmableAtBlock} stats={stats} now={now} prefix="falling to meet it" /></div>
       )}
       {gauge.source === 'attributed' && (
-        <div className="ref-gauge-note">from attributed votes — delegated power not included</div>
+        <div className="ref-gauge-note">delegated votes not included</div>
       )}
     </div>
   )
@@ -197,15 +197,15 @@ const EVENT_LABELS: Record<string, string> = {
   'Referenda.SubmissionDepositRefunded': 'Submission deposit refunded',
   'Referenda.DecisionStarted': 'Decision started',
   'Referenda.ConfirmStarted': 'Confirmation started',
-  'Referenda.ConfirmAborted': 'Confirmation aborted',
+  'Referenda.ConfirmAborted': 'Fell below a bar, confirmation stopped',
   'Referenda.Confirmed': 'Confirmed',
   'Referenda.Approved': 'Approved',
   'Referenda.Rejected': 'Rejected',
   'Referenda.Cancelled': 'Cancelled',
   'Referenda.TimedOut': 'Timed out',
   'Referenda.Killed': 'Killed',
-  'Referenda.MetadataSet': 'Metadata set',
-  'Referenda.MetadataCleared': 'Metadata cleared',
+  'Referenda.MetadataSet': 'Extra information added',
+  'Referenda.MetadataCleared': 'Extra information removed',
   'Democracy.Started': 'Started',
   'Democracy.Passed': 'Passed',
   'Democracy.NotPassed': 'Not passed',
@@ -225,7 +225,7 @@ const PHASE_EVENTS = new Set(['Referenda.Submitted', 'Referenda.DecisionStarted'
 const OUTCOME_LABELS: Record<string, string> = {
   ok: 'Executed',
   failed: 'Execution failed',
-  unavailable: 'Call unavailable',
+  unavailable: 'Not executed: its content was missing',
 }
 
 // A scheduled execution's own outcome, said as the follow-on it is. An approved call that only
@@ -234,7 +234,7 @@ const OUTCOME_LABELS: Record<string, string> = {
 const SCHEDULED_LABELS: Record<string, string> = {
   ok: 'Scheduled execution',
   failed: 'Scheduled execution failed',
-  unavailable: 'Scheduled call unavailable',
+  unavailable: 'Scheduled execution did not run: its content was missing',
 }
 const SCHEDULED_STATE_LABELS: Record<string, string> = {
   pending: 'Execution scheduled',
@@ -296,13 +296,13 @@ export function ReferendumTimeline({ timeline, truncated, now, upcoming = [] }: 
         <div className="ref-tl-row projected" key={`up-${m.label}-${m.block}`}>
           <span className="ref-tl-dot future" />
           <span className="ref-tl-label">{m.label}</span>
-          <span className="ref-tl-when mono" title={`Block #${m.block.toLocaleString('en-US')}, projected from the current pace`}>≈ {fmtEta(m.ms)}</span>
+          <span className="ref-tl-when mono" title={`Block #${m.block.toLocaleString('en-US')}(estimate)`}>≈ {fmtEta(m.ms)}</span>
         </div>
       ))}
       {truncated && (
         <div className="ref-tl-row">
           <span className="ref-tl-dot admin" />
-          <span className="ref-tl-label muted">More scheduled executions follow — this list is capped.</span>
+          <span className="ref-tl-label muted">More scheduled executions follow; they are not listed here.</span>
         </div>
       )}
     </div>

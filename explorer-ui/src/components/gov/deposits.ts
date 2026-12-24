@@ -16,11 +16,11 @@ export function depositName(d: Pick<ReferendumDeposit, 'kind'>): string {
 /** The state in words: what happened to it, or what can happen next. */
 export function depositStateWord(d: Pick<ReferendumDeposit, 'state'>): string {
   switch (d.state) {
-    case 'held': return 'held until it concludes'
+    case 'held': return 'held until the referendum ends'
     case 'refundable': return 'refundable'
     case 'refunded': return 'refunded'
-    case 'kept': return 'kept by the chain'
-    case 'slashed': return 'slashed'
+    case 'kept': return 'not refundable'
+    case 'slashed': return 'lost, the referendum was killed'
   }
 }
 

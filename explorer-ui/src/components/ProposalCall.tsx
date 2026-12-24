@@ -186,7 +186,7 @@ export function ProposalCall({ call, hash }: { call: ProposalCallData; hash: str
     return (
       <div className="panel pc-panel">
         <div className="pc-unavailable">
-          Preimage could not be decoded ({call.byteLength.toLocaleString('en-US')} bytes)
+          This proposal could not be read ({call.byteLength.toLocaleString('en-US')} bytes)
           <div className="pc-error mono">{call.decodeError}</div>
           <CopyRow call={call} hash={hash} />
         </div>

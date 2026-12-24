@@ -120,7 +120,7 @@ export function apiValue(v: unknown, accountHex: (s: string) => string | null): 
 /** A dedot-decoded call as the referendum page's ApiCall, so the wizard previews it with the page's own components. */
 export function toApiCall(decoded: unknown, callHex: string, accountHex: (s: string) => string | null): ApiCall {
   const byteLength = Math.max(0, (callHex.length - 2) / 2)
-  if (!isDedotCall(decoded)) return { pallet: '', callName: '', args: {}, encoded: callHex, byteLength, decodeError: 'The call could not be decoded with this runtime.' }
+  if (!isDedotCall(decoded)) return { pallet: '', callName: '', args: {}, encoded: callHex, byteLength, decodeError: 'This call could not be read.' }
   const flat = apiValue(decoded, accountHex) as { __kind: string; value: Record<string, unknown> & { __kind: string } }
   const { __kind: callName, ...args } = flat.value
   return { pallet: flat.__kind, callName, args, encoded: callHex, byteLength, decodeError: null }
@@ -139,8 +139,8 @@ export type ValidFrom = { mode: 'now' } | { mode: 'days'; days: string; block: n
 export function validFromBlock(vf: ValidFrom, headBlock: number): { block: number | null } | { error: string } {
   if (vf.mode === 'now') return { block: null }
   const b = vf.mode === 'days' ? vf.block : /^\d+$/.test(vf.block) ? Number(vf.block) : NaN
-  if (vf.mode === 'days' && (b == null || !(Number(vf.days) > 0))) return { error: 'Enter how many days from now it becomes claimable.' }
-  if (b == null || !Number.isInteger(b) || b <= headBlock) return { error: 'The claimable block must be after the current one.' }
+  if (vf.mode === 'days' && (b == null || !(Number(vf.days) > 0))) return { error: 'Enter how many days from now it can be claimed.' }
+  if (b == null || !Number.isInteger(b) || b <= headBlock) return { error: 'Enter a block after the current one.' }
   return { block: b }
 }
 

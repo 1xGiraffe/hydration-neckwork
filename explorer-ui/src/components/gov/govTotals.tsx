@@ -17,9 +17,12 @@ function runningPolls(votes: GovernanceVoteRow[], account: string): string {
   return list.length === 1 ? list[0] : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
 }
 
+/** "after #450 ends" / "after #450 and #448 end": what an open-ended lock waits on (runningPolls' words). */
+export const afterEnds = (waiting: string): string => `after ${waiting} ${/^#\d+$/.test(waiting) ? 'ends' : 'end'}`
+
 /** The data note every vote-state figure rests on (the Terms fold's last entry). */
 export function voteStateNote(data: Pick<AccountGovernanceData, 'asOfBlock' | 'history'>): { dt: string; dd: ReactNode } {
-  return { dt: 'Data', dd: <>Vote state as of block {data.asOfBlock != null ? F.int(data.asOfBlock) : '—'}; votes cast through a proxy, multisig or batch are included from block {F.int(data.history.observedFrom)} on.</> }
+  return { dt: 'Data', dd: <>As of block {data.asOfBlock != null ? F.int(data.asOfBlock) : '—'}. Votes made through a proxy, a multisig or a batch are missing before block {F.int(data.history.observedFrom)}.</> }
 }
 
 /** Locked, unlockable and next-unlock across one or more accounts' governance reads. */

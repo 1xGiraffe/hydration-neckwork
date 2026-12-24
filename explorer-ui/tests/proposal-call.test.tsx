@@ -128,7 +128,7 @@ describe('ProposalCall folding', () => {
       byteLength: 128041, decodeError: 'unknown call index 99',
     }
     const html = renderToStaticMarkup(<ProposalCall call={broken} hash="0x12" />)
-    expect(html).toContain('Preimage could not be decoded (128,041 bytes)')
+    expect(html).toContain('This proposal could not be read (128,041 bytes)')
     expect(html).toContain('unknown call index 99')
     expect(html).not.toContain('Expand all')
   })

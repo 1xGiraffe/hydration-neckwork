@@ -37,7 +37,7 @@ export function delayText(blocks: number, msPerBlock: number | null | undefined)
 export function proxyBlockReason(p: ProxyRelationRow, msPerBlock: number | null | undefined): string | null {
   const why = proxyBlock(p)
   if (why === 'type') return `A ${p.proxyType} proxy cannot vote: only Any and Governance proxies can.`
-  if (why === 'delay') return `A delayed proxy (${delayText(p.delay, msPerBlock)}, ${p.delay.toLocaleString('en-US')} blocks) must announce each call and wait that long before making it; the explorer cannot vote through it.`
+  if (why === 'delay') return `This proxy works with a delay (${delayText(p.delay, msPerBlock)}), so it cannot vote here.`
   return null
 }
 

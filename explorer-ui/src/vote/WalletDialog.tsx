@@ -35,7 +35,7 @@ function AccountRow({ account, runtimeId }: { account: ChainAccount; runtimeId: 
             ? <>EVM <ShortAddr addr={account.address} />{runtimeId ? <> · Hydration <ShortAddr addr={toSs58(runtimeId)} /></> : null}</>
             : <ShortAddr addr={ref.data?.address ?? account.address} />}
         </span>
-        {account.kind === 'substrate-h160' && <span className="voter-why">An Ethereum account inside a Polkadot extension cannot sign on Hydration. Connect {account.walletName}’s EVM side under “Ethereum wallets” instead.</span>}
+        {account.kind === 'substrate-h160' && <span className="voter-why">Ethereum accounts in a Polkadot wallet cannot sign on Hydration. Connect {account.walletName} under “Ethereum wallets” instead.</span>}
       </span>
       <span className="voter-bal">{state.data ? <><Amt raw={totalBalance(state.data.hdx).toString()} dec={12} /> <span className="muted">HDX</span></> : account.kind === 'substrate-h160' ? null : <span className="skeleton voter-bal-sk" />}</span>
     </li>
@@ -54,7 +54,7 @@ function WalletCard({ wallet, runtimeIds }: { wallet: ConnectedWallet; runtimeId
       </div>
       {wallet.accounts.length ? (
         <ul className="wallet-accts">{wallet.accounts.map(a => <AccountRow key={a.id} account={a} runtimeId={runtimeIds.get(a.id) ?? null} />)}</ul>
-      ) : <p className="vote-note">This wallet shares no accounts with the site. Allow at least one in the wallet.</p>}
+      ) : <p className="vote-note">This wallet shares no accounts with this page. Allow at least one in the wallet.</p>}
     </div>
   )
 }
@@ -155,9 +155,9 @@ export function WalletPanel({ onDone }: { onDone?: () => void }) {
               </button>
             ))}
           </div>
-        ) : <p className="vote-note">No Ethereum wallet was found in this browser. MetaMask, Rabby, Talisman, SubWallet and other EVM wallets show here once installed.</p>}
+        ) : <p className="vote-note">No Ethereum wallet found in this browser. MetaMask, Rabby, Talisman and others show here once installed.</p>}
       </section>
-      <p className="vote-fine">Connecting shares your addresses with this page only; it signs nothing. WalletConnect (phone wallets by QR code) is not available here yet.</p>
+      <p className="vote-fine">Connecting only shares your addresses with this page; it signs nothing. Phone wallets by QR code (WalletConnect) do not work here yet.</p>
     </div>
   )
 }

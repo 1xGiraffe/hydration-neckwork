@@ -89,13 +89,13 @@ export function PostEditor({ mode, onDone, onCancel }: { mode: PostEditorMode; o
     <form className="pe" onSubmit={e => { e.preventDefault(); void submit() }} aria-label={mode.kind === 'new' ? 'New discussion' : 'Edit'}>
       {gated && <GateNote me={me.data!} reason={gate.reason} title="You cannot start a discussion yet." />}
       <label className="pe-field" htmlFor={`${ids}-title`}>
-        <span className="pe-label">Title{!isDiscussion && <span className="muted"> (optional — the referendum’s own name is used without one)</span>}</span>
+        <span className="pe-label">Title{!isDiscussion && <span className="muted"> (optional)</span>}</span>
         <input id={`${ids}-title`} className="pe-input" value={title} maxLength={TITLE_MAX + 20} onChange={e => setTitle(e.target.value)}
           placeholder={isDiscussion ? 'What should people discuss?' : 'What this referendum does, in a few words'} autoFocus={mode.kind === 'new'} />
         <span className={`pe-count${title.length > TITLE_MAX ? ' over' : ''}`} aria-live="polite">{title.length} / {TITLE_MAX}</span>
       </label>
 
-      {isDiscussion ? (
+      {isDiscussion ? topics.length > 0 && (
         <fieldset className="pe-field">
           <legend className="pe-label">Topics <span className="muted">(up to 3, optional)</span></legend>
           <div className="activity-chips" role="group">
@@ -117,7 +117,7 @@ export function PostEditor({ mode, onDone, onCancel }: { mode: PostEditorMode; o
         onChange={setBody}
         maxChars={max}
         label={isDiscussion ? 'Discussion text' : 'Description'}
-        placeholder={isDiscussion ? 'Explain the idea: what, why, and what you would like people to weigh in on.' : 'What the referendum does, why, and what it costs.'}
+        placeholder={isDiscussion ? 'Explain the idea: what, why, and what you want to hear from others.' : 'What the referendum does, why, and what it costs.'}
         minRows={10}
         draftKey={draftKey}
         onSubmit={() => void submit()}
@@ -137,9 +137,7 @@ export function PostEditor({ mode, onDone, onCancel }: { mode: PostEditorMode; o
         }
       />
       {hint && !busy && <p className="pe-hint" aria-live="polite">{hint}.</p>}
-      {drafting && (askSignIn
-        ? <div className="fc-box fc-box-quiet pe-signin"><ForumSignIn action="publish this discussion" /></div>
-        : !hint && <p className="pe-hint">You are not signed in: your text is kept in this browser, and Publish asks you to sign in.</p>)}
+      {drafting && askSignIn && <div className="fc-box fc-box-quiet pe-signin"><ForumSignIn action="publish this discussion" /></div>}
       {error && <p className="fc-error" role="alert">{error}</p>}
     </form>
   )

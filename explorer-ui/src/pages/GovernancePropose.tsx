@@ -98,7 +98,7 @@ function useBuiltCall(draft: ProposeDraft, enabled: boolean) {
       const hash = call.hash.trim().toLowerCase()
       if (!HASH_RE.test(hash)) return { error: 'Paste a preimage hash: 0x and 64 hex characters.' }
       const pre = await m.readPreimage(hash)
-      if (!pre.noted) return { error: pre.len == null && pre.requested ? 'The chain has requested this preimage but does not store its bytes. Paste the call data instead.' : 'The chain stores no preimage under this hash. Paste the call data instead.' }
+      if (!pre.noted) return { error: pre.len == null && pre.requested ? 'The content behind this hash is not stored on the chain yet. Paste the call data instead.' : 'The chain has no preimage with this hash. Paste the call data instead.' }
       return { built: await m.describeCall(pre.callHex!), preimage: pre }
     }
     const built = await m.buildTemplateCall(call, { headBlock: clock!.headBlock })
@@ -241,7 +241,7 @@ function SpendLine({ spend }: { spend: NonNullable<BuiltCall['spend']> }) {
   const clock = useGovClock().data
   return (
     <>Pays exactly <strong className="mono">{formatHdx(BigInt(spend.amount), 12)} HDX</strong> to <span className="mono pp-break">{spend.beneficiary}</span>, {spend.validFrom == null
-      ? 'claimable once the referendum is enacted'
+      ? 'claimable once the referendum has passed and taken effect'
       : <>claimable from block <span className="mono">{spend.validFrom.toLocaleString('en-US')}</span>{clock ? <> (≈ {humanDate(projectBlock(clock, spend.validFrom))})</> : null}</>}.</>
   )
 }
@@ -254,7 +254,7 @@ function CallPreview({ built }: { built: BuiltCall }) {
       {built.spend && <p className="pp-spend"><SpendLine spend={built.spend} /></p>}
       {summary ? <div className="gov-wtd"><SummaryView line={summary} /></div> : <p className="gov-empty">{built.decoded.decodeError ?? 'It could not be summarised.'}</p>}
       <details className="gov-call-details">
-        <summary>The full call, decoded{built.decoded.pallet ? ` · ${built.decoded.pallet}.${built.decoded.callName}` : ''}</summary>
+        <summary>The full call{built.decoded.pallet ? ` · ${built.decoded.pallet}.${built.decoded.callName}` : ''}</summary>
         <ProposalCall call={built.decoded} hash={built.hash} />
       </details>
     </div>
@@ -301,14 +301,14 @@ function CallStep({ draft, set, built, onNext, onBack }: {
           <fieldset className="pe-field">
             <legend className="pe-label">Claimable from</legend>
             <div className="activity-chips" role="radiogroup" aria-label="Claimable from">
-              {([['now', 'When enacted'], ['days', 'Days from now'], ['block', 'At a block']] as const).map(([mode, label]) => (
+              {([['now', 'When it takes effect'], ['days', 'Days from now'], ['block', 'At a block']] as const).map(([mode, label]) => (
                 <button key={mode} type="button" role="radio" aria-checked={c.validFrom.mode === mode} className={`activity-chip${c.validFrom.mode === mode ? ' on' : ''}`}
                   onClick={() => (mode === 'days' ? setDays('30') : setCall({ validFrom: mode === 'now' ? { mode } : { mode, block: clock ? String(clock.headBlock + Math.round(blocksPerDay * 30)) : '' } }))}>{label}</button>
               ))}
             </div>
             {c.validFrom.mode === 'days' && <span className="pp-inline"><input aria-label="Days from now" className="pe-input pp-narrow" inputMode="numeric" value={c.validFrom.days} onChange={e => setDays(e.target.value)} /> days from now{daysBlock != null && clock ? <span className="pp-meta">block {daysBlock.toLocaleString('en-US')} (≈ {humanDate(projectBlock(clock, daysBlock))})</span> : null}</span>}
             {c.validFrom.mode === 'block' && <span className="pp-inline"><input aria-label="Block" className="pe-input pp-narrow mono" inputMode="numeric" value={c.validFrom.block} onChange={e => setCall({ validFrom: { mode: 'block', block: e.target.value } })} />{clock && vfBlock && vfBlock > clock.headBlock ? <span className="pp-meta">≈ {humanDate(projectBlock(clock, vfBlock))}</span> : null}</span>}
-            <span className="pp-meta">Anyone can claim the payout from then on, for a limited time.{c.validFrom.mode === 'now' ? ' Paid as soon as the referendum is enacted and someone claims it.' : ''}</span>
+            <span className="pp-meta">Someone has to claim the payout within a limited time. It always goes to the beneficiary.</span>
           </fieldset>
         </div>
       )}
@@ -320,7 +320,7 @@ function CallStep({ draft, set, built, onNext, onBack }: {
       )}
       {c.kind === 'hex' && (
         <label className="pe-field" htmlFor={`${id}-hex`}>
-          <span className="pe-label">Call data <InfoTip label="About call data">The encoded call (0x…), as other tools show it. It is decoded below against the chain’s current runtime; data that is not exactly one call is refused.</InfoTip></span>
+          <span className="pe-label">Call data <InfoTip label="About call data">The call as other tools export it (0x…). Below you see what it does.</InfoTip></span>
           <textarea id={`${id}-hex`} className="pe-input pp-area mono" rows={4} spellCheck={false} value={c.hex} onChange={e => setCall({ hex: e.target.value.trim() })} placeholder="0x…" />
         </label>
       )}
@@ -328,11 +328,11 @@ function CallStep({ draft, set, built, onNext, onBack }: {
         <label className="pe-field" htmlFor={`${id}-hash`}>
           <span className="pe-label">Preimage hash</span>
           <input id={`${id}-hash`} className="pe-input mono" spellCheck={false} autoComplete="off" value={c.hash} onChange={e => setCall({ hash: e.target.value.trim() })} placeholder="0x… (64 hex characters)" />
-          <span className="pp-meta">A call someone already stored on chain: its bytes are read from there.</span>
+          <span className="pp-meta">For a call that is already stored on the chain.</span>
         </label>
       )}
 
-      {built.isFetching && !result ? <p className="vote-review-wait"><span className="vote-spinner" aria-hidden="true" />Building the call against the chain…</p>
+      {built.isFetching && !result ? <p className="vote-review-wait"><span className="vote-spinner" aria-hidden="true" />Building the call…</p>
         : error ? <p className="vote-review-bad" role="alert">{error}</p>
           : result && 'built' in result ? <CallPreview built={result.built} /> : null}
       <StepFoot hint={hint} next="Next: the preimage" onNext={onNext} onBack={onBack} />
@@ -348,20 +348,20 @@ function PreimageStep({ built, preimage, onNext, onBack }: { built: BuiltCall; p
   return (
     <section className="pp-step-body" aria-labelledby={`${id}-h`}>
       <h2 id={`${id}-h`} className="gov-h2">Its preimage</h2>
-      <p className="pp-lede">A referendum names its call by hash; the call’s bytes are stored on chain as its preimage, so it can be read and enacted.</p>
+      <p className="pp-lede">The preimage is the full content of the call. It is stored on the chain, so anyone can read it and the chain can run it.</p>
       <dl className="pp-facts">
         <div><dt>Hash</dt><dd className="mono pp-break">{built.hash} <CopyTextButton label="Copy the hash" text={built.hash} /></dd></div>
         <div><dt>Length</dt><dd>{built.len.toLocaleString('en-US')} bytes</dd></div>
-        <div><dt>On chain</dt><dd>{preimage.noted ? 'Already stored — nothing to store, no deposit' : preimage.requested ? 'Requested but not stored — it is stored with the submission, with no deposit' : 'Not stored yet — it is stored with the submission'}</dd></div>
+        <div><dt>On chain</dt><dd>{preimage.noted ? 'Already stored, no deposit needed' : preimage.requested ? 'Stored when you submit, no deposit needed' : 'Stored when you submit'}</dd></div>
         {deposit > 0n && (
           <div>
             <dt>Deposit</dt>
-            <dd>≈ {formatHdx(deposit, 2)} HDX <InfoTip label="How the preimage deposit is set">The runtime’s storage price: 401.92 HDX plus 0.03 HDX a byte. It stays held while the preimage is stored; you get it back by removing the preimage once the referendum no longer needs it (My governance → Deposits).</InfoTip></dd>
+            <dd>≈ {formatHdx(deposit, 2)} HDX <InfoTip label="How the preimage deposit is set">401.92 HDX plus 0.03 HDX per byte. To get it back, remove the preimage once the referendum no longer needs it (My governance, Deposits).</InfoTip></dd>
           </div>
         )}
       </dl>
       {preimage.noted && preimage.owner && !preimage.requested && (
-        <p className="pp-warn">Stored by <span className="mono pp-break">{preimage.owner}</span>, who can remove it until the referendum is approved (approval requests it, and then it stays). If it is removed first, the referendum has nothing to enact. Unless that account is yours, ask its owner to keep it, or propose a call of your own.</p>
+        <p className="pp-warn">Stored by <span className="mono pp-break">{preimage.owner}</span>, who can remove it until the referendum is approved. The referendum would then do nothing, even if it passes. Unless this is your account, ask its owner to keep it, or build the call yourself.</p>
       )}
       <StepFoot hint={null} next="Next: the track" onNext={onNext} onBack={onBack} />
     </section>
@@ -407,19 +407,19 @@ function TrackStep({ draft, set, built, tracks, onNext, onBack }: {
   const afterBlocks = en.mode === 'after' ? (en.blocks === '' ? minEnact : Number(en.blocks)) : null
   const atBlock = en.mode === 'at' ? Number(en.block) : null
   const enactHint = en.mode === 'after'
-    ? (!Number.isInteger(afterBlocks) || afterBlocks! < minEnact ? `Enactment needs at least ${minEnact.toLocaleString('en-US')} blocks after it passes` : null)
+    ? (!Number.isInteger(afterBlocks) || afterBlocks! < minEnact ? `Enter at least ${minEnact.toLocaleString('en-US')} blocks` : null)
     : (!Number.isInteger(atBlock) || !clock || atBlock! <= clock.headBlock ? 'Enter a block after the current one' : null)
   const spendTracks = SPEND_LIMITS.map(l => tracks.find(x => x.name === l.track)).filter((x): x is GovernanceTrackInfo => !!x)
   const hint = !t ? 'Loading the tracks…'
     : checks.isLoading ? 'Checking the track against the chain…'
-      : checks.error ? 'The track could not be checked against the chain'
-        : verdict && !verdict.ok ? 'Choose a track that may make this call'
+      : checks.error ? 'The track could not be checked'
+        : verdict && !verdict.ok ? 'Choose a track that can make this call'
           : enactHint
   const label = (x: GovernanceTrackInfo) => trackLabel(x.name)
   return (
     <section className="pp-step-body" aria-labelledby={`${id}-h`}>
-      <h2 id={`${id}-h`} className="gov-h2">Track and enactment</h2>
-      <p className="pp-lede">{spend ? 'A spend goes to the smallest track whose origin may pay it; a larger track is allowed, but asks for more.' : 'The track sets who the call is dispatched as. Each track is checked by running the call as its origin.'}</p>
+      <h2 id={`${id}-h`} className="gov-h2">Track and timing</h2>
+      <p className="pp-lede">{spend ? 'Choose the smallest track that can pay this amount. A larger one also works, but its rules are stricter.' : 'Each track can only make certain changes. We tested your call on all of them.'}</p>
       {spend ? (
         <div className="pp-tracks" role="radiogroup" aria-label="Track">
           {spendTracks.map(x => {
@@ -438,14 +438,14 @@ function TrackStep({ draft, set, built, tracks, onNext, onBack }: {
         <label className="pe-field" htmlFor={`${id}-track`}>
           <span className="pe-label">Track</span>
           <select id={`${id}-track`} value={name} onChange={e => set({ track: e.target.value })}>
-            {tracks.map(x => <option key={x.name} value={x.name} disabled={!!res && !passes(x.name)}>{label(x)}{res && !passes(x.name) ? ' — cannot make this call' : x.name === suggested ? ' — suggested' : ''}</option>)}
+            {tracks.map(x => <option key={x.name} value={x.name} disabled={!!res && !passes(x.name)}>{label(x)}{res && !passes(x.name) ? ' (cannot make this call)' : x.name === suggested ? ' (suggested)' : ''}</option>)}
           </select>
         </label>
       )}
       {t && (
-        checks.isLoading ? <p className="vote-review-wait"><span className="vote-spinner" aria-hidden="true" />Running the call as the {label(t)} track’s origin…</p>
-          : checks.error ? <p className="vote-review-bad" role="alert">The call could not be checked against the chain ({checks.error instanceof Error ? checks.error.message : String(checks.error)}). <button type="button" className="link-btn" onClick={() => void checks.refetch()}>Try again</button></p>
-            : verdict?.ok ? <p className="vote-review-ok"><span aria-hidden="true">✓</span> Checked: the {label(t)} track may make this call now. Balances and settings can still change before it is enacted.</p>
+        checks.isLoading ? <p className="vote-review-wait"><span className="vote-spinner" aria-hidden="true" />Testing the call on the {label(t)} track…</p>
+          : checks.error ? <p className="vote-review-bad" role="alert">The call could not be tested ({checks.error instanceof Error ? checks.error.message : String(checks.error)}). <button type="button" className="link-btn" onClick={() => void checks.refetch()}>Try again</button></p>
+            : verdict?.ok ? <p className="vote-review-ok"><span aria-hidden="true">✓</span> Checked: the {label(t)} track may make this call now. This can still change before it takes effect.</p>
               : verdict ? <p className="vote-review-bad" role="alert"><span aria-hidden="true">✕</span> The {label(t)} track cannot make this call: {verdict.message}{verdict.code ? <span className="vote-code"> ({verdict.code})</span> : null}</p>
                 : null
       )}
@@ -456,15 +456,15 @@ function TrackStep({ draft, set, built, tracks, onNext, onBack }: {
         </div>
       )}
       <fieldset className="pe-field">
-        <legend className="pe-label">Enactment, once it passes</legend>
-        <div className="activity-chips" role="radiogroup" aria-label="Enactment">
+        <legend className="pe-label">When it takes effect</legend>
+        <div className="activity-chips" role="radiogroup" aria-label="When it takes effect">
           <button type="button" role="radio" aria-checked={en.mode === 'after'} className={`activity-chip${en.mode === 'after' ? ' on' : ''}`} onClick={() => set({ enactment: { mode: 'after', blocks: String(minEnact) } })}>After a delay</button>
           <button type="button" role="radio" aria-checked={en.mode === 'at'} className={`activity-chip${en.mode === 'at' ? ' on' : ''}`} onClick={() => set({ enactment: { mode: 'at', block: clock ? String(clock.headBlock + Math.round(86_400_000 / msPerBlock * 14)) : '' } })}>At a block</button>
         </div>
         {en.mode === 'after'
           ? <span className="pp-inline"><input aria-label="Blocks after it passes" className="pe-input pp-narrow mono" inputMode="numeric" value={en.blocks === '' ? String(minEnact) : en.blocks} onChange={e => set({ enactment: { mode: 'after', blocks: e.target.value } })} /> blocks after it passes{Number.isInteger(afterBlocks) && afterBlocks! > 0 ? <span className="pp-meta">({days(afterBlocks!, msPerBlock)})</span> : null}</span>
           : <span className="pp-inline"><input aria-label="Enactment block" className="pe-input pp-narrow mono" inputMode="numeric" value={en.block} onChange={e => set({ enactment: { mode: 'at', block: e.target.value } })} />{clock && atBlock && atBlock > clock.headBlock ? <span className="pp-meta">≈ {humanDate(projectBlock(clock, atBlock))}</span> : null}</span>}
-        {en.mode === 'at' && <span className="pp-meta">If it passes later than that block, it is enacted right away (no sooner than {days(minEnact, msPerBlock)} after passing).</span>}
+        {en.mode === 'at' && <span className="pp-meta">If it passes too late for that block, it takes effect {days(minEnact, msPerBlock)} after it passes.</span>}
       </fieldset>
       <StepFoot hint={hint} next="Next: review and submit" onNext={() => { if (!draft.track) set({ track: name }); onNext() }} onBack={onBack} />
     </section>
@@ -494,13 +494,13 @@ function SubmitStep({ draft, set, built, preimage, tracks, undecidingTimeout, si
         {built.spend && <div><dt>Pays</dt><dd><SpendLine spend={built.spend} /></dd></div>}
         <div><dt>Does</dt><dd>{summary ? <SummaryView line={summary} /> : `${built.decoded.pallet}.${built.decoded.callName}`}</dd></div>
         <div><dt>Track</dt><dd>{t ? trackLabel(t.name) : '—'}</dd></div>
-        <div><dt>Enactment</dt><dd>{'after' in enactment ? `${enactment.after.toLocaleString('en-US')} blocks after it passes` : `at block ${enactment.at.toLocaleString('en-US')}`}</dd></div>
-        {t && <div><dt>Then</dt><dd>Place the decision deposit ({formatHdx(BigInt(t.decisionDeposit), 0)} HDX), a second signature once the referendum exists. Without it, it times out after {clock ? days(undecidingTimeout, clock.msPerBlock) : `${undecidingTimeout.toLocaleString('en-US')} blocks`} and keeps its submission deposit.</dd></div>}
+        <div><dt>Takes effect</dt><dd>{'after' in enactment ? `${enactment.after.toLocaleString('en-US')} blocks after it passes` : `at block ${enactment.at.toLocaleString('en-US')}`}</dd></div>
+        {t && <div><dt>Then</dt><dd>Once the referendum exists, someone places the decision deposit ({formatHdx(BigInt(t.decisionDeposit), 0)} HDX) with a second signature. Without it, the referendum times out after {clock ? days(undecidingTimeout, clock.msPerBlock) : `${undecidingTimeout.toLocaleString('en-US')} blocks`} and the submission deposit is not refunded.</dd></div>}
       </dl>
       {unresolved ? (
         <div className="pp-warn" role="alert">
-          <p>This proposal was handed to a wallet {new Date(draft.signedAt!).toLocaleString()} and its outcome was not seen here. Check the proposing account’s activity (or the referenda list) before signing again, or the same proposal is submitted twice.</p>
-          <button type="button" className="gov-btn" onClick={() => set({ signedAt: null })}>It was not submitted — sign again</button>
+          <p>You sent this proposal to a wallet on {new Date(draft.signedAt!).toLocaleString()}, but we did not see the result. First check the account’s activity or the list of referenda: if you sign again, it may be submitted twice.</p>
+          <button type="button" className="gov-btn" onClick={() => set({ signedAt: null })}>It was not submitted, sign again</button>
         </div>
       ) : t ? (
         <ProposeSigner callHex={built.callHex} hash={built.hash} len={built.len} noted={preimage.noted} preimageDeposit={depositToNote(built.len, preimage)}

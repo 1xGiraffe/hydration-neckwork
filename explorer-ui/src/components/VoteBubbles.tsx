@@ -115,7 +115,7 @@ export const VoteBubbles = memo(function VoteBubbles({ voters, decimals, symbol 
     return { aye, nay, other }
   }, [stable])
 
-  if (counts.aye + counts.nay + counts.other === 0 || (bubbles && !bubbles.length)) return <div className="empty-note">No conviction-weighted votes to plot</div>
+  if (counts.aye + counts.nay + counts.other === 0 || (bubbles && !bubbles.length)) return <div className="empty-note">No votes to show</div>
 
   const summary = <p className="sr-only">Vote map of {F.int(counts.aye + counts.nay + counts.other)} voters: {F.int(counts.aye)} aye, {F.int(counts.nay)} nay, {F.int(counts.other)} split or abstain. The votes table below lists every vote.</p>
   if (!bubbles) {

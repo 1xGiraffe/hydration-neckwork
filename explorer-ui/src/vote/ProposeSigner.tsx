@@ -45,11 +45,6 @@ export interface ProposeSignerProps {
   onSubmitted: (index: number) => void
 }
 
-function originName(track: string): string {
-  const o = originOfTrack(track)
-  return o.kind === 'root' ? 'Root' : o.name
-}
-
 export function ProposeSigner(props: ProposeSignerProps) {
   const { callHex, hash, len, noted, track, enactment, preimageDeposit } = props
   const { voters, loading, accounts } = useVoters()
@@ -82,13 +77,13 @@ export function ProposeSigner(props: ProposeSignerProps) {
       <section className="vote-block vote-as" aria-label="Sign as">
         {loading && !voter ? <div className="skeleton" style={{ height: 52 }} /> : voter && <VoterPicker voters={voters} value={voter} onChange={setVoter} label="Sign as" />}
         <p className="vote-note">{voter?.proxy
-          ? 'The account you act for becomes the proposer and pays the deposits; the signing wallet (its proxy) pays the fee.'
-          : 'This account becomes the proposer: it pays the deposits and the fee, and publishes the description.'}</p>
+          ? 'The account you act for is the proposer and pays the deposits. Its proxy, which signs, pays the fee.'
+          : 'This account is the proposer: it pays the deposits and the fee, and publishes the description.'}</p>
       </section>
       <section className="vote-block" aria-label="Deposits">
         <dl className="pp-deposits">
-          <div><dt>Preimage</dt><dd>{preimageDeposit === 0n ? <span className="muted">{noted ? 'already stored, no deposit' : 'requested on chain, no deposit'}</span> : <><span className="mono">≈ {formatHdx(preimageDeposit, 2)} HDX</span> <span className="muted">· back when you remove the preimage</span></>}</dd></div>
-          <div><dt>Submission</dt><dd><span className="mono">{formatHdx(SUBMISSION_DEPOSIT, 0)} HDX</span> <span className="muted">· back if it passes or is cancelled</span></dd></div>
+          <div><dt>Preimage</dt><dd>{preimageDeposit === 0n ? <span className="muted">{noted ? 'already stored, no deposit' : 'no deposit needed'}</span> : <><span className="mono">≈ {formatHdx(preimageDeposit, 2)} HDX</span> <span className="muted">· back when you remove the preimage</span></>}</dd></div>
+          <div><dt>Submission</dt><dd><span className="mono">{formatHdx(SUBMISSION_DEPOSIT, 0)} HDX</span> <span className="muted">· refundable only if it passes or is cancelled</span></dd></div>
           <div className="pp-deposits-total"><dt>Held in all</dt><dd><span className="mono">{formatHdx(total, 2)} HDX</span> <span className="muted">plus the fee</span></dd></div>
         </dl>
       </section>
@@ -100,9 +95,9 @@ export function ProposeSigner(props: ProposeSignerProps) {
         onSigned={() => props.onSigning(true)}
         details={
           <>
-            <Fact k="Signs">{actions.map(a => (a.kind === 'note-preimage' ? 'preimage.note_preimage' : 'referenda.submit')).join(' → ')}{actions.length > 1 ? ', in one utility.batchAll: all of it or none' : ''}.</Fact>
-            <Fact k="Track">{trackLabel(track.name)} ({track.id}) — dispatched as {originName(track.name)}.</Fact>
-            <Fact k="Preimage">{hash} · {len.toLocaleString('en-US')} bytes. The preimage deposit is the runtime’s storage price: 401.92 HDX plus 0.03 HDX a byte.</Fact>
+            <Fact k="Signs">{actions.map(a => (a.kind === 'note-preimage' ? 'preimage.note_preimage' : 'referenda.submit')).join(' → ')}{actions.length > 1 ? ', together (both or neither)' : ''}.</Fact>
+            <Fact k="Track">{trackLabel(track.name)} (track {track.id}).</Fact>
+            <Fact k="Preimage">{hash} · {len.toLocaleString('en-US')} bytes.</Fact>
           </>
         }
         onFinal={final}
@@ -148,12 +143,12 @@ export function Submitted({ index, title, body, onWritten, decisionDeposit }: { 
       {needsDeposit && decisionDeposit && (
         <div className="pp-deposit-next">
           <button type="button" className={`gov-btn${!hasText || state.phase === 'done' ? ' gov-btn-primary' : ''}`} onClick={placeDeposit}>Place decision deposit on #{index} ({formatHdx(BigInt(decisionDeposit), 0)} HDX)</button>
-          <p className="pp-meta">A separate signature, so it can only ever land on #{index}: its number was certain only once the referendum existed.</p>
+          <p className="pp-meta">This is a second signature. Until someone places the deposit, the referendum cannot be decided.</p>
         </div>
       )}
       {!hasText ? <p className="pp-meta">No description was written; its proposer can add one on the referendum’s page.</p>
         : state.phase === 'done' ? <p className="pp-meta">The description is published on its page.</p>
-          : !detail.data ? <p className="vote-review-wait pp-meta"><span className="vote-spinner" aria-hidden="true" />Waiting for the explorer to index #{index} before publishing the description…</p>
+          : !detail.data ? <p className="vote-review-wait pp-meta"><span className="vote-spinner" aria-hidden="true" />Waiting for #{index} to appear here. Then you can publish the description…</p>
             : !session ? <ForumSignIn action="publish the description" />
               : (
                 <>

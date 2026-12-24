@@ -30,10 +30,10 @@ function feeText(rv: Review): string {
 }
 
 const SOURCE_WORDS: Record<string, string> = {
-  native: 'The chain’s own fee quote (TransactionPaymentApi.query_info), in HDX.',
-  oracle: 'The chain’s own fee quote in HDX, converted at the price the fee payment itself applies (the 10-minute oracle price, read through XcmPaymentApi).',
-  fallback: 'The chain’s fee quote in HDX, converted at the stored fallback price because the oracle has none for this asset — an estimate; the real charge can differ.',
-  gas: 'An upper bound: the signed gas limit × the gas price (+5%). The chain charges the gas actually used, converted to the fee currency.',
+  native: 'Estimated by the chain.',
+  oracle: 'Estimated by the chain in HDX and converted at its 10-minute price.',
+  fallback: 'A rough estimate: this asset has no current price, so the real fee can differ.',
+  gas: 'The most it can cost. You only pay for the gas used.',
 }
 
 /** One fact in a sheet's Details: a short name and what it says. */
@@ -46,10 +46,10 @@ function ReviewFacts({ rv }: { rv: Review }) {
   const f = rv.fee
   return (
     <>
-      {f && <Fact k="Fee">{feeText(rv)}{rv.simulation.paysFee === false ? ', refunded: the chain gives the fee back for this call, so it costs nothing (the signer still needs it for a moment)' : ''}{f.hdx != null && f.currency.id !== 0 ? <span className="muted"> (≈ {formatHdx(f.hdx, 6)} HDX)</span> : null}, paid by {rv.plan.proxy ? 'the signing account (the proxy)' : 'the voting account'}{f.path === 'evm-dispatch' ? ' in WETH (gas)' : f.currency.id !== 0 ? ` in ${f.currency.symbol} (asset ${f.currency.id})` : ''}. {SOURCE_WORDS[f.priceSource]}</Fact>}
+      {f && <Fact k="Fee">{feeText(rv)}{rv.simulation.paysFee === false ? ', refunded right away. The signer still needs it for a moment' : ''}{f.hdx != null && f.currency.id !== 0 ? <span className="muted"> (≈ {formatHdx(f.hdx, 6)} HDX)</span> : null}, paid by {rv.plan.proxy ? 'the signing account (the proxy)' : 'this account'}{f.path === 'evm-dispatch' ? ' in WETH (gas)' : f.currency.id !== 0 ? ` in ${f.currency.symbol} (asset ${f.currency.id})` : ''}. {SOURCE_WORDS[f.priceSource]}</Fact>}
       {f?.gasLimit != null && <Fact k="Gas limit">{f.gasLimit.toString()}</Fact>}
       <Fact k="How">{pathText(rv)}</Fact>
-      <Fact k="Call"><code className="vote-callhex" data-callhex={rv.callHex}>{rv.callHex.length > 66 ? `${rv.callHex.slice(0, 34)}…${rv.callHex.slice(-30)}` : rv.callHex}</code> <span className="muted">({(rv.callHex.length - 2) / 2} bytes, exactly what the wallet is asked to sign)</span></Fact>
+      <Fact k="Call"><code className="vote-callhex" data-callhex={rv.callHex}>{rv.callHex.length > 66 ? `${rv.callHex.slice(0, 34)}…${rv.callHex.slice(-30)}` : rv.callHex}</code> <span className="muted">({(rv.callHex.length - 2) / 2} bytes, exactly what the wallet signs)</span></Fact>
     </>
   )
 }
@@ -58,8 +58,8 @@ function pathText(rv: Review): string {
   const f = rv.fee
   const who = rv.plan.signer.walletName
   if (!f || f.path === 'substrate') return `${who} signs the transaction.`
-  if (f.path === 'evm-permit') return `${who} signs a call permit, which the explorer submits; the gas it uses is charged as a fee in ${f.currency.symbol} to your Hydration account.`
-  return `${who} sends it as an EVM transaction to Hydration’s dispatch precompile; gas is paid in WETH, your account’s fee currency.`
+  if (f.path === 'evm-permit') return `${who} signs a permission, which the explorer sends to the chain. Your account pays the fee in ${f.currency.symbol}.`
+  return `${who} sends it as an EVM transaction. Your account pays the gas in WETH.`
 }
 
 export function StageView({ stage, successText, onRetry }: { stage: TxStage; successText: string; onRetry?: () => void }) {
@@ -68,21 +68,21 @@ export function StageView({ stage, successText, onRetry }: { stage: TxStage; suc
     case 'checking': return <div className="vote-stage pending" role="status"><span className="vote-spinner" aria-hidden="true" />Checking it against the chain once more…</div>
     case 'wallet': return <div className="vote-stage pending" role="status"><span className="vote-spinner" aria-hidden="true" />Confirm in your wallet…</div>
     case 'submitted': return <div className="vote-stage pending" role="status"><span className="vote-spinner" aria-hidden="true" />Sent. Waiting for the next block…</div>
-    case 'in-block': return <div className="vote-stage pending" role="status"><span className="vote-spinner" aria-hidden="true" />In {link(stage.blockNumber, stage.txIndex)}. Waiting for finality…</div>
+    case 'in-block': return <div className="vote-stage pending" role="status"><span className="vote-spinner" aria-hidden="true" />In {link(stage.blockNumber, stage.txIndex)}. Waiting until it is final…</div>
     case 'unconfirmed': return (
       <div className="vote-stage done" role="status">
-        <strong>{successText} — included, not yet seen final</strong>
-        <span>In {link(stage.blockNumber, stage.txIndex)}, which finality had not reached after three minutes. It is very likely final soon; check the block before trying again.</span>
+        <strong>{successText}, but not final yet</strong>
+        <span>In {link(stage.blockNumber, stage.txIndex)}. It is taking longer than usual to become final. Check the block before you try again.</span>
       </div>
     )
     case 'finalized': return (
       <div className="vote-stage done" role="status">
         <strong>{successText}</strong>
-        <span>Final in {link(stage.blockNumber, stage.txIndex)}.{stage.outcome.length ? ` ${stage.outcome.join(' · ')}.` : ''} The page updates as the explorer indexes it.</span>
+        <span>Final in {link(stage.blockNumber, stage.txIndex)}.{stage.outcome.length ? ` ${stage.outcome.join(' · ')}.` : ''} This page updates in a moment.</span>
       </div>
     )
     case 'failed':
-      if (stage.declined) return <div className="vote-stage failed" role="alert"><strong>Not sent — your wallet declined.</strong> <span>Nothing changed.</span>{onRetry && <> <button type="button" className="link-btn" onClick={onRetry}>Try again</button></>}</div>
+      if (stage.declined) return <div className="vote-stage failed" role="alert"><strong>Not sent: your wallet declined.</strong> <span>Nothing changed.</span>{onRetry && <> <button type="button" className="link-btn" onClick={onRetry}>Try again</button></>}</div>
       return <div className="vote-stage failed" role="alert"><strong>Not done.</strong> <span>{stage.message}</span>{stage.blockNumber != null && <> {link(stage.blockNumber, stage.txIndex)}</>}</div>
   }
 }
@@ -128,6 +128,8 @@ export function ReviewPanel({ plan, blocked, signLabel, successText, onFinal, on
   const { busy, done, recheck } = signGate(stage)
   const canSign = !!rv && !rv.blockers.length && !busy && !done && !blocked
   const short = rv?.feeShortfall ?? null
+  // The blockers the lines above do not already say: the failed check and the fee have their own.
+  const blockers = (rv?.blockers ?? []).filter(b => !(short && b.startsWith('The signing account cannot pay the fee')) && !(!short && rv?.simulation.status === 'failed' && b === rv.simulation.message))
 
   async function sign() {
     if (!rv) return
@@ -140,7 +142,7 @@ export function ReviewPanel({ plan, blocked, signLabel, successText, onFinal, on
       setStage({ phase: 'checking' })
       const r = await q.refetch()
       if (!r.data || r.data.blockers.length || r.data.callHex !== rv.callHex) {
-        setStage({ phase: 'failed', message: r.data?.blockers[0] ?? (r.data ? 'The transaction changed since it was reviewed — check it again.' : 'The final check could not run. Try again.') })
+        setStage({ phase: 'failed', message: r.data?.blockers[0] ?? (r.data ? 'The transaction has changed. Check it again.' : 'The final check could not run. Try again.') })
         return
       }
       fresh = r.data
@@ -174,7 +176,7 @@ export function ReviewPanel({ plan, blocked, signLabel, successText, onFinal, on
     : short ? null
     : rv.simulation.status === 'failed' ? <p className="vote-review-bad"><span aria-hidden="true">✕</span> Would fail: {rv.simulation.message}{rv.simulation.code ? <span className="vote-code"> ({rv.simulation.code})</span> : null}</p>
     : rv.simulation.status === 'ok' ? <p className="vote-review-ok"><span aria-hidden="true">✓</span> Checked on chain{outcome && rv.simulation.outcome.length ? `: ${rv.simulation.outcome.join('; ')}` : ''}{rv.simulation.paysFee === false ? ' · free (the fee is refunded)' : ''}</p>
-    : <p className="vote-review-wait">Not checked on chain: {rv.simulation.message ?? 'the dry-run is unavailable'}.</p>
+    : <p className="vote-review-wait">Not checked on chain: {rv.simulation.message ?? 'the check is not available'}.</p>
 
   return (
     <div className="vote-review">
@@ -190,8 +192,8 @@ export function ReviewPanel({ plan, blocked, signLabel, successText, onFinal, on
           {short.hdxWouldWork && <label className="vote-fee-switch"><input type="checkbox" checked={feeInHdx} onChange={e => setFeeInHdx(e.target.checked)} /> Pay the fee in HDX. This also makes HDX the account’s fee currency for later transactions.</label>}
         </div>
       )}
-      {rv && !blocked && feeInHdx && !short && <label className="vote-fee-switch on"><input type="checkbox" checked onChange={() => setFeeInHdx(false)} /> Paying the fee in HDX — this also makes HDX the account’s fee currency.</label>}
-      {rv && !blocked && rv.blockers.length > (short ? 1 : 0) && <ul className="vote-blockers" role="alert">{rv.blockers.filter(b => !(short && b.startsWith('The signing account cannot pay the fee'))).map(b => <li key={b}>{b}</li>)}</ul>}
+      {rv && !blocked && feeInHdx && !short && <label className="vote-fee-switch on"><input type="checkbox" checked onChange={() => setFeeInHdx(false)} /> Paying the fee in HDX. This also makes HDX the account’s fee currency for later transactions.</label>}
+      {rv && !blocked && blockers.length > 0 && <ul className="vote-blockers" role="alert">{blockers.map(b => <li key={b}>{b}</li>)}</ul>}
       {aboveSign}
       {/* Sign stays at the foot of the sheet on phones, however long the form above. */}
       <div className="vote-sign-bar">

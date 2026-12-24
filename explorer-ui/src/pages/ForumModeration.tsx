@@ -23,7 +23,12 @@ import '../components/gov/forum.css'
 
 const ACTION_WORDS: Record<string, string> = {
   hide: 'Hidden', restore: 'Restored', 'lock-thread': 'Thread locked', 'unlock-thread': 'Thread unlocked', 'media-remove': 'Image removed',
-  delete: 'Deleted by its author', purge: 'Purged',
+  delete: 'Deleted by its author', purge: 'Erased for good',
+}
+
+// The public reason codes, as words.
+const REASON_WORDS: Record<string, string> = {
+  illegal: 'illegal content', 'author-request': 'asked by the author', other: 'other reason',
 }
 
 const isComment = (targetId: string) => /^c[0-9A-Z]{26}$|^s[0-9a-f]{24}$/.test(targetId)
@@ -46,8 +51,8 @@ function LogRow({ r, now }: { r: ModerationLogRow; now: number }) {
     <li className="mod-log-row">
       <strong>{ACTION_WORDS[r.action] ?? r.action}</strong>{' '}
       {t.to ? <Link to={t.to} className="hash">{t.label}</Link> : <span className="mono">{r.targetId.length > 24 ? `${r.targetId.slice(0, 22)}…` : r.targetId}</span>}
-      {' '}<span className="muted">· {r.reasonCode} · </span>
-      {'source' in r.moderator ? <span className="muted">{r.moderator.source === 'subsquare' ? 'before import' : 'by reader reports'}</span> : <>by <ForumAuthorName author={r.moderator} /></>}
+      {' '}<span className="muted">· {REASON_WORDS[r.reasonCode] ?? r.reasonCode} · </span>
+      {'source' in r.moderator ? <span className="muted">{r.moderator.source === 'subsquare' ? 'before it was moved here' : 'by reader reports'}</span> : <>by <ForumAuthorName author={r.moderator} /></>}
       {' '}<span className="muted" title={humanDate(r.at)}>{relativeTime(r.at, now)}</span>
     </li>
   )
@@ -78,7 +83,7 @@ function ImportedHides({ rows, now }: { rows: ModerationLogRow[]; now: number })
   return (
     <li className="mod-log-row mod-log-imported">
       <details>
-        <summary><strong>{what}</strong> hidden before import{spam ? <span className="muted"> · {spam} of them marked as spam</span> : null}</summary>
+        <summary><strong>{what}</strong> already hidden when moved here{spam ? <span className="muted"> · {spam} marked as spam</span> : null}</summary>
         <ul className="mod-log">{rows.map(r => <LogRow key={`${r.actionId}:${r.targetId}`} r={r} now={now} />)}</ul>
       </details>
     </li>
@@ -187,7 +192,7 @@ export function ForumModeration() {
     <div className="wrap gov-forum">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Governance', to: paths.governance() }, { label: 'Discussions', to: paths.discussions() }, { label: 'Moderation' }]} />
-        <h1 className="page-title">Forum moderation<span className="sub">Every hide, restore, lock, purge, image removal and deletion, with its reason — reports and reporters stay private</span></h1>
+        <h1 className="page-title">Forum moderation<span className="sub">Everything hidden, locked or removed, and why. Reports and who sent them stay private.</span></h1>
       </div>
       {session && me.data?.moderator && <Queue />}
       <section className="gov-section">

@@ -104,7 +104,7 @@ export function VotesTab({ scope, pageSize: accountPage }: { scope: VotesScope; 
             </button>
           ))}
           {grouped && groupedPage.data?.complete === false && (
-            <span className="muted" style={{ fontSize: 12 }}>covers the newest votes only</span>
+            <span className="muted" style={{ fontSize: 12 }}>newest votes only</span>
           )}
         </div>
       )}

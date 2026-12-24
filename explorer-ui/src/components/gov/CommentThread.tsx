@@ -45,11 +45,10 @@ function ClampedBody({ c }: { c: ForumComment }) {
 function CommentBody({ c }: { c: ForumComment }) {
   if (c.deleted) return <p className="cmt-stub">Deleted by its author.</p>
   if (c.hiddenReason === 'purged') return <p className="cmt-stub">Removed by moderators.</p>
-  if (c.hidden || c.body == null) return <p className="cmt-stub">Hidden by moderation{c.hiddenReason === 'imported-hidden' ? ' (hidden where it was first written)' : c.hiddenReason === 'reported' ? ' after several reports — a moderator will review it' : ''}.</p>
+  if (c.hidden || c.body == null) return <p className="cmt-stub">Hidden by moderation{c.hiddenReason === 'imported-hidden' ? ' before it was moved here' : c.hiddenReason === 'reported' ? ' after several reports. A moderator will review it' : ''}.</p>
   return <Markdown body={c.body} format={c.bodyFormat} media={c.media} className="cmt-md" native={c.source == null} />
 }
 
-/** ▲ n — a toggle when signed in (drawn filled when it is yours), a sign-in prompt when not. */
 /** Who wrote a comment, in words, for the names of its controls ("Reply to Alice"). */
 function authorWords(a: ForumComment['author']): string {
   const acct = a?.account
@@ -280,10 +279,10 @@ export function CommentThread({ threadKey, onReferendum, decimals = 12, title, c
 
       {!writable ? (
         <div className="cmt-compose-placeholder">
-          The pre-OpenGov archive is read-only: its threads are kept as they were written.
+          This is from the old governance system. You can read the comments but not add to them.
         </div>
       ) : locked ? (
-        <div className="cmt-compose-placeholder" role="note">A moderator locked this thread. It stays readable but takes no new comments.</div>
+        <div className="cmt-compose-placeholder" role="note">A moderator locked this thread. You can read it but not add comments.</div>
       ) : (
         <div className="cmt-compose">
           <ForumComposer
@@ -300,7 +299,7 @@ export function CommentThread({ threadKey, onReferendum, decimals = 12, title, c
       {waitingForSnapshot(q) ? <NotReady what="forum" />
         : q.isError ? <div className="gov-empty">The comments could not be loaded. <button type="button" className="link-btn" onClick={() => q.refetch()}>Try again</button></div>
           : q.isLoading ? <div className="cmt-skeleton" aria-busy="true"><div className="skeleton" /><div className="skeleton" /><div className="skeleton" /></div>
-            : !rows.length && !pending.length ? <div className="gov-empty">{filter === 'voters' ? 'No one who voted on this has commented.' : writable && !locked ? 'No comments yet — be the first.' : 'No comments.'}</div>
+            : !rows.length && !pending.length ? <div className="gov-empty">{filter === 'voters' ? 'No one who voted on this has commented.' : writable && !locked ? 'No comments yet.' : 'No comments.'}</div>
               : (
                 <div className={`cmt-list${q.isPlaceholderData ? ' rows-pending' : ''}`}>
                   {(collapsed ? rows.slice(0, COLLAPSED_THREADS) : rows).map(c => <Comment key={c.commentId} c={c} ctx={ctx} />)}
@@ -309,7 +308,7 @@ export function CommentThread({ threadKey, onReferendum, decimals = 12, title, c
               )}
 
       {onReferendum && first?.positionsComplete === false && (
-        <p className="gov-fineprint">Vote badges cover this referendum’s largest voters only; a smaller voter’s comment shows none.</p>
+        <p className="gov-fineprint">Only comments by the largest voters show how they voted.</p>
       )}
       {collapsed && total > COLLAPSED_THREADS && (
         <button type="button" className="gov-more" onClick={() => setCollapsed(false)}>Show all {total} threads</button>

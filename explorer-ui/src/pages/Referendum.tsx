@@ -64,7 +64,7 @@ export function TallySummary({ tally, voters, decimals, ayeVoters, nayVoters, el
   const votesWord = voters === 1 ? 'vote' : 'votes'
   return (
     <>
-      <div className="dt">{tally.source === 'chain' ? (tally.live ? 'On-chain tally · live' : 'On-chain tally') : 'Attributed votes'}</div>
+      <div className="dt">{tally.source === 'chain' ? (tally.live ? 'Official count · live' : 'Official count') : 'Votes added up'}</div>
       {/* dd-stack: .dd is a flex ROW, which would put the bar beside the numbers and
           collapse it to zero width (its children are percentages). */}
       <div className="dd dd-stack">
@@ -72,12 +72,11 @@ export function TallySummary({ tally, voters, decimals, ayeVoters, nayVoters, el
         <div className="tally-lines">
           <div><span className="vb-aye-text">Aye</span>{ayeVoters != null && <> · {F.int(ayeVoters)} {ayeVoters === 1 ? 'voter' : 'voters'}</>} · <span className="mono"><Amt raw={tally.ayes} dec={decimals} /></span> votes</div>
           <div><span className="vb-nay-text">Nay</span>{nayVoters != null && <> · {F.int(nayVoters)} {nayVoters === 1 ? 'voter' : 'voters'}</>} · <span className="mono"><Amt raw={tally.nays} dec={decimals} /></span> votes</div>
-          {tally.support && <div className="muted">Support · <span className="mono"><Amt raw={tally.support} dec={decimals} /></span> HDX{electorate ? <> of <span className="mono"><Amt raw={electorate} dec={decimals} /></span> issuance</> : null}</div>}
+          {tally.support && <div className="muted">Support · <span className="mono"><Amt raw={tally.support} dec={decimals} /></span> HDX{electorate ? <> of <span className="mono"><Amt raw={electorate} dec={decimals} /></span> in total</> : null}</div>}
         </div>
         {tally.source === 'attributed' && !tally.snapshot && <div className="tally-note">
-          Not the chain’s own tally: the Democracy pallet publishes its tally only in storage while a
-          referendum is open, so this sums the {F.int(voters)} indexed {votesWord} —
-          the chain’s direct tally, without delegated power.
+          Our own sum of the {F.int(voters)} {votesWord} cast. The chain does not keep the official count
+          of these older referenda. Delegated votes are not included.
         </div>}
       </div>
     </>
@@ -161,10 +160,10 @@ function StatusColumn({ data, verdict, tally, clock, now, open, mine, final }: {
         <div className="gov-aside-meters">
           {a && <Meter label="Approval" current={a.currentPerbill} threshold={a.thresholdPerbill} projection={short} />}
           {/* What support is a share of, on hover: the HDX behind it and the issuance it is measured against. */}
-          {s && <div title={tally.support ? `Support ${F.amount(tally.support, dec)} HDX${data.liveTally?.electorate ? ` of ${F.amount(data.liveTally.electorate, dec)} HDX issuance` : ''}` : undefined}>
+          {s && <div title={tally.support ? `Support ${F.amount(tally.support, dec)} HDX${data.liveTally?.electorate ? ` of ${F.amount(data.liveTally.electorate, dec)} HDX in total` : ''}` : undefined}>
             <Meter label="Support" current={s.currentPerbill} threshold={s.thresholdPerbill} projection={short} />
           </div>}
-          {meet && <p className="gov-aside-note below">Support is below today’s bar · the bar falls to meet it in ~{fmtDuration(meet.secondsUntil)}</p>}
+          {meet && <p className="gov-aside-note below">Support is below today’s bar. The bar falls to it in ~{fmtDuration(meet.secondsUntil)}.</p>}
         </div>
       ) : final && final.approvalPerbill != null ? (
         <p className="gov-aside-note">Approval {perbillPct(final.approvalPerbill, final.approvalNeededPerbill)}{final.approvalNeededPerbill != null ? <> (needed {perbillPct(final.approvalNeededPerbill, final.approvalPerbill)})</> : null}{final.support ? <> · support <Amt raw={final.support} dec={dec} /> HDX</> : null}</p>
@@ -221,8 +220,8 @@ function Curves({ data, clock }: { data: ReferendumDetail; clock: GovClock | und
   const headBlock = clock?.headBlock ?? null
   const msPerBlock = clock?.msPerBlock ?? 2000
   if (history.isLoading) return <ChartSkeleton h={208} />
-  if (!history.data || !Array.isArray(history.data.points) || !Array.isArray(history.data.thresholds)) return <p className="gov-empty">The tally history could not be loaded.</p>
-  if (!history.data.thresholds.length && !history.data.points.length) return <p className="gov-empty">No votes yet, and the decision period has not started — there is nothing to chart.</p>
+  if (!history.data || !Array.isArray(history.data.points) || !Array.isArray(history.data.thresholds)) return <p className="gov-empty">The chart could not be loaded.</p>
+  if (!history.data.thresholds.length && !history.data.points.length) return <p className="gov-empty">No votes yet, so there is no chart.</p>
   return (
     <TallyChart history={history.data} headBlock={headBlock} headMs={clock ? Date.parse(clock.headTs) : null} msPerBlock={msPerBlock} legend={false} />
   )
@@ -311,7 +310,7 @@ function VotesSection({ data, now, phone }: { data: ReferendumDetail; now: numbe
  */
 function VotesBlock({ data, now }: { data: ReferendumDetail; now: number }) {
   const phone = useMediaQuery('(max-width: 720px)')
-  const mapNote = data.votesShown < data.votesTotal ? `The map shows the ${F.int(data.votesShown)} heaviest of ${F.int(data.votesTotal)} voters; the list below has every one.` : undefined
+  const mapNote = data.votesShown < data.votesTotal ? `The ${F.int(data.votesShown)} largest of ${F.int(data.votesTotal)} voters. The list below has all of them.` : undefined
   const map = (
     <div className="gov-bubbles" title={mapNote}>
       <VoteBubbles voters={data.voters} decimals={data.asset.decimals} symbol={data.asset.symbol} />
@@ -368,7 +367,7 @@ function StatusSection({ data, verdict, clock, now, open, mine, myPosition, lock
       {chartsInline ? <>{charts}{glossary}</> : (
         <>
           {glossary}
-          {charts && <GovDetails summary={open ? 'Approval and support over time' : 'Over time'}>{charts}</GovDetails>}
+          {charts && <GovDetails summary={'Approval and support over time'}>{charts}</GovDetails>}
         </>
       )}
     </section>
@@ -384,10 +383,10 @@ function MoreDetails({ data, tally, now }: { data: ReferendumDetail; tally: Disp
         {/* Delegated power casts no vote of its own, so it can only appear as
             the gap between the chain's tally and the votes we can attribute. */}
         {data.indirectTally && <>
-          <div className="dt">Delegated / unattributed</div>
+          <div className="dt">Delegated and other votes</div>
           <div className="dd mono">
-            <Amt raw={data.indirectTally.ayes} dec={data.asset.decimals} /> AYE · <Amt raw={data.indirectTally.nays} dec={data.asset.decimals} /> NAY
-            <span className="muted"> — in the chain tally, with no Voted event of its own</span>
+            <Amt raw={data.indirectTally.ayes} dec={data.asset.decimals} /> aye · <Amt raw={data.indirectTally.nays} dec={data.asset.decimals} /> nay
+            <span className="muted"> · in the official count, but not in the list of voters</span>
           </div>
         </>}
         {data.deposits ? <DepositFacts data={data} now={now} /> : data.trackInfo && <>
@@ -399,7 +398,7 @@ function MoreDetails({ data, tally, now }: { data: ReferendumDetail; tally: Disp
           <div className="dd mono"><MomentLink at={data.submittedAt} now={now} /></div>
         </>}
         {data.concludedAt && <>
-          <div className="dt">Concluded</div>
+          <div className="dt">Ended</div>
           <div className="dd mono"><MomentLink at={data.concludedAt} now={now} /></div>
         </>}
         {data.proposalHash && <>
@@ -534,11 +533,11 @@ export function Referendum({ pallet, index }: { pallet: 'opengov' | 'democracy';
                 <h2 className="gov-h2">What it does</h2>
                 {summary
                   ? <div className="gov-wtd"><SummaryView line={summary} /></div>
-                  : <p className="gov-empty">{data.proposalCall?.decodeError ? 'The proposal could not be decoded.' : 'The proposal’s preimage is not indexed yet, so its call is unknown.'}</p>}
+                  : <p className="gov-empty">{data.proposalCall?.decodeError ? 'This proposal could not be read.' : 'We don’t have this proposal’s content yet.'}</p>}
                 {data.proposalCall
                   ? (
                     <details className="gov-call-details">
-                      <summary>The full call, decoded{data.proposalCall && !data.proposalCall.decodeError ? ` · ${data.proposalCall.pallet}.${data.proposalCall.callName}` : ''}</summary>
+                      <summary>The full call{data.proposalCall && !data.proposalCall.decodeError ? ` · ${data.proposalCall.pallet}.${data.proposalCall.callName}` : ''}</summary>
                       <ProposalCall call={data.proposalCall} hash={data.proposalHash} />
                     </details>
                   )
@@ -587,7 +586,7 @@ export function Referendum({ pallet, index }: { pallet: 'opengov' | 'democracy';
  */
 function SubmittedLink({ at, now }: { at: NonNullable<ReferendumDetail['submittedAt']>; now: number }) {
   const to = at.extrinsicIndex != null ? paths.extrinsicAt(at.blockHeight, at.extrinsicIndex) : paths.block(at.blockHeight)
-  return <Link to={to} className="hash gov-ref-submitted" title={`Submitted ${humanDate(at.timestamp)} — open the submitting transaction`}>submitted {relativeTime(at.timestamp, now)}</Link>
+  return <Link to={to} className="hash gov-ref-submitted" title={`Submitted ${humanDate(at.timestamp)}. Opens the transaction.`}>submitted {relativeTime(at.timestamp, now)}</Link>
 }
 
 function Sep() {

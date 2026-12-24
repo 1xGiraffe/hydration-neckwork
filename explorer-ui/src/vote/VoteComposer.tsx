@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useReferendum } from '../hooks/useExplorerData'
 import { useAccountGovernance, useGovClock } from '../hooks/useGovernance'
 import { projectBlock } from '../governanceClock'
-import { humanDate, trackLabel } from '../components/gov/GovUi'
+import { humanDate } from '../components/gov/GovUi'
 import { Amt, F } from '../components/ui'
 import { chainConstants, estimateFeeHdx, readReferendum } from './chainWrite'
 import type { WritePlan } from './chainWrite'
@@ -38,7 +38,6 @@ const DIRECTIONS: { id: Direction; label: string }[] = [
 ]
 
 const HELD_BY: Record<string, string> = { pyconvot: 'backs other votes', stk_stks: 'is staked', ghdxlock: 'is staked as GIGAHDX', ormlvest: 'is vesting' }
-const lockWord = (id: string) => ({ pyconvot: 'your other votes', stk_stks: 'staking', ghdxlock: 'GIGAHDX', ormlvest: 'vesting' } as Record<string, string>)[id] ?? `the “${id}” lock`
 
 const weightedOf = (v: VoteSpec): bigint => { const d = tallyDelta(v); return d.ayes + d.nays }
 
@@ -67,7 +66,7 @@ export function ConvictionRuler({ value, onChange, amount, lockPeriod, msPerBloc
       <div className="conv-head">
         <span className="conv-label">
           <label htmlFor={id} className="vote-label">Conviction</label>
-          <InfoTip label="About conviction">A multiplier on your vote, paid for with a longer lock after the referendum ends: each step doubles the lock. 0.1× counts a tenth of your HDX and locks nothing afterwards; 1× is a common start.</InfoTip>
+          <InfoTip label="About conviction">A longer lock makes your vote count more; each step doubles the lock. 0.1× counts a tenth of your HDX, with no lock after the referendum ends.</InfoTip>
           {tag}
         </span>
         <span className="conv-figure" aria-live="polite"><span className="conv-weight">{amount > 0n ? F.amount(weighted(amount, value).toString(), 12) : '0'}</span> votes counted</span>
@@ -223,13 +222,13 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
   // The amount's own errors, said next to the field as well as above Sign.
   const amountError = blocked != null && mode === 'vote' && direction !== 'split' && (blocked.startsWith('Enter an amount in HDX') || blocked.startsWith('That is more than this account holds')) ? blocked : null
   const delegating = actor?.voting.find(c => c.cls === track && c.kind === 'delegating')
-  if (!blocked && delegating && mode === 'vote') blocked = 'This account delegates its votes on this track, so its delegate votes for it. Undelegate in another app to vote here directly.'
+  if (!blocked && delegating && mode === 'vote') blocked = 'This account delegates its votes on this track, so its delegate votes for it. To vote yourself, first undelegate in another app.'
   const classVotes = actor?.voting.find(c => c.cls === track)?.votes.length ?? 0
-  if (!blocked && mode === 'vote' && !current && consts.data && classVotes >= consts.data.maxVotes) blocked = `This account already has ${classVotes} votes on this track (the most allowed). Remove votes on finished referenda first — open “Unlock & clean up”.`
+  if (!blocked && mode === 'vote' && !current && consts.data && classVotes >= consts.data.maxVotes) blocked = `This account already has ${classVotes} votes on this track, the most allowed. First remove votes on finished referenda with “Unlock & clean up”.`
   // The staking pallet tracks every vote of a staking position (across all tracks) and
   // refuses a new one past its limit (Staking.MaxVotesReached); a re-vote reuses its slot.
   const stakingVotes = actor?.staking ? actor.staking.votes.size : 0
-  if (!blocked && mode === 'vote' && actor?.staking && !actor.staking.votes.has(index) && stakingVotes >= actor.staking.maxVotes) blocked = `This account’s staking position already tracks ${stakingVotes} votes, the most the staking pallet allows across all tracks. Remove votes on finished referenda first — “Unlock & clean up” frees one slot for each vote it removes.`
+  if (!blocked && mode === 'vote' && actor?.staking && !actor.staking.votes.has(index) && stakingVotes >= actor.staking.maxVotes) blocked = `This account stakes HDX and already has ${stakingVotes} votes, the most a staking account can have. First remove votes on finished referenda with “Unlock & clean up”.`
 
   // A vote only ever raises a track's lock; lowering it takes unlock(track). When the
   // new amount is below what the track holds locked, the same signature unlocks it,
@@ -256,10 +255,6 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
 
   const lockAmount = spec ? capitalOf(spec) : amount
   const spendAfter = actor && consts.data && lockAmount != null ? spendableWith(actor.hdx, lockAmount, consts.data.existentialDeposit) : null
-  // Balances freezes the largest lock: this vote's, or one already in place.
-  const biggestLock = actor ? actor.locks.filter(l => l.amount > 0n).sort((a, b) => (b.amount > a.amount ? 1 : -1))[0] ?? null : null
-  const lockedAfter = lockAmount != null && actor ? (actor.hdx.frozen > lockAmount ? actor.hdx.frozen : lockAmount) : 0n
-  const lockedFree = actor && lockedAfter > actor.hdx.reserved ? lockedAfter - actor.hdx.reserved : 0n
   const heldBy = actor ? [...new Set(actor.locks.filter(l => l.amount > 0n).map(l => HELD_BY[l.id] ?? `is held by the “${l.id}” lock`))] : []
 
   const inCart = cart.find(c => c.index === index)
@@ -316,23 +311,20 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
       {mode === 'vote' && actor && total != null && (
         <Fact k="Amount">
           You can vote with up to {formatHdx(total, 2)} HDX.
-          {heldBy.length > 0 && <> It already {heldBy.join(' and ')}; locks overlap, so that’s fine.</>}
-          {' '}Voting does not move HDX: it locks it in place.
+          {heldBy.length > 0 && <> It already {heldBy.join(' and ')}. That is fine: locks overlap.</>}
           {last && <> Your last vote (#{last.poll}): {describeVote(last.vote)}.</>}
-          {amountMode === 'full' && <> {feeFromActor > 0n ? <>Max leaves about {formatHdx(feeFromActor * 2n, 2)} HDX for this fee, which is paid before the vote is counted. </> : null}With all HDX locked, later fees (removing this vote, unlocking) need another asset{actor.feeCurrency !== 0 ? ' — this account pays fees in another asset, so that is fine' : ''}.</>}
+          {amountMode === 'full' && <> {feeFromActor > 0n ? <>Max leaves about {formatHdx(feeFromActor * 2n, 2)} HDX for this fee. </> : null}{actor.feeCurrency !== 0 ? 'This account pays fees in another asset, so it can lock all its HDX.' : 'With all HDX locked, you need another asset to pay later fees, such as for unlocking.'}</>}
         </Fact>
       )}
       {mode === 'vote' && spendAfter != null && lockAmount != null && lockAmount > 0n && actor && consts.data && (
         <Fact k="Spendable">
-          After this vote, about {formatHdx(spendAfter, 2)} HDX stays spendable for fees and transfers:{' '}
-          {lockedFree === 0n ? <>the {formatHdx(actor.hdx.reserved, 2)} HDX this account has reserved covers the lock, so its {formatHdx(actor.hdx.free, 2)} free HDX stays free.</> : <>{formatHdx(actor.hdx.free, 2)} HDX free, less {formatHdx(lockedFree, 2)} HDX locked ({lockedAfter === lockAmount ? `this vote’s ${formatHdx(lockedAfter, 2)} HDX` : `the largest lock already in place, ${biggestLock ? lockWord(biggestLock.id) : 'other locks'}, ${formatHdx(lockedAfter, 2)} HDX, which this vote shares`}{actor.hdx.reserved > 0n ? `, minus the ${formatHdx(actor.hdx.reserved, 2)} HDX reserved that it also covers` : ''}).</>}
-          {lockedFree < consts.data.existentialDeposit ? ` ${formatHdx(consts.data.existentialDeposit, 0)} HDX (the existential deposit) always stays in the account.` : ''}
+          After this vote you can still spend about {formatHdx(spendAfter, 2)} HDX on fees and transfers.
         </Fact>
       )}
       {(isStaker || isGiga) && (
         <Fact k="Rewards">
-          {isGiga && <>This account holds GIGAHDX: Standard votes earn a share of the GIGAHDX voting rewards for this {track != null ? `${trackLabel(detail.data?.trackInfo?.name ?? null).toLowerCase()} ` : ''}track, weighted by conviction (0.1× and split votes earn none). Keep the vote until the referendum ends, then collect with “Unlock & clean up”. </>}
-          {isStaker && <>This account stakes HDX: voting adds to its staking rewards once the referendum ends. Removing the vote earlier forfeits that.</>}
+          {isGiga && <>An aye or nay vote earns GIGAHDX voting rewards, more with higher conviction (none at 0.1×). Keep the vote until the referendum ends, then collect them with “Unlock & clean up”. </>}
+          {isStaker && <>Voting adds to this account’s staking rewards once the referendum ends. If you remove the vote earlier, you lose that.</>}
         </Fact>
       )}
     </>
@@ -342,20 +334,20 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
     <div className="vote-composer">
       <section className="vote-block vote-as" aria-label="Vote as">
         {loading && !voter ? <div className="skeleton" style={{ height: 52 }} /> : voter ? <VoterPicker voters={voters} value={voter} poll={index} onChange={v => { setVoter(v); setSeeded(null) }} /> : (
-          <p className="vote-note">None of the connected accounts can sign on Hydration. Ethereum accounts held in a Polkadot extension need that wallet’s EVM mode. <button type="button" className="link-btn" onClick={openWallets}>Manage wallets</button></p>
+          <p className="vote-note">None of the connected accounts can sign on Hydration. For an Ethereum account in a Polkadot wallet, connect that wallet under “Ethereum wallets”. <button type="button" className="link-btn" onClick={openWallets}>Manage wallets</button></p>
         )}
         {othersVoted > 0 && <p className="vote-sub">{othersVoted === 1 ? 'Another of your accounts has' : `${othersVoted} other accounts of yours have`} voted on #{index}.</p>}
         {/* The address in full: a proxied account's name could be anyone's. */}
-        {voter?.proxy && <p className="vote-sub vote-proxy-note">Voting for <span className="mono">{voter.actorAddress}</span> as its {voter.proxy.proxyType} proxy: the vote, its lock and rewards are that account’s; yours signs and pays the fee.</p>}
+        {voter?.proxy && <p className="vote-sub vote-proxy-note">Voting for <span className="mono">{voter.actorAddress}</span> as its {voter.proxy.proxyType} proxy. The vote, its lock and its rewards belong to that account. Yours signs and pays the fee.</p>}
       </section>
 
       {mode === 'remove' ? (
         <section className="vote-block">
           {current && <p className="vote-standing">Remove your vote: <strong>{describeVote(current.vote)}</strong></p>}
           <p className="vote-say">{live.data?.ongoing
-            ? 'It leaves the tally now, and the same signature releases the track’s lock, so its HDX frees up unless another vote still needs it.'
-            : 'The referendum has ended, so removing the vote is safe. The same signature releases the track’s lock: HDX frees up unless your side won with conviction (that lock runs to its end) or another vote still needs it.'}</p>
-          {live.data?.ongoing && (isStaker || isGiga) && <p className="vote-warn">This account {isGiga ? 'holds GIGAHDX' : 'stakes HDX'}: removing a vote while the referendum runs forfeits the {isGiga ? 'GIGAHDX voting reward' : 'staking reward'} it would earn. Keep it until the referendum ends to collect it.</p>}
+            ? 'Your vote stops counting. Its HDX unlocks, unless another vote or lock still needs it.'
+            : 'The referendum has ended, so removing the vote is safe. Its HDX unlocks, unless its lock is still running or another vote needs it.'}</p>
+          {live.data?.ongoing && (isStaker || isGiga) && <p className="vote-warn">This account {isGiga ? 'holds GIGAHDX' : 'stakes HDX'}: if you remove the vote before the referendum ends, you lose the {isGiga ? 'GIGAHDX voting reward' : 'staking reward'} it would earn.</p>}
         </section>
       ) : (
         <>
@@ -367,8 +359,8 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
                 </button>
               ))}
             </RadioGroup>
-            {direction === 'abstain' && <p className="vote-note">Counts toward turnout only: at a tenth of its HDX, with no lock afterwards and no GIGAHDX reward.</p>}
-            {direction === 'split' && splitNow && <p className="vote-note">Re-signs your split exactly as it stands — {describeVote(splitNow)}. Split votes count at a tenth and carry no lock after the referendum. Choose Aye, Nay or Abstain instead to replace it with a single-direction vote.</p>}
+            {direction === 'abstain' && <p className="vote-note">Adds to support only. It has no lock after the referendum and earns no GIGAHDX reward.</p>}
+            {direction === 'split' && splitNow && <p className="vote-note">Signs your split vote again as it is ({describeVote(splitNow)}). Split votes count a tenth and have no lock after the referendum. To replace it, choose Aye, Nay or Abstain.</p>}
             {splitNow && direction && direction !== 'split' && <p className="vote-warn">Your split vote ({describeVote(splitNow)}) will be replaced by this {direction === 'abstain' ? 'abstain' : direction} vote.</p>}
           </section>
 
@@ -387,7 +379,7 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
                 {presets && <button type="button" role="radio" aria-checked={amountMode === 'full'} className={amountMode === 'full' ? 'on' : ''} title={`${formatHdx(presets.full, 2)} HDX`} onClick={() => pickAmount('full')}>Max</button>}
               </RadioGroup>
               <div id="vote-amount-help" className="vote-help">
-                {actor && total != null && <p>Up to <Amt raw={total.toString()} dec={12} /> HDX · locks in place, never moves</p>}
+                {actor && total != null && <p>Up to <Amt raw={total.toString()} dec={12} /> HDX. Voting locks it but does not move it.</p>}
                 {prefillFrom && prefillParts.length > 0 && <p className="vote-prefill">Prefilled from {prefillFrom}: check {prefillParts.join(' and ')}</p>}
                 {spendRisky && <p className="vote-warn">Leaves {formatHdx(spendAfter!, 2)} HDX spendable for fees: keep some back. {amountMode !== 'almost' && presets && <button type="button" className="link-btn" onClick={() => pickAmount('almost')}>Keep {formatHdx(reserve, 1)} HDX</button>}</p>}
               </div>
@@ -407,7 +399,7 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
                       {reserve !== suggested && <button type="button" className="link-btn" onClick={() => { setReserveText(null); setVotePrefs({ reserve: null }) }}>use {formatHdx(suggested, 1)}</button>}
                     </div>
                   )}
-                  <p className="vote-note">Keeps HDX free of this vote’s lock so later fees can be paid in HDX{voteFee != null ? <> (this vote costs ≈ {formatHdx(voteFee, 3)} HDX{cleanupFee != null ? <>; removing it and unlocking its track later, ≈ {formatHdx(cleanupFee, 3)} HDX</> : null})</> : null}. The suggestion is the larger of 2 HDX and three rounds of those fees; 1 HDX (the existential deposit) always stays in the account.</p>
+                  <p className="vote-note">Keeps some HDX unlocked to pay later fees{voteFee != null ? <> (this vote ≈ {formatHdx(voteFee, 3)} HDX{cleanupFee != null ? <>, unlocking later ≈ {formatHdx(cleanupFee, 3)} HDX</> : null})</> : null}.</p>
                 </GovDetails>
               )}
             </section>
@@ -420,7 +412,7 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
               {(isStaker || isGiga) && conviction > 0 && (
                 <p className="vote-caution">
                   Staked part stays locked even if {sideWord ?? 'your side'} loses
-                  <InfoTip label="About staked locks">On Hydration, an account that stakes HDX is locked either way — even if its side loses — for the staked part (up to {formatHdx(stakedLock, 0)} HDX).</InfoTip>
+                  <InfoTip label="About staked locks">Votes lock this account’s staked HDX (up to {formatHdx(stakedLock, 0)} HDX) even when they lose.</InfoTip>
                 </p>
               )}
             </section>
@@ -433,7 +425,7 @@ export function VoteComposer({ target }: { target: ComposerTarget }) {
         blocked={blocked}
         signLabel={mode === 'remove' ? 'Remove vote' : current ? 'Sign new vote' : 'Sign vote'}
         successText={successText}
-        aboveSign={flips ? <p className={`effect-flip ${passesAfter ? 'good' : 'bad'}`}>{passesAfter ? 'This would make it pass today’s thresholds.' : 'This would take it below today’s thresholds.'}</p> : null}
+        aboveSign={flips ? <p className={`effect-flip ${passesAfter ? 'good' : 'bad'}`}>{passesAfter ? 'With this vote it would pass today’s bars.' : 'With this vote it would fall below today’s bars.'}</p> : null}
         belowSign={(
           <div className="vote-links">
             {mode === 'vote' && direction && direction !== 'split' && (inCart

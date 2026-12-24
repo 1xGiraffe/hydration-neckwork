@@ -21,8 +21,8 @@ describe('governance deposits', () => {
   })
 
   it('says each state in words', () => {
-    expect(depositStateWord({ state: 'kept' })).toBe('kept by the chain')
-    expect(depositStateWord({ state: 'held' })).toBe('held until it concludes')
+    expect(depositStateWord({ state: 'kept' })).toBe('not refundable')
+    expect(depositStateWord({ state: 'held' })).toBe('held until the referendum ends')
   })
 
   it('unnotes a preimage only when it is refundable, as its owner', () => {

@@ -41,7 +41,7 @@ describe('the signing engine', () => {
       { pallet: 'Balances', name: 'Unlocked', data: { amount: 1_500_000_000_000_000n } },
     ]
     const lines = outcomeLines(events, [{ kind: 'remove-vote', poll: 1, cls: 0 }, { kind: 'remove-vote', poll: 2, cls: 0 }, { kind: 'unlock', cls: 0, target: '0x' }])
-    expect(lines).toEqual(['Removes 2 votes', 're-checks the lock of 1 track', 'frees 1,500 HDX'])
+    expect(lines).toEqual(['Removes 2 votes', 'checks the lock of 1 track again', 'frees 1,500 HDX'])
     expect(outcomeLines([{ pallet: 'ConvictionVoting', name: 'Voted', data: null }, { pallet: 'Balances', name: 'Locked', data: { amount: 2_000_000_000_000n } }]))
       .toEqual(['Records 1 vote', 'locks 2 HDX more'])
   })
@@ -114,8 +114,8 @@ describe('the signing engine', () => {
     ]
     expect(lockEffects(events)).toEqual({ freed: 0n, lockedMore: 0n, claimed: 41_832_307_137_642n })
     expect(outcomeLines(events, [{ kind: 'remove-vote', poll: 1, cls: 5 }])).toEqual([
-      'Removes 1 vote', 're-checks the lock of 1 track', 'claims 41.83 HDX of GIGAHDX voting rewards, staked into GIGAHDX',
-      'frees no HDX yet (running votes or unexpired locks still need it)',
+      'Removes 1 vote', 'checks the lock of 1 track again', 'claims 41.83 HDX of GIGAHDX voting rewards, staked into GIGAHDX',
+      'frees no HDX yet (running votes or locks still need it)',
     ])
   })
 

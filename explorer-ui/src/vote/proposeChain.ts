@@ -40,7 +40,7 @@ export async function describeCall(callHex: string): Promise<BuiltCall> {
 export async function resolveBeneficiary(input: string): Promise<{ accountId: string; address: string } | { error: string }> {
   const s = input.trim()
   if (/^0x[0-9a-fA-F]{40}$/.test(s)) {
-    try { const id = await evmAccountId(s); return { accountId: id, address: toSs58(id) } } catch { return { error: 'The chain could not map this Ethereum address to an account.' } }
+    try { const id = await evmAccountId(s); return { accountId: id, address: toSs58(id) } } catch { return { error: 'No account was found for this Ethereum address.' } }
   }
   const id = accountHexOf(s)
   return id ? { accountId: id, address: toSs58(id) } : { error: 'Enter a Hydration (SS58) or Ethereum (0x…, 40 hex) address.' }
@@ -67,15 +67,15 @@ export async function buildTemplateCall(draft: CallDraft, ctx: { headBlock: numb
   }
   if (draft.kind === 'hex') {
     const hex = draft.hex.trim()
-    if (!/^0x([0-9a-fA-F]{2})+$/.test(hex)) return { error: 'Paste the call data as 0x-prefixed hex.' }
+    if (!/^0x([0-9a-fA-F]{2})+$/.test(hex)) return { error: 'Paste call data that starts with 0x.' }
     const built = await describeCall(hex.toLowerCase())
     // A paste that does not decode as one whole call would be stored as a preimage nobody can enact.
     try {
       const codec = c.registry.findCodec(c.metadata.latest.extrinsic.callTypeId) as unknown as { tryDecode(i: string): unknown; tryEncode(v: unknown): Uint8Array }
       const reencoded = codec.tryEncode(codec.tryDecode(hex))
-      if (u8aToHex(reencoded).toLowerCase() !== hex.toLowerCase()) return { error: 'This is not exactly one call for this runtime (it decodes to something shorter or different).' }
+      if (u8aToHex(reencoded).toLowerCase() !== hex.toLowerCase()) return { error: 'This is not exactly one call. Check that you copied all of it.' }
     } catch {
-      return { error: 'This does not decode as a call for the current runtime.' }
+      return { error: 'This is not a call the chain understands.' }
     }
     return built
   }

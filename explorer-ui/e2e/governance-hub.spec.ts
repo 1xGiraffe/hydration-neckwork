@@ -133,13 +133,14 @@ test('the Stats tab reads light: a ribbon, three charts and the pass rates, load
   await expect(page.locator('.gov-stats .ribbon')).toContainText('1.7B HDX')
   await expect(page.locator('.stats-turnout circle')).toHaveCount(5)
   await expect(page.getByRole('heading', { name: /Active voters/ })).toBeVisible()
-  await expect(page.getByRole('heading', { name: /HDX locked in votes/ })).toContainText('15,622,703')
+  await expect(page.getByRole('heading', { name: /HDX locked in votes/ })).toBeVisible()
+  await expect(page.locator('.gov-stats')).toContainText('Data starts at block 15,622,703')
   await expect(page.locator('.stats-pass tbody tr')).toHaveCount(2)
-  // One Terms fold, which says why support is not shown for past referenda.
+  // One Terms fold, which says what the turnout leaves out.
   const terms = page.locator('details.gov-terms')
   await expect(terms).toHaveCount(1)
   await terms.locator('summary').click()
-  await expect(terms).toContainText('active issuance is not indexed')
+  await expect(terms).toContainText('Delegated votes are not included')
 })
 
 test('every card still needing a vote shows the same Vote button', async ({ page }) => {

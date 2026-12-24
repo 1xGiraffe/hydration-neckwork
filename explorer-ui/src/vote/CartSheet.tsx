@@ -75,8 +75,8 @@ function VoteCart() {
     : parseHdx(custom)
 
   if (!accounts.length) return <NoWallet reason="Connect a wallet to sign the votes in your cart." />
-  if (!cart.length && done) return <div className="vote-stage done" role="status"><strong>{done}</strong><span>Final on chain. The pages update as the explorer indexes it.</span></div>
-  if (!cart.length) return <div className="vote-empty"><p>Your cart is empty. Add referenda from a referendum page or from “Needs your vote”, then sign them all at once.</p><Link to={paths.governanceMe()} className="link-btn">See what needs your vote</Link></div>
+  if (!cart.length && done) return <div className="vote-stage done" role="status"><strong>{done}</strong><span>This is final. The pages update in a moment.</span></div>
+  if (!cart.length) return <div className="vote-empty"><p>Your cart is empty. Add several votes here to sign them all at once.</p><Link to={paths.governanceMe()} className="link-btn">See what needs your vote</Link></div>
 
   const closed = cart.filter((_c, i) => lives[i]?.data && !lives[i].data!.ongoing).map(c => c.index)
   const trackOf = (i: number) => lives[i]?.data?.track ?? cart[i].track
@@ -96,11 +96,11 @@ function VoteCart() {
   else if (closed.length) blocked = `Voting has closed on ${closed.map(i => `#${i}`).join(', ')}. Take ${closed.length === 1 ? 'it' : 'them'} out of the cart.`
   else if (amount == null || amount <= 0n) blocked = mode === 'last' ? 'This account has no earlier vote to copy. Choose another amount.' : 'Enter how much HDX to vote with.'
   else if (actor && amount > totalBalance(actor.hdx)) blocked = `That is more than this account holds (${formatHdx(totalBalance(actor.hdx), 2)} HDX).`
-  else if (full) blocked = `This would put more than ${consts.data?.maxVotes} votes on one track. Remove votes on finished referenda first (Unlock & clean up).`
+  else if (full) blocked = `This would put more than ${consts.data?.maxVotes} votes on one track. First remove votes on finished referenda with “Unlock & clean up”.`
   // The staking pallet's own limit: every vote of a staking position, across all tracks.
   const stakingNew = actor?.staking ? cart.filter(c => !actor.staking!.votes.has(c.index)).length : 0
   if (!blocked && actor?.staking && actor.staking.votes.size + stakingNew > actor.staking.maxVotes) {
-    blocked = `This account’s staking position tracks ${actor.staking.votes.size} votes; these ${stakingNew} new ones would pass the staking pallet’s limit of ${actor.staking.maxVotes} (across all tracks). Remove votes on finished referenda first — “Unlock & clean up” frees one slot for each vote it removes${actor.staking.votes.size < actor.staking.maxVotes ? `, or vote on at most ${actor.staking.maxVotes - actor.staking.votes.size} new referenda here` : ''}.`
+    blocked = `This account stakes HDX and has ${actor.staking.votes.size} votes. With these ${stakingNew} new ones it would pass the limit of ${actor.staking.maxVotes} for a staking account. First remove votes on finished referenda with “Unlock & clean up”${actor.staking.votes.size < actor.staking.maxVotes ? `, or vote on at most ${actor.staking.maxVotes - actor.staking.votes.size} new referenda here` : ''}.`
   }
 
   // A vote only raises a track's lock: where a track holds more than this amount, the
@@ -154,7 +154,7 @@ function VoteCart() {
         </RadioGroup>
         {mode === 'custom' && <div className="vote-amount"><input aria-label="Amount in HDX" inputMode="decimal" autoComplete="off" value={custom} onChange={e => setCustom(e.target.value)} placeholder="0" /><span className="vote-unit">HDX</span></div>}
         <div className="vote-help">
-          {amount != null && amount > 0n && <p>Each vote uses <strong>{formatHdx(amount, 2)} HDX</strong> · the same HDX backs them all</p>}
+          {amount != null && amount > 0n && <p>Each vote uses <strong>{formatHdx(amount, 2)} HDX</strong>. The same HDX counts for all of them.</p>}
           {mode === 'last' && last && <p className="vote-prefill">Copied from your vote on #{last.poll}: {describeVote(last.vote)}{convTouched ? '' : ', conviction included'}</p>}
         </div>
       </section>
@@ -170,7 +170,7 @@ function VoteCart() {
       <ReviewPanel
         plan={blocked ? null : plan}
         blocked={blocked}
-        details={amount != null && amount > 0n ? <Fact k="Amount">Each vote locks {formatHdx(amount, 2)} HDX in place. Locks overlap rather than add up: the same HDX backs every vote at once.{mode === 'full' ? ' Max keeps back only this signature’s fee; later fees (removing these votes, unlocking) need HDX left unlocked or another asset.' : ''}</Fact> : null}
+        details={amount != null && amount > 0n ? <Fact k="Amount">Each vote locks the same {formatHdx(amount, 2)} HDX, so the locks do not add up.{mode === 'full' ? ' Max only leaves HDX for this fee. For later fees, such as for unlocking, you need unlocked HDX or another asset.' : ''}</Fact> : null}
         signLabel={`Sign ${cart.length} ${cart.length === 1 ? 'vote' : 'votes'}`}
         successText={amount ? `Voted on ${cart.map(c => `#${c.index}`).join(', ')} with ${formatHdx(amount, 2)} HDX at ${CONVICTIONS[conviction].label}` : 'Voted'}
         onFinal={(stage, rv) => {

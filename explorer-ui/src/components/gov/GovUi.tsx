@@ -37,11 +37,11 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
  */
 export function StatusBadge({ status, failing, failedCall }: { status: string; failing?: boolean; failedCall?: boolean }) {
   if (failing) return <span className="badge gov-status bad" title={`Still ${status}, but as voted today it cannot pass`}>not passing</span>
-  if (failedCall) return <span className="badge gov-status bad" title="Enacted, but the dispatched call failed">{status}</span>
+  if (failedCall) return <span className="badge gov-status bad" title="Approved, but the change failed when it ran">{status}</span>
   const tone = statusTone(status)
   // One word for a passed referendum on every page: "executed" is an approved one
   // whose call has run, said in the hover rather than as a second status.
-  if (status === 'executed') return <span className="gov-status-text" title="Approved, and its call was enacted">Approved</span>
+  if (status === 'executed') return <span className="gov-status-text" title="Approved, and the change was made">Approved</span>
   if (tone === 'good' || tone === 'quiet') return <span className="gov-status-text">{cap(status)}</span>
   const stopped = tone === 'bad' && /^(cancelled|timed out|retracted|voided)$/.test(status)
   return <span className={`badge gov-status ${tone}${stopped ? ' stopped' : ''}`}>{status}</span>
@@ -87,7 +87,7 @@ export function MomentText({ at, now, relative = false, withTime = true, timeOnl
   const d = new Date(momentMs(at.ts))
   const label = timeOnly ? `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`
     : relative ? relativeTime(at.ts, now) : humanDate(at.ts, withTime)
-  const title = `Block #${F.int(at.block)} · ${humanDate(at.ts)}${at.exact ? '' : ' — projected from the current block at the chain’s nominal block time; the real moment can drift'}`
+  const title = `Block #${F.int(at.block)} · ${humanDate(at.ts)}${at.exact ? '' : ' (estimate)'}`
   // A projected relative moment reads "in ~4d 17h"; a projected date keeps its "≈".
   if (!at.exact) return <span className="gov-moment projected" title={title}>{relative && !timeOnly ? label.replace(/^in /, 'in ~') : `≈ ${label}`}</span>
   return <Link to={paths.block(at.block)} className="gov-moment" title={title}>{label}</Link>
@@ -98,7 +98,7 @@ export function NotReady({ what }: { what: string }) {
   return (
     <div className="gov-not-ready" role="status" aria-live="polite">
       <span className="gov-not-ready-dot" aria-hidden="true" />
-      <span>The {what} is still loading on the server. This page fills in by itself once it is ready — usually within a minute.</span>
+      <span>The {what} is still loading. It appears here by itself, usually within a minute.</span>
     </div>
   )
 }
@@ -107,7 +107,7 @@ export function NotReady({ what }: { what: string }) {
 export function ForumAuthorName({ author }: { author: ForumAuthor | null }) {
   if (!author) return <span className="muted">deleted</span>
   if (author.account) return <AddrPill account={author.account} noCopy />
-  return <span className="gov-legacy-author" title="An email-only account from the earlier forum: it has no on-chain address, so it links nowhere">{author.legacyName || 'unknown'} <span className="muted">· legacy user</span></span>
+  return <span className="gov-legacy-author" title="From the earlier forum, with no account on the chain">{author.legacyName || 'unknown'} <span className="muted">· legacy user</span></span>
 }
 
 /** 'Locked4x' → '4×', 'None' → '0.1×'. */
@@ -132,7 +132,7 @@ export function PositionBadge({ position, decimals = 12 }: { position: ForumPosi
 export function lockName(id: string): string {
   const names: Record<string, string> = {
     stk_stks: 'HDX staking', ghdxlock: 'GIGAHDX', ormlvest: 'vesting', democrac: 'the old Democracy votes',
-    phrelect: 'the old council elections', insuffED: 'an insufficient-asset deposit', pyconvot: 'votes',
+    phrelect: 'the old council elections', insuffED: 'a deposit for holding certain assets', pyconvot: 'votes',
   }
   return names[id] ?? `the “${id}” lock`
 }

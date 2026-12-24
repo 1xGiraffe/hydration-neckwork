@@ -14,13 +14,13 @@ export function RevisionList({ targetId, format, media }: { targetId: string; fo
   const q = useForumRevisions(targetId, true)
   if (q.isLoading) return <div className="skeleton" style={{ height: 60 }} />
   const revs = q.data?.revisions ?? []
-  if (!revs.length) return <p className="gov-fineprint">No earlier versions are on record (the earlier forum kept edit history only for wallet-signed posts).</p>
+  if (!revs.length) return <p className="gov-fineprint">No earlier versions were kept.</p>
   return (
     <ol className="gov-revisions">
       {[...revs].reverse().map((r, i) => (
         <li key={r.revision}>
           <details open={i === 0 && revs.length === 1}>
-            <summary>Version {r.revision + 1} · {humanDate(r.createdAt)}{r.source === 'subsquare' ? ' · before import' : r.source === 'native' ? ' · here' : ''}{i === 0 ? ' · current' : ''}</summary>
+            <summary>Version {r.revision + 1} · {humanDate(r.createdAt)}{i === 0 ? ' · current' : ''}</summary>
             {r.title && <div className="gov-revision-title">{r.title}</div>}
             <Markdown body={r.body} format={format} media={media} className="gov-revision-body" native={r.source === 'native'} />
           </details>
@@ -47,7 +47,7 @@ export function ReportButton({ targetId, what }: { targetId: string; what: strin
   const [note, setNote] = useState('')
   const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle')
   const [error, setError] = useState<string | null>(null)
-  if (state === 'done') return <span className="fa-done" role="status">Reported — thank you. Moderators will look at it.</span>
+  if (state === 'done') return <span className="fa-done" role="status">Reported. Moderators will look at it.</span>
   if (!open) return <button type="button" className="fa-link" disabled={!gate.ok} title={gate.ok ? undefined : gate.reason ?? undefined} onClick={() => setOpen(true)}>Report</button>
   return (
     <form className="fa-report" onSubmit={async e => {
@@ -106,7 +106,7 @@ export function ModerateButtons({ targetId, hidden, thread, locked }: { targetId
         ? <button type="button" className="fa-link fa-danger" disabled={busy} onClick={() => setPurging(true)}>Purge</button>
         : (
           <span className="fa-confirm" role="group" aria-label="Confirm purge">
-            <span>Purge erases this text and every earlier version for good, and removes images only it uses. It cannot be undone. The log will say it was purged ({reason === 'spam' ? 'illegal' : reason}).</span>
+            <span>Purge erases this text and every earlier version for good, and removes images only it uses. It cannot be undone. The public log will show it, with the reason “{reason === 'spam' ? 'illegal' : reason}”.</span>
             <button type="button" className="fa-link fa-danger" disabled={busy} onClick={() => void act('purge')}>{busy ? 'Purging…' : 'Yes, purge for good'}</button>
             <button type="button" className="fa-link" disabled={busy} onClick={() => setPurging(false)}>Cancel</button>
           </span>

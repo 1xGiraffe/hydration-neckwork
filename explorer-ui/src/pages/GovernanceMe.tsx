@@ -8,7 +8,7 @@ import { Amt, Crumbs, F } from '../components/ui'
 import { govApi } from '../api/explorer'
 import { snapshotRetry } from '../hooks/useGovernance'
 import { AccountGovernance } from '../components/gov/AccountGovernance'
-import { lockTotals, voteStateNote } from '../components/gov/govTotals'
+import { afterEnds, lockTotals, voteStateNote } from '../components/gov/govTotals'
 import { NeedsYourVote, WatchAccountsForm } from '../components/gov/GovLists'
 import { GovPopover, MomentText, accountLabel, spendableNowOf } from '../components/gov/GovUi'
 import { GovTerms } from '../components/gov/Disclosure'
@@ -80,14 +80,14 @@ export function GovernanceMe() {
     <div className="wrap gov-me">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Governance', to: paths.governance() }, { label: 'My governance' }]} />
-        <h1 className="page-title">My governance<span className="sub">votes to cast, HDX locked and when it frees</span></h1>
+        <h1 className="page-title">My governance<span className="sub">what to vote on, what is locked and until when</span></h1>
       </div>
       <GovTerms terms={['conviction', 'locks', 'delegation']} extra={loaded[0] ? [voteStateNote(loaded[0])] : undefined} className="gov-head-terms" />
 
       {!mine.length ? (
         <section className="pf-card gov-hub-card gov-me-empty" aria-labelledby="me-start">
           <h2 id="me-start" className="gov-h3">Start with your account</h2>
-          <p>Connect a wallet to see what your accounts still need to vote on, what is locked and when it unlocks, and to vote from here. Connecting only shares your addresses; nothing is signed.</p>
+          <p>See what you can still vote on, what is locked and when it unlocks. Connecting only shares your addresses; it signs nothing.</p>
           <button type="button" className="gov-btn gov-btn-primary gov-btn-big" onClick={openWallets}>Connect a wallet</button>
           <p className="gov-fineprint">Or follow an address without connecting:</p>
           <WatchAccountsForm compact />
@@ -98,7 +98,7 @@ export function GovernanceMe() {
             <div className="cell"><span className="k">To vote</span><span className="v">{toVote ?? '…'}</span><span className="s">{toVote === 0 ? 'all voted' : toVote != null ? (toVote === 1 ? 'referendum' : 'referenda') : ''}</span></div>
             <div className="cell"><span className="k">Locked by votes</span><span className="v">{loaded.length ? <><Amt raw={t.locked} dec={12} /> HDX</> : '…'}</span></div>
             <div className="cell"><span className="k">Unlockable now</span><span className={`v${t.unlockable > 0n ? ' good' : ''}`}>{loaded.length ? <><Amt raw={t.unlockable.toString()} dec={12} /> HDX</> : '…'}</span></div>
-            <div className="cell"><span className="k">Next unlock</span><span className="v">{t.next ? <MomentText at={t.next.at} now={now} withTime={false} /> : loaded.length ? '—' : '…'}</span>{!t.next && t.waiting && <span className="s">after {t.waiting} end</span>}</div>
+            <div className="cell"><span className="k">Next unlock</span><span className="v">{t.next ? <MomentText at={t.next.at} now={now} withTime={false} /> : loaded.length ? '—' : '…'}</span>{!t.next && t.waiting && <span className="s">{afterEnds(t.waiting)}</span>}</div>
           </div>
 
           <div className="gov-me-accounts">

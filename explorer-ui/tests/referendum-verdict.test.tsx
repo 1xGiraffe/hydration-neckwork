@@ -34,7 +34,7 @@ describe('referendumVerdict', () => {
     }, undefined, 0)
     expect(v.clause).toBe('on Tue 21 Oct 2025 · approval 26.4% of 50% needed')
     expect(text(v)).toContain('did not reach the approval and support it needed')
-    expect(renderToStaticMarkup(<>{v.deposits}</>)).toContain('Submission deposit: reclaimable')
+    expect(renderToStaticMarkup(<>{v.deposits}</>)).toContain('Submission deposit: not refundable')
   })
 
   it('says a confirming referendum in one clause, with the exact moment for its tooltip', () => {

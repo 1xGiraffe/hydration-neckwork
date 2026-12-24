@@ -59,20 +59,20 @@ function eta(block: number | null | undefined, clock: GovClock | undefined, now:
 
 /**
  * Deposits are never returned by themselves: one line per deposit, saying whether it
- * was refunded, can still be reclaimed, or was kept. Which the outcome allows is the
- * pallet's: a timed-out referendum keeps its submission deposit, a killed one loses
- * both, otherwise both are refundable.
+ * was refunded, can still be refunded, or never can be. Which the outcome allows is
+ * the pallet's (the api's governanceDeposits.ts): a rejected or timed-out referendum
+ * keeps its submission deposit, a killed one loses both, otherwise both are refundable.
  */
 function depositLines(input: VerdictInput, killed: boolean): ReactNode {
-  if (killed) return <span className="gov-deposits"><span>Its deposits were slashed.</span></span>
-  if (!input.timeline) return <span className="gov-deposits"><span>Deposits are not returned automatically; whoever placed them can reclaim the ones the outcome allows.</span></span>
+  if (killed) return <span className="gov-deposits"><span>Its deposits were lost.</span></span>
+  if (!input.timeline) return <span className="gov-deposits"><span>Deposits do not come back by themselves; the refundable ones can be claimed.</span></span>
   const events = new Set(input.timeline.map(t => t.event))
-  const timedOut = input.status === 'timed out'
+  const keepsSubmission = input.status === 'timed out' || input.status === 'rejected'
   const line = (name: string, refunded: boolean, refundable: boolean) =>
-    <span key={name}>{name} deposit: {refunded ? 'refunded' : refundable ? 'reclaimable by whoever placed it' : 'kept by the chain'}.</span>
+    <span key={name}>{name} deposit: {refunded ? 'refunded' : refundable ? 'refundable' : 'not refundable'}.</span>
   return (
     <span className="gov-deposits">
-      {line('Submission', events.has('Referenda.SubmissionDepositRefunded'), !timedOut)}
+      {line('Submission', events.has('Referenda.SubmissionDepositRefunded'), !keepsSubmission)}
       {events.has('Referenda.DecisionDepositPlaced') && line('Decision', events.has('Referenda.DecisionDepositRefunded'), true)}
     </span>
   )
@@ -127,9 +127,9 @@ function concludedVerdict(input: VerdictInput): Verdict {
   if (/^(approved|executed|passed)$/.test(s)) {
     return {
       word: 'Approved', tone: 'done-good',
-      sentence: input.enactment === 'failed' ? <>It passed{when}, but the call it enacted failed when it ran.</>
-        : <>It passed{when}{input.enactment === 'ok' ? ' and its call was enacted' : ''}{votes ? <>: {votes}</> : null}.</>,
-      clause: clause(date && `on ${date}`, input.enactment === 'failed' ? 'its call failed when it ran' : input.enactment === 'ok' ? 'enacted' : null, votes),
+      sentence: input.enactment === 'failed' ? <>It passed{when}, but the change failed when it ran.</>
+        : <>It passed{when}{input.enactment === 'ok' ? ' and took effect' : ''}{votes ? <>: {votes}</> : null}.</>,
+      clause: clause(date && `on ${date}`, input.enactment === 'failed' ? 'the change failed when it ran' : input.enactment === 'ok' ? 'took effect' : null, votes),
     }
   }
   if (s === 'not passed') return { word: 'Rejected', tone: 'done-bad', sentence: <>It did not pass{when}{votes ? <>: {votes}</> : null}.</>, clause: clause(date && `on ${date}`, votes) }
@@ -162,14 +162,14 @@ function liveVerdict(input: VerdictInput, p: ReferendumProgress, clock: GovClock
     const t = eta(p.confirmEndBlock, clock, now)
     return {
       word: 'Confirming', tone: 'pass',
-      sentence: <>Approval and support are both above their thresholds. It passes {t ? <>in {t.in} ({t.at})</> : 'at the end of confirmation'} if they stay there.</>,
+      sentence: <>Approval and support are both above their bars. It passes {t ? <>in {t.in} ({t.at})</> : 'at the end of confirmation'} if they stay there.</>,
       clause: t ? `passes in ${t.in} if both bars hold` : 'passes at the end of confirmation if both bars hold', exact: t?.at,
     }
   }
   const proj = p.projection
   const a = p.approval, s = p.support
   const numbers = <>Approval {perbillPct(a?.currentPerbill, a?.thresholdPerbill)} (needs {perbillPct(a?.thresholdPerbill, a?.currentPerbill)}) · support {perbillPct(s?.currentPerbill, s?.thresholdPerbill)} (needs {perbillPct(s?.thresholdPerbill, s?.currentPerbill)}).</>
-  if (proj?.state === 'passing') return { word: 'Passing', tone: 'pass', sentence: <>Above both thresholds right now; it enters confirmation next. {numbers}</>, clause: 'above both bars; confirmation starts next' }
+  if (proj?.state === 'passing') return { word: 'Passing', tone: 'pass', sentence: <>Above both bars now; confirmation starts next. {numbers}</>, clause: 'above both bars; confirmation starts next' }
   if (proj?.state === 'on-track') {
     const t = eta(proj.confirmableAtBlock, clock, now)
     const short = a?.passing === false ? 'approval' : 'support'
@@ -216,7 +216,7 @@ function AssetName({ id }: { id: number }) {
 function AssetAmount({ id, raw }: { id: number; raw: string }) {
   const q = useQuery({ queryKey: ['asset-decimals', id], queryFn: ({ signal }) => api.asset(id, signal), staleTime: Infinity })
   const a = q.data?.asset
-  if (!a) return <><AssetName id={id} /> <span className="muted">(amount {raw} in its smallest unit)</span></>
+  if (!a) return <><AssetName id={id} /> <span className="muted">({raw} in its smallest unit)</span></>
   return <strong><ExactAmt raw={raw} dec={a.decimals} /> <Link to={paths.asset(id)} className="hash">{a.symbol}</Link></strong>
 }
 
@@ -231,7 +231,7 @@ function evmArg(v: unknown): string {
 /**
  * An EVM call named from the target's verified ABI ("addFacilitator(0x5d…, “HOLLAR
  * PSM”, 10000) on GhoToken"), else from the codec's list of functions proposals
- * commonly call; a selector on neither is "an unverified function". The codec is the
+ * commonly call; a selector on neither is "unknown function". The codec is the
  * contract tab's lazy chunk.
  */
 function EvmCall({ target, input }: { target: string; input: string }) {
@@ -247,7 +247,7 @@ function EvmCall({ target, input }: { target: string; input: string }) {
   })
   const contract = <Link to={paths.account(target)} className="hash mono" title={target}>{abi.data?.contractName || F.shortAddr(target)}</Link>
   const d = decoded.data
-  if (!d) return <>the EVM contract {contract}{decoded.isFetched && <span className="muted" title={`Selector ${input.slice(0, 10)}`}> (an unverified function)</span>}</>
+  if (!d) return <>the EVM contract {contract}{decoded.isFetched && <span className="muted" title={`Selector ${input.slice(0, 10)}`}> (unknown function)</span>}</>
   return (
     <>
       <code className="wtd-code" title={d.signature}>{d.name}({d.args.map(a => evmArg(a.value)).join(', ')})</code> on {contract}

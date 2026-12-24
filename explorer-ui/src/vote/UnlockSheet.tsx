@@ -91,7 +91,7 @@ export function UnlockSheet({ address }: { address: string | null }) {
   let blocked: string | null = null
   if (!voter) blocked = 'Connect a wallet to continue.'
   else if (!actor || !fin.data || !consts.data) blocked = 'Reading this account’s votes and locks…'
-  else if (!actions.length) blocked = 'Nothing to clean up: no finished votes, no track locks and no rewards to claim.'
+  else if (!actions.length) blocked = 'Nothing to clean up: no finished votes, locks or rewards.'
   const plan: WritePlan | null = voter && !voter.disabled && actions.length
     ? { signer: voter.signer, signerId: voter.signerId, proxy: voter.proxy ? { real: voter.actorId, proxyType: voter.proxy.proxyType } : null, via: voter.via, actions }
     : null
@@ -113,7 +113,6 @@ export function UnlockSheet({ address }: { address: string | null }) {
   const heldByVotes = staysLocked != null ? (other && other.amount >= staysLocked ? 0n : staysLocked - (other?.amount ?? 0n)) : null
   const nextAfter = lockInfo?.schedule.find(s => BigInt(s.spendable ?? s.freeable) > (fx?.freed ?? 0n)) ?? null
   const trackLocks = actor?.classLocks.filter(l => l.amount > 0n) ?? []
-  const sameAmount = trackLocks.length > 1 && trackLocks.every(l => l.amount === trackLocks[0].amount)
 
   const removing = actions.filter(a => a.kind === 'remove-vote').length
   const claiming = actions.some(a => a.kind === 'claim-gigahdx-rewards')
@@ -123,17 +122,17 @@ export function UnlockSheet({ address }: { address: string | null }) {
     removing ? `removes ${removing} finished ${removing === 1 ? 'vote' : 'votes'}` : null,
     claiming || (fx?.claimed ?? 0n) > 0n ? 'collects GIGAHDX rewards' : null,
   ].filter((x): x is string => !!x)
-  const doesText = does.length ? does.join(' and ') : 're-checks the track locks'
+  const doesText = does.length ? does.join(' and ') : 'checks the locks again'
   const reason = frees === 0n ? <p className="vote-note unlock-reason">Frees nothing yet. {doesText[0].toUpperCase()}{doesText.slice(1)}.</p> : null
   const stayCause = staysLocked && staysLocked > 0n
-    ? heldByVotes === 0n && other ? <>Held by {lockName(other.id)} ({formatHdx(other.amount, 0)} HDX){other.id === 'stk_stks' || other.id === 'ghdxlock' ? ': staked HDX stays locked until you unstake it, even once its votes are gone.' : ', not by votes.'}</>
-      : nextAfter ? <>Until <MomentText at={nextAfter.at} now={now} /> at the earliest{lockInfo && BigInt(lockInfo.openEnded) > 0n ? '; part backs votes on running referenda' : ''}.</>
-      : lockInfo && BigInt(lockInfo.openEnded) > 0n ? 'It backs votes on referenda still running and frees after they end.' : 'Held by conviction locks still running.'
+    ? heldByVotes === 0n && other ? <>Held by {lockName(other.id)} ({formatHdx(other.amount, 0)} HDX){other.id === 'stk_stks' || other.id === 'ghdxlock' ? ': staked HDX stays locked until you unstake it.' : ', not by votes.'}</>
+      : nextAfter ? <>Until <MomentText at={nextAfter.at} now={now} /> at the earliest{lockInfo && BigInt(lockInfo.openEnded) > 0n ? '; part is locked by votes on running referenda' : ''}.</>
+      : lockInfo && BigInt(lockInfo.openEnded) > 0n ? 'Locked by votes on running referenda. When it unlocks depends on how they end.' : 'Held by vote locks that have not ended yet.'
     : null
 
-  if (!accounts.length) return <NoWallet reason="Connect the wallet that holds this account (or one of its Governance proxies) to unlock its HDX." />
+  if (!accounts.length) return <NoWallet reason="Connect the wallet that holds this account, or a Governance proxy of it, to unlock its HDX." />
   if (!loading && targetId && !matching.length) {
-    return <div className="vote-empty"><p>None of your connected accounts is this account or a Governance/Any proxy of it, so none can sign its unlock. Connect the wallet that holds it.</p><button type="button" className="link-btn" onClick={openWallets}>Manage wallets</button></div>
+    return <div className="vote-empty"><p>None of your connected accounts can sign for this one. Connect the wallet that holds it, or a Governance or Any proxy of it.</p><button type="button" className="link-btn" onClick={openWallets}>Manage wallets</button></div>
   }
 
   const details = (
@@ -153,18 +152,18 @@ export function UnlockSheet({ address }: { address: string | null }) {
               )
             })}
           </ul>
-          Removing these adds no lock: theirs has ended.{running.length ? ` ${running.length} ${running.length === 1 ? 'vote is' : 'votes are'} on referenda still running; they stay.` : ''}
+          The locks of these votes have ended.{running.length ? ` ${running.length} ${running.length === 1 ? 'vote on a running referendum stays' : 'votes on running referenda stay'}.` : ''}
         </Fact>
       )}
       {trackLocks.length > 0 && (
         <Fact k="Track locks">
           {trackLocks.map((l, i) => <span key={l.cls}>{i ? ' · ' : ''}{trackName(l.cls, tracks.data?.tracks)}: <Amt raw={l.amount.toString()} dec={12} /> HDX</span>)}.
-          {trackLocks.length > 1 && <> These overlap — {sameAmount ? <>it is the same <Amt raw={trackLocks[0].amount.toString()} dec={12} /> HDX, counted once</> : <>the HDX locked is the largest of them, <Amt raw={trackLocks.reduce((m, l) => (l.amount > m ? l.amount : m), 0n).toString()} dec={12} /> HDX, not their sum</>}.</>}
-          {' '}Each is unlocked; HDX that a running vote or an unexpired conviction lock still needs stays locked.
+          {trackLocks.length > 1 && <> These overlap: <Amt raw={trackLocks.reduce((m, l) => (l.amount > m ? l.amount : m), 0n).toString()} dec={12} /> HDX is locked in total, not the sum.</>}
+          {' '}HDX that a running vote or lock still needs stays locked.
         </Fact>
       )}
       {delegating.length > 0 && <Fact k="Delegation">This account delegates on {delegating.map(c => trackName(c.cls, tracks.data?.tracks)).join(', ')}. Delegation is managed in another app.</Fact>}
-      {lockInfo && <Fact k="Dates">“Until” dates come from indexed vote state and the chain’s block pace — an estimate; the amounts come from the dry-run.</Fact>}
+      {lockInfo && <Fact k="Dates">The dates are estimates. The amounts are checked on the chain.</Fact>}
     </>
   )
 
@@ -190,18 +189,18 @@ export function UnlockSheet({ address }: { address: string | null }) {
         {expiredVotes.length > 0 && (
           <p className="vote-note">
             {expiredVotes.length - expiredVotes.filter(v => excluded.has(keyOf(v))).length} of {expiredVotes.length} finished {expiredVotes.length === 1 ? 'vote' : 'votes'} removed automatically
-            <InfoTip label="Why remove finished votes">On Hydration, removing a finished vote is how its staking points and GIGAHDX voting reward are collected. Their locks have ended, so removing them adds none. Untick one under Details to keep it.</InfoTip>
+            <InfoTip label="Why remove finished votes">Removing a finished vote collects its staking and GIGAHDX rewards. To keep one, untick it under Details.</InfoTip>
           </p>
         )}
-        {fx && fx.claimed > 0n && <p className="vote-note">Claimed rewards are staked into GIGAHDX: they show as locked there, not as a vote lock.</p>}
-        {canClaim && <label className="unlock-claim"><input type="checkbox" checked={!claimOff} onChange={e => setClaimOff(!e.target.checked)} /> Claim the GIGAHDX voting rewards{giga && giga.pendingRewards > 0n ? ` (${formatHdx(giga.pendingRewards, 2)} HDX waiting${rewardsComing ? ', plus what these removals credit' : ''})` : ' these removals credit'}</label>}
-        {hasRewards && !proxyCanClaim && <p className="vote-note">A Governance proxy cannot claim this account’s GIGAHDX rewards{giga && giga.pendingRewards > 0n ? ` (${formatHdx(giga.pendingRewards, 2)} HDX waiting)` : ''}: the account claims them itself, or through an Any proxy. The removals here still credit them.</p>}
-        {claimRefused && hasRewards && proxyCanClaim && <p className="vote-note">The check showed these removals credit no GIGAHDX reward yet, so the claim is left out.</p>}
+        {fx && fx.claimed > 0n && <p className="vote-note">Claimed rewards are staked into GIGAHDX, so they stay locked there.</p>}
+        {canClaim && <label className="unlock-claim"><input type="checkbox" checked={!claimOff} onChange={e => setClaimOff(!e.target.checked)} /> Claim the GIGAHDX voting rewards{giga && giga.pendingRewards > 0n ? ` (${formatHdx(giga.pendingRewards, 2)} HDX waiting${rewardsComing ? ', plus those of the removed votes' : ''})` : ' of the removed votes'}</label>}
+        {hasRewards && !proxyCanClaim && <p className="vote-note">A Governance proxy cannot claim this account’s GIGAHDX rewards{giga && giga.pendingRewards > 0n ? ` (${formatHdx(giga.pendingRewards, 2)} HDX waiting)` : ''}. The account itself or an Any proxy can. Removing the votes here does not lose them.</p>}
+        {claimRefused && hasRewards && proxyCanClaim && <p className="vote-note">The removed votes bring no GIGAHDX reward yet, so nothing is claimed.</p>}
       </section>
 
       {stillLocked.length > 0 && (
         <GovDetails summary={`Also remove finished votes still locked (${stillLocked.length}), optional`} className="unlock-more" open={lockedIncluded.size > 0 ? true : undefined}>
-          <p className="vote-note">Removing one now collects its rewards, but the chain keeps one lock per track and merges every removed lock into it — the largest amount, to the latest date.</p>
+          <p className="vote-note">This collects their rewards now, but it can keep more HDX locked for longer: the locks on a track become one, with the largest amount and the latest date.</p>
           <ul className="unlock-list">
             {stillLocked.map(r => {
               const k = keyOf(r)

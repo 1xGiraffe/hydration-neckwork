@@ -74,8 +74,8 @@ describe('the referendum timeline', () => {
   })
 
   it('says so when the chain is longer than the list', () => {
-    expect(render([enactment, followOn], true)).toContain('this list is capped')
-    expect(render([enactment, followOn])).not.toContain('this list is capped')
+    expect(render([enactment, followOn], true)).toContain('not listed here')
+    expect(render([enactment, followOn])).not.toContain('not listed here')
   })
 
   it('leaves an ordinary lifecycle timeline untouched', () => {

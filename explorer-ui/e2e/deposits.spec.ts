@@ -129,7 +129,7 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
       await expect(lines.nth(1)).toContainText('Decision deposit · 750k HDX · refunded')
       await expect(lines.nth(1).getByRole('button')).toHaveCount(0)
       // The verdict's own deposit sentence is not said again.
-      await expect(page.locator('#verdict')).not.toContainText('reclaimable by whoever placed it')
+      await expect(page.locator('#verdict')).not.toContainText('deposit: refundable')
 
       // More details names the depositor and when it came back.
       await page.locator('.gov-section-link', { hasText: 'Details' }).click()
@@ -157,19 +157,19 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
       await page.goto('/governance/me')
       const sec = page.locator('.gov-deposits-sec')
       // What the chain keeps for good (a rejected referendum's submission deposit) is said apart from what is held.
-      await expect(sec.getByRole('heading', { name: /Deposits/ })).toContainText('751k HDX held · 100 HDX kept by the chain')
+      await expect(sec.getByRole('heading', { name: /Deposits/ })).toContainText('751k HDX held · 100 HDX not refundable')
       // Five rows, then the rest on request.
       await expect(sec.locator('.gov-dep-row')).toHaveCount(5)
       await sec.getByRole('button', { name: 'Show 2 more' }).click()
       await expect(sec.locator('.gov-dep-row')).toHaveCount(7)
       // A preimage a running referendum still needs has no Refund.
       const needed = sec.locator('.gov-dep-row', { hasText: '0x9dc4…4f12' })
-      await expect(needed).toContainText('stays while #450 runs')
+      await expect(needed).toContainText('held while #450 runs')
       await expect(needed.getByRole('button', { name: 'Refund' })).toHaveCount(0)
-      // A preimage noted under the pallet's older storage is refunded the same way, and says so.
-      await expect(sec.locator('.gov-dep-row', { hasText: '0x83e8…0cb0' })).toContainText('old format')
+      // A preimage noted under the pallet's older storage is refunded the same way.
+      await expect(sec.locator('.gov-dep-row', { hasText: '0x83e8…0cb0' })).toContainText('refundable')
       const kept = sec.locator('.gov-dep-row', { hasText: '#200' })
-      await expect(kept).toContainText('kept by the chain')
+      await expect(kept).toContainText('not refundable')
       await expect(kept.getByRole('button')).toHaveCount(0)
 
       // Refund all: the three refundable referendum deposits and the free preimage, one signature.

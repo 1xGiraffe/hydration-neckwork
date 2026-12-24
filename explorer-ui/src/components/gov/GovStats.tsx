@@ -50,7 +50,7 @@ export function TurnoutChart({ rows, h: hProp }: { rows: TurnoutRow[]; h?: numbe
   // On a phone the viewBox keeps its width, so it is drawn taller to stay readable.
   const h = hProp ?? (narrow ? 440 : 220)
   const pts = useMemo(() => rows.filter(r => r.concludedAt).map(r => ({ r, t: Date.parse(r.concludedAt!.includes('T') ? r.concludedAt! : `${r.concludedAt!.replace(' ', 'T')}Z`) })).filter(p => Number.isFinite(p.t)).sort((a, b) => a.t - b.t), [rows])
-  if (pts.length < 2) return <p className="gov-empty">No concluded referendum to chart yet.</p>
+  if (pts.length < 2) return <p className="gov-empty">No referendum has ended yet.</p>
   const W = 860, padL = narrow ? 70 : 46, padR = 10, padT = 14, padB = narrow ? 34 : 22
   const plotW = W - padL - padR, plotH = h - padT - padB
   const t0 = pts[0].t, t1 = pts[pts.length - 1].t
@@ -69,7 +69,7 @@ export function TurnoutChart({ rows, h: hProp }: { rows: TurnoutRow[]; h?: numbe
   const hp = hover != null ? pts[hover] : null
   return (
     <div className="hdx-chart-wrap stats-turnout" onMouseLeave={() => setHover(null)}>
-      <svg className="day-chart" viewBox={`0 0 ${W} ${h}`} role="img" aria-label={`Direct voters per referendum, delegations excluded: ${pts.length} concluded referenda, from ${humanDate(t0, false)} to ${humanDate(t1, false)}`}
+      <svg className="day-chart" viewBox={`0 0 ${W} ${h}`} role="img" aria-label={`Voters per referendum, without delegated votes: ${pts.length} ended referenda, from ${humanDate(t0, false)} to ${humanDate(t1, false)}`}
         onPointerMove={e => setHover(nearest(e.clientX, e.currentTarget))}
         onPointerDown={e => setHover(nearest(e.clientX, e.currentTarget))}>
         {[0, 0.5, 1].map(t => (
@@ -87,7 +87,7 @@ export function TurnoutChart({ rows, h: hProp }: { rows: TurnoutRow[]; h?: numbe
       {hp && (
         <ChartTip className="hdx-tip" xPct={x(hp.t) / W * 100} top={2}>
           <span className="t-d">#{hp.r.index} · {humanDate(hp.t, false)}</span>
-          <TipRow label="Direct voters" value={F.int(hp.r.voters)} />
+          <TipRow label="Voters" value={F.int(hp.r.voters)} />
           <TipRow label="Aye HDX" value={compactAmount(hdxNumber(hp.r.ayeCapital))} />
           <TipRow label="Nay HDX" value={compactAmount(hdxNumber(hp.r.nayCapital))} />
           <TipRow label="Outcome" value={hp.r.status} />
@@ -151,29 +151,29 @@ export default function GovStats() {
       <Ribbon d={d} now={now} />
 
       <section className="gov-section" aria-labelledby="stats-turnout">
-        <h2 id="stats-turnout" className="gov-h2">Turnout <span className="gov-h2-sub">direct voters per referendum (delegations excluded)</span></h2>
+        <h2 id="stats-turnout" className="gov-h2">Turnout <span className="gov-h2-sub">voters per referendum, without delegated votes</span></h2>
         <div className="pf-card"><TurnoutChart rows={d.turnout} /></div>
       </section>
 
       <section className="gov-section" aria-labelledby="stats-voters">
-        <h2 id="stats-voters" className="gov-h2">Active voters <span className="gov-h2-sub">accounts that voted, per month</span></h2>
-        <div className="pf-card">{d.activeVoters.length ? <StackedColumnChart columns={voterColumns(d.activeVoters, narrow)} h={narrow ? 420 : 200} clamp={false} yFmt={v => compactAmount(v)} /> : <p className="gov-empty">No votes indexed yet.</p>}</div>
+        <h2 id="stats-voters" className="gov-h2">Active voters <span className="gov-h2-sub">accounts that voted each month</span></h2>
+        <div className="pf-card">{d.activeVoters.length ? <StackedColumnChart columns={voterColumns(d.activeVoters, narrow)} h={narrow ? 420 : 200} clamp={false} yFmt={v => compactAmount(v)} /> : <p className="gov-empty">No votes yet.</p>}</div>
       </section>
 
       <section className="gov-section" aria-labelledby="stats-locked">
-        <h2 id="stats-locked" className="gov-h2">HDX locked in votes <span className="gov-h2-sub">weekly, from block {F.int(d.locked.since)}</span></h2>
+        <h2 id="stats-locked" className="gov-h2">HDX locked in votes <span className="gov-h2-sub">per week</span></h2>
         <div className="pf-card">
           {locked.length >= 2
             ? <AreaChart data={locked.map(w => hdxNumber(w.locked))} dates={locked.map(w => w.week)} floor={0} color={BAR} valueFmt={v => `${compactAmount(v)} HDX`} h={140} />
-            : <p className="gov-empty">The weekly series starts once a second week of observations is in.</p>}
-          <p className="gov-fineprint">Each account’s conviction lock as last observed, summed. Lock observations begin at block {F.int(d.locked.since)}, so the series starts there.</p>
+            : <p className="gov-empty">There is not enough data for a chart yet.</p>}
+          <p className="gov-fineprint">Data starts at block {F.int(d.locked.since)}.</p>
         </div>
       </section>
 
       <section className="gov-section" aria-labelledby="stats-pass">
         <h2 id="stats-pass" className="gov-h2">Pass rate per track</h2>
         <PassRates tracks={d.tracks} />
-        <p className="gov-fineprint">Approved over approved and rejected; cancelled, timed-out and killed referenda were never decided and sit apart.</p>
+        <p className="gov-fineprint">Share of decided referenda that were approved. Cancelled, timed-out and killed ones were never decided.</p>
       </section>
     </div>
   )

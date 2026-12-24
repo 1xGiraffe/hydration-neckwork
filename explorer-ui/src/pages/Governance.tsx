@@ -58,7 +58,7 @@ function ReferendaTable({ pallet, page, onPage, shortIndexes, live }: { pallet: 
             <option value="">Any status</option>
             {DEMOCRACY_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
-        ) : <SubscribeUrl kind="feed" label="Referenda feed" url={`${window.location.origin}/feeds/referenda.atom`} note="Follow referenda in a feed reader; an entry is re-dated on every status change." />}
+        ) : <SubscribeUrl kind="feed" label="Referenda feed" url={`${window.location.origin}/feeds/referenda.atom`} note="Follow referenda in a feed reader. An entry moves up again when its status changes." />}
       </div>
       <div className="panel"><table className="tbl gov-list-tbl">
         <thead><tr><th style={{ width: 70 }}>#</th><th>Title</th><th>Status</th>{showMine && <th title="Your accounts' votes on live referenda">Your vote</th>}<th className="r">When</th></tr></thead>
@@ -190,11 +190,11 @@ function TcMembers() {
   return (
     <div className="gov-tc-members">
       <span className="gov-tc-label">
-        Members{tc.size > 0 ? <span className="muted"> · {tc.majority} of {tc.size} to act</span> : <span className="muted"> · membership unavailable</span>}
+        Members{tc.size > 0 ? <span className="muted"> · {tc.majority} of {tc.size} to act</span> : <span className="muted"> · could not be loaded</span>}
         {tc.size > 0 && (
           <InfoTip label="About the committee's majorities">
-            {tc.majority} of {tc.size} members pass an ordinary motion, {tc.superMajority} of {tc.size} one that opens or closes an XCM channel. It takes effect the moment the motion closes: no referendum, no waiting period.{' '}
-            <Link to={paths.security('guardians')} className="hash">Which lever needs which majority</Link>
+            Most motions need {tc.majority} of {tc.size} members. Opening or closing a channel to another chain needs {tc.superMajority}. A passed motion takes effect at once.{' '}
+            <Link to={paths.security('guardians')} className="hash">What the committee can change</Link>
           </InfoTip>
         )}
       </span>
@@ -222,10 +222,10 @@ const COLLECTIONS: { key: string; label: string; kind?: ListedPostKind; table?: 
   { key: 'council', label: 'Council motions', kind: 'council', table: 'council' },
   { key: 'tip', label: 'Treasury tips', kind: 'tip', table: 'tips' },
   { key: 'democracy_proposal', label: 'Democracy proposals', kind: 'democracy_proposal' },
-  { key: 'external', label: 'External', kind: 'external' },
-  { key: 'tc', label: 'TC motions', kind: 'tc', table: 'tc' },
+  { key: 'external', label: 'External proposals', kind: 'external' },
+  { key: 'tc', label: 'Committee motions', kind: 'tc', table: 'tc' },
   { key: 'treasury_proposal', label: 'Treasury proposals', kind: 'treasury_proposal' },
-  { key: 'treasury_spend', label: 'Spends', kind: 'treasury_spend' },
+  { key: 'treasury_spend', label: 'Treasury spends', kind: 'treasury_spend' },
 ]
 
 function ArchiveRecords({ kind }: { kind: ListedPostKind }) {
@@ -236,7 +236,7 @@ function ArchiveRecords({ kind }: { kind: ListedPostKind }) {
   if (waitingForSnapshot(q)) return <NotReady what="forum" />
   // Six rows of a row's own height, so the list's arrival moves nothing a reader is looking at.
   if (q.isLoading) return <div className="gov-skeleton-list gov-archive-sk" aria-busy="true">{Array.from({ length: 6 }, (_, i) => <div key={i} className="skeleton" />)}</div>
-  if (!rows.length) return <p className="gov-empty">No {subject.plural.toLowerCase()} were imported.</p>
+  if (!rows.length) return <p className="gov-empty">No {subject.plural.toLowerCase()} here.</p>
   return (
     <>
       <ul className={`gov-discs${q.isPlaceholderData ? ' rows-pending' : ''}`}>{rows.map(r => <DiscussionItem key={r.postId} row={r} now={now} />)}</ul>
@@ -306,7 +306,7 @@ function useComingUp(now: number) {
 
 const CAL_WORD: Record<string, string> = {
   'decision-end': 'decision ends', 'confirm-end': 'confirmation ends', timeout: 'times out', 'prepare-end': 'decision can start',
-  enactment: 'enacts', 'spend-valid': 'spend claimable', 'spend-expire': 'spend expires',
+  enactment: 'takes effect', 'spend-valid': 'can be claimed', 'spend-expire': 'can no longer be claimed',
 }
 
 function ComingUp({ events, now }: { events: ReturnType<typeof useComingUp>['upcoming']; now: number }) {
@@ -436,7 +436,7 @@ export function Governance() {
     { key: 'overview', label: 'Overview' },
     { key: 'referenda', label: 'Referenda', ...(counts ? { count: counts.opengov } : {}) },
     { key: 'committee', label: 'Committee', title: 'The technical committee', ...(counts ? { count: counts.tcMotions } : {}) },
-    { key: 'archive', label: 'Archive', title: 'Democracy, Council and treasury tips before OpenGov' },
+    { key: 'archive', label: 'Archive', title: 'Votes, council motions and treasury tips from the system before OpenGov' },
     { key: 'stats', label: 'Stats', title: 'Turnout, active voters, HDX locked in votes and pass rates' },
   ], [counts])
 
@@ -465,7 +465,7 @@ export function Governance() {
 
       {tab === 'committee' && (
         <>
-          <p className="gov-era-note">Fast-tracks upkeep the runtime trusts it with. A majority acts immediately. Each motion links to its propose transaction, where the call is decoded.</p>
+          <p className="gov-era-note">The technical committee can make certain changes at once, without a referendum.</p>
           <TcMembers />
           <MotionsTable body="tc" page={page} onPage={setPage} />
         </>
@@ -473,7 +473,7 @@ export function Governance() {
       {tab === 'stats' && <GovStats />}
       {tab === 'archive' && (
         <>
-          <p className="gov-era-note">Pre-OpenGov governance, July 2022 – August 2025, read-only.</p>
+          <p className="gov-era-note">Votes, motions and tips from the system before OpenGov.</p>
           <Archive counts={counts} page={page} onPage={setPage} />
         </>
       )}

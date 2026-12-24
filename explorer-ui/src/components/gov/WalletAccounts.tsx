@@ -25,7 +25,7 @@ export function WalletAccounts() {
   if (!accounts.length) {
     return (
       <div className="gov-wallets">
-        <p className="gov-fineprint">Connect a wallet to vote from here, directly or for the accounts it is a proxy for. Connecting signs nothing.</p>
+        <p className="gov-fineprint">Connect a wallet to vote for yourself or as a proxy. Connecting signs nothing.</p>
         <button type="button" className="gov-btn" onClick={openWallets}>Connect a wallet</button>
       </div>
     )

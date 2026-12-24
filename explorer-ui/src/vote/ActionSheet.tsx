@@ -69,7 +69,7 @@ export function ActionSheet({ items, fromCart = false }: { items: CartAction[]; 
   const [voter, setVoter] = usePickedVoter(matching, null, !!ownerId)
 
   if (!accounts.length) return <NoWallet reason="Connect a wallet to sign this. Refunds are paid to the depositor, whoever signs." />
-  if (owners.length > 1) return <div className="vote-empty"><p>These preimages belong to different accounts; each owner unnotes its own. Sign them one account at a time.</p></div>
+  if (owners.length > 1) return <div className="vote-empty"><p>These preimages belong to different accounts, and only the owner can remove one. Sign for one account at a time.</p></div>
   if (!loading && ownerId && !matching.length) {
     let shown = ownerId
     try { shown = toSs58(ownerId) } catch { /* keep the hex */ }
@@ -108,7 +108,7 @@ export function ActionSheet({ items, fromCart = false }: { items: CartAction[]; 
     }
     refresh(current)
     if (stage.phase === 'unconfirmed') {
-      if (multi && step + 1 < steps.length) setStopped(`Step ${step + 1} was included but not yet seen final. Check it before continuing with the rest.`)
+      if (multi && step + 1 < steps.length) setStopped(`Step ${step + 1} was sent but is not final yet. Check it before you sign the rest.`)
       return
     }
     removeCartActions(current.map(cartActionKey))
@@ -132,7 +132,7 @@ export function ActionSheet({ items, fromCart = false }: { items: CartAction[]; 
         ) : <ActionList items={items} onRemove={fromCart ? a => removeCartActions([cartActionKey(a)]) : undefined} />}
         {multi && (
           <>
-            <p className="vote-note">Too many for one signature: {steps.length} signatures of up to {ACTIONS_PER_SIGNATURE}, signed one after another.</p>
+            <p className="vote-note">Too many for one signature. You sign {steps.length} times, up to {ACTIONS_PER_SIGNATURE} at once.</p>
             <ol className="action-steps" aria-label="Progress">
               {steps.map((s, i) => {
                 const st = stateOf(i)
@@ -148,7 +148,7 @@ export function ActionSheet({ items, fromCart = false }: { items: CartAction[]; 
           </>
         )}
         {stopped && <p className="vote-review-bad" role="alert">{stopped}</p>}
-        {placing && <p className="vote-note">The deposit is reserved from the account you sign as and refunded to it once the referendum concludes (unless it is killed).</p>}
+        {placing && <p className="vote-note">The deposit is held from the account you sign as. It can be refunded after the referendum ends, unless the referendum is killed.</p>}
         {items.some(i => i.kind !== 'place-decision-deposit') && (
           <p className="vote-note">{items.every(i => i.kind === 'unnote-preimage') ? 'The deposit goes back to the preimage’s owner.' : placing ? 'Each refunded deposit goes back to whoever placed it.' : 'Each deposit goes back to whoever placed it; you only pay the fee.'}</p>
         )}
@@ -158,7 +158,7 @@ export function ActionSheet({ items, fromCart = false }: { items: CartAction[]; 
         plan={blocked ? null : plan}
         blocked={blocked}
         signLabel={signLabel}
-        successText={single ? `${single.label} — done` : `${current.length} actions done`}
+        successText={single ? `Done: ${single.label}` : `${current.length} actions done`}
         details={moves.reserved || moves.returned ? (
           <>
             {moves.reserved > 0n && <Fact k="Reserved">{formatHdx(moves.reserved, 2)} HDX{of}, from the account you sign as.</Fact>}

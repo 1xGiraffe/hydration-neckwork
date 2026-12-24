@@ -44,7 +44,7 @@ describe('selectTally', () => {
   })
 
   // The reported bug: OpenGov 370's only tally event was the decision-start snapshot
-  // (19.2M AYE, 4.92M support, block 13342550), and showing it as "On-chain tally"
+  // (19.2M AYE, 4.92M support, block 13342550), and showing it as "Official count"
   // hid the 789.5M the thirty votes indexed since already add up to.
   it('does not present a decision-start snapshot as the tally', () => {
     const snapshot = {
@@ -91,20 +91,20 @@ describe('TallySummary labelling', () => {
   it('calls the chain figure the on-chain tally and adds no caveat', () => {
     const html = render({ ayes: '1779098767527936185457', nays: '102519899710184616184', support: '414293233712084572090', source: 'chain' })
 
-    expect(html).toContain('On-chain tally')
-    expect(html).not.toContain('Attributed votes')
-    expect(html).not.toContain('Not the chain')
+    expect(html).toContain('Official count')
+    expect(html).not.toContain('Votes added up')
+    expect(html).not.toContain('tally-note')
     expect(html).toContain('Support')
   })
 
   it('names a reconstruction and states what it is missing', () => {
     const html = render({ ayes: '39416704000000000000', nays: '979531133503937968168', support: null, source: 'attributed' })
 
-    expect(html).toContain('Attributed votes')
-    expect(html).not.toContain('On-chain tally')
-    expect(html).toContain('Not the chain')
-    expect(html).toContain('without delegated power')
-    expect(html).toContain('171 indexed votes')
+    expect(html).toContain('Votes added up')
+    expect(html).not.toContain('Official count')
+    expect(html).toContain('does not keep the official count')
+    expect(html).toContain('Delegated votes are not included')
+    expect(html).toContain('171 votes')
   })
 
   // A running OpenGov referendum carries no caveat at all: the label already says the
@@ -120,10 +120,10 @@ describe('TallySummary labelling', () => {
       },
     }, 30)
 
-    expect(html).toContain('Attributed votes')
+    expect(html).toContain('Votes added up')
     expect(html).not.toContain('tally-note')
     expect(html).not.toContain('Democracy pallet')
-    expect(html).not.toContain('Not the chain')
+    expect(html).not.toContain('tally-note')
     // The superseded snapshot is not shown either.
     expect(html).not.toContain('13,342,550')
     // ...but the reconstruction's own numbers still are.

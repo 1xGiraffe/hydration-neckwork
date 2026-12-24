@@ -86,7 +86,7 @@ export async function evmAccountId(h160: string): Promise<string> {
 /** A connected account's runtime account id (hex). Substrate H160 accounts have none usable. */
 export async function runtimeAccountOf(account: ChainAccount): Promise<string> {
   if (account.kind === 'evm') return evmAccountId(account.address)
-  if (account.kind === 'substrate-h160') throw new Error('An Ethereum account inside a Polkadot extension cannot sign on Hydration — connect the wallet’s EVM mode instead')
+  if (account.kind === 'substrate-h160') throw new Error('An Ethereum account inside a Polkadot extension cannot sign on Hydration. Connect the wallet under “Ethereum wallets” instead.')
   return toAccountIdHex(account.address)
 }
 
@@ -529,19 +529,19 @@ const ERROR_WORDS: Record<string, string> = {
   'ConvictionVoting.NotVoter': 'This account has no vote on that referendum.',
   'ConvictionVoting.NoPermission': 'Only the voter can remove this vote.',
   'ConvictionVoting.NoPermissionYet': 'This vote is still locked; it can be removed once its lock ends.',
-  'ConvictionVoting.AlreadyDelegating': 'This account delegates its vote on this track, so its delegate votes for it. Undelegate in another app to vote here directly.',
+  'ConvictionVoting.AlreadyDelegating': 'This account delegates its vote on this track, so its delegate votes for it. To vote yourself, first undelegate in another app.',
   'ConvictionVoting.AlreadyVoting': 'This account still has votes on this track.',
   'ConvictionVoting.InsufficientFunds': 'The amount is more than this account holds (free plus reserved HDX).',
   'ConvictionVoting.NotDelegating': 'This account does not delegate on this track.',
-  'ConvictionVoting.Nonsense': 'The chain rejected this request as inconsistent.',
-  'ConvictionVoting.MaxVotesReached': 'This account already has 25 votes on this track. Remove votes on finished referenda first (Unlock & clean up).',
+  'ConvictionVoting.Nonsense': 'The chain rejected this request.',
+  'ConvictionVoting.MaxVotesReached': 'This account already has 25 votes on this track. First remove votes on finished referenda with “Unlock & clean up”.',
   'ConvictionVoting.ClassNeeded': 'The track of this vote has to be given.',
   'ConvictionVoting.BadClass': 'That track does not exist.',
-  'System.CallFiltered': 'This proxy is not allowed to make one of these calls. A Governance proxy can vote, remove votes and unlock, but not claim GIGAHDX rewards — the account claims them itself (or through an Any proxy).',
+  'System.CallFiltered': 'This proxy is not allowed to make one of these calls. A Governance proxy can vote, remove votes and unlock, but not claim GIGAHDX rewards. The account itself or an Any proxy can.',
   'Staking.MaxVotesReached': 'This account’s staking position already tracks the most votes the staking pallet allows (25, across all tracks). Remove votes on finished referenda first — “Unlock & clean up” frees one slot per removed vote.',
   'Proxy.NotProxy': 'The signing account is not (or no longer) a proxy of the account it acts for.',
   'Proxy.Unproxyable': 'This proxy type is not allowed to make this call.',
-  'Proxy.Unannounced': 'This proxy has a delay and has to announce the call first, which is not supported here.',
+  'Proxy.Unannounced': 'This proxy works with a delay, which is not supported here.',
   'GigaHdxRewards.NoPendingRewards': 'There are no GIGAHDX voting rewards to claim.',
   'GigaHdxRewards.BlockedByExternalLock': 'GIGAHDX rewards cannot be claimed while another lock holds the position.',
   'Balances.LiquidityRestrictions': 'The HDX needed is locked.',
@@ -549,10 +549,10 @@ const ERROR_WORDS: Record<string, string> = {
   'Referenda.NotOngoing': 'This referendum is no longer running.',
   'Referenda.HasDeposit': 'Someone already placed this referendum’s decision deposit.',
   'Referenda.BadReferendum': 'There is no such referendum.',
-  'Referenda.NoDeposit': 'There is no deposit left to refund: it was refunded already, or the outcome forfeits it.',
-  'Referenda.Unfinished': 'The referendum is still running; its decision deposit is refunded once it has concluded.',
-  'Referenda.BadStatus': 'This outcome does not return the submission deposit (a rejected or timed-out referendum keeps it).',
-  'Referenda.NoTrack': 'No track accepts a referendum from this origin.',
+  'Referenda.NoDeposit': 'There is no deposit to refund: it was already refunded, or this outcome loses it.',
+  'Referenda.Unfinished': 'The referendum is still running. Its decision deposit can be refunded after it ends.',
+  'Referenda.BadStatus': 'The submission deposit is not refunded when a referendum is rejected or times out.',
+  'Referenda.NoTrack': 'No track accepts this referendum.',
   'Referenda.Full': 'This track’s queue is full right now.',
   'Referenda.PreimageNotExist': 'The call’s preimage is not stored on chain.',
   'Referenda.PreimageStoredWithDifferentLength': 'A preimage with this hash is stored with a different length.',
@@ -562,7 +562,7 @@ const ERROR_WORDS: Record<string, string> = {
   'Preimage.NotNoted': 'This preimage is not stored.',
   'Balances.InsufficientBalance': 'Not enough free HDX for the deposit and the fee.',
   'MultiTransactionPayment.EvmPermitInvalid': 'The wallet’s permit signature was not accepted.',
-  'MultiTransactionPayment.EvmPermitExpired': 'The permit expired before it was dispatched.',
+  'MultiTransactionPayment.EvmPermitExpired': 'The signed permission expired before it was used.',
 }
 
 function errorKey(c: DynClient, err: unknown): { code: string | null; message: string } {
@@ -633,7 +633,7 @@ export function outcomeLines(events: SimEvent[], actions: VoteAction[] = []): st
   if (voted) out.push(`records ${voted} ${voted === 1 ? 'vote' : 'votes'}`)
   if (removed) out.push(`removes ${removed} ${removed === 1 ? 'vote' : 'votes'}`)
   if (credited) out.push(`credits GIGAHDX voting rewards for ${credited} ${credited === 1 ? 'referendum' : 'referenda'}`)
-  if (unlocked) out.push(`re-checks the lock of ${unlocked} ${unlocked === 1 ? 'track' : 'tracks'}`)
+  if (unlocked) out.push(`checks the lock of ${unlocked} ${unlocked === 1 ? 'track' : 'tracks'} again`)
   const fx = lockEffects(events)
   // Deposits, preimages and referenda, from their own events: one
   // line each while there are a few of a kind, one summing line for a long batch.
@@ -662,7 +662,7 @@ export function outcomeLines(events: SimEvent[], actions: VoteAction[] = []): st
   if (fx.claimed > 0n) out.push(`claims ${formatHdx(fx.claimed, 2)} HDX of GIGAHDX voting rewards, staked into GIGAHDX`)
   if (fx.freed > 0n) out.push(`frees ${formatHdx(fx.freed, 2)} HDX`)
   if (fx.lockedMore > 0n) out.push(`locks ${formatHdx(fx.lockedMore, 2)} HDX more`)
-  if (!fx.freed && (unlocked || removed) && !fx.lockedMore) out.push('frees no HDX yet (running votes or unexpired locks still need it)')
+  if (!fx.freed && (unlocked || removed) && !fx.lockedMore) out.push('frees no HDX yet (running votes or locks still need it)')
   if (out.length) out[0] = out[0].charAt(0).toUpperCase() + out[0].slice(1)
   return out
 }
@@ -775,7 +775,7 @@ export async function quoteFee(plan: WritePlan, tx: DynTx, payer: ActorState): P
 
 export class GasEstimateError extends Error {
   constructor(detail: string) {
-    super(`The node could not estimate the gas for this EVM dispatch (${detail}). Without it the permit could run out of gas on chain and still be charged, so signing waits — check again in a moment.`)
+    super(`The gas for this transaction could not be estimated (${detail}). Without it you could pay for a transaction that fails, so signing waits. Check again in a moment.`)
     this.name = 'GasEstimateError'
   }
 }
@@ -827,7 +827,7 @@ export async function review(plan: WritePlan): Promise<Review> {
   if (simulation.status === 'failed') blockers.push(simulation.message ?? 'The simulation failed.')
   // Without a dry-run nothing says whether it would work — a proxy's or a batch's
   // inner failure in particular only shows there — so it is not signed blind.
-  if (simulation.status === 'unavailable') blockers.push(`The chain could not check this transaction (${simulation.message ?? 'no simulation'}). Nothing is signed unchecked — try again in a moment.`)
+  if (simulation.status === 'unavailable') blockers.push(`The chain could not check this transaction (${simulation.message ?? 'no simulation'}). Nothing is signed without this check. Try again in a moment.`)
   if (fee) {
     if (fee.weight.refTime > budget.refTime || fee.weight.proofSize > budget.proofSize) {
       blockers.push('This is too much for one signature (it would not fit in a block). Sign fewer votes at once.')
@@ -850,7 +850,7 @@ export async function review(plan: WritePlan): Promise<Review> {
       const total = totalBalance(actorState.hdx)
       const biggest = plan.actions.reduce((m, a) => (a.kind === 'vote' && voteCapital(a.vote) > m ? voteCapital(a.vote) : m), 0n)
       if (biggest > 0n && biggest + fee.hdx > total) {
-        blockers.push(`The fee (≈ ${formatHdx(fee.hdx, 4)} HDX) is paid from the same HDX before the vote is counted, so the vote can be at most ${formatHdx(total - fee.hdx - fee.hdx / 10n, 4)} HDX. Lower the amount a little (or use "Almost full").`)
+        blockers.push(`The fee (≈ ${formatHdx(fee.hdx, 4)} HDX) is paid from the same HDX before the vote is counted, so the vote can be at most ${formatHdx(total - fee.hdx - fee.hdx / 10n, 4)} HDX. Lower the amount a little.`)
       }
     }
   }
@@ -916,8 +916,8 @@ export function judgeEvents(c: Pick<DynClient, 'registry'>, raw: SubmitResult['e
   if (path === 'evm-permit') {
     const evmFailed = events.some(e => e.pallet === 'EVM' && e.name === 'ExecutedFailed')
     const ran = events.some(e => e.pallet === 'EVM' && e.name === 'Executed')
-    if (evmFailed) return { ok: false, message: 'The permit ran, but the dispatched call failed.', outcome: [] }
-    if (!ran) return { ok: false, message: 'The chain accepted the permit but ran nothing — it was no longer valid. Nothing was charged.', outcome: [] }
+    if (evmFailed) return { ok: false, message: 'The transaction ran, but the action failed.', outcome: [] }
+    if (!ran) return { ok: false, message: 'Nothing ran, because the signed permission was no longer valid. Nothing was charged.', outcome: [] }
   }
   return { ok: true, message: null, outcome: outcomeLines(events, actions), events }
 }
@@ -1048,11 +1048,11 @@ async function dispatchViaEvm(rv: Review, tx: DynTx, provider: { request(a: { me
   // the precompile reverts when the dispatched call fails, but a proxied call's inner
   // failure only shows in its ProxyExecuted event.
   const own = await extrinsicEventsOfEthTx(c, blockNumber, hash).catch(() => null)
-  if (receipt.status !== '0x1') return fail('The transaction was included but the dispatched call failed (the precompile reverted).', blockNumber, own?.index ?? null)
+  if (receipt.status !== '0x1') return fail('The transaction was included, but the action failed.', blockNumber, own?.index ?? null)
   // Without the block's events (a node that no longer has the block) the receipt is all
   // there is: success is reported without an outcome rather than with the dry-run's.
   const verdict = own ? judgeEvents(c, own.events, 'evm-dispatch', undefined, rv.plan.actions) : { ok: true, message: null, outcome: [] as string[] }
-  if (!verdict.ok) return fail(verdict.message ?? 'The dispatched call failed.', blockNumber, own?.index ?? null)
+  if (!verdict.ok) return fail(verdict.message ?? 'The action failed.', blockNumber, own?.index ?? null)
   onStage({ phase: 'in-block', blockNumber, txIndex: own?.index ?? null, txHash: hash })
   const finalDeadline = Date.now() + 180_000
   while (Date.now() < finalDeadline) {

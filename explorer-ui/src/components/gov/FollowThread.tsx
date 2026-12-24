@@ -31,10 +31,10 @@ export function FollowThread({ threadKey, title, variant = 'btn' }: { threadKey:
   const hint = !session
     ? 'Sign in to follow this thread'
     : existing
-      ? 'Following — click to stop'
+      ? 'You follow this thread. Click to stop.'
       : hasChannel
         ? 'Get an alert for every new comment here'
-        : 'Get an alert for every new comment here — it lands in your notifications inbox; connect push or Telegram on the Notifications page to be told elsewhere'
+        : 'Get an alert in your inbox here for every new comment. For push or Telegram, open Notifications.'
 
   return (
     <span className="notify-wrap">

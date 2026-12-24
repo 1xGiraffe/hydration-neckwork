@@ -66,7 +66,7 @@ const VoteRow = memo(function VoteRow({ row, asset, now, showAccount, showRefere
       <td data-label="Vote">
         <VoteSideBadge side={row.side} />
         {days != null && mult ? <span className="muted conviction-tag" title={`Locks ~${Math.round(days * 10) / 10 >= 10 ? Math.round(days) : Math.round(days * 10) / 10} days after the referendum if this side wins`}>{mult}</span> : <ConvictionTag conviction={row.conviction} />}
-        {row.voters != null && row.voters > 1 && <span className="muted" title="Members whose latest vote this row combines"> · {row.voters} accounts</span>}
+        {row.voters != null && row.voters > 1 && <span className="muted" title="Each member’s latest vote, added together"> · {row.voters} accounts</span>}
         {row.withdrawn && <span className="badge badge-quiet" title="Withdrawn before the referendum closed, so it is not counted">withdrawn</span>}
       </td>
       <td data-label="Voting power" className="r mono">

@@ -126,11 +126,11 @@ function CurvePanel({ label, tone, series, domain, anchors, msPerBlock, nowBlock
       <div className="curve-head">
         <span className="curve-label"><span className="curve-key" aria-hidden="true" />{label}</span>
         {lastValue != null && <span className="curve-now-value">{pct(lastValue, tone === 'support' ? 2 : 1)}</span>}
-        {thr.length > 0 && <span className="curve-key-thr"><span className="curve-dash" aria-hidden="true" />threshold</span>}
+        {thr.length > 0 && <span className="curve-key-thr"><span className="curve-dash" aria-hidden="true" />bar to pass</span>}
       </div>
       {width > 0 && (
         <svg width={W} height={H} className="curve-svg" onPointerMove={onMove} onPointerLeave={() => setHover(null)} role="img"
-          aria-label={`${label}${lastValue != null ? ` ${pct(lastValue)}` : ''}${thr.length ? `, threshold from ${pct(thr[0].value)} falling to ${pct(thr[thr.length - 1].value)}` : ''}`}>
+          aria-label={`${label}${lastValue != null ? ` ${pct(lastValue)}` : ''}${thr.length ? `, bar falling from ${pct(thr[0].value)} to ${pct(thr[thr.length - 1].value)}` : ''}`}>
           {yTicks.map(t => (
             <g key={t}>
               <line x1={PAD_L} x2={W - PAD_R} y1={y(t)} y2={y(t)} className="curve-grid" />
@@ -220,16 +220,16 @@ export function TallyChart({ history, headBlock, headMs, msPerBlock, legend = tr
           : (
             <div className="curve-panel support curve-missing">
               <div className="curve-head"><span className="curve-label"><span className="curve-key" aria-hidden="true" />Support</span></div>
-              <p>Support is measured against the HDX in circulation at the time, and that figure is only read while a referendum runs — so a concluded referendum has no support line. Its final support in HDX is stated with the verdict at the top of the page and under Details.</p>
+              <p>The support chart is only shown while a referendum runs. The final support is under More details.</p>
             </div>
           )}
       </div>
       <figcaption className="curve-caption">
         {legend && tallyChartLegend(live)}
-        {!reliable && <> <strong>The vote-by-vote line is not drawn:</strong> {history.reason ?? 'it does not reproduce the chain’s tally'}.</>}
-        {reliable && history.residual && history.residualShare != null && history.residualShare > 0 && <> The replay leaves {(history.residualShare * 100).toFixed(2)}% of the chain’s turnout unattributed.</>}
-        {history.periodsApproximate && <> This referendum ran across a change of block time, so its curve is approximate.</>}
-        {live && supportPts.length > 0 && <> Support is shown against today’s HDX in circulation.</>}
+        {!reliable && <> The line over time is not drawn, because our data for this referendum is incomplete.</>}
+        {reliable && history.residual && history.residualShare != null && history.residualShare > 0 && <> This line differs from the official count by {(history.residualShare * 100).toFixed(2)}%.</>}
+        {history.periodsApproximate && <> The bars are approximate.</>}
+        {live && supportPts.length > 0 && <> Support is measured against today’s total HDX.</>}
       </figcaption>
     </figure>
   )

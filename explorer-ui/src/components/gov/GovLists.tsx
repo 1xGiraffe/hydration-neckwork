@@ -60,7 +60,7 @@ export function DiscussionItem({ row, now, compact }: { row: DiscussionRow; now:
 
 const DEADLINE_WORD: Record<string, string> = {
   'decision-end': 'closes',
-  'confirm-end': 'confirms',
+  'confirm-end': 'can pass',
   timeout: 'times out without a deposit',
   'prepare-end': 'decision can start',
 }
@@ -107,7 +107,7 @@ export function WatchAccountsForm({ compact, idSuffix = '' }: { compact?: boolea
         <label htmlFor={`gov-watch-input${idSuffix}`} className="sr-only">Address to follow</label>
         <input id={`gov-watch-input${idSuffix}`} value={value} onChange={e => setValue(e.target.value)} placeholder="Paste an address to follow" autoComplete="off" spellCheck={false} />
         <button type="submit" className="gov-btn">Follow</button>
-        {!compact && <InfoTip label="About followed addresses">Followed addresses stay on this device. Nothing is signed or shared; this only reads what the chain already shows.</InfoTip>}
+        {!compact && <InfoTip label="About followed addresses">Followed addresses are kept on this device. Following signs nothing.</InfoTip>}
       </form>
       {error && <p className="gov-form-error" role="alert">{error}</p>}
       {!compact && watched.length > 0 && (
@@ -120,7 +120,7 @@ export function WatchAccountsForm({ compact, idSuffix = '' }: { compact?: boolea
           ))}
         </ul>
       )}
-      {compact && <p className="gov-fineprint">Followed addresses stay on this device. Nothing is signed or shared; this only reads what the chain already shows.</p>}
+      {compact && <p className="gov-fineprint">Followed addresses are kept on this device. Following signs nothing.</p>}
     </div>
   )
 }
@@ -201,7 +201,7 @@ export function NeedsYourVote({ now, only, onShowAll }: { now: number; only?: st
           </li>
         ))}
       </ul>
-      {r.q.data.accounts.some(a => a.delegated.length > 0) && <p className="gov-fineprint">Some of these accounts delegate their vote on a track; those referenda count as voted.</p>}
+      {r.q.data.accounts.some(a => a.delegated.length > 0) && <p className="gov-fineprint">Referenda where an account delegated its vote count as voted.</p>}
     </section>
   )
 }

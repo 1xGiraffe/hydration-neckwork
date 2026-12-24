@@ -6,16 +6,16 @@ import type { TrackCurveDef } from '../../governanceTypes'
 
 // What each track is FOR, by its runtime name. Unknown names fall back to none.
 export const PURPOSE: Record<string, string> = {
-  root: 'The most powerful track: anything the chain can do, including runtime upgrades. It needs the most support and waits the longest.',
-  whitelisted_caller: 'Calls the technical committee has already vetted and whitelisted, so they can pass with lower support and a shorter wait.',
-  referendum_canceller: 'Cancels a running referendum — the brake for a proposal that should not go ahead. Its deposits can then be reclaimed by whoever placed them.',
-  referendum_killer: 'Kills a running referendum and slashes its deposits — for one that is malicious.',
-  general_admin: 'Everyday administration: registry entries, identities, collators and similar upkeep.',
+  root: 'Can change anything on the chain, including its software. It needs the most support.',
+  whitelisted_caller: 'Changes the technical committee has already approved. They need less support and a shorter wait.',
+  referendum_canceller: 'Stops a running referendum that should not go ahead. Its deposits can then be refunded.',
+  referendum_killer: 'Stops a harmful referendum. Its deposits are lost.',
+  general_admin: 'Everyday upkeep, such as the asset list, identities and collators (block producers).',
   treasurer: 'Large treasury spends.',
   spender: 'Medium treasury spends.',
   tipper: 'Small treasury tips.',
-  omnipool_admin: 'Omnipool settings: listing assets, weight caps, fees and trading states.',
-  economic_parameters: 'Protocol economics: fees, rates, caps and other money-market and stability parameters.',
+  omnipool_admin: 'Omnipool settings: which assets are listed, their caps and fees, and whether they can be traded.',
+  economic_parameters: 'Fees, rates, caps and other money market settings.',
 }
 
 /** A period at the measured pace, one decimal at most: "~7.6 days", "~2.4 hours", "~10 minutes". */

@@ -82,7 +82,7 @@ export function VoterPicker({ voters, value, onChange, poll, label = 'Vote as' }
                 <VoterLine voter={v} poll={poll} />
               </button>
             ))}
-            {blocked.length > 0 && <div className="voter-group">Proxy for, but cannot vote here</div>}
+            {blocked.length > 0 && <div className="voter-group">You are a proxy, but cannot vote here</div>}
             {blocked.map(v => (
               <button key={v.key} type="button" role="option" aria-selected={false} aria-disabled title={v.disabled ?? undefined} className="voter-option off" onClick={() => undefined}>
                 <VoterLine voter={v} poll={poll} />

@@ -3,7 +3,7 @@ import { useAccountForum, useAccountGovernance, useGovClock, waitingForSnapshot 
 import { useAccountListCount } from '../../hooks/useExplorerData'
 import { voteListCount } from '../../utils/activityPaging'
 import { GovDetails, GovTerms, InfoTip } from './Disclosure'
-import { lockTotals, runningPolls, voteStateNote } from './govTotals'
+import { afterEnds, lockTotals, runningPolls, voteStateNote } from './govTotals'
 import { useNow } from '../../hooks/useNow'
 import { Link, paths } from '../../router'
 import { AddrPill, Amt, F, SkeletonRows } from '../ui'
@@ -13,7 +13,7 @@ import type { AccountGovernance as AccountGovernanceData, GovernanceVoteRow, Pro
 import { delayText, proxyBlockReason, splitByVote } from '../../governanceProxies'
 import { forumPostLabel, forumPostPath } from '../../governanceSubjects'
 import { AccountDepositsSection } from './Deposits'
-import { MomentText, NotReady, StatusBadge, convictionShort, humanDate, lockName, relativeTime, spendableNowOf, trackLabel } from './GovUi'
+import { MomentText, NotReady, StatusBadge, convictionShort, humanDate, lockName, momentMs, relativeTime, spendableNowOf, trackLabel } from './GovUi'
 
 // An account's governance, in the order a holder asks about it: what am I voting on
 // right now, how much HDX is locked and when does it come back, then, folded, who
@@ -26,13 +26,15 @@ import { MomentText, NotReady, StatusBadge, convictionShort, humanDate, lockName
 function afterEndText(v: GovernanceVoteRow, now: number, staker: boolean) {
   const a = v.afterEnd
   const until = a.until ? <MomentText at={a.until} now={now} /> : null
+  // A finished referendum's lock runs out on its own; the vote stays listed until it is removed.
+  const lock = a.until && momentMs(a.until.ts) <= now ? 'lock ended' : 'locked until'
   switch (a.kind) {
     case 'if-wins':
-      return <>if {v.vote.side === 'Aye' ? 'aye' : 'nay'} wins, locked until {until ?? 'its period ends'}{staker ? <span className="muted"> (the staked part either way)</span> : null}</>
-    case 'won': return <>locked until {until ?? '—'}</>
-    case 'lost-staker': return <>locked until {until ?? '—'} <span className="muted">(staked part, estimate)</span></>
-    case 'none': return <span className="muted">no lock after it ended</span>
-    default: return <span className="muted">outcome not indexed</span>
+      return <>if {v.vote.side === 'Aye' ? 'aye' : 'nay'} wins, locked until {until ?? 'its period ends'}{staker ? <span className="muted"> (staked HDX even if it loses)</span> : null}</>
+    case 'won': return <>{lock} {until ?? '—'}</>
+    case 'lost-staker': return <>{lock} {until ?? '—'} <span className="muted">(staked HDX, estimate)</span></>
+    case 'none': return <span className="muted">no lock</span>
+    default: return <span className="muted">not known</span>
   }
 }
 
@@ -71,7 +73,7 @@ function CurrentVotes({ data, now }: { data: AccountGovernanceData; now: number 
               <td data-label="Vote"><VoteSide v={v} /></td>
               <td data-label="HDX" className="r mono"><Amt raw={v.vote.balance} dec={12} /></td>
               <td data-label="Status">{v.referendum ? <StatusBadge status={v.referendum.status} /> : <span className="muted">—</span>}</td>
-              <td data-label="After it ends" className="gov-after">{afterEndText(v, now, stakers.has(v.account))}{v.removalForfeitsRewards && forfeits.get(v.account) && <InfoTip label="What removing it forfeits">Removing this vote before the referendum ends forfeits {forfeits.get(v.account)}.</InfoTip>}</td>
+              <td data-label="After it ends" className="gov-after">{afterEndText(v, now, stakers.has(v.account))}{v.removalForfeitsRewards && forfeits.get(v.account) && <InfoTip label="What removing it forfeits">If you remove this vote before the referendum ends, the account loses {forfeits.get(v.account)}.</InfoTip>}</td>
             </tr>
           ))}
         </tbody>
@@ -89,8 +91,8 @@ function heldByOthers(l: AccountGovernanceData['locks'][number]): { name: string
 }
 
 function Locks({ data, now, primary }: { data: AccountGovernanceData; now: number; primary: boolean }) {
-  const asOf = `From indexed chain state as of ${data.asOfBlock != null ? `block ${F.int(data.asOfBlock)}` : 'the latest indexed block'}. The unlock screen reads the chain again and dry-runs the change before you sign.`
-  const stakerTip = <InfoTip label="About staked HDX">This account stakes HDX, so on Hydration its votes lock the staked part even when they lose, and staked HDX stays locked until it is unstaked.</InfoTip>
+  const asOf = `${data.asOfBlock != null ? `As of block ${F.int(data.asOfBlock)}. ` : ''}The next screen checks the chain again before you sign.`
+  const stakerTip = <InfoTip label="About staked HDX">Votes lock this account’s staked HDX even when they lose. Staked HDX also stays locked until it is unstaked.</InfoTip>
   return (
     <div className="gov-locks">
       {data.locks.map(l => {
@@ -104,16 +106,15 @@ function Locks({ data, now, primary }: { data: AccountGovernanceData; now: numbe
             {released > 0n && kept > 0n && other && (
               <p className="gov-lock-why">
                 {spendable > 0n ? <>Unlocking frees <strong>{F.amount(spendable.toString(), 12)} HDX</strong>. </> : null}
-                The vote lock on {spendable > 0n ? 'the other ' : ''}<strong>{F.amount(kept.toString(), 12)} HDX</strong> can be released now, but the same HDX is also locked by {other.name} ({F.amount(other.amount, 12)} HDX){spendable > 0n ? ', so that part stays locked' : ', so none of it becomes spendable'}.
-                {other.name === 'HDX staking' || other.name === 'GIGAHDX' ? ' Staked HDX stays locked until you unstake it.' : null}
+                {spendable > 0n ? 'Another ' : ''}<strong>{F.amount(kept.toString(), 12)} HDX</strong> no longer needs a vote lock, but stays locked by {other.name}{other.name === 'HDX staking' || other.name === 'GIGAHDX' ? ' until you unstake it' : null}.
               </p>
             )}
-            {BigInt(l.openEnded) > 0n && <p className="gov-lock-why"><Amt raw={l.openEnded} dec={12} /> HDX backs votes on {runningPolls(data.votes, l.account)}, still running; when it frees depends on how they end.</p>}
+            {BigInt(l.openEnded) > 0n && <p className="gov-lock-why"><Amt raw={l.openEnded} dec={12} /> HDX is locked by votes on running referenda ({runningPolls(data.votes, l.account)}). When it unlocks depends on how they end.</p>}
             {l.schedule.length > 0 && (
               <ul className="gov-unlock-steps">
                 {l.schedule.map((s, i) => {
                   const v = s.spendable ?? s.freeable
-                  return <li key={s.at.block}><MomentText at={s.at} now={now} />: {BigInt(v) > 0n ? <>up to {F.amount(v, 12)} HDX spendable</> : <>the vote lock releases further; the HDX stays locked by {other?.name ?? 'other locks'}</>}{i === 0 && l.staker && stakerTip}</li>
+                  return <li key={s.at.block}><MomentText at={s.at} now={now} />: {BigInt(v) > 0n ? <>up to {F.amount(v, 12)} HDX spendable</> : <>a vote lock ends, but the HDX stays locked by {other?.name ?? 'other locks'}</>}{i === 0 && l.staker && stakerTip}</li>
                 })}
               </ul>
             )}
@@ -183,8 +184,7 @@ function Proxies({ data }: { data: AccountGovernanceData }) {
       )}
       <FoldedProxies title="Also a proxy for (cannot vote)" rows={forOthers.other} msPerBlock={msPerBlock} />
       <FoldedProxies title="Other proxies of this account (cannot vote)" rows={forThis.other} msPerBlock={msPerBlock} />
-      {canActFor.length > 0 && actedForBy.length > 0 && <p className="gov-fineprint">An account can appear on both sides when two accounts are proxies of each other.</p>}
-      {pure && <p className="gov-fineprint">A pure proxy created by <AddrPill account={pure.creator} noCopy /> ({pure.proxyType}).</p>}
+      {pure && <p className="gov-fineprint">This is a pure proxy: an account without its own key, created by <AddrPill account={pure.creator} noCopy />.</p>}
     </div>
   )
 }
@@ -194,7 +194,7 @@ function Delegations({ data }: { data: AccountGovernanceData }) {
   if (!inbound.length && !out.length) return null
   return (
     <section className="gov-section">
-      <h3 className="gov-h3">Delegations<InfoTip label="About delegations">Shown for completeness: delegating earns no rewards on Hydration, and the explorer does not offer it.</InfoTip></h3>
+      <h3 className="gov-h3">Delegations<InfoTip label="About delegations">Lending voting power to another account. It earns no rewards on Hydration and can’t be set up here.</InfoTip></h3>
       <ul className="gov-proxy-list gov-deleg-list">
         {out.map((d, i) => <li key={`o${i}`}>Delegates <Amt raw={d.balance} dec={12} /> HDX at {convictionShort(d.convictionName, d.conviction)} on {trackLabel(d.trackName)} to <AddrPill account={d.to} noCopy /></li>)}
         {inbound.map((d, i) => <li key={`i${i}`}><AddrPill account={d.from} noCopy /> delegates <Amt raw={d.balance} dec={12} /> HDX at {convictionShort(d.convictionName, d.conviction)} on {trackLabel(d.trackName)}</li>)}
@@ -255,7 +255,7 @@ export function AccountGovernance({ address, showHistory = true }: { address: st
   const dep = data.deposits
   const noDeposits = !!dep && !dep.referenda.length && (dep.preimages == null || !dep.preimages.length)
   const empty = [
-    !data.votes.length && 'no standing votes',
+    !data.votes.length && 'no current votes',
     !data.locks.length && 'no HDX locked by votes',
     noDeposits && (dep!.preimages == null ? 'no referendum deposits' : 'no deposits'),
     !proxies && 'no proxies',
@@ -266,10 +266,10 @@ export function AccountGovernance({ address, showHistory = true }: { address: st
       {showHistory && (
         <>
           <div className="ribbon standalone gov-ribbon">
-            <div className="cell"><span className="k">Voted on</span><span className="v">{F.int(data.history.referendaVoted)}</span><span className="s">{data.history.lastVote ? <>last <MomentText at={data.history.lastVote} now={now} relative /></> : 'no vote yet'}</span></div>
+            <div className="cell"><span className="k">Voted on</span><span className="v">{plural(data.history.referendaVoted, 'referendum', 'referenda')}</span><span className="s">{data.history.lastVote ? <>last <MomentText at={data.history.lastVote} now={now} relative /></> : 'no vote yet'}</span></div>
             <div className="cell"><span className="k">Locked by votes</span><span className="v"><Amt raw={t.locked} dec={12} /> HDX</span></div>
             <div className="cell"><span className="k">Unlockable now</span><span className={`v${t.unlockable > 0n ? ' good' : ''}`}><Amt raw={t.unlockable.toString()} dec={12} /> HDX</span></div>
-            <div className="cell"><span className="k">Next unlock</span><span className="v">{t.next ? <MomentText at={t.next.at} now={now} withTime={false} /> : t.waiting ? `after ${t.waiting} end` : '—'}</span></div>
+            <div className="cell"><span className="k">Next unlock</span><span className="v">{t.next ? <MomentText at={t.next.at} now={now} withTime={false} /> : t.waiting ? afterEnds(t.waiting) : '—'}</span></div>
           </div>
           <GovTerms terms={['conviction', 'locks', 'delegation']} extra={[voteStateNote(data)]} />
         </>

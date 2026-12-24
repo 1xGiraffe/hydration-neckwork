@@ -27,10 +27,10 @@ export function NewDiscussion() {
     <div className="wrap gov-forum gov-new-disc">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Governance', to: paths.governance() }, { label: 'Discussions', to: paths.discussions() }, { label: 'New' }]} />
-        <h1 className="page-title">Start a discussion<span className="sub">An idea before it becomes a referendum, a question for the community, or a debate</span></h1>
+        <h1 className="page-title">Start a discussion<span className="sub">An idea for a referendum, a question or a debate</span></h1>
       </div>
       <PostEditor mode={{ kind: 'new' }} onCancel={() => navigate(paths.discussions())} />
-      <p className="gov-fineprint">Your draft is kept in this browser until you publish. Everyone can read what you publish; you can edit it later (each version stays readable) or delete it.</p>
+      <p className="gov-fineprint">Your draft stays in this browser until you publish. Then everyone can read it. You can edit it later (older versions stay readable) or delete it.</p>
     </div>
   )
 }
@@ -76,7 +76,7 @@ function PostPage({ postId, crumbs, kindLabel, showKind }: { postId: string; cru
                 <div className="detail-card gov-missing" role="note">
                   {post.deleted
                     ? <><strong>Deleted by its author.</strong> Its text and every earlier version were removed.</>
-                    : <><strong>Hidden by moderation.</strong> {post.hiddenReason === 'imported-hidden' ? 'It was hidden before it was imported (spam or abuse), so its text is not shown here.' : post.hiddenReason === 'reported' ? 'Several readers reported it; a moderator will review it.' : 'Its text is not shown.'} <Link to={paths.governanceModeration()} className="hash">Moderation log</Link></>}
+                    : <><strong>Hidden by moderation.</strong> {post.hiddenReason === 'imported-hidden' ? 'It was already hidden as spam or abuse when it was moved here.' : post.hiddenReason === 'reported' ? 'Several readers reported it; a moderator will review it.' : 'Its text is not shown.'} <Link to={paths.governanceModeration()} className="hash">Moderation log</Link></>}
                   <div className="muted" style={{ marginTop: 6 }}>Posted {humanDate(post.createdAt)}. <Link to={paths.discussions()} className="hash">Back to discussions</Link></div>
                 </div>
                 {post.deleted && (

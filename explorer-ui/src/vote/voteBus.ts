@@ -165,10 +165,10 @@ export function toggleCart(item: CartItem): void {
     notice = { text: `Took #${item.index} out of your vote cart.`, at: Date.now() }
   } else if (existing) {
     cart = cart.map(c => (c.index === item.index ? { ...c, direction: item.direction } : c))
-    notice = { text: `Changed #${item.index} to ${DIRECTION_WORD[item.direction]} in your vote cart — check amount and lock before signing.`, at: Date.now() }
+    notice = { text: `Changed #${item.index} to ${DIRECTION_WORD[item.direction]} in your vote cart. Check amount and lock before you sign.`, at: Date.now() }
   } else if (cart.length < CART_MAX) {
     cart = [...cart, item]
-    notice = { text: `Added ${DIRECTION_WORD[item.direction]} on #${item.index} to your vote cart — check amount and lock before signing.`, at: Date.now() }
+    notice = { text: `Added ${DIRECTION_WORD[item.direction]} on #${item.index} to your vote cart. Check amount and lock before you sign.`, at: Date.now() }
   } else {
     notice = { text: `The vote cart is full (${CART_MAX}). Sign or remove some first.`, at: Date.now() }
   }
