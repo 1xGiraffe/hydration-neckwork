@@ -20724,16 +20724,16 @@ export async function getIntentOrder(intentId: string, offset = 0, limit = 25): 
     const executedByQueue = new Map<string, { block: number; result: 'ok' | 'error'; error: string | null }>()
     if (queued.length) {
       const exRes = await client.query({
-        query: `SELECT toString(queue_id) AS queue_id, block_height, args_json
+        query: `SELECT toString(queue_id) AS queued_as, block_height, args_json
                 FROM price_data.intent_events FINAL
                 WHERE event_name = 'LazyExecutor.Executed' AND block_height >= {from:UInt32}
                   AND queue_id IN (${queued.map(q => `toUInt128('${q.queueId}')`).join(',')})
                 ORDER BY block_height ASC, event_index ASC`,
         query_params: { from: Math.min(...queued.map(q => q.row.block_height)) }, format: 'JSONEachRow',
       })
-      for (const r of await exRes.json<{ queue_id: string; block_height: number; args_json: string }>()) {
-        if (executedByQueue.has(r.queue_id)) continue
-        executedByQueue.set(r.queue_id, { block: Number(r.block_height), ...lazyExecutorOutcome((safeJson(r.args_json) ?? {}) as Record<string, unknown>) })
+      for (const r of await exRes.json<{ queued_as: string; block_height: number; args_json: string }>()) {
+        if (executedByQueue.has(r.queued_as)) continue
+        executedByQueue.set(r.queued_as, { block: Number(r.block_height), ...lazyExecutorOutcome((safeJson(r.args_json) ?? {}) as Record<string, unknown>) })
       }
     }
     const callbacks: IntentOrderDetail['callbacks'] = queued.map(q => ({
