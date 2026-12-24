@@ -24576,11 +24576,14 @@ async function getExtrinsicActivityUnmarked(height: number, index: number, opts:
     }
 
     const swapEvents = events.filter(e => SWAP_EVENTS.includes(e.event_name))
+    // A liquidation sells the collateral it seized to repay the debt: its LiquidationCall
+    // row is the act, and the swap is no trade of anyone's, as on the feeds (liqExt).
+    const liquidates = swapEvents.length > 0 && (await liquidationExtrinsics([[height, index]])).size > 0
     const dcaExec = events.find(e => e.event_name === 'DCA.TradeExecuted')
     // A batch dispatching several routes is several trades, and this is the page that
     // lists what the extrinsic did: keeping only the first route would drop a proxied
     // multisig batch's second leg from the one surface that exists to show them all.
-    for (const route of routeGroups(swapEvents)) {
+    for (const route of liquidates ? [] : routeGroups(swapEvents)) {
       const rep = route.find(e => isRouterNet(e.event_name)) ?? route[route.length - 1]
       const args = (safeJson(rep.args_json) ?? {}) as Record<string, unknown>
       const aIn = asset(Number(args.assetIn ?? 0))
@@ -24600,13 +24603,16 @@ async function getExtrinsicActivityUnmarked(height: number, index: number, opts:
       const legAmounts = swapEventAmounts(rep.event_name, args)
       const amountIn = dcaArgs ? argStr(dcaArgs, 'amountIn') : legAmounts.amountIn
       const amountOut = dcaArgs ? argStr(dcaArgs, 'amountOut') : legAmounts.amountOut
+      // Without a signer (HSM.execute_arbitrage is unsigned) the swap's own event names who
+      // traded, as in the feeds; a Router's net event names nobody.
+      const swapper = signer ?? (ACCOUNT_RE.test(argStr(args, 'who')) ? argStr(args, 'who') : null)
       rows.push({
         type: 'trade',
         blockHeight: rep.block_height,
         timestamp: rep.ts,
         eventIndex: dcaArgs && dcaExec ? dcaExec.event_index : rep.event_index,
         extrinsicIndex: rep.extrinsic_index,
-        who: dcaArgs && argStr(dcaArgs, 'who') ? accountRef(argStr(dcaArgs, 'who')) : signer ? accountRef(signer) : null,
+        who: dcaArgs && argStr(dcaArgs, 'who') ? accountRef(argStr(dcaArgs, 'who')) : swapper ? accountRef(swapper) : null,
         to: null,
         asset: null,
         assetIn: aIn,

@@ -153,6 +153,32 @@ describe('the extrinsic page completes its liquidation row', () => {
   })
 })
 
+// The trades an extrinsic page lists, from raw events as the page reads them.
+describe('the trades of an extrinsic without a trader of its own', () => {
+  beforeEach(() => resetCacheForTests())
+  const HSM = '0x' + '6d6f646c70792f68736d6f64' + '0'.repeat(40)
+  const event = (eventIndex: number, name: string, args: object) => ({
+    block_height: BLOCK, ts: TS, event_index: eventIndex, extrinsic_index: 2, event_name: name, call_address: '', args_json: JSON.stringify(args),
+  })
+  const swap = event(9, 'Omnipool.SellExecuted', { who: HSM, assetIn: 5, assetOut: 10, amountIn: '100', amountOut: '200' })
+  const trades = async (events: object[], liquidations: object[] = []) => {
+    const fake = fakeClient(q => q.includes('FROM price_data.liquidation_extrinsics') ? liquidations
+      : q.includes('FROM price_data.raw_events') && q.includes('extrinsic_index = {i:UInt32}') ? events : null)
+    initExplorerService(fake.client)
+    initErc20WalletService(fake.client)
+    return (await getExtrinsicActivity(BLOCK, 2, { revenue: false })).filter(r => r.type === 'trade')
+  }
+
+  it('leaves out the sale inside a liquidation, as the feeds do', async () => {
+    expect(await trades([swap], [{ block_height: BLOCK, extrinsic_index: 2 }])).toEqual([])
+  })
+
+  it('names who an unsigned swap traded for', async () => {
+    const [trade] = await trades([swap])
+    expect(trade.who?.accountId).toBe(HSM)
+  })
+})
+
 // Every activity surface leaves through one wrapper, and every wrapper completes the
 // liquidations: the global feed and its windows, block and extrinsic pages (which the
 // activity detail page reads), the pool, asset, account, tag and list-tag feeds.
