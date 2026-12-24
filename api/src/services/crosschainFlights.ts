@@ -384,7 +384,10 @@ const CLOCK_SLACK_BLOCKS = 300
 export async function activityOf(j: Journey, arrivals = arrivalBlocks): Promise<ActivityRow | null> {
   const rowsAt = (block: number, extrinsic: number | null): Promise<ActivityRow[]> => extrinsic == null
     ? getBlockActivity(block, { revenue: false }) : getExtrinsicActivity(block, extrinsic, { revenue: false })
-  const own = (rows: readonly ActivityRow[]): ActivityRow | null => rows.find(r => r.messageId === j.id) ?? null
+  // One message can bring several assets: what it was sent for, and the rest of its fee. The
+  // transfer is the most valuable of them, and the first where value says nothing.
+  const own = (rows: readonly ActivityRow[]): ActivityRow | null => rows.filter(r => r.messageId === j.id)
+    .reduce<ActivityRow | null>((best, r) => best && (best.valueUsd ?? 0) >= (r.valueUsd ?? 0) ? best : r, null)
   if (j.dest === HYDRATION_CHAIN) {
     if (j.protocol === 'basejump') {
       const place = [...(await fastRelayIndex()).deliveryOf].find(([, d]) => d.vaaId === j.id)?.[0]

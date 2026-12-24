@@ -67,7 +67,7 @@ describe('every source of a scoped page moves its watermark', () => {
   // nobody, so only the trap set names its beneficiary.
   it('covers the trapped arrivals the inbound XCM rows merge', () => {
     for (const fn of ['async function xcmInRowsForBlocks', 'async function getRecentXcmIn']) {
-      expect(body(fn), fn).toContain('trappedArrivalRows(prices, {')
+      expect(body(fn), fn).toContain('trappedArrivalRows({')
     }
     expect(ACTIVITY_PAGE_MARK_COVERAGE.getRecentXcmIn).toContain('trapped')
     expect(ACTIVITY_PAGE_MARK_COVERAGE.xcm).toContain('trapped')

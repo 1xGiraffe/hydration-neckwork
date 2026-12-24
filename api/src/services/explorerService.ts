@@ -10320,12 +10320,31 @@ export interface XcDestinationDetail {
   recent: ActivityRow[]
 }
 
+// What the swaps sold, per asset and in all, from rows already valued at their own time.
+// A total none of whose swaps has a price is unknown, not zero.
+export function soldIntoDestination(rows: readonly ActivityRow[]): Pick<XcDestinationDetail, 'soldUsd' | 'soldAssets'> {
+  const byAsset = new Map<number, { asset: AssetRef; swaps: number; amount: bigint; valueUsd: number | null }>()
+  let soldUsd: number | null = null
+  for (const r of rows) {
+    if (r.valueUsd != null) soldUsd = (soldUsd ?? 0) + r.valueUsd
+    if (!r.assetIn || !r.amountIn) continue
+    const hit = byAsset.get(r.assetIn.assetId) ?? { asset: r.assetIn, swaps: 0, amount: 0n, valueUsd: null }
+    hit.swaps += 1
+    try { hit.amount += BigInt(r.amountIn) } catch { /* a non-integer amount adds nothing */ }
+    if (r.valueUsd != null) hit.valueUsd = (hit.valueUsd ?? 0) + r.valueUsd
+    byAsset.set(r.assetIn.assetId, hit)
+  }
+  const soldAssets = [...byAsset.values()]
+    .map(v => ({ ...v, amount: v.amount.toString() }))
+    .sort((x, y) => (y.valueUsd ?? 0) - (x.valueUsd ?? 0) || y.swaps - x.swaps)
+  return { soldUsd, soldAssets }
+}
+
 export async function getXcDestination(slug: string): Promise<XcDestinationDetail | null> {
   const destination = xcDestinationBySlug(slug)
   if (!destination) return null
   return cached(`explorer:xc-destination:${destination.platform}`, 30_000, async () => {
-    const [prices, spot, days, orders] = await Promise.all([
-      ensurePrices(),
+    const [spot, days, orders] = await Promise.all([
       xcDestinationSpotPrices(),
       // What a delivery with no value of its own was worth the day it was made.
       loadForeignCandles(destination.platform, '1d', 86_400).catch(() => []),
@@ -10335,8 +10354,10 @@ export async function getXcDestination(slug: string): Promise<XcDestinationDetai
       // destination rather than being assigned to a guess.
       getRecentXcswaps(1000, undefined, undefined, undefined, 0),
     ])
-    const mine = orders.filter(r => r.xcswapDestAsset === destination.oneClickId)
-    const byAsset = new Map<number, { asset: AssetRef; swaps: number; amount: bigint }>()
+    // Copied: the orders are shared with the feeds. What was sold is worth its price at
+    // the swap, as what was delivered is.
+    const mine = orders.filter(r => r.xcswapDestAsset === destination.oneClickId).map(r => ({ ...r }))
+    await applyHistoricalUsd(mine, activityHistPick)
     const closeOfDay = new Map(days.map(c => [new Date(c.time * 1000).toISOString().slice(0, 10), Number(c.close)]))
     const deliveredValue = (r: ActivityRow): number | null => {
       if (r.xcswapDestAmountUsd != null) return r.xcswapDestAmountUsd
@@ -10344,26 +10365,15 @@ export async function getXcDestination(slug: string): Promise<XcDestinationDetai
       const amount = r.xcswapDestAmount != null ? Number(r.xcswapDestAmount) : r.xcswapPayout ? Number(r.xcswapPayout.amount) / r.xcswapPayout.orders : null
       return close && amount != null ? amount / 10 ** destination.decimals * close : null
     }
-    let soldUsd = 0, deliveredUsd = 0, settled = 0, valued = 0
+    let deliveredUsd = 0, settled = 0, valued = 0
     const recipients = new Set<string>()
     for (const r of mine) {
-      if (r.valueUsd != null) soldUsd += r.valueUsd
       const delivered = r.xcswapStatus === 'SUCCESS' ? deliveredValue(r) : null
       if (delivered != null) { deliveredUsd += delivered; valued += 1 }
       if (r.xcswapStatus === 'SUCCESS') settled += 1
       if (r.xcswapRecipient) recipients.add(r.xcswapRecipient)
-      if (!r.assetIn || !r.amountIn) continue
-      const hit = byAsset.get(r.assetIn.assetId) ?? { asset: r.assetIn, swaps: 0, amount: 0n }
-      hit.swaps += 1
-      try { hit.amount += BigInt(r.amountIn) } catch { /* a non-integer amount adds nothing */ }
-      byAsset.set(r.assetIn.assetId, hit)
     }
-    const soldAssets = [...byAsset.values()]
-      .map(v => ({
-        asset: v.asset, swaps: v.swaps, amount: v.amount.toString(),
-        valueUsd: usdValue(prices, v.asset.assetId, v.amount.toString(), v.asset.decimals),
-      }))
-      .sort((x, y) => (y.valueUsd ?? 0) - (x.valueUsd ?? 0) || y.swaps - x.swaps)
+    const { soldUsd, soldAssets } = soldIntoDestination(mine)
     const times = mine.map(r => r.timestamp).sort()
     return {
       destination,
@@ -10373,7 +10383,7 @@ export async function getXcDestination(slug: string): Promise<XcDestinationDetai
       settledCount: settled,
       // Absent rather than zero when nothing has settled: "no swaps yet" and
       // "swaps worth nothing" are different statements.
-      soldUsd: mine.length ? soldUsd : null,
+      soldUsd,
       deliveredUsd: valued ? deliveredUsd : null,
       recipientCount: recipients.size,
       firstAt: times[0] ?? null,
@@ -14562,6 +14572,7 @@ const RELAY_XCM_NETWORK: XcmNetworkMeta = { name: 'Polkadot', explorer: 'https:/
 // Destination parachain metadata for networks observed in Hydration XCM traffic.
 const PARACHAIN_META: Record<number, XcmNetworkMeta> = {
   1000: { name: 'AssetHub', explorer: 'https://assethub-polkadot.subscan.io', ss58: 0 },
+  1004: { name: 'People Chain', explorer: 'https://people-polkadot.subscan.io', ss58: 0 },
   2000: { name: 'Acala', explorer: 'https://acala.subscan.io', ss58: 10 },
   2004: { name: 'Moonbeam', explorer: 'https://moonbeam.subscan.io' },
   2006: { name: 'Astar', explorer: 'https://astar.subscan.io', ss58: 5 },
@@ -15203,6 +15214,24 @@ function transactDestinationsByExtrinsic(sentEvents: { block_height: number; ext
   }
   return out
 }
+// The signatory of a multisig or a proxy call sends nothing: the message carries the
+// funds of the account the call ran as, and what left the signatory is the extrinsic's
+// fee. `actors` and `signers` are keyed like `extrinsicOf`; only an extrinsic that ran on
+// another account's behalf has an actor.
+export function withoutSignatoryLegs<T>(legs: readonly T[], extrinsicOf: (leg: T) => string, whoOf: (leg: T) => string, actors: ReadonlyMap<string, string>, signers: ReadonlyMap<string, string>): T[] {
+  return legs.filter(leg => {
+    const actor = actors.get(extrinsicOf(leg))
+    const who = whoOf(leg)
+    return !actor || who === actor || who !== signers.get(extrinsicOf(leg))
+  })
+}
+async function executedXcmSenderLegs<T>(legs: readonly T[], at: (leg: T) => [number, number | null], whoOf: (leg: T) => string): Promise<T[]> {
+  const actors = await onBehalfActorsFor(client, legs.map(at))
+  if (!actors.size) return [...legs]
+  const keyOf = (leg: T): string => at(leg).join(':')
+  const signers = await signersFor(legs.filter(leg => actors.has(keyOf(leg))).map(at))
+  return withoutSignatoryLegs(legs, keyOf, whoOf, actors, signers)
+}
 // The fee legs of an executor-dispatched send: every admitted withdrawal that is not
 // its payload (see executedXcmPayloadLegs), keyed the same way. A batched Router leg's
 // INPUT is among them — the user withdrew HDX to buy the DOT fee — and is not a fee but
@@ -15722,7 +15751,9 @@ function xcmMessageId(barrier: Pick<XcmBarrierRow, 'message_id'>): string | null
 // currency, amount). A remote-execution message (Transact/swap) cuts the walk at
 // its first non-deposit event, so only what the message actually credited to a
 // user account surfaces.
-const RESERVED_ACCOUNT_RE = /^0x(6d6f646c|7369626c|70617261)/ // modl / sibl / para prefixes
+// 0x2a2a… (all 32 bytes) is the XCM executor's scratch account: it holds an exchange's
+// two legs between the withdrawal and the send, and is nobody's (PLACEHOLDER_SWAPPER).
+export const RESERVED_ACCOUNT_RE = /^0x(6d6f646c|7369626c|70617261|(2a){32}$)/ // modl / sibl / para prefixes
 const sqlEventNameList = (names: string[]): string => names.map(n => `'${n}'`).join(',')
 
 // The event indices one inbound message credited, walking back from its barrier.
@@ -15906,11 +15937,9 @@ export async function xcmInboundCreditsForBlocks(blocks: number[], whoIn?: Set<s
 
 // A trapped arrival as an inbound row: the beneficiary it was meant for, its largest
 // trapped asset as the row's amount, every asset and the fee asset in `xcmTrapped`.
-function trappedArrivalRow(a: TrappedArrival, prices: Map<number, PriceInfo>): ActivityRow {
-  const assets = a.assets.map(t => {
-    const ref = t.assetId != null ? asset(t.assetId) : null
-    return { asset: ref, amount: t.amount, valueUsd: ref ? usdValue(prices, ref.assetId, t.amount, ref.decimals) : null }
-  }).sort((l, r) => (r.valueUsd ?? -1) - (l.valueUsd ?? -1))
+type TrappedAsset = { asset: AssetRef | null; amount: string; valueUsd: number | null }
+function trappedArrivalRow(a: TrappedArrival, held: readonly TrappedAsset[]): ActivityRow {
+  const assets = [...held].sort((l, r) => (r.valueUsd ?? -1) - (l.valueUsd ?? -1))
   const lead = assets[0]
   const from = a.originKind === 'Parent'
     ? { fromChain: RELAY_XCM_NETWORK.name, fromParachainId: null }
@@ -15928,15 +15957,19 @@ function trappedArrivalRow(a: TrappedArrival, prices: Map<number, PriceInfo>): A
 // fails a feed: an unreadable trap set reads as none. A sovereign or module
 // beneficiary (Bifrost returning HDX to its own sibl account — ~1k of them) is
 // plumbing, skipped exactly as the credit walk skips it (RESERVED_ACCOUNT_RE).
-async function trappedArrivalRows(prices: Map<number, PriceInfo>, opts: { blocks?: Set<number>; whoIn?: Set<string>; assetId?: number } = {}): Promise<ActivityRow[]> {
+// Every trapped asset is valued when it arrived, so the row and its parts agree.
+export async function trappedArrivalRows(opts: { blocks?: Set<number>; whoIn?: Set<string>; assetId?: number } = {}): Promise<ActivityRow[]> {
   let all: readonly TrappedArrival[]
   try { all = await trappedArrivals(client) } catch { return [] }
-  return all
+  const shown = all
     .filter(a => (a.beneficiary == null || !RESERVED_ACCOUNT_RE.test(a.beneficiary))
       && (!opts.blocks || opts.blocks.has(a.blockHeight))
       && (!opts.whoIn || (a.beneficiary != null && opts.whoIn.has(a.beneficiary)))
       && (opts.assetId == null || a.assets.some(t => t.assetId === opts.assetId)))
-    .map(a => trappedArrivalRow(a, prices))
+    .map(a => ({ a, held: a.assets.map((t): TrappedAsset => ({ asset: t.assetId != null ? asset(t.assetId) : null, amount: t.amount, valueUsd: null })) }))
+  const at = new Map(shown.flatMap(s => s.held.map(t => [t, s.a.ts] as const)))
+  await applyHistoricalUsd([...at.keys()], t => t.asset ? histLeg(t.asset, t.amount, at.get(t)!) : null)
+  return shown.map(s => trappedArrivalRow(s.a, s.held))
 }
 
 // The activity feed's inbound arm: the same walk, dressed for presentation, plus the
@@ -15944,7 +15977,7 @@ async function trappedArrivalRows(prices: Map<number, PriceInfo>, opts: { blocks
 async function xcmInRowsForBlocks(blocks: number[], prices: Map<number, PriceInfo>, whoIn?: Set<string>): Promise<ActivityRow[]> {
   const [credits, trapped] = await Promise.all([
     xcmInboundCreditsForBlocks(blocks, whoIn),
-    trappedArrivalRows(prices, { blocks: new Set(blocks), whoIn }),
+    trappedArrivalRows({ blocks: new Set(blocks), whoIn }),
   ])
   const rows: ActivityRow[] = credits.map(c => {
     const a = asset(c.assetId)
@@ -16017,14 +16050,15 @@ async function xcmOutRemoteRowsForBlocks(blocks: number[], prices: Map<number, P
   // its withdrawals and they are left out here. Without this both arms rendered the
   // same movement: one row per withdrawal from here and one per leg from the send,
   // and only the send's carried a destination — with the extra rows anchored on
-  // events the send's own page does not list, so they opened nothing.
-  const sendAmounts = await hookSendAmountsByBlock(
-    [...new Set(withdrawalRows.filter(w => w.extrinsic_index == null).map(w => w.block_height))])
+  // events the send's own page does not list, so they opened nothing. The messages
+  // before the MessageQueue migration ran inside the inherent, so a send of theirs
+  // names that extrinsic; it is matched within its own context, like the barrier.
+  const sendAmounts = await messageSendAmounts([...new Set(withdrawalRows.map(w => w.block_height))])
   for (const w of withdrawalRows) {
     const { who, amount, asset_id: cid } = w
     if (!who || !amount || amount === '0' || RESERVED_ACCOUNT_RE.test(who)) continue
     if (whoIn && !whoIn.has(who)) continue
-    if (w.extrinsic_index == null && sendAmounts.get(w.block_height)?.has(amount)) continue
+    if (sendAmounts.get(sendContextKey(w))?.has(amount)) continue
     // Context-matched: a withdrawal pairs with the next barrier of its OWN execution
     // context — without this, a hook-context DCA withdrawal below an old inherent
     // barrier (or an old signed swap's withdrawal below nothing) would false-pair.
@@ -16073,30 +16107,35 @@ async function xcmOutSendRowsForBlocks(blocks: number[], prices: Map<number, Pri
   return whoIn ? rows.filter(row => row.who != null && whoIn.has(row.who.accountId)) : rows
 }
 
-// The amounts each hook-context send in these blocks moved, per block — every leg
-// the message names plus its fee. A withdrawal matching one of them is that send's,
-// which is what keeps the remote-pull arm off a send that has a local event of its
-// own (see xcmOutRemoteRowsForBlocks).
-async function hookSendAmountsByBlock(blocks: number[]): Promise<Map<number, Set<string>>> {
-  const out = new Map<number, Set<string>>()
-  const list = sqlUIntList(blocks)
-  if (!list) return out
-  const res = await client.query({
-    query: `SELECT block_height, args_json
-            FROM price_data.raw_xcm_activity
-            WHERE block_height IN (${list}) AND source_kind='event' AND event_index IS NOT NULL
-              AND extrinsic_index IS NULL AND name IN (${XCM_SENT_EVENTS_SQL})`,
-    format: 'JSONEachRow',
-  })
-  for (const row of await res.json<{ block_height: number; args_json: string }>()) {
+// The amounts each send an inbound message could have made in these blocks moved, per
+// execution context — every leg the message names plus its fee. A withdrawal matching
+// one of them is that send's, which is what keeps the remote-pull arm off a send that
+// has a local event of its own (see xcmOutRemoteRowsForBlocks). Messages execute in the
+// hooks, and before the MessageQueue migration in the inherent.
+export const sendContextKey = (e: { block_height: number; extrinsic_index: number | null }): string => `${e.block_height}:${e.extrinsic_index ?? ''}`
+export function sendAmountsByContext(sends: readonly { block_height: number; extrinsic_index: number | null; args_json: string }[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  for (const row of sends) {
     const parsed = parseOutboundXcm(safeJson(row.args_json))
     if (!parsed) continue
-    const amounts = out.get(row.block_height) ?? new Set<string>()
+    const amounts = out.get(sendContextKey(row)) ?? new Set<string>()
     for (const amount of parsed.amounts) amounts.add(amount)
     if (parsed.fee) amounts.add(parsed.fee.amount)
-    out.set(row.block_height, amounts)
+    out.set(sendContextKey(row), amounts)
   }
   return out
+}
+async function messageSendAmounts(blocks: number[]): Promise<Map<string, Set<string>>> {
+  const list = sqlUIntList(blocks)
+  if (!list) return new Map()
+  const res = await client.query({
+    query: `SELECT block_height, extrinsic_index, args_json
+            FROM price_data.raw_xcm_activity
+            WHERE block_height IN (${list}) AND source_kind='event' AND event_index IS NOT NULL
+              AND (extrinsic_index IS NULL OR block_height < ${MESSAGE_QUEUE_MIGRATION_BLOCK}) AND name IN (${XCM_SENT_EVENTS_SQL})`,
+    format: 'JSONEachRow',
+  })
+  return sendAmountsByContext(await res.json<{ block_height: number; extrinsic_index: number | null; args_json: string }>())
 }
 
 // Chunked reads exist to keep each query's result under the client's 100k
@@ -16370,10 +16409,12 @@ async function xcmExecutedRowsForBlocks(blocks: number[], prices: Map<number, Pr
               WHERE ${withdrawalBound}`,
       format: 'JSONEachRow',
     }))
-  const admitted = (await wdRes.json<{ block_height: number; ts: string; event_index: number; extrinsic_index: number | null; who: string; asset_id: number; amount: string }>())
-    .filter(w => admitsExecutedXcmWithdrawal(w.who, w.amount)
-      && (!whoIn || whoIn.has(w.who))
-      && claimed.has(executedXcmExtrinsicKey(w.block_height, w.extrinsic_index)))
+  const admitted = await executedXcmSenderLegs(
+    (await wdRes.json<{ block_height: number; ts: string; event_index: number; extrinsic_index: number | null; who: string; asset_id: number; amount: string }>())
+      .filter(w => admitsExecutedXcmWithdrawal(w.who, w.amount)
+        && (!whoIn || whoIn.has(w.who))
+        && claimed.has(executedXcmExtrinsicKey(w.block_height, w.extrinsic_index))),
+    w => [w.block_height, w.extrinsic_index], w => w.who)
   // The swaps batched into the claimed extrinsics: a Router leg's input withdrawal is a
   // cost leg the read above cannot tell from a fee, and its output is the fee it bought.
   const [swapsByExt, destsByExt] = await Promise.all([
@@ -16655,7 +16696,7 @@ async function getRecentXcmIn(limit: number, from?: string, to?: string, account
     // first `want` are still the true newest.
     const inWindow = timeWindowMatcher(from, to)
     const seen = new Set(rows.map(r => `${r.blockHeight}:${r.eventIndex ?? ''}`))
-    const trapped = (await trappedArrivalRows(prices, { whoIn }))
+    const trapped = (await trappedArrivalRows({ whoIn }))
       .filter(r => inWindow(r.timestamp) && !seen.has(`${r.blockHeight}:${r.eventIndex ?? ''}`))
     // Value filters judge the event-time USD, as the walk's rows are judged.
     await applyHistoricalUsd(trapped, activityHistPick)
@@ -24564,13 +24605,13 @@ async function getExtrinsicActivityUnmarked(height: number, index: number, opts:
     if (emitsExecutedOutboundXcm(sentExecutedXcm, rows.map(r => r.type))) {
       // Same fold, same key, same order as the feed arm (xcmExecutedRowsForBlocks): a send is
       // one activity, and the surfaces must not disagree about how many rows it is.
-      const legs = events
+      const legs = await executedXcmSenderLegs(events
         .filter(e => e.event_name === 'Currencies.Withdrawn')
         .map(e => {
           const args = (safeJson(e.args_json) ?? {}) as Record<string, unknown>
           return { e, who: argStr(args, 'who'), amount: argStr(args, 'amount'), cid: argInt(args, 'currencyId', 'currency_id') }
         })
-        .filter(leg => admitsExecutedXcmWithdrawal(leg.who, leg.amount))
+        .filter(leg => admitsExecutedXcmWithdrawal(leg.who, leg.amount)), leg => [leg.e.block_height, leg.e.extrinsic_index], leg => leg.who)
       const legKey = (leg: { e: { block_height: number; extrinsic_index: number | null }; who: string }) => `${executedXcmExtrinsicKey(leg.e.block_height, leg.e.extrinsic_index)}:${leg.who}`
       const costs = executedXcmCostLegs(legs, legKey, leg => leg.e.event_index)
       const batchedSwaps = routerNetSwapsOf(events)
@@ -26204,7 +26245,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
       // leads to them: merge them in, under the same window/above bound.
       const inWindow = timeWindowMatcher(from, to)
       const seen = new Set(rows.map(r => `${r.blockHeight}:${r.eventIndex ?? ''}`))
-      const trapped = (await trappedArrivalRows(prices, { assetId }))
+      const trapped = (await trappedArrivalRows({ assetId }))
         .filter(r => r.asset?.assetId === assetId && (above ? r.blockHeight > above.block : inWindow(r.timestamp))
           && !seen.has(`${r.blockHeight}:${r.eventIndex ?? ''}`))
       await applyHistoricalUsd(trapped, activityHistPick)
