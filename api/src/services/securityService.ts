@@ -14,7 +14,7 @@ import { MS_PER_DAY, nominalBlockMsMismatch, resolveParaBlockTime, type BlockTim
 import { runtimeCircuitBreakerDefaults } from './runtimeConstants.ts'
 import { accountRef, ensurePrices, mmMarkets, parachainName, type AccountRef, type AssetRef, type PriceInfo } from './explorerService.ts'
 import { usdOfRaw } from './assetValue.ts'
-import { displayDescriptor } from './explorerAssets.ts'
+import { assetIdFromMmAddress, displayDescriptor } from './explorerAssets.ts'
 import { compactAmount, shortAddress } from '../notifications/render.ts'
 import { loadCurrentPools, tradableFlags } from './poolService.ts'
 import { resolveModuleError } from './runtimeErrorNames.ts'
@@ -1484,83 +1484,50 @@ async function queryMarketSolvency(): Promise<Map<string, SolvencyRow>> {
 }
 
 interface LiquidationCountRow { day: string; week: string; month: string; total: string; last: string | null }
-interface LiquidationEventRow { block_height: number; block_timestamp: string; extrinsic_index: number | null; args_json: string }
+export interface LiquidationEventRow { block_height: number; block_timestamp: string; extrinsic_index: number | null; user: string; collateral: string; debt: string }
 
-// `event_name` is not in raw_events' sort key, so counting the 8,640 liquidations
-// four years of chain hold read 14.3M rows — 160 times an hour on the dashboard's
-// 20-second rebuild. A block bound is the one thing that key CAN prune on, and
-// both halves of the answer accept one: the three sliding windows cannot reach
-// past 30 days, and the count below a settled floor is a number that never
-// changes again. Same floor rule as the trips read above, for the same reason.
-const LIQUIDATION_REORG_MARGIN_BLOCKS = 600
-let liquidationCache: { upTo: number; total: number; last: string | null } | null = null
-
+// Every market's own LiquidationCall, from its projection. `Liquidation.Liquidated` is only
+// the pallet's liquidator on the main market: a GIGAHDX liquidation emits
+// `GigaHdxLiquidated`, and a third party liquidating through the EVM emits neither (1,274
+// of 13,129 liquidations). The projection holds a few MB, so the whole table is counted
+// each time; `FINAL` drops replayed rows.
 async function queryLiquidations(): Promise<{ counts: LiquidationCountRow; recent: LiquidationEventRow[] }> {
-  const from = liquidationCache?.upTo ?? -1
-  // The floor is settled BEFORE the read so the two ranges the count is split
-  // into are exact: what may now be folded into the running total, and what
-  // stays outside it and is recounted every time.
-  const head = await queryHead()
-  const floor = Math.max(from, head.block_height - LIQUIDATION_REORG_MARGIN_BLOCKS)
   const [countRes, recentRes] = await Promise.all([
     client.query({
-      // The window read starts at whichever is older: 30 days back, or the first
-      // block not yet folded into the running total. In steady state that is the
-      // 30-day floor, and a cold start (from = -1) reads everything exactly once.
-      query: `WITH (SELECT min(block_height) FROM price_data.blocks
-                    WHERE block_timestamp > now() - INTERVAL 30 DAY) AS month_from
-              SELECT countIf(block_timestamp > now() - INTERVAL 1 DAY) AS day,
+      query: `SELECT countIf(block_timestamp > now() - INTERVAL 1 DAY) AS day,
                      countIf(block_timestamp > now() - INTERVAL 7 DAY) AS week,
                      countIf(block_timestamp > now() - INTERVAL 30 DAY) AS month,
-                     countIf(block_height > {from:Int64} AND block_height <= {floor:Int64}) AS added,
-                     countIf(block_height > {floor:Int64}) AS above,
-                     toString(max(block_timestamp)) AS last
-              FROM price_data.raw_events
-              WHERE event_name = 'Liquidation.Liquidated'
-                AND block_height >= least(month_from, toUInt32(greatest({from:Int64} + 1, 0)))`,
-      query_params: { from, floor }, format: 'JSONEachRow',
+                     count() AS total,
+                     if(count() = 0, NULL, toString(max(block_timestamp))) AS last
+              FROM price_data.money_market_liquidation_calls FINAL`,
+      format: 'JSONEachRow',
     }),
     client.query({
-      query: `SELECT block_height, block_timestamp, extrinsic_index, args_json
-              FROM price_data.raw_events WHERE event_name = 'Liquidation.Liquidated'
-              ORDER BY block_height DESC, event_index DESC LIMIT 12`,
+      query: `WITH latest AS (
+                SELECT block_height, event_index FROM price_data.money_market_liquidation_calls FINAL
+                ORDER BY block_height DESC, event_index DESC LIMIT 12
+              )
+              SELECT c.block_height AS block_height, toString(c.block_timestamp) AS block_timestamp, l.extrinsic_index AS extrinsic_index,
+                     lower(JSONExtractString(c.decoded_args_json, 'user')) AS user,
+                     lower(JSONExtractString(c.decoded_args_json, 'collateralAsset')) AS collateral,
+                     lower(JSONExtractString(c.decoded_args_json, 'debtAsset')) AS debt
+              FROM (
+                SELECT block_height, event_index, block_timestamp, decoded_args_json FROM price_data.raw_money_market_events
+                WHERE block_height IN (SELECT block_height FROM latest) AND event_name = 'LiquidationCall'
+                  AND (block_height, event_index) IN (SELECT block_height, event_index FROM latest)
+                LIMIT 1 BY block_height, event_index
+              ) AS c
+              LEFT ANY JOIN (
+                SELECT block_height, event_index, extrinsic_index FROM price_data.raw_evm_logs
+                WHERE block_height IN (SELECT block_height FROM latest)
+              ) AS l ON l.block_height = c.block_height AND l.event_index = c.event_index
+              ORDER BY c.block_height DESC, c.event_index DESC`,
       format: 'JSONEachRow',
     }),
   ])
-  const win = (await countRes.json<LiquidationWindowRow>())[0]
-  const merged = mergeLiquidationWindow(liquidationCache, win, floor)
-  liquidationCache = merged.next
-  return { counts: merged.counts, recent: await recentRes.json<LiquidationEventRow>() }
-}
-
-export interface LiquidationWindowRow {
-  day: string; week: string; month: string; added: string; above: string; last: string | null
-}
-
-/**
- * The running total and the newest timestamp, carried across an incremental read.
- *
- * The count is split at the floor on purpose. `added` is the range that has just
- * become settled and folds into the total once; `above` is the unsettled tail,
- * recounted on every read and never folded in — which is what makes a repeated
- * read idempotent rather than double-counting the blocks it saw last time.
- *
- * `last` takes the newer of the two: the window read cannot see a liquidation
- * older than 30 days, but the cache still remembers one.
- */
-export function mergeLiquidationWindow(
-  cached: { upTo: number; total: number; last: string | null } | null,
-  win: LiquidationWindowRow | undefined,
-  floor: number,
-): { counts: LiquidationCountRow; next: { upTo: number; total: number; last: string | null } } {
-  const w = win ?? { day: '0', week: '0', month: '0', added: '0', above: '0', last: null }
-  const settled = (cached?.total ?? 0) + Number(w.added || 0)
-  // A 1970 timestamp is ClickHouse's empty-set max, not a real liquidation.
-  const fresh = w.last && !w.last.startsWith('1970') ? w.last : null
-  const last = [cached?.last, fresh].filter((v): v is string => !!v).sort().at(-1) ?? null
   return {
-    counts: { day: w.day, week: w.week, month: w.month, total: String(settled + Number(w.above || 0)), last },
-    next: { upTo: floor, total: settled, last },
+    counts: (await countRes.json<LiquidationCountRow>())[0] ?? { day: '0', week: '0', month: '0', total: '0', last: null },
+    recent: await recentRes.json<LiquidationEventRow>(),
   }
 }
 
@@ -2116,19 +2083,18 @@ function buildSolvency(rows: Map<string, SolvencyRow>, snap: ChainSnapshot | nul
   })
 }
 
-function buildLiquidations(input: { counts: LiquidationCountRow; recent: LiquidationEventRow[] }): SecurityDashboard['risk']['liquidations'] {
+export function buildLiquidations(input: { counts: LiquidationCountRow; recent: LiquidationEventRow[] }): SecurityDashboard['risk']['liquidations'] {
   const recent: LiquidationRow[] = []
   for (const r of input.recent) {
-    const args = safeJson(r.args_json)
-    const user = typeof args.user === 'string' ? args.user : null
-    if (!user) continue
+    const collateral = assetIdFromMmAddress(r.collateral), debt = assetIdFromMmAddress(r.debt)
+    if (!r.user || collateral == null || debt == null) continue
     recent.push({
       blockHeight: r.block_height,
       blockTimestamp: r.block_timestamp,
       extrinsicIndex: extrinsicIndexOf(r.extrinsic_index),
-      borrower: accountRef(user),
-      collateral: asset(Number(args.collateralAsset ?? 0)),
-      debt: asset(Number(args.debtAsset ?? 0)),
+      borrower: accountRef(r.user),
+      collateral: asset(collateral),
+      debt: asset(debt),
     })
   }
   return {

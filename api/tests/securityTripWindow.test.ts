@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
-import { attachTripSpecVersions, mergeLiquidationWindow, mergeTripWindow, type LiquidationWindowRow } from '../src/services/securityService.ts'
+import { attachTripSpecVersions, buildLiquidations, mergeTripWindow } from '../src/services/securityService.ts'
 
 // A circuit-breaker trip is found by a pallet index and an error byte that both
 // live inside JSON, so none of the four arms can prune on anything: read
@@ -90,49 +90,25 @@ describe('attachTripSpecVersions', () => {
   })
 })
 
-// The same block-bound trick applied to the liquidation counters: `event_name`
-// is not in raw_events' sort key, so counting the 8,640 liquidations four years
-// hold read 14.3M rows, 160 times an hour. The sliding windows cannot reach past
-// 30 days and the settled total is a number that never changes, so both accept a
-// bound — as long as the split at the floor stays idempotent.
-describe('mergeLiquidationWindow', () => {
-  const win = (over: Partial<LiquidationWindowRow> = {}): LiquidationWindowRow =>
-    ({ day: '2', week: '9', month: '31', added: '0', above: '0', last: '2026-08-26 10:00:00', ...over })
+// `Liquidation.Liquidated` is only the pallet's liquidator on the main market: GIGAHDX and
+// third-party liquidations do not emit it. The source is every market's own LiquidationCall.
+describe('liquidations', () => {
+  const DOT = `0x${'0'.repeat(31)}100000005`, STHDX = `0x${'0'.repeat(31)}10000029e`
+  const user = `0x${'ab'.repeat(20)}`
 
-  it('folds the settled range in once and recounts only the tail', () => {
-    const cold = mergeLiquidationWindow(null, win({ added: '8600', above: '40' }), 9_400)
-    expect(cold.counts.total).toBe('8640')
-    expect(cold.next).toEqual({ upTo: 9_400, total: 8_600, last: '2026-08-26 10:00:00' })
-
-    // The same tail read again must not be counted twice.
-    const again = mergeLiquidationWindow(cold.next, win({ added: '0', above: '40' }), 9_400)
-    expect(again.counts.total).toBe('8640')
-    expect(again.next.total).toBe(8_600)
+  it('reads the LiquidationCall projection, not one pallet event', () => {
+    const source = readFileSync(new URL('../src/services/securityService.ts', import.meta.url), 'utf8')
+    expect(source).toContain('money_market_liquidation_calls FINAL')
+    expect(source).not.toContain("event_name = 'Liquidation.Liquidated'")
   })
 
-  it('carries the sliding windows straight through', () => {
-    const { counts } = mergeLiquidationWindow(null, win({ day: '3', week: '11', month: '44' }), 9_400)
-    expect([counts.day, counts.week, counts.month]).toEqual(['3', '11', '44'])
-  })
-
-  it('keeps the newest timestamp when the window read can no longer see it', () => {
-    const cached = { upTo: 9_400, total: 8_600, last: '2026-08-01 00:00:00' }
-    // Nothing in the last 30 days: the read returns ClickHouse's empty-set max.
-    const { counts, next } = mergeLiquidationWindow(cached, win({ last: '1970-01-01 00:00:00' }), 9_500)
-    expect(counts.last).toBe('2026-08-01 00:00:00')
-    expect(next.last).toBe('2026-08-01 00:00:00')
-  })
-
-  it('takes the fresher timestamp when there is one', () => {
-    const cached = { upTo: 9_400, total: 1, last: '2026-08-01 00:00:00' }
-    expect(mergeLiquidationWindow(cached, win({ last: '2026-08-26 10:00:00' }), 9_500).counts.last)
-      .toBe('2026-08-26 10:00:00')
-  })
-
-  it('survives a read that returned no row at all', () => {
-    const cached = { upTo: 9_400, total: 8_600, last: '2026-08-01 00:00:00' }
-    const { counts } = mergeLiquidationWindow(cached, undefined, 9_500)
-    expect(counts.total).toBe('8600')
-    expect(counts.last).toBe('2026-08-01 00:00:00')
+  it('names both legs by their reserve address and skips a row it cannot name', () => {
+    const at = { block_height: 7, block_timestamp: '2026-12-22 20:05:00', extrinsic_index: 2, user }
+    const out = buildLiquidations({
+      counts: { day: '1', week: '2', month: '3', total: '4', last: null },
+      recent: [{ ...at, collateral: STHDX, debt: DOT }, { ...at, collateral: DOT, debt: '' }],
+    })
+    expect(out.recent.map(r => [r.collateral.assetId, r.debt.assetId, r.blockHeight])).toEqual([[670, 5, 7]])
+    expect([out.day, out.week, out.month, out.total, out.lastTimestamp]).toEqual([1, 2, 3, 4, null])
   })
 })
