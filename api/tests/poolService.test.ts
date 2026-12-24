@@ -153,7 +153,7 @@ describe('buildParamEvents', () => {
       },
     ])
     expect(events.map(e => e.kind)).toEqual(['max-peg-update', 'amplification', 'created'])
-    expect(events[1].summary).toContain('22 → 100')
+    expect(events[1].summary).toContain('from 22 to 100')
     expect(events[2].summary).toContain('with price pegs')
     expect(events[0].summary).toContain('per block')
   })

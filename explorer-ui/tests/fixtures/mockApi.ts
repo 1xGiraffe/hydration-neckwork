@@ -2351,7 +2351,7 @@ function buildPoolDetail(poolId: number): PoolDetail | undefined {
       assets: SS_690.assets.map(x => ({ ...compEntry(x.id, x.reserve, tvl), peg: x.peg, pegSource: x.pegSource })),
       paramEvents: [
         { blockHeight: TIP - 880_000, timestamp: tsAt(TIP - 880_000), kind: 'max-peg-update', summary: 'Max peg update set to 0.000012% per block' },
-        { blockHeight: TIP - 900_000, timestamp: tsAt(TIP - 900_000), kind: 'amplification', summary: `Amplification ramping 100 → 222 over blocks ${TIP - 900_000}–${TIP - 880_000}` },
+        { blockHeight: TIP - 900_000, timestamp: tsAt(TIP - 900_000), kind: 'amplification', summary: `Amplification changing from 100 to 222 over blocks ${TIP - 900_000}–${TIP - 880_000}` },
         { blockHeight: SS_690.createdBlock, timestamp: tsAt(SS_690.createdBlock), kind: 'created', summary: 'Pool created with vDOT, GDOT — amplification 100, fee 0.069%, with price pegs' },
       ],
       history: {

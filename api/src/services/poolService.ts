@@ -454,10 +454,12 @@ export function buildParamEvents(rows: ParamEventRow[]): PoolParamEvent[] {
         break
       }
       case 'Stableswap.AmplificationChanging':
+        // A call that restates the current value changes nothing.
+        if (String(args.currentAmplification) === String(args.finalAmplification)) break
         out.push({
           ...base,
           kind: 'amplification',
-          summary: `Amplification ramping ${args.currentAmplification} → ${args.finalAmplification} over blocks ${args.startBlock}–${args.endBlock}`,
+          summary: `Amplification changing from ${args.currentAmplification} to ${args.finalAmplification} over blocks ${args.startBlock}–${args.endBlock}`,
         })
         break
       case 'Stableswap.FeeUpdated':
