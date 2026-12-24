@@ -84,9 +84,9 @@ describe('Wormhole manager events on the Security ledger', () => {
   it('reads the real outbound limit update, old value and all', () => {
     const [event] = buildWormholeSafetyEvents([OUTBOUND_LIMIT_SET], managers)
     expect(event.kind).toBe('limit')
-    expect(event.label).toBe('Wormhole USDC outbound limit set to 184,467,440,737 USDC')
-    expect(event.detail).toContain('leaving Hydration for Ethereum')
-    expect(event.detail).toContain('(was 18,446,744,073,710 USDC)')
+    expect(event.label).toBe('Wormhole USDC outbound limit set to no limit')
+    // Both the old and the new value are the limiter's ceiling, at 6 and at 8 decimals.
+    expect(event.detail).toBe('Transfers of USDC leaving Hydration over Wormhole have no limit.')
     expect(event.blockHeight).toBe(13_371_547)
     expect(event.extrinsicIndex).toBe(2)
     expect(event.asset?.assetId).toBe(21)
@@ -94,8 +94,21 @@ describe('Wormhole manager events on the Security ledger', () => {
 
   it('reads the inbound update and names the peer it applies to', () => {
     const [event] = buildWormholeSafetyEvents([INBOUND_LIMIT_SET], managers)
-    expect(event.label).toBe('Wormhole USDC inbound limit set to 184,467,440,737 USDC')
+    expect(event.label).toBe('Wormhole USDC inbound limit set to no limit')
     expect(event.detail).toContain('arriving from Ethereum')
+  })
+
+  it('names the chain an inbound limit applies to, not the asset origin', () => {
+    // HDX originates on Hydration, and WETH has a second peer beside its origin.
+    const limit = (chain: string) => row({
+      ...INBOUND_LIMIT_SET, topics: [INBOUND_LIMIT_SET.topics[0], `0x${chain.padStart(64, '0')}`],
+      data: '0x' + '0'.repeat(64) + (69_000_000).toString(16).padStart(64, '0'),
+    })
+    const homeAsset = [{ ...USDC, originChainId: 73, originChainName: 'Hydration' }]
+    const [event] = buildWormholeSafetyEvents([limit('2')], homeAsset)
+    expect(event.detail).toBe('Transfers of USDC arriving from Ethereum over Wormhole are limited to 69 USDC in a rolling window (was 0 USDC).')
+    const [second] = buildWormholeSafetyEvents([limit('1')], managers)
+    expect(second.detail).toContain('arriving from Solana')
   })
 
   it('gives two limit updates in one block distinct identities', () => {
@@ -125,7 +138,7 @@ describe('Wormhole manager events on the Security ledger', () => {
     const [event] = buildWormholeSafetyEvents([OUTBOUND_QUEUED], managers)
     expect(event.kind).toBe('queued')
     expect(event.label).toBe('Wormhole USDC outbound transfer queued #7')
-    expect(event.detail).toContain('leaving Hydration for Ethereum')
+    expect(event.detail).toContain('leaving Hydration')
     expect(event.detail).toContain('held by the limiter')
   })
 
@@ -133,7 +146,7 @@ describe('Wormhole manager events on the Security ledger', () => {
     const [event] = buildWormholeSafetyEvents([INBOUND_QUEUED], managers)
     expect(event.kind).toBe('queued')
     expect(event.label).toBe('Wormhole USDC inbound transfer queued 0x319c99…83d41c')
-    expect(event.detail).toContain('arriving from Ethereum')
+    expect(event.detail).toContain('arriving on Hydration')
   })
 
   it('gives two queue entries in one extrinsic distinct identities', () => {
@@ -164,14 +177,14 @@ describe('Wormhole manager events on the Security ledger', () => {
 describe('a limit restated at its current value', () => {
   it('does not append a previous value that reads the same', () => {
     // The managers were configured by setting the same uncapped limit twice, a
-    // few blocks apart. "(was 184,467,440,737 USDC)" beside the identical new
-    // figure reads as a mistake rather than as a change.
+    // few blocks apart. "(was no limit)" beside the identical new value reads
+    // as a mistake rather than as a change.
     const restated = row({
       topics: ['0x7e3b0fc388be9d36273f66210aed83be975df3a9adfffa4c734033f498f362cd'],
       data: '0x000000000000000000000000000000000000000000000000028f5c28f5c11a40'
         + '000000000000000000000000000000000000000000000000028f5c28f5c11a40',
     })
     const [event] = buildWormholeSafetyEvents([restated], managers)
-    expect(event.detail).toBe('Transfers of USDC leaving Hydration for Ethereum over Wormhole are limited to 184,467,440,737 USDC in a rolling window.')
+    expect(event.detail).toBe('Transfers of USDC leaving Hydration over Wormhole have no limit.')
   })
 })

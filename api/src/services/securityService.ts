@@ -19,7 +19,7 @@ import { compactAmount, shortAddress } from '../notifications/render.ts'
 import { loadCurrentPools, tradableFlags } from './poolService.ts'
 import { resolveModuleError } from './runtimeErrorNames.ts'
 import { getWormholeManagers, getWormholeSummary, type WormholeManagerRef, type WormholeSummary } from './wormholeNttService.ts'
-import { parseNttLimitUpdate, parseNttPauseEvent, parseNttQueuedTransfer, TOPIC } from './wormholeNtt.ts'
+import { parseNttLimitUpdate, parseNttPauseEvent, parseNttQueuedTransfer, TOPIC, wormholeChainName } from './wormholeNtt.ts'
 import { decayedAccumulatorAt } from './withdrawLimitLedger.ts'
 
 // The Security dashboard: Hydration's circuit breakers, freezes and the origins
@@ -1122,6 +1122,10 @@ async function queryWormholeManagerEvents(): Promise<WormholeManagerEventRow[]> 
 // digest on the ledger reads as it does on the page.
 const shortDigest = (hash: string): string => (hash.length > 18 ? `${hash.slice(0, 8)}…${hash.slice(-6)}` : hash)
 
+// The whole tokens a limit at the limiter's u64 ceiling comes to at its 8 trimmed
+// decimals; at or above it (6-decimal managers reach 18,446,744,073,710) nothing is limited.
+const NTT_NO_LIMIT_TOKENS = 184_467_440_737n
+
 // The ledger entries those logs become. A limit is emitted already untrimmed to
 // the manager's token decimals, so it reads at the asset's own precision.
 //
@@ -1166,9 +1170,8 @@ export function buildWormholeSafetyEvents(
       const which = queued.direction === 'outbound'
         ? `#${queued.sequence}`
         : shortDigest(queued.digest ?? '')
-      const where = queued.direction === 'outbound'
-        ? `leaving Hydration for ${manager.originChainName}`
-        : `arriving from ${manager.originChainName}`
+      // Neither queue event names the other chain, and a manager can have several peers.
+      const where = queued.direction === 'outbound' ? 'leaving Hydration' : 'arriving on Hydration'
       out.push({
         ...base,
         kind: 'queued',
@@ -1179,19 +1182,22 @@ export function buildWormholeSafetyEvents(
     }
     const update = parseNttLimitUpdate(row.topics, row.data)
     if (!update) continue
-    const amount = (raw: bigint) => `${fuseAmount(raw, manager.decimals)} ${manager.symbol}`
-    const where = update.direction === 'outbound'
-      ? `leaving Hydration for ${manager.originChainName}`
-      : `arriving from ${manager.originChainName}`
+    const unlimited = (raw: bigint) => raw >= NTT_NO_LIMIT_TOKENS * 10n ** BigInt(manager.decimals)
+    const amount = (raw: bigint) => (unlimited(raw) ? 'no limit' : `${fuseAmount(raw, manager.decimals)} ${manager.symbol}`)
+    // The outbound limit is one budget for every destination; the inbound one is per peer
+    // chain, which the event names (never the asset's origin: HDX's origin is Hydration).
+    const where = update.peerChainId == null ? 'leaving Hydration' : `arriving from ${wormholeChainName(update.peerChainId)}`
     // The previous value is only worth stating when it reads differently: the
-    // managers were configured by repeating the same uncapped limit, and "(was
-    // 184,467,440,737)" beside the identical new figure reads as an error.
+    // managers were configured by repeating the same uncapped limit, and "no limit
+    // (was no limit)" reads as an error.
     const was = amount(update.oldLimit) === amount(update.newLimit) ? '' : ` (was ${amount(update.oldLimit)})`
     out.push({
       ...base,
       kind: 'limit',
       label: `Wormhole ${manager.symbol} ${update.direction} limit set to ${amount(update.newLimit)}`,
-      detail: `Transfers of ${manager.symbol} ${where} over Wormhole are limited to ${amount(update.newLimit)} in a rolling window${was}.`,
+      detail: unlimited(update.newLimit)
+        ? `Transfers of ${manager.symbol} ${where} over Wormhole have no limit${was}.`
+        : `Transfers of ${manager.symbol} ${where} over Wormhole are limited to ${amount(update.newLimit)} in a rolling window${was}.`,
     })
   }
   return out
