@@ -193,7 +193,7 @@ export const poolsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = asy
       tags: ['pools'],
       summary: 'Stableswap volume and fees per pool',
       description: [
-        'Per-pool traded volume over a rolling window, single-counted per fill (the USD value of the fill\'s out legs, falling back to its in legs). `poolId` is the pool\'s share-token id. `feeUsd` is the pool\'s fee legs valued at event time.',
+        'Per-pool traded volume over a rolling window, single-counted per fill (the USD value of the fill\'s out legs, falling back to its in legs). `poolId` is the pool\'s share-token id. `feeUsd` is the pool\'s fee legs valued at event time. A deposit into or a withdrawal from the pool is not a trade and adds no volume, though the fees it pays are in `feeUsd`; a pool share that is only a hop of a routed trade counts.',
         ANCHORING, VALUATION, COVERAGE,
       ].join('\n\n'),
       querystring: z.object({ period: zVolumePeriod.default('24h') }),

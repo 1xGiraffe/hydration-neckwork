@@ -340,7 +340,10 @@ API it is a **versioned frozen contract**; concept: the Data API concept doc (no
   `pool_volume_hourly`, `asset_volume_hourly`; definitions in `services/volumeHourly.ts`) with plain
   GROUP BYs in `data/services/volumeData.ts` — routed, pool and asset volume are three definitions
   and the route never mixes them; registry ids, never a display fold; no raw tail,
-  `publishedThrough` states the cut. Account volume (`/v1/accounts/{address}/volume`) is the
+  `publishedThrough` states the cut. Pool and asset volume leave out a stableswap deposit or
+  withdrawal (`IS_LIQUIDITY_MOVE` in `poolVolumes.ts`: a fill moving a pool share the account ends
+  up holding or giving up, the share's 1:1 money-market wrapper counted as the share); its fees
+  still count, and a share hop inside a routed trade is a trade. Account volume (`/v1/accounts/{address}/volume`) is the
   explorer "Trading" definition (`account_trade_volume`) for ONE holder (the account and its
   ETH-truncated form), on the bucketed-history window machinery.
 - CURRENT pool state is the newest `raw_block_snapshots` row (`data/services/poolSnapshot.ts`,

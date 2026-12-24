@@ -43,6 +43,10 @@
 //    inheriting the fill's value when those are unpriced — exactly
 //    `omnipoolVolumes`' per-asset rule, applied on every venue. The hub asset H2O
 //    (id 1) is Omnipool plumbing, not an asset trade, and has no rows.
+//  * A stableswap deposit or withdrawal is a fill with the pool's own share on one
+//    side. It is no volume, of the pool or of its assets, unless it was a hop of a
+//    trade (shareNetCteSql); its fees count like any fill's. Routed volume keeps it:
+//    there it is the trade the account asked for.
 //  * Fees: never volume. lp_fee_usd is the fee legs `lpFeeLegSql` classifies as
 //    accruing to the pool's LPs (the yield endpoints' numerators), LESS a Uniswap
 //    v3 pool's protocol share; protocol_fee_usd is every other fee leg — the
@@ -80,13 +84,17 @@
 import { H2O_ASSET_ID } from './explorerAssets.ts'
 import {
   FILL_USD,
+  IS_LIQUIDITY_MOVE,
   IS_OMNIPOOL_FIRST_HOP,
   NEXT_FILL_WINDOW,
+  SHARE_MOVED,
+  SHARE_NET_JOIN,
   assetSideUsdSql,
   legsCteSql,
   pricedCteSql,
   nettedTradeSidesSql,
   routedNettedCteSql,
+  shareNetCteSql,
 } from './poolVolumes.ts'
 import { lpFeeLegSql } from './poolYield.ts'
 import {
@@ -196,7 +204,8 @@ v3_fee_div AS (
 export function volumeFillsCteSql(partition: string, hours: readonly string[]): string {
   const lpFee = lpFeeLegSql()
   return `${legsCteSql("venue != 'aave'", hourLegsPredicate(partition, hours), ['fee_recipient'])},
-${pricedCteSql(['venue', 'pool_key', 'fee_dest', 'fee_recipient', 'block_time'])},
+${pricedCteSql(['venue', 'pool_key', 'op_key', 'amount', 'fee_dest', 'fee_recipient', 'block_time'])},
+${shareNetCteSql(hourLegsPredicate(partition, hours))},
 ${v3FeeProtocolCtesSql(partition, hours)},
 -- A v3 fee leg's protocol share in USD (0 everywhere else): the leg's value over
 -- the pool's denominator for its side at the swap. LEFT JOIN onto a unique
@@ -211,7 +220,8 @@ split AS (
 ),
 fill_asset AS (
   SELECT venue, pool_key, block_height, event_index, asset_id,
-         min(block_time) AS block_time,
+         min(block_time) AS block_time, any(op_key) AS op_key,
+         ${SHARE_MOVED} AS share_moved,
          maxIf(1, leg_kind = 'in') AS has_in,
          maxIf(1, leg_kind = 'out') AS has_out,
          toUInt32(countIf(leg_kind != 'fee')) AS side_legs,
@@ -222,9 +232,10 @@ fill_asset AS (
   FROM split
   GROUP BY venue, pool_key, block_height, event_index, asset_id
 ),
-fill AS (
-  SELECT venue, pool_key, block_height, event_index,
+fill_sum AS (
+  SELECT venue, pool_key, block_height, event_index, any(op_key) AS op_key,
          toStartOfHour(min(block_time)) AS hour,
+         sum(share_moved) AS share_moved,
          sum(leg_out_usd) AS out_usd,
          sum(leg_in_usd) AS in_usd,
          ${FILL_USD} AS fill_usd,
@@ -236,6 +247,12 @@ fill AS (
                       asset_id != ${H2O_ASSET_ID} AND side_legs > 0) AS asset_parts
   FROM fill_asset
   GROUP BY venue, pool_key, block_height, event_index
+),
+-- A stableswap deposit or withdrawal pays its fees and is no trade (shareNetCteSql).
+fill AS (
+  SELECT f.*, ${IS_LIQUIDITY_MOVE} AS liquidity_move
+  FROM fill_sum AS f
+  ${SHARE_NET_JOIN}
 )`
 }
 
@@ -243,7 +260,8 @@ fill AS (
  * A set of hours of pool_volume_hourly, into `target` (the staging twin).
  *
  * `fills` counts the fills that carry volume — on the Omnipool that excludes the
- * first hop of a hub swap, so it counts user swaps the way the volume does.
+ * first hop of a hub swap, so it counts user swaps the way the volume does, and on
+ * a stableswap pool its deposits and withdrawals.
  * Fees are counted on EVERY fill: a hub swap pays the H2O fee on its first hop
  * and the asset fee on its second.
  */
@@ -251,7 +269,7 @@ export function poolVolumeHourlyInsertSql(partition: string, hours: readonly Fol
   return `INSERT INTO ${target} (venue, pool_key, hour, volume_usd, fills, lp_fee_usd, protocol_fee_usd, unpriced_fills, registry_fp, computed_at)
 WITH ${volumeFillsCteSql(partition, hours.map(h => h.hour))},
 flagged AS (
-  SELECT venue, pool_key, hour, event_index, fill_usd, out_hub, lp_fee_usd, protocol_fee_usd,
+  SELECT venue, pool_key, hour, event_index, fill_usd, out_hub, lp_fee_usd, protocol_fee_usd, liquidity_move,
          any(in_hub) OVER nxt AS next_in_hub,
          any(event_index) OVER nxt AS next_event_index,
          any(venue) OVER nxt AS next_venue
@@ -260,7 +278,7 @@ flagged AS (
 ),
 counted AS (
   SELECT venue, pool_key, hour, fill_usd, lp_fee_usd, protocol_fee_usd,
-         NOT (${IS_OMNIPOOL_FIRST_HOP}) AS carries
+         NOT (${IS_OMNIPOOL_FIRST_HOP}) AND NOT liquidity_move AS carries
   FROM flagged
 )
 SELECT venue, pool_key, hour,
@@ -290,6 +308,7 @@ sides AS (
                                        ${assetSideUsdSql('1', 'tupleElement(p, 2)', 'fill_usd')},
                                        tupleElement(p, 3)), asset_parts)) AS side
   FROM fill
+  WHERE NOT liquidity_move
 )
 SELECT tupleElement(side, 1) AS side_asset, venue, pool_key, hour,
        toDecimal128(sum(tupleElement(side, 2)), 12) AS volume_usd,

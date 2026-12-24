@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   assetVolumeHourlyInsertSql,
+  hourLegsPredicate,
   poolVolumeHourlyInsertSql,
   routedVolumeHourlyInsertSql,
   volumeFillsCteSql,
 } from '../src/services/volumeHourly.ts'
-import { FILL_USD, IS_OMNIPOOL_FIRST_HOP, NEXT_FILL_WINDOW, routedBucketSql } from '../src/services/poolVolumes.ts'
+import { FILL_USD, IS_LIQUIDITY_MOVE, IS_OMNIPOOL_FIRST_HOP, NEXT_FILL_WINDOW, SHARE_NET_JOIN, routedBucketSql, shareNetCteSql } from '../src/services/poolVolumes.ts'
+import { registerShareWrapper } from '../src/services/explorerAssets.ts'
 import { lpFeeLegSql } from '../src/services/poolYield.ts'
 import { V3_FEE_PROTOCOL_CTE, V3_FEE_PROTOCOL_SIDES_SQL, v3FeeSideSql } from '../src/services/revenueStreams.ts'
 import { volumeHourlyPriceParams } from '../src/derivations/jobs.ts'
@@ -83,13 +85,34 @@ describe('volume hourly fold SQL', () => {
 
   it('counts an Omnipool hub swap once, by the same next-fill rule as the routed total', () => {
     expect(pool).toContain(NEXT_FILL_WINDOW)
-    expect(pool).toContain(`NOT (${IS_OMNIPOOL_FIRST_HOP}) AS carries`)
+    expect(pool).toContain(`NOT (${IS_OMNIPOOL_FIRST_HOP}) AND NOT liquidity_move AS carries`)
     expect(pool).toContain('toDecimal128(sumIf(fill_usd, carries), 12) AS volume_usd')
     expect(pool).toContain('toUInt32(countIf(carries)) AS fills')
     expect(pool).toContain('toUInt32(countIf(carries AND fill_usd = 0)) AS unpriced_fills')
     // …while fees are paid on both hops and are summed over every fill.
     expect(pool).toContain('toDecimal128(sum(lp_fee_usd), 12) AS lp_fee_usd_sum')
     expect(pool).toContain('toDecimal128(sum(protocol_fee_usd), 12) AS protocol_fee_usd_sum')
+  })
+
+  it('leaves a stableswap deposit or withdrawal out of pool and asset volume, keeping its fees', () => {
+    registerShareWrapper(111, { aTokenId: 1111, marketKey: 'core' })
+    try {
+      const fills = volumeFillsCteSql('202609', HOUR_SET)
+      // The wrapper counts as the share it is minted over, in the net and in the filter.
+      expect(fills).toContain('transform(l.asset_id, [1111], [111], l.asset_id)')
+      expect(fills).toContain(`${IS_LIQUIDITY_MOVE} AS liquidity_move`)
+      expect(fills).toContain(SHARE_NET_JOIN)
+      // The net reads the hours being folded, each leg identity once, across every venue.
+      expect(fills).toContain(shareNetCteSql(hourLegsPredicate('202609', HOUR_SET)))
+      expect(shareNetCteSql()).toContain('GROUP BY l.venue, l.pool_key, l.block_height, l.event_index, l.leg_kind, l.leg_index')
+    } finally {
+      registerShareWrapper(111, null)
+    }
+    // Volume leaves it out; the fee sums run over every fill.
+    expect(asset).toContain('WHERE NOT liquidity_move')
+    expect(pool).toContain('toDecimal128(sum(lp_fee_usd), 12) AS lp_fee_usd_sum')
+    // Outside the Router it is always one; inside, only while the share stays with the account.
+    expect(IS_LIQUIDITY_MOVE).toBe("(f.share_moved != 0 AND (f.op_key = '' OR abs(n.net) * 100 >= abs(f.share_moved)))")
   })
 
   it('keeps fee legs out of volume and splits them by the yield endpoints\' LP rule', () => {

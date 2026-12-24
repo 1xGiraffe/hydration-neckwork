@@ -1,6 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { cachedSwr } from './cache.ts'
-import { H2O_ASSET_ID } from './explorerAssets.ts'
+import { H2O_ASSET_ID, SHARE_WRAPPER } from './explorerAssets.ts'
 import {
   ANCHORED_LEG_WINDOW,
   ANCHORED_PRICE_WINDOW,
@@ -278,27 +278,75 @@ ORDER BY volume DESC, asset`
 }
 
 /**
+ * A stableswap deposit or withdrawal is a fill too: the pallet reports it as one with
+ * the pool's own share on one side. It is volume only when it was a hop of a trade
+ * (ETH → GETH pool share → Omnipool → USDT), never when the account ended up with the
+ * share, or gave it up: that is liquidity moving, not a trade. What decides is the
+ * share's net over the Router operation the fill belongs to, with the share's 1:1
+ * money-market wrapper counted as the share (a deposit through the app hands out HUSDT,
+ * never 2-Pool-HUSDT). A deposit made outside the Router is always one.
+ *
+ * Measured over 30 days the net is either the fill's whole share amount or nothing but
+ * wei of rounding, with no case in between, so the 1% line only names the two apart.
+ */
+export function shareNetCteSql(timePredicate: string = ANCHORED_LEG_WINDOW): string {
+  const pairs = Object.entries(SHARE_WRAPPER).map(([share, w]) => [w.aTokenId, Number(share)])
+  const shareOf = pairs.length
+    ? `transform(l.asset_id, [${pairs.map(p => p[0]).join(',')}], [${pairs.map(p => p[1]).join(',')}], l.asset_id)`
+    : 'l.asset_id'
+  return `share_net AS (
+  SELECT block_height, op, toString(share) AS pool, sum(moved) AS net
+  FROM (
+    SELECT l.block_height AS block_height, argMax(l.op_key, l.ingested_at) AS op,
+           argMax(${shareOf}, l.ingested_at) AS share,
+           argMax(${SIGNED_AMOUNT}, l.ingested_at) AS moved
+    FROM price_data.pool_swap_legs AS l
+    WHERE ${timePredicate}
+      AND l.leg_kind != 'fee' AND l.op_key != ''
+      AND ${shareOf} IN (SELECT toUInt32OrZero(pool_key) FROM price_data.pool_swap_legs WHERE venue = 'stableswap' AND ${timePredicate})
+    GROUP BY l.venue, l.pool_key, l.block_height, l.event_index, l.leg_kind, l.leg_index
+  )
+  GROUP BY block_height, op, pool
+)`
+}
+
+/** A leg's raw amount from the trader's side: received positive, paid negative. */
+const SIGNED_AMOUNT = "if(leg_kind = 'out', toInt256(amount), -toInt256(amount))"
+/** A fill's move of its own pool's share (0 for a swap between the pool's assets). */
+export const SHARE_MOVED = `sumIf(${SIGNED_AMOUNT}, venue = 'stableswap' AND leg_kind != 'fee' AND asset_id = toUInt32OrZero(pool_key))`
+/** `fill` rows `f` (carrying SHARE_MOVED as `share_moved`) matched to share_net as `n`. */
+export const SHARE_NET_JOIN = 'LEFT JOIN share_net AS n ON n.block_height = f.block_height AND n.op = f.op_key AND n.pool = f.pool_key'
+/** True for a stableswap deposit or withdrawal, over SHARE_NET_JOIN. */
+export const IS_LIQUIDITY_MOVE = "(f.share_moved != 0 AND (f.op_key = '' OR abs(n.net) * 100 >= abs(f.share_moved)))"
+
+/**
  * Per-pool volume and fees for a keyed venue (stableswap pool id, XYK pool
  * account). One fill belongs to exactly one pool, so the venue total is the sum of
- * the rows and needs no separate scope. Fee legs include burned ones, as above.
+ * the rows and needs no separate scope. Fee legs include burned ones, as above, and
+ * those of a stableswap deposit or withdrawal, which is no volume (shareNetCteSql)
+ * but does pay the pool.
  */
 export function buildPoolVolumeSql(): string {
   return `-- pub:vol:pool
 WITH ${legsCteSql('venue = {venue:String}')},
-${pricedCteSql(['pool_key'])},
+${pricedCteSql(['venue', 'pool_key', 'op_key', 'amount'])},
+${shareNetCteSql()},
 fill AS (
-  SELECT pool_key, block_height, event_index,
+  SELECT pool_key, block_height, event_index, any(op_key) AS op_key,
          sumIf(usd, leg_kind = 'out') AS out_usd,
          sumIf(usd, leg_kind = 'in') AS in_usd,
          ${FILL_USD} AS fill_usd,
-         sumIf(usd, leg_kind = 'fee') AS fee_usd
+         sumIf(usd, leg_kind = 'fee') AS fee_usd,
+         ${SHARE_MOVED} AS share_moved
   FROM priced
   GROUP BY pool_key, block_height, event_index
 )
 SELECT pool_key, toString(volume) AS volume_usd, toString(fee) AS fee_usd
 FROM (
-  SELECT pool_key, sum(fill_usd) AS volume, sum(fee_usd) AS fee
-  FROM fill GROUP BY pool_key
+  SELECT f.pool_key AS pool_key, sumIf(f.fill_usd, NOT ${IS_LIQUIDITY_MOVE}) AS volume, sum(f.fee_usd) AS fee
+  FROM fill AS f
+  ${SHARE_NET_JOIN}
+  GROUP BY pool_key
 )
 ORDER BY volume DESC, pool_key`
 }
