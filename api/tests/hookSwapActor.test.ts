@@ -49,6 +49,20 @@ describe('swap_actor — the model behind a hook swap\'s account', () => {
   })
 })
 
+describe('account_swap_activity_pots_mv — the fee pots\' own sales', () => {
+  const mv = views.match(/CREATE MATERIALIZED VIEW IF NOT EXISTS price_data\.account_swap_activity_pots_mv ([^;]+);/)?.[0] ?? ''
+  it('admits a direct Omnipool sale of the two pots, and only without an extrinsic', () => {
+    expect(mv).toContain('TO price_data.account_swap_activity ')
+    expect(mv).toContain("raw_events.event_name = 'Omnipool.SellExecuted' AND raw_events.extrinsic_index IS NULL")
+    // A signed swap is the queue's, under its signer; the router's hops carry the router pallet.
+    expect(mv.match(/'0x[0-9a-f]{64}'/g)?.map(a => Buffer.from(a.slice(3, 27), 'hex').toString())).toEqual(['modlreferral', 'modlfeeproc/'])
+  })
+  it('never throws on malformed args, which would stop raw ingestion', () => {
+    expect(mv).not.toMatch(/toInt256\(|toUInt256\(|CAST\(|::/)
+    expect(mv.match(/toUInt32\(greatest\(0, JSONExtractInt\(/g)).toHaveLength(2)
+  })
+})
+
 describe('attachHookSwapActors — one resolution shared by every surface', () => {
   it('joins on the operation id Router.Executed reports, not on amounts', () => {
     expect(explorerService).toMatch(/a\.operation_event_id = toUInt64\(greatest\(0, JSONExtractInt\(e\.args_json, 'eventId'\)\)\)/)

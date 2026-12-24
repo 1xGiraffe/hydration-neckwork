@@ -54,7 +54,7 @@ describe('schema data upgrades', () => {
       } else if (/ENGINE = ReplacingMergeTree\(ingested_at\)/.test(create!)) {
         // An identity-keyed table on its own key (an extrinsic's): it replaces on it.
         expect(create).toContain(`ORDER BY (${u.key.columns})`)
-        expect(u.key.raw.split(',').length).toBe(u.key.columns.split(',').length)
+        expect(topLevelItems(u.key.raw).length).toBe(topLevelItems(u.key.columns).length)
       } else {
         // An aggregated table: its key columns exist and every state is idempotent
         // under replay (max/min), never an additive sum or count.
@@ -371,7 +371,8 @@ describe('data upgrade verification memo', () => {
     for (const u of DATA_UPGRADES) {
       const key = u.key ?? RAW_ROW_KEY
       if (key.tableChunks == null) {
-        expect(key.tableWhere, u.table).toBe(RAW_ROW_KEY.tableWhere)
+        // An anti-join may read less than the fingerprint covers (the pots' accounts), never more.
+        expect(key.tableWhere === RAW_ROW_KEY.tableWhere || key.tableWhere.endsWith(` AND ${RAW_ROW_KEY.tableWhere}`), u.table).toBe(true)
         expect(tableChunksSql(u)).toContain(`cityHash64(${key.columns})`)
       } else {
         expect(key.tableChunks).toContain(`cityHash64(${key.columns.split(',').map(c => `t.${c.trim()}`).join(', ')})`)

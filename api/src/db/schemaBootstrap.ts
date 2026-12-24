@@ -503,6 +503,20 @@ export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
     select: XCM_CALL_DESTINATIONS_SELECT,
   },
   {
+    // The pots' own Omnipool sales (account_swap_activity_pots_mv), the first at block
+    // 4,221,781. The table is keyed account-first, so coverage names the two accounts.
+    table: 'price_data.account_swap_activity',
+    source: 'raw_events',
+    key: {
+      raw: "JSONExtractString(args_json, 'who') AS account, block_height, event_index",
+      columns: 'account, block_height, event_index',
+      tableWhere: "account IN ('0x6d6f646c726566657272616c0000000000000000000000000000000000000000', '0x6d6f646c66656570726f632f0000000000000000000000000000000000000000') AND block_height >= {lo:UInt32} AND block_height < {hi:UInt32}",
+    },
+    where: "raw_events.event_name = 'Omnipool.SellExecuted' AND raw_events.extrinsic_index IS NULL AND JSONExtractString(raw_events.args_json, 'who') IN ('0x6d6f646c726566657272616c0000000000000000000000000000000000000000', '0x6d6f646c66656570726f632f0000000000000000000000000000000000000000')",
+    fromBlock: 4_200_000,
+    select: "JSONExtractString(args_json, 'who') AS account, block_height, event_index, extrinsic_index, block_timestamp, event_name, '' AS signer, toUInt32(greatest(0, JSONExtractInt(args_json, 'assetIn'))) AS asset_in, toUInt32(greatest(0, JSONExtractInt(args_json, 'assetOut'))) AS asset_out, JSONExtractString(args_json, 'amountIn') AS amount_in, JSONExtractString(args_json, 'amountOut') AS amount_out, ingested_at",
+  },
+  {
     table: 'price_data.gigahdx_reward_records',
     source: 'raw_events',
     where: "raw_events.event_name = 'GigaHdxRewards.UserRewardRecorded'",
