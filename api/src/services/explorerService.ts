@@ -1332,6 +1332,14 @@ export const LIQUIDITY_AMOUNT_ARG: Record<string, string> = {
 // lifecycle markers (Create/Destroy), never every LP's traffic on it.
 export const POOL_LIFECYCLE_EVENTS: ReadonlySet<string> = new Set(['XYK.PoolCreated', 'XYK.PoolDestroyed'])
 
+// The asset a liquidity row shows on `pageAsset`'s page: that asset, with two exceptions.
+// An XYK add or remove shows both legs of its pair in the pair's own order (xykPairLegs).
+// A Stableswap one states the pool's shares, so it names the share token: 0.98 shares (18
+// decimals) read as USDT (6 decimals) is a deposit of $983 billion.
+export function assetPageLiquidityAsset(eventName: string, eventAsset: number, pageAsset: number): number {
+  return XYK_PAIR_EVENTS.has(eventName) || LIQUIDITY_AMOUNT_ARG[eventName] === 'shares' ? eventAsset : pageAsset
+}
+
 export function liquidityAmountFromArgs(eventName: string, args: Record<string, unknown>): string {
   const arg = LIQUIDITY_AMOUNT_ARG[eventName]
   return arg ? argStr(args, arg) : ''
@@ -26174,10 +26182,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
       return res.json<RawAssetLiquidityRow>()
     }
     const buildPage = async (raw: RawAssetLiquidityRow[]): Promise<ActivityRow[]> => {
-      // The row displays the page's asset — except an XYK add or remove, which
-      // renders both legs of its pair in the pair's own order on either asset's
-      // page (xykPairLegs): pinning it would collapse both legs into one asset.
-      const rows = raw.map(r => ({ ...r, asset_id: XYK_PAIR_EVENTS.has(r.event_name) ? r.asset_id : assetId }))
+      const rows = raw.map(r => ({ ...r, asset_id: assetPageLiquidityAsset(r.event_name, r.asset_id, assetId) }))
       await fillMissingLiquidityAmounts(rows)
       const seen = new Set<string>()
       const out: ActivityRow[] = []

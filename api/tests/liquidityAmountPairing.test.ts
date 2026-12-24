@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { LIQUIDITY_AMOUNT_ARG, liquidityAmountFromArgs, liquidityCandidateFromEvent } from '../src/services/explorerService.ts'
+import { assetPageLiquidityAsset, LIQUIDITY_AMOUNT_ARG, liquidityAmountFromArgs, liquidityCandidateFromEvent } from '../src/services/explorerService.ts'
 
 const schema = readFileSync(new URL('../../clickhouse/schema/003_materialized_views.sql', import.meta.url), 'utf8')
 const service = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
@@ -88,6 +88,14 @@ describe('liquidity display amount pairing', () => {
     expect(grant).toMatchObject({ who: 'x', asset_id: 1000771, amount: '300' })
     const created = liquidityCandidateFromEvent({ ...base, event_name: 'XYK.PoolCreated', args_json: JSON.stringify({ who: 'x', assetA: 0, assetB: 5, initialSharesAmount: '500', shareToken: 9, pool: 'p' }) })
     expect(created).toMatchObject({ who: 'x', asset_id: 0, asset_b: 5, amount: '', pool_acc: 'p' })
+  })
+
+  // 0.98 pool shares (18 decimals) read as USDT (6 decimals) would be $983 billion.
+  it('keeps the share token on the page of an asset the stable pool holds', () => {
+    for (const event of SHARE_DENOMINATED) expect(assetPageLiquidityAsset(event, 102, 10)).toBe(102)
+    expect(assetPageLiquidityAsset('XYK.LiquidityAdded', 30, 5)).toBe(30)
+    expect(assetPageLiquidityAsset('XYK.PoolCreated', 30, 5)).toBe(5)
+    expect(assetPageLiquidityAsset('Omnipool.LiquidityAdded', 5, 5)).toBe(5)
   })
 
   // The block page's hook section once restated the amount in SQL as a bare
