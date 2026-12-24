@@ -2,6 +2,7 @@ import { blake2AsU8a } from '@polkadot/util-crypto'
 import { compactToU8a, stringToU8a, u8aConcat, u8aToHex } from '@polkadot/util'
 import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
+import { pollsDroppedAt } from './convictionState.ts'
 import { convictionName, decodeVoteByte, weightedVotePower } from './convictionWeight.ts'
 import { assetDescriptor } from './explorerAssets.ts'
 import { accountRef, applyVoteTimeUsd, indexedRawHead, nestedRemovalRefs, nestedVoteInfos, removalRefsFromPermitData, voteFromPermitData, type AccountRef, type AssetRef } from './explorerService.ts'
@@ -1188,6 +1189,11 @@ const REMOVAL_CALLS: Record<ReferendumPallet, string[]> = {
 // names the account, so loadWithdrawals reads it from there exactly as for a direct
 // removal, which also means a wrapper that removes votes on several referenda at once
 // cannot lend this one a sibling's account.
+//
+// A removal the runtime makes itself (Liquidation.submit_liquidation of a GIGAHDX
+// borrower) is hidden from both: no call names the poll, so it is read off the account's
+// own voting state (pollsDroppedAt). A vote left standing here would put the tally above
+// the chain's own support.
 async function wrappedRemovalExtrinsics(index: number, fromBlock: number, toBlock: number): Promise<{ block_height: number; extrinsic_index: number }[]> {
   const perExtrinsic = (table: string, predicate: string) => extrinsicsMatching(table, predicate, fromBlock, toBlock)
   // VoteRemoved lives only in raw_events — vote_activity carries the Voted events, not
@@ -1203,6 +1209,7 @@ async function wrappedRemovalExtrinsics(index: number, fromBlock: number, toBloc
   const wanted = String(index)
   const blocks = [...new Set([...candidateKeys].map(key => Number(key.split(':')[0])))]
   const found: { block_height: number; extrinsic_index: number }[] = []
+  const named = new Set<string>()
   const CHUNK = 2_000
   for (let start = 0; start < blocks.length; start += CHUNK) {
     const res = await client.query({
@@ -1217,9 +1224,27 @@ async function wrappedRemovalExtrinsics(index: number, fromBlock: number, toBloc
       if (!candidateKeys.has(`${row.block_height}:${row.extrinsic_index}`)) continue
       let args: Record<string, unknown>
       try { args = JSON.parse(row.args_json) as Record<string, unknown> } catch { continue }
-      const removes = removalRefsFromPermitData((args as { data?: unknown }).data).includes(wanted)
-        || nestedRemovalRefs(args).includes(wanted)
-      if (removes) found.push({ block_height: Number(row.block_height), extrinsic_index: Number(row.extrinsic_index) })
+      const refs = [...removalRefsFromPermitData((args as { data?: unknown }).data), ...nestedRemovalRefs(args)]
+      if (refs.length) named.add(`${row.block_height}:${row.extrinsic_index}`)
+      if (refs.includes(wanted)) found.push({ block_height: Number(row.block_height), extrinsic_index: Number(row.extrinsic_index) })
+    }
+  }
+
+  const unnamed = [...candidateKeys].filter(key => !named.has(key))
+  if (unnamed.length) {
+    const res = await client.query({
+      query: `SELECT DISTINCT JSONExtractString(args_json, 'who') AS who, block_height, extrinsic_index
+              FROM price_data.raw_events
+              WHERE event_name = 'ConvictionVoting.VoteRemoved'
+                AND (block_height, extrinsic_index) IN (${unnamed.map(key => `(${key.replace(':', ',')})`).join(',')})`,
+      format: 'JSONEachRow',
+    })
+    const rows = await res.json<{ who: string; block_height: number; extrinsic_index: number }>()
+    const dropped = await pollsDroppedAt(rows.map(row => ({ who: row.who, block: Number(row.block_height) })))
+    for (const row of rows) {
+      if (dropped.get(`${row.who.toLowerCase()}:${Number(row.block_height)}`)?.includes(index)) {
+        found.push({ block_height: Number(row.block_height), extrinsic_index: Number(row.extrinsic_index) })
+      }
     }
   }
   return found

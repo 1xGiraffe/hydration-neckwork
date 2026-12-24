@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { foldAccountVotes, getAccountReferendumVotes, initAccountReferendumVotes, type ReferendumWindow, type RemovalSourceRow, type VoteSourceRow } from '../src/services/accountReferendumVotes.ts'
 import { CONVICTION_VOTED_FIRST_BLOCK, initGovernanceService } from '../src/services/governanceService.ts'
+import { CONVICTION_STATE_FROM_BLOCK, initConvictionState } from '../src/services/convictionState.ts'
 import { initExplorerService } from '../src/services/explorerService.ts'
 import { resetCacheForTests } from '../src/services/cache.ts'
 
@@ -130,5 +131,29 @@ describe('account vote reconstruction', () => {
     tables[2][1] = tables[2][1].filter(row => row.event_name !== 'ConvictionVoting.VoteRemoved')
     const out = await getAccountReferendumVotes(VOTER)
     expect(out?.votes.find(v => v.referendumIndex === 2)).toMatchObject({ aye: true, conviction: 1, balance: '250', votedAt: { blockHeight: E + 200 } })
+  })
+  // OpenGov 480: a liquidation removed a standing vote; no remove_vote call or wrapper names it.
+  it('drops a vote the runtime itself removed, by the voting state around the block', async () => {
+    resetCacheForTests()
+    const S = CONVICTION_STATE_FROM_BLOCK
+    const state = (polls: number[]) => JSON.stringify({ 0: { __kind: 'Casting', value: { delegations: { capital: '0', votes: '0' }, prior: [0, '0'], votes: polls.map(p => [p, { __kind: 'Standard', balance: '100', vote: 0x82 }]) } } })
+    const call = (ref: number, block: number) => ({ ...tables[1][1][0], ref_index: ref, block_height: block })
+    const rows: Record<string, Record<string, unknown>[]> = {
+      referendum_lifecycle_events: [...lifecycle(1, S + 900), ...lifecycle(2, S + 900)],
+      governance_vote_calls_by_voter: [call(1, S + 100), call(2, S + 110)],
+      account_activity_v3: [
+        { account: VOTER, block_height: S + 100, event_index: 5, extrinsic_index: 2, event_name: 'ConvictionVoting.Voted' },
+        { account: VOTER, block_height: S + 110, event_index: 5, extrinsic_index: 2, event_name: 'ConvictionVoting.Voted' },
+        { account: VOTER, block_height: S + 300, event_index: 19, extrinsic_index: 2, event_name: 'ConvictionVoting.VoteRemoved' },
+      ],
+      conviction_voting_state: [{ account_id: VOTER, b: S + 110, v: state([1, 2]) }, { account_id: VOTER, b: S + 300, v: state([1]) }],
+    }
+    const own = { query: vi.fn(async ({ query }: { query: string }) => ({ json: async () => rows[Object.keys(rows).find(t => new RegExp(`price_data\\.${t}\\b`).test(query)) ?? ''] ?? [] })) }
+    initExplorerService(own as never)
+    initGovernanceService(own as never)
+    initConvictionState(own as never)
+    initAccountReferendumVotes(own as never)
+    const out = await getAccountReferendumVotes(VOTER)
+    expect(out?.votes.map(v => v.referendumIndex)).toEqual([1])
   })
 })

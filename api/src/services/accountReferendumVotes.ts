@@ -1,5 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
+import { pollsDroppedAt } from './convictionState.ts'
 import { decodeVoteByte } from './convictionWeight.ts'
 import {
   nestedRemovalRefs, nestedVoteInfos, removalRefsFromPermitData, resolveRelatedAccounts, voteFromPermitData,
@@ -331,10 +332,17 @@ async function loadAccountVotes(related: string[]): Promise<AccountReferendumVot
         })
       })
     }
-    for (const [, list] of unexplainedRemovals) {
+    const removalRefsOf = (list: EventKeyRow[]): string[] => {
       const args = wrappers.get(`${list[0].block_height}:${list[0].extrinsic_index}`)
-      if (!args) continue
-      const refs = [...new Set([...removalRefsFromPermitData((args as { data?: unknown }).data), ...nestedRemovalRefs(args)])]
+      return args ? [...new Set([...removalRefsFromPermitData((args as { data?: unknown }).data), ...nestedRemovalRefs(args)])] : []
+    }
+    // A removal the runtime made itself (a GIGAHDX liquidation) has no call to name its
+    // poll: the account's own voting state says which vote went.
+    const dropped = await pollsDroppedAt(unexplainedRemovals.filter(([, list]) => !removalRefsOf(list).length)
+      .map(([, list]) => ({ who: list[0].account, block: list[0].block_height })))
+    for (const [, list] of unexplainedRemovals) {
+      const named = removalRefsOf(list)
+      const refs = named.length ? named : (dropped.get(`${list[0].account}:${list[0].block_height}`) ?? []).map(String)
       // Which poll each event removed is not on the event; every named poll the wrapper
       // removed while it was open is a withdrawal (foldAccountVotes applies the bound).
       for (const ref of refs) {

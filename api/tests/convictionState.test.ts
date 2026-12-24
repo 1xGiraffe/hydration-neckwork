@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
-  classRequirement, lockIdName, lockPeriods, parseAccountVote, parseOtherLocks, spendableAfterRelease, parseVotingFor, stateAsOf, unlockPlan, voteAfterLock, voteBalance, voteTally,
+  classRequirement, CONVICTION_STATE_FROM_BLOCK, initConvictionState, lockIdName, lockPeriods, parseAccountVote, parseOtherLocks, pollsDroppedAt, spendableAfterRelease, parseVotingFor, stateAsOf, unlockPlan, voteAfterLock, voteBalance, voteTally,
   type ClassVoting, type PollOutcome,
 } from '../src/services/convictionState.ts'
 
@@ -184,6 +184,27 @@ describe('stateAsOf', () => {
     expect(stateAsOf(h, 29)).toEqual({ block: 20 })
     expect(stateAsOf(h, 99)).toEqual({ block: 30 })
     expect(stateAsOf(undefined, 5)).toBeNull()
+  })
+})
+
+// A GIGAHDX liquidation force-removes the borrower's votes: VoteRemoved names no poll and
+// no call names it either, so the poll is read off the voting state around the block.
+describe('pollsDroppedAt', () => {
+  const alice = `0x${'a1'.repeat(32)}`
+  const at = CONVICTION_STATE_FROM_BLOCK + 1_000
+  const state = (polls: number[]) => JSON.stringify({ 5: { __kind: 'Casting', value: { delegations: { capital: '0', votes: '0' }, prior: [0, '0'], votes: polls.map(p => [p, { __kind: 'Standard', balance: '7', vote: 132 }]) } } })
+  const rows = [{ account_id: alice, b: at - 500, v: state([479, 480]) }, { account_id: alice, b: at, v: state([479]) }]
+  const use = (r: unknown[]) => initConvictionState({ query: vi.fn(async () => ({ json: async () => r })) } as never)
+
+  it('names the polls the state stopped listing at that block', async () => {
+    use(rows)
+    expect((await pollsDroppedAt([{ who: alice.toUpperCase().replace('0X', '0x'), block: at }])).get(`${alice}:${at}`)).toEqual([480])
+  })
+
+  it('states nothing where the block itself was not observed', async () => {
+    use(rows)
+    expect((await pollsDroppedAt([{ who: alice, block: at + 1 }])).size).toBe(0)
+    expect((await pollsDroppedAt([{ who: alice, block: CONVICTION_STATE_FROM_BLOCK - 1 }])).size).toBe(0)
   })
 })
 

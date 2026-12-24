@@ -611,3 +611,25 @@ export function stateAsOf<T extends { block: number }>(history: readonly T[] | u
 
 /** The first block observations exist from (the seed read); earlier as-of reads are unknown. */
 export const CONVICTION_STATE_FROM_BLOCK = 15_622_703
+
+/**
+ * The polls each account's own VotingFor stopped listing at a block, keyed `who:block`.
+ * ConvictionVoting.VoteRemoved names no poll, and a removal the runtime makes itself (a
+ * GIGAHDX liquidation force-removes the borrower's votes) has no call that would name it:
+ * the state before and after the block is the only record.
+ */
+export async function pollsDroppedAt(removals: readonly { who: string; block: number }[]): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>()
+  const wanted = removals.filter(r => r.block > CONVICTION_STATE_FROM_BLOCK)
+  if (!wanted.length) return out
+  const history = await convictionHistory([...new Set(wanted.map(r => r.who.toLowerCase()))], Math.max(...wanted.map(r => r.block)))
+  const pollsOf = (classes: ClassVoting[]) => classes.flatMap(c => (c.kind === 'casting' ? c.votes.map(v => v.poll) : []))
+  for (const { who, block } of wanted) {
+    const rows = history.get(who.toLowerCase())
+    const before = stateAsOf(rows, block - 1), after = stateAsOf(rows, block)
+    if (!before?.classes || !after?.classes || after.block !== block) continue // not observed: unknown, never guessed
+    const kept = new Set(pollsOf(after.classes))
+    out.set(`${who.toLowerCase()}:${block}`, pollsOf(before.classes).filter(poll => !kept.has(poll)))
+  }
+  return out
+}
