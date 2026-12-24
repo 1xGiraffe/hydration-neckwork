@@ -4537,7 +4537,7 @@ async function holdersPageUnvalued(assetId: number, limit: number, offset: numbe
 }
 
 // address detail
-// `frozen` is the non-transferable part of `free` (per-account max lock, summed
+// `frozen` is the non-transferable part of `free` (per-account max lock, HDX less its reserve, summed
 // across the account set); `breakdown` lists the lock/reserve/hold/deposit
 // components and `timeline` the binding unlock schedule (when how much of the
 // frozen balance actually unlocks, and which lock causes it) — both from the
@@ -4662,6 +4662,25 @@ export function foldShareBalances(balances: AddressBalance[]): AddressBalance[] 
   return [...byId.values()].sort((x, y) => (y.valueUsd ?? 0) - (x.valueUsd ?? 0))
 }
 
+// The reserve-side components never state more than the balance has reserved. A pure
+// proxy's own entry names the deposit its creator put up and holds, so its own balance
+// can be wholly free, and an order can fill between the snapshot and the live balance.
+// The proxy deposit gives way first: it is the one component another account may hold.
+function capReserveComponents<T extends { kind: string; source: string; amount: bigint }>(components: T[], reserved: bigint): T[] {
+  const isLock = (c: T) => c.kind === 'lock'
+  let over = components.reduce((sum, c) => (isLock(c) ? sum : sum + c.amount), 0n) - reserved
+  if (over <= 0n) return components
+  const cut = new Map<T, bigint>()
+  const statics = components.filter(c => !isLock(c))
+  for (const c of [...statics.filter(c => c.source === 'proxy'), ...statics.filter(c => c.source !== 'proxy')]) {
+    if (over <= 0n) break
+    const take = c.amount < over ? c.amount : over
+    cut.set(c, take)
+    over -= take
+  }
+  return components.map(c => (cut.has(c) ? { ...c, amount: c.amount - cut.get(c)! } : c)).filter(c => isLock(c) || c.amount > 0n)
+}
+
 // Attach the background lock-snapshot components to the final displayed balance
 // rows. Components are keyed by on-chain asset id; folding may have merged a
 // source asset into its display asset (share tokens), so components map through
@@ -4698,7 +4717,7 @@ export function attachLockBreakdowns(balances: AddressBalance[], breakdowns: Map
   return balances.map(b => {
     const agg = byDisplay.get(b.asset.assetId)
     if (!agg?.components.size) return b
-    const breakdown = [...agg.components.values()]
+    const breakdown = capReserveComponents([...agg.components.values()], BigInt(b.reserved || '0'))
       .sort((x, y) => (y.amount > x.amount ? 1 : y.amount < x.amount ? -1 : 0))
       .map(c => ({
         kind: c.kind, source: c.source, amount: c.amount.toString(),

@@ -848,6 +848,24 @@ const MAX_SCHEDULED_TRANCHES = 6
 // Merge per-account binding timelines into one per asset (tags): releasable and
 // open-ended slices add per cause; scheduled slices add per (release date,
 // cause). Any frozen amount not covered by timeline rows stays open-ended.
+// Drops `covered` from the end of one account's binding timeline: the slices are in
+// release order, and what is locked in `free` is always the lock less the reserve, so
+// the part the reserve covers is the last the locks would let go.
+export function trimTimelineTail(detail: string, covered: bigint): string {
+  if (covered <= 0n) return detail
+  let slices: { amount: string }[]
+  try { slices = JSON.parse(detail) } catch { return detail }
+  if (!Array.isArray(slices)) return detail
+  const out = slices.map(s => ({ ...s }))
+  for (let left = covered; left > 0n && out.length;) {
+    const last = out[out.length - 1], amount = BigInt(last.amount ?? '0')
+    if (amount > left) { last.amount = (amount - left).toString(); break }
+    left -= amount
+    out.pop()
+  }
+  return JSON.stringify(out)
+}
+
 export function mergeTimelines(details: string[], totalFrozen: bigint): BalanceUnlockSlice[] {
   const releasable = new Map<string, bigint>()
   const active = new Map<string, bigint>()
@@ -947,6 +965,14 @@ export function mergeTranches(details: string[], totalAmount: bigint): BalanceLo
 
 export async function queryLockBreakdowns(client: ClickHouseClient, accountListSql: string): Promise<Map<number, AssetLockBreakdown>> {
   const active = `(SELECT argMax(snapshot_id, computed_at) FROM price_data.account_lock_snapshot_state WHERE snapshot_key='current')`
+  // Native locks bind the account's whole balance, reserves included: the runtime's
+  // spendable HDX is free less (largest lock − reserved). Tokens-pallet locks bind
+  // free alone. Per account, before a tag's members are summed.
+  const nativeReserved = `
+          SELECT account_id, toUInt32(0) AS asset_id, toUInt256OrZero(argMaxMerge(reserved_state)) AS reserved
+          FROM price_data.account_asset_latest_balances
+          WHERE account_id IN (${accountListSql}) AND asset_id = '0'
+          GROUP BY account_id`
   const [componentsRes, frozenRes, detailRes] = await Promise.all([
     client.query({
       query: `
@@ -958,19 +984,23 @@ export async function queryLockBreakdowns(client: ClickHouseClient, accountListS
     }),
     client.query({
       query: `
-        SELECT asset_id, toString(sum(mx)) AS frozen FROM (
+        SELECT l.asset_id AS asset_id, toString(sum(toUInt256(l.mx - least(l.mx, r.reserved)))) AS frozen FROM (
           SELECT account_id, asset_id, max(amount) AS mx
           FROM price_data.account_lock_snapshots
           WHERE snapshot_id = ${active} AND account_id IN (${accountListSql}) AND kind = 'lock'
           GROUP BY account_id, asset_id
-        ) GROUP BY asset_id`,
+        ) l LEFT JOIN (${nativeReserved}) r ON r.account_id = l.account_id AND r.asset_id = l.asset_id
+        GROUP BY asset_id`,
       format: 'JSONEachRow',
     }),
     client.query({
       query: `
-        SELECT asset_id, kind, source, detail
-        FROM price_data.account_lock_snapshots
-        WHERE snapshot_id = ${active} AND account_id IN (${accountListSql}) AND kind IN ('lock', 'timeline') AND detail != ''`,
+        SELECT d.asset_id AS asset_id, d.kind AS kind, d.source AS source, d.detail AS detail, toString(r.reserved) AS reserved
+        FROM (
+          SELECT account_id, asset_id, kind, source, detail
+          FROM price_data.account_lock_snapshots
+          WHERE snapshot_id = ${active} AND account_id IN (${accountListSql}) AND kind IN ('lock', 'timeline') AND detail != ''
+        ) d LEFT JOIN (${nativeReserved}) r ON r.account_id = d.account_id AND r.asset_id = d.asset_id`,
       format: 'JSONEachRow',
     }),
   ])
@@ -984,12 +1014,13 @@ export async function queryLockBreakdowns(client: ClickHouseClient, accountListS
   }
   const detailsBySource = new Map<string, string[]>()
   const timelineDetails = new Map<number, string[]>()
-  for (const r of await detailRes.json<{ asset_id: string; kind: string; source: string; detail: string }>()) {
+  for (const r of await detailRes.json<{ asset_id: string; kind: string; source: string; detail: string; reserved: string }>()) {
     if (r.kind === 'timeline') {
       const assetId = Number(r.asset_id)
       const list = timelineDetails.get(assetId)
-      if (list) list.push(r.detail)
-      else timelineDetails.set(assetId, [r.detail])
+      const detail = trimTimelineTail(r.detail, BigInt(r.reserved || '0'))
+      if (list) list.push(detail)
+      else timelineDetails.set(assetId, [detail])
       continue
     }
     const key = `${r.asset_id}|${r.source}`

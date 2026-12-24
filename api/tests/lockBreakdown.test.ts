@@ -17,6 +17,7 @@ import {
   mergeTranches,
   buildBindingTimeline,
   mergeTimelines,
+  trimTimelineTail,
   RESERVE_ID_SOURCES,
   type TimelineSource,
 } from '../src/services/lockBreakdownService.ts'
@@ -387,6 +388,23 @@ describe('mergeTimelines (tag aggregation)', () => {
   })
 })
 
+describe('trimTimelineTail', () => {
+  const detail = JSON.stringify([
+    { state: 'releasable', cause: 'vote', amount: '100' },
+    { state: 'scheduled', cause: 'gigahdx', amount: '50', until: '2026-07-25 00:00:00' },
+    { state: 'active', cause: 'staking', amount: '25' },
+  ])
+  const amounts = (covered: bigint) => (JSON.parse(trimTimelineTail(detail, covered)) as { amount: string }[]).map(s => s.amount)
+
+  it('takes what the reserve covers off the last slices to free', () => {
+    expect(trimTimelineTail(detail, 0n)).toBe(detail)
+    expect(amounts(10n)).toEqual(['100', '50', '15'])
+    expect(amounts(25n)).toEqual(['100', '50'])
+    expect(amounts(60n)).toEqual(['100', '15'])
+    expect(amounts(1000n)).toEqual([])
+  })
+})
+
 describe('attachLockBreakdowns', () => {
   const asset = (assetId: number, decimals: number, symbol: string) => ({ assetId, iconAssetId: assetId, symbol, name: symbol, decimals, parachainId: 0, origin: null })
   const balance = (assetId: number, decimals: number, symbol: string): AddressBalance => ({
@@ -409,6 +427,19 @@ describe('attachLockBreakdowns', () => {
     ])
     expect(out[1].frozen).toBeUndefined()
     expect(out[1].breakdown).toBeUndefined()
+  })
+
+  it('never states more reserved than the balance has, the proxy deposit giving way first', () => {
+    const attach = (reserved: string, components: { kind: 'lock' | 'deposit' | 'reserve'; source: string; amount: string }[]) =>
+      attachLockBreakdowns([{ ...balance(0, 12, 'HDX'), reserved }], new Map([[0, { assetId: 0, frozen: '0', components }]]))[0].breakdown
+    // A pure proxy: its creator holds the deposit, its own balance is all free.
+    expect(attach('0', [{ kind: 'deposit', source: 'proxy', amount: '201' }])).toEqual([])
+    // It added a second proxy itself and holds that part.
+    expect(attach('3', [{ kind: 'deposit', source: 'proxy', amount: '204' }])).toEqual([{ kind: 'deposit', source: 'proxy', amount: '3' }])
+    expect(attach('55', [{ kind: 'deposit', source: 'identity', amount: '50' }, { kind: 'deposit', source: 'proxy', amount: '201' }, { kind: 'lock', source: 'vote', amount: '900' }]))
+      .toEqual([{ kind: 'lock', source: 'vote', amount: '900' }, { kind: 'deposit', source: 'identity', amount: '50' }, { kind: 'deposit', source: 'proxy', amount: '5' }])
+    // One it does hold stays whole.
+    expect(attach('201', [{ kind: 'deposit', source: 'proxy', amount: '201' }])).toEqual([{ kind: 'deposit', source: 'proxy', amount: '201' }])
   })
 
   it('leaves rows untouched when there is no breakdown', () => {
