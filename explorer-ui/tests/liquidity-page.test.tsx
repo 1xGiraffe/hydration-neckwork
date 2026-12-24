@@ -20,6 +20,18 @@ describe('Liquidity pool-type filter', () => {
     expect(buttons).toEqual(['All', 'Stableswap', 'XYK', 'Uniswap v3'])
   })
 
+  it('counts the folded pools it cannot price apart from the ones that hold little', () => {
+    const qc = new QueryClient()
+    const text = (list: PoolListEntry[]) => {
+      qc.setQueryData<PoolsIndexResponse>(['pools'], { totalTvlUsd: 9_000, pools: list })
+      return renderToStaticMarkup(<QueryClientProvider client={qc}><Liquidity /></QueryClientProvider>).replace(/<[^>]+>/g, '')
+    }
+    const unpriced = { ...pool('xyk', 'DOT/X', 0), tvlUsd: null }
+    expect(text([...pools, pool('xyk', 'A/B', 30), pool('xyk', 'C/D', 12), unpriced]))
+      .toMatch(/2 pools hold \$42(\.00)? between them, 1 pool has a token without a price/)
+    expect(text([...pools, unpriced, unpriced])).toMatch(/[^,] ?2 pools have a token without a price/)
+  })
+
   it('keeps one type, and the Omnipool only under All', () => {
     expect(poolsOfType(pools, 'all')).toHaveLength(4)
     expect(poolsOfType(pools, 'xyk').map(p => p.name)).toEqual(['HDX/DED'])

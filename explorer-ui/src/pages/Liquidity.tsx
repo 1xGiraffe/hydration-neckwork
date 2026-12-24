@@ -123,6 +123,9 @@ export function Liquidity() {
   const held = pools.filter(p => (p.tvlUsd ?? 0) >= DUST_USD)
   const dust = pools.filter(p => (p.tvlUsd ?? 0) < DUST_USD)
   const dustUsd = dust.reduce((s, p) => s + (p.tvlUsd ?? 0), 0)
+  // A pool with an unpriced token holds an unknown amount, not nothing: it is counted apart.
+  const unpriced = dust.filter(p => p.tvlUsd == null).length
+  const small = dust.length - unpriced
   const rows = showDust ? [...held, ...dust] : held
 
   return (
@@ -159,7 +162,11 @@ export function Liquidity() {
           286 empty rows to reach nothing. */}
       {dust.length > 0 && (
         <div className="liq-dust">
-          <span>{dust.length} pools hold {dustUsd > 0 ? <><Usd v={dustUsd} /> between them</> : 'nothing'}</span>
+          <span>
+            {small > 0 && <>{small} {small === 1 ? 'pool holds' : 'pools hold'} {dustUsd > 0 ? <><Usd v={dustUsd} />{small > 1 && ' between them'}</> : 'nothing'}</>}
+            {small > 0 && unpriced > 0 && ', '}
+            {unpriced > 0 && <>{unpriced} {unpriced === 1 ? 'pool has' : 'pools have'} a token without a price</>}
+          </span>
           <button type="button" className="liq-dust-toggle" onClick={() => setShowDust(v => !v)} aria-expanded={showDust}>
             {showDust ? 'hide them' : 'show them'}
           </button>
