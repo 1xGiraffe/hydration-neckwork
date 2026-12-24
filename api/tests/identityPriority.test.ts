@@ -136,4 +136,16 @@ describe('verified identity (the forum\'s standing)', () => {
     for (const n of [20, 21, 22, 23, 24, 25]) expect(hasVerifiedIdentity(id(n)), String(n)).toBe(false)
     expect(hasVerifiedIdentity('')).toBe(false)
   })
+
+  it('shows no control characters or direction marks, and no name made only of them', async () => {
+    initIdentityService(clientWith([
+      row('hydration', 0, id(30), 'Bo\u0019b\u202e'),
+      row('hydration', 0, id(31), '\u0019'),
+      row('polkadot-people', 1, id(31), 'Alice'),
+    ]))
+    await loadIdentities()
+
+    expect(identityForAccount(id(30))?.display).toBe('Bob')
+    expect(identityForAccount(id(31))?.display).toBe('Alice')
+  })
 })

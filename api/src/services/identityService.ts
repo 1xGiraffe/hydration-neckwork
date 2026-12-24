@@ -35,6 +35,12 @@ let loadInflight: Promise<void> | null = null
 
 export function initIdentityService(c: ClickHouseClient): void { client = c }
 
+// A display is any bytes its owner registered. Control characters draw as boxes and
+// direction marks can reorder the text around a name, so neither is shown.
+export function printableDisplay(display: string): string {
+  return display.replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').trim()
+}
+
 async function loadIdentitiesUncached(): Promise<void> {
   const res = await client.query({
     query: `
@@ -55,13 +61,15 @@ async function loadIdentitiesUncached(): Promise<void> {
     const priority = Number(r.priority ?? 0)
     const chain = r.chain ?? ''
     if (isTestnetIdentityChain(chain)) continue
+    const display = printableDisplay(r.display)
+    if (!display) continue
     if (r.verified === 1 && STANDING_IDENTITY_CHAINS.has(chain) && ownRegistration(r)) verifiedAccounts.add(accountId)
     // Chain key breaks a priority tie, so the resolved name never depends on the
     // order ClickHouse returned the rows in.
     const kept = winner.get(accountId)
     if (kept && (kept.priority < priority || (kept.priority === priority && kept.chain <= chain))) continue
     winner.set(accountId, { priority, chain })
-    byAccount.set(accountId, { display: r.display, verified: r.verified === 1, email: r.email ?? '', web: r.web ?? '', twitter: r.twitter ?? '' })
+    byAccount.set(accountId, { display, verified: r.verified === 1, email: r.email ?? '', web: r.web ?? '', twitter: r.twitter ?? '' })
   }
 }
 
