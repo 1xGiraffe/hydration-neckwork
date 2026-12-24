@@ -1,3 +1,4 @@
+import { PROTOCOL_REVENUE_PREDICATE_SQL } from '../src/services/revenueStreams.ts'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetCacheForTests } from '../src/services/cache.ts'
 import type { BlockClock } from '../src/services/blockClock.ts'
@@ -167,6 +168,10 @@ describe('/hollar trend builders over a zoom window', () => {
   ])('%s reads only the window', (_, sql) => {
     expect(sql).toContain('>= toDateTime({from:UInt32})')
     expect(sql).toContain('< toDateTime({end:UInt32})')
+  })
+
+  it('counts as interest earned only what /revenue counts, not what the protocol paid itself', () => {
+    expect(hollarRevenueSql(g)).toContain(PROTOCOL_REVENUE_PREDICATE_SQL)
   })
 
   it('reads the peg from hour candles below a day and day candles at a day or more', () => {

@@ -96,6 +96,9 @@ export interface RateStep { block: number; eventIndex: number; ts: number; pct: 
  */
 export interface DiscountSeriesPoint { ts: number; burned: bigint; rateScaled: bigint }
 
+/** A borrower's own point, with the borrow index its last action settled at. */
+export interface HolderDiscountPoint extends DiscountSeriesPoint { index: bigint }
+
 export interface HolderDiscount {
   contract: string
   holder: string
@@ -103,7 +106,7 @@ export interface HolderDiscount {
   /** Ascending; the rate before the first step is 0. */
   rates: RateStep[]
   /** After each block the borrower logged in, ascending by time (one point per second). */
-  points: DiscountSeriesPoint[]
+  points: HolderDiscountPoint[]
   /** The scaled balance the chain holds after the last folded log. */
   scaled: bigint
   /** Actions whose balanceIncrease disagreed with the fold (0 on an exact fold), and rate changes whose `old` disagreed. */
@@ -141,12 +144,12 @@ export function foldHolderDiscount(logs: readonly HollarDebtLog[]): HolderDiscou
   let burnedTotal = 0n
   const burns: DiscountBurn[] = []
   const rates: RateStep[] = []
-  const points: DiscountSeriesPoint[] = []
+  const points: HolderDiscountPoint[] = []
   const settle = () => { if (pending) { pct = pending.pct; rates.push(pending); pending = null } }
   const mark = (i: number) => {
     // One point per block, after its last log (a rate change applies from its action on).
     if (i + 1 < sorted.length && sorted[i + 1].block === sorted[i].block) return
-    const p = { ts: sorted[i].ts, burned: burnedTotal, rateScaled: (pending?.pct ?? pct) * (S > 0n ? S : 0n) }
+    const p = { ts: sorted[i].ts, burned: burnedTotal, rateScaled: (pending?.pct ?? pct) * (S > 0n ? S : 0n), index: userIndex }
     if (points.length && points[points.length - 1].ts === p.ts) points[points.length - 1] = p
     else points.push(p)
   }
@@ -259,6 +262,32 @@ export function discountSeries(folds: readonly HolderDiscount[]): Map<string, Di
     out.set(contract, points)
   }
   return out
+}
+
+/**
+ * The interest one discounted borrower was excused over [start, end), in debt-token planck:
+ * what the scaled deltas' identity (borrowAttribution.ts) overstates their interest by. The
+ * same (burned + rate × true scaled) × Δi walk as discountSeries, from the borrower's own
+ * action to action, with the market's index at the window's bounds at either end.
+ */
+export function excusedInterest(
+  fold: Pick<HolderDiscount, 'points'>, window: { start: number; end: number; startIndex: bigint; endIndex: bigint },
+): bigint {
+  let state = { burned: 0n, rateScaled: 0n }
+  let index = window.startIndex
+  let excused = 0n
+  const advance = (to: bigint): void => {
+    if (to <= index) return
+    excused += (state.burned * PERCENT + state.rateScaled) * (to - index)
+    index = to
+  }
+  for (const p of fold.points) {
+    if (p.ts >= window.end) break
+    if (p.ts >= window.start) advance(p.index)
+    state = p
+  }
+  advance(window.endIndex)
+  return excused / (RAY * PERCENT)
 }
 
 /** The step function's value at or before `ts` (zeros before its first point). */

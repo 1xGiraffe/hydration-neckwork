@@ -25,7 +25,7 @@
 
 import type { ClickHouseClient } from '../db/client.ts'
 import { measuredParaBlockMs } from './blockTime.ts'
-import { accountBorrowInterestSql, distributeUsd1e12 } from './borrowAttribution.ts'
+import { distributeUsd1e12, externalBorrowWeights } from './borrowAttribution.ts'
 import { cached, cachedSwr } from './cache.ts'
 import { chTimestamp } from './clickhouseTime.ts'
 import { accountRef, type AccountRef } from './explorerService.ts'
@@ -35,7 +35,6 @@ import {
   REVENUE_STREAMS,
   hollarBorrowHourlyRows,
   isProtocolRevenue,
-  loadInternalPayerAccounts,
   protocolRevenueWindows,
   revenueColdCapPredicateSql,
   revenueColdMarks,
@@ -467,35 +466,41 @@ LIMIT 10`,
 
     // Borrow interest joins the payer ranking too, or a pure HOLLAR borrower
     // would show revenue on their account page yet never rank here (the
-    // symmetry rule). hollar_borrow is attributed EXACTLY for the booked
-    // window: the range's booked USD split over the same scaled-debt×Δindex
-    // weights the account_revenue job uses, with the weights window ending at
-    // the stream's cold mark — the last booked hour — so a borrower who only
-    // opened debt after the mark takes no share of interest booked before
-    // they borrowed. asset_reserve joins from account_revenue for months
-    // FULLY inside the range — the range ends now, so the live month counts
-    // once it starts inside it — exact for "all", and a mint in a month that
-    // began before the range simply stays out of the ranking rather than
-    // being time-scaled onto payers.
+    // symmetry rule). hollar_borrow comes from account_revenue for the months
+    // FULLY inside the range, so an account reads the same here and on its own
+    // page. What is left of the range's booked USD, the part of a month before
+    // them, is split over what each borrower's debt accrued in that part, with
+    // the weights ending at the stream's cold mark, the last booked hour: a
+    // borrower who only opened debt later takes no share of interest booked
+    // before. asset_reserve joins from account_revenue for the same months (the
+    // range ends now, so the live month counts once it starts inside it): exact
+    // for "all", and a mint in a month that began before the range simply stays
+    // out of the ranking rather than being time-scaled onto payers.
+    const firstMonth = firstMonthInside(Math.max(rangeStart, 0))
     const hollarRangeUsd = rangeTotals.get('hollar_borrow') ?? 0n
     if (hollarRangeUsd > 0n) {
-      const weightsRes = await client.query({
-        query: accountBorrowInterestSql(),
-        query_params: {
-          reserve: HOLLAR_RESERVE_ADDRESS,
-          start: chTimestamp(rangeStart),
-          end: marks.get('hollar_borrow') ?? chTimestamp(nowSeconds),
-        },
+      const monthsRes = await client.query({
+        query: `-- rev:dashboard:hollar-payers
+SELECT account, toString(sum(revenue_usd)) AS usd
+FROM price_data.account_revenue
+WHERE stream = 'hollar_borrow' AND month >= ${firstMonth}
+GROUP BY account`,
         format: 'JSONEachRow',
+        clickhouse_settings: DECIMAL_STRINGS,
       })
-      // The internal payers' interest was already carved out of the booked
-      // total, so their weight must come out of the split too — leaving it in
-      // would hand their share to the borrowers beside them.
-      const internal = await loadInternalPayerAccounts(client)
-      const weights = (await weightsRes.json<{ account: string; interest: string }>())
-        .map(r => ({ account: r.account, weight: BigInt(r.interest) }))
-        .filter(w => !internal.has(w.account.toLowerCase()))
-      for (const [account, usd] of distributeUsd1e12(hollarRangeUsd, weights)) addTop(account, usd)
+      let monthsUsd = 0n
+      for (const row of await monthsRes.json<{ account: string; usd: string }>()) {
+        monthsUsd += scaledUsd(row.usd)
+        addTop(row.account, scaledUsd(row.usd))
+      }
+      const mark = marks.get('hollar_borrow')
+      const markSeconds = mark ? Date.parse(`${mark.replace(' ', 'T')}Z`) / 1000 : nowSeconds
+      const monthsStart = Date.UTC(Math.floor(firstMonth / 100), firstMonth % 100 - 1, 1) / 1000
+      const splitEnd = monthsUsd > 0n ? Math.min(markSeconds, monthsStart) : markSeconds
+      if (hollarRangeUsd > monthsUsd && splitEnd > rangeStart) {
+        const weights = await externalBorrowWeights(client, HOLLAR_RESERVE_ADDRESS, rangeStart, splitEnd)
+        for (const [account, usd] of distributeUsd1e12(hollarRangeUsd - monthsUsd, weights)) addTop(account, usd)
+      }
     }
     if ((rangeTotals.get('asset_reserve') ?? 0n) > 0n) {
       const reserveRes = await client.query({
@@ -503,7 +508,7 @@ LIMIT 10`,
 SELECT account, toString(sum(revenue_usd)) AS usd
 FROM price_data.account_revenue
 WHERE stream = 'asset_reserve' AND account != ''
-  AND month >= ${firstMonthInside(Math.max(rangeStart, 0))}
+  AND month >= ${firstMonth}
 GROUP BY account`,
         format: 'JSONEachRow',
         clickhouse_settings: DECIMAL_STRINGS,
@@ -525,7 +530,7 @@ GROUP BY account`,
     // ranking for that refresh rather than being approximated.
     if ((rangeTotals.get('uniswap_v3_fee') ?? 0n) > 0n) {
       const sharesRes = await client.query({
-        query: uniswapV3RealizationPayersSql(firstMonthInside(Math.max(rangeStart, 0))),
+        query: uniswapV3RealizationPayersSql(firstMonth),
         format: 'JSONEachRow',
         clickhouse_settings: DECIMAL_STRINGS,
       })

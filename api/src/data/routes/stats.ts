@@ -144,7 +144,7 @@ export const statsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = asy
       summary: 'Protocol Revenue per stream, event-time valued',
       description: [
         `Buckets the protocol's derived revenue facts (\`revenue_events\`). Streams: ${REVENUE_STREAMS.join(', ')}.`,
-        'Default `scope=protocol` applies the canonical protocol-revenue rule: the omnipool fee legs the pool keeps for its LPs are excluded, the routed-out / burned / protocol-owned-liquidity legs count, and every other stream counts in full. `scope=all` returns every leg with its `dest`, which is the destination matrix the fee dashboards use.',
+        'Default `scope=protocol` applies the canonical protocol-revenue rule: the omnipool fee legs the pool keeps for its LPs are excluded, the routed-out / burned / protocol-owned-liquidity legs count, and every other stream counts in full; fees and interest the protocol paid itself (its Treasury\'s own HOLLAR loans, for example) are left out. `scope=all` returns every leg with its `dest`, which is the destination matrix the fee dashboards use.',
         'Only closed hours are ever written by the derivation, so a window reaching now under-reports the newest ~hour; USD is valued at event time (hourly close), never at today\'s price.',
       ].join('\n\n'),
       querystring: z.object({

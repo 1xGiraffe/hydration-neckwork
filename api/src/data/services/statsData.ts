@@ -118,10 +118,12 @@ export const REVENUE_STREAMS = [
 // revenue, nor is a legacy asset-fee leg whose destination the chain never
 // recorded ('unknown'); the legs retained in the protocol-provided HDX position
 // ('pol'), routed out of the pool ('protocol') or burned ('burned') are, and every
-// other stream counts in full. Keep the two literals in sync. 'protocol' is revenue
+// other stream counts in full. A row the protocol's own accounts paid
+// (internal_payer = 1) is no revenue on any stream. Keep the two literals in sync
+// (tests/protocolRevenuePredicate.test.ts). 'protocol' is revenue
 // captured rather than retained: only the hub fee's middle era paid the treasury, while
 // a routed-out asset fee goes to GigaHDX, stakers and referrers.
-export const PROTOCOL_REVENUE_SQL = "((stream != 'omnipool_asset_fee' OR dest IN ('protocol', 'burned', 'pol')) AND dest != 'lp')"
+export const PROTOCOL_REVENUE_SQL = "((stream != 'omnipool_asset_fee' OR dest IN ('protocol', 'burned', 'pol')) AND dest != 'lp' AND internal_payer = 0)"
 
 export interface RevenueRow {
   bucket: string

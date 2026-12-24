@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { PROTOCOL_REVENUE_SQL } from '../src/data/services/statsData.ts'
 import { PROTOCOL_REVENUE_PREDICATE_SQL, buildRevenueEventRowsSql } from '../src/services/revenueStreams.ts'
 
 // An omnipool fee leg is the protocol's unless the pool kept it for the LPs of the
@@ -49,6 +50,20 @@ describe('which revenue rows are the protocol’s', () => {
   it('leaves every other stream counted in full', () => {
     for (const stream of ['network_fee', 'xcm_execution_fee', 'hsm_revenue', 'ice_matched_fee', 'uniswap_v3_fee', 'liquidation_penalty', 'pepl_liquidation_profit', 'asset_reserve']) {
       expect(evaluate(PROTOCOL_REVENUE_PREDICATE_SQL, { stream, dest: '' })).toBe(true)
+    }
+  })
+})
+
+// The Data API's /v1/stats/revenue restates the predicate, since it cannot import it.
+describe('the Data API counts the same rows', () => {
+  it('agrees with the canonical predicate on every stream, destination and payer', () => {
+    for (const stream of ['omnipool_asset_fee', 'omnipool_protocol_fee', 'hollar_borrow', 'asset_reserve', 'network_fee']) {
+      for (const dest of ['', 'lp', 'pol', 'burned', 'protocol', 'accrued', 'unknown']) {
+        for (const internal_payer of [0, 1]) {
+          const row = { stream, dest, internal_payer }
+          expect(evaluate(PROTOCOL_REVENUE_SQL, row), JSON.stringify(row)).toBe(evaluate(PROTOCOL_REVENUE_PREDICATE_SQL, row))
+        }
+      }
     }
   })
 })

@@ -895,3 +895,30 @@ describe('getRevenueFlow — seed and boundary', () => {
     expect(FLOW_CURSOR_RE.test(flow.cursor)).toBe(true)
   })
 })
+
+describe('HOLLAR interest in the payer ranking', () => {
+  it('takes whole months from the account split and spreads only the part of a month before them', async () => {
+    vi.setSystemTime(NOW + 200 * 3_600_000)
+    const { initRevenueService, getRevenueDashboard } = await service()
+    const dayStart = Date.UTC(2026, 7, 20) / 1000
+    const { seen, client } = fakeClient({
+      'toString(max(block_timestamp)) AS mark': [{ stream: 'hollar_borrow', mark: '2026-08-22 10:00:00' }],
+      '-- rev:protocol-revenue-windows': [{ stream: 'hollar_borrow', day: '10', week: '10', month: '10', all_time: '10' }],
+      '-- rev:dashboard:buckets': [{ stream: 'hollar_borrow', t: dayStart, usd: '10' }],
+      '-- rev:dashboard:hollar-payers': [{ account: ACCOUNT_A, usd: '6' }, { account: '', usd: '1' }],
+      '-- rev:borrow-weights': [
+        { account: ACCOUNT_B, internal: 0, interest: '1000000000000000000' },
+        // The Treasury pallet pays as a blank; its interest is not in the $10.
+        { account: '', internal: 1, interest: '1000000000000000000' },
+      ],
+    })
+    initRevenueService(client)
+    const dash = await getRevenueDashboard('1y')
+    const byId = new Map(dash.topAccounts.map(r => [r.account.accountId, r.usd]))
+    expect(byId.get(ACCOUNT_A)).toBeCloseTo(6, 9)
+    expect(byId.get(ACCOUNT_B)).toBeCloseTo(3, 9)
+    expect(seen.find(x => x.query.includes('-- rev:dashboard:hollar-payers'))!.query).toContain('month >= 202509')
+    // The split covers August 2025 alone, up to the first whole month.
+    expect(seen.find(x => x.query.includes('-- rev:borrow-weights'))!.params.end).toBe('2025-09-01 00:00:00')
+  })
+})

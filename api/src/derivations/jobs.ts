@@ -1811,7 +1811,6 @@ async function insertAssetReserveRows(
   })
   const windows = new Map((await mintsRes.json<MintRow>())
     .map(m => [`${m.block_height}-${m.event_index}`, m]))
-  const internalAccounts = await loadInternalPayerAccounts(client)
   const stamp = hourStamp(hours, computedAt)
 
   const values: Record<string, unknown>[] = []
@@ -1822,12 +1821,12 @@ async function insertAssetReserveRows(
     let internalUsd = 0n
     let internalAmount = 0n
     if (mint && (grossUsd > 0n || grossAmount > 0n)) {
-      const weights = await borrowWeights(
+      const weights = await loadBorrowWeights(
         client, mint.reserve, chTimestampSeconds(mint.prev_ts), chTimestampSeconds(mint.mint_ts),
       )
       const total = weights.reduce((sum, w) => sum + w.weight, 0n)
       const internal = weights
-        .filter(w => internalAccounts.has(w.account.toLowerCase()))
+        .filter(w => w.internal)
         .reduce((sum, w) => sum + w.weight, 0n)
       internalUsd = internalShareOf(grossUsd, internal, total)
       internalAmount = internalShareOf(grossAmount, internal, total)
@@ -2030,10 +2029,11 @@ export async function runRevenueEvents(client: ClickHouseClient, table = REVENUE
 // publish a partition where a key was written twice anyway.
 
 import {
-  accountBorrowInterestSql,
   assetReserveMintsSql,
   distributeUsd1e12,
+  externalBorrowWeights,
   internalShareOf,
+  loadBorrowWeights,
 } from '../services/borrowAttribution.ts'
 import { uniswapV3FeePayersSql, uniswapV3RealizationsSql } from '../services/uniswapV3Attribution.ts'
 import { HOLLAR_RESERVE_ADDRESS, PROTOCOL_REVENUE_PREDICATE_SQL } from '../services/revenueStreams.ts'
@@ -2155,43 +2155,8 @@ export function hollarWeightsEndSeconds(monthEndSeconds: number, markSeconds: nu
 
 const accountRevenueRebuilt = new Map<string, string>()
 
-interface WeightRow { account: string; interest: string }
 interface MintRow { reserve: string; block_height: number; event_index: number; mint_ts: string; prev_ts: string }
 interface V3RealizationRow { pool: string; asset_id: number; usd: string; ts: string; prev_ts: string }
-
-async function borrowWeights(
-  client: ClickHouseClient,
-  reserve: string,
-  startSeconds: number,
-  endSeconds: number,
-): Promise<{ account: string; weight: bigint }[]> {
-  const res = await client.query({
-    query: accountBorrowInterestSql(),
-    query_params: { reserve, start: chTimestamp(startSeconds), end: chTimestamp(endSeconds) },
-    format: 'JSONEachRow',
-  })
-  return (await res.json<WeightRow>()).map(r => ({ account: r.account, weight: BigInt(r.interest) }))
-}
-
-/**
- * The weights an EXTERNAL split runs over. The internal payers' own interest was
- * already carved out of the stream's booked total (revenue_events), so leaving
- * their weight in here would hand their share to everybody else — inflating the
- * very payers the exclusion exists to report honestly. Dropping the weight and
- * the total together is what keeps the two sides equal.
- */
-async function externalBorrowWeights(
-  client: ClickHouseClient,
-  reserve: string,
-  startSeconds: number,
-  endSeconds: number,
-): Promise<{ account: string; weight: bigint }[]> {
-  const [weights, internal] = await Promise.all([
-    borrowWeights(client, reserve, startSeconds, endSeconds),
-    loadInternalPayerAccounts(client),
-  ])
-  return weights.filter(w => !internal.has(w.account.toLowerCase()))
-}
 
 export async function runAccountRevenue(
   client: ClickHouseClient, table = ACCOUNT_REVENUE_TABLE, revenueTable = REVENUE_EVENTS_TABLE,

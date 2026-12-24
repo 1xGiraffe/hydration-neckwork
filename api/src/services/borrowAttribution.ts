@@ -23,14 +23,18 @@
 // total; every other debt token reconstructs to ≤0.01%), so pre-B0 windows
 // skew that reserve's SHARES slightly. Conservation is unaffected.
 
-import { attributablePayerSql, ethMappedAccountSql } from './revenueStreams.ts'
+import type { ClickHouseClient } from '../db/client.ts'
+import { chTimestamp } from './clickhouseTime.ts'
+import { excusedInterest, loadHollarDiscounts } from './hollarDiscount.ts'
+import { attributablePayerSql, ethMappedAccountSql, HOLLAR_RESERVE_ADDRESS, internalPayerFlagSql } from './revenueStreams.ts'
+import { ethMappedAccount } from './userRevenueStreams.ts'
 
 /** Aave's RAY as the Int256 SQL literal (string form — never a float). */
 const RAY_INT_SQL = "toInt256(toUInt256('1000000000000000000000000000'))"
 
 /**
  * Per-account interest accrued on a reserve's variable debt over
- * [{start:DateTime}, {end:DateTime}), as (account, interest) rows — account in
+ * [{start:DateTime}, {end:DateTime}), as (account, internal, interest) rows — account in
  * the ETH-mapped substrate form every attribution surface uses, interest in
  * reserve planck, clamped at zero (integer-division dust can round a hair
  * negative). {reserve:String} is the lowercased reserve address.
@@ -129,8 +133,10 @@ per_holder AS (
 -- shared payer predicate, applied to the mapped account so this surface and the
 -- revenue streams recognise exactly the same set: their weight still
 -- participates, so conservation holds while no protocol actor lists among its
--- own payers.
-SELECT ${attributablePayerSql('mapped')} AS account, interest
+-- own payers. internal is read off the account BEFORE the blanking: the
+-- Treasury pallet pays as a blank, and a split that cannot tell its weight from
+-- an unknown payer's would count the protocol's own interest as earned.
+SELECT ${attributablePayerSql('mapped')} AS account, ${internalPayerFlagSql('mapped')} AS internal, interest
 FROM (
   SELECT ${ethMappedAccountSql('holder')} AS mapped,
          toString(sum(greatest(
@@ -144,6 +150,78 @@ FROM (
            toInt256(0))) > 0
 )
 ORDER BY account`
+}
+
+/** One debt holder's part of a reserve's interest over a window. */
+export interface BorrowWeight {
+  /** Ready for attribution: '' where the holder is a protocol actor. */
+  account: string
+  /** The holder is one of the protocol's own accounts (INTERNAL_PAYER_TAGS). */
+  internal: boolean
+  weight: bigint
+}
+
+/** The borrow index of every debt token of a reserve at the window's bounds. */
+function debtTokenIndexBoundsSql(): string {
+  return `-- rev:borrow-weights:index-bounds
+SELECT m.contract AS contract,
+       toString(argMaxIf(i.variable_borrow_index, (i.block_height, i.event_index, i.ingested_at), i.block_timestamp <= {start:DateTime})) AS idx0,
+       toString(argMax(i.variable_borrow_index, (i.block_height, i.event_index, i.ingested_at))) AS idx1
+FROM price_data.money_market_reserve_indices i
+INNER JOIN (
+  SELECT DISTINCT lower(vdebt) AS contract, lower(pool_proxy) AS pool
+  FROM price_data.atoken_reserve_map FINAL
+  WHERE vdebt != '' AND lower(asset_address) = {reserve:String}
+) m ON m.pool = i.pool_address
+WHERE i.reserve_address = {reserve:String} AND i.block_timestamp <= {end:DateTime}
+GROUP BY m.contract`
+}
+
+/**
+ * What each holder's debt on a reserve accrued over [start, end): the weights every
+ * split of a borrow stream runs over. A HOLLAR borrower on a discount is charged only
+ * part of the interest their debt accrues, and the stream books only that part, so
+ * their weight is the part they pay (hollarDiscount.ts).
+ */
+export async function loadBorrowWeights(
+  client: ClickHouseClient, reserve: string, startSeconds: number, endSeconds: number,
+): Promise<BorrowWeight[]> {
+  const queryParams = { reserve, start: chTimestamp(startSeconds), end: chTimestamp(endSeconds) }
+  const res = await client.query({ query: accountBorrowInterestSql(), query_params: queryParams, format: 'JSONEachRow' })
+  const weights = (await res.json<{ account: string; internal: number; interest: string }>())
+    .map(r => ({ account: r.account, internal: Number(r.internal) === 1, weight: BigInt(r.interest) }))
+  if (reserve !== HOLLAR_RESERVE_ADDRESS || !weights.length) return weights
+
+  const folds = await loadHollarDiscounts(client, { seconds: endSeconds - 1 })
+  if (!folds.length) return weights
+  const boundsRes = await client.query({ query: debtTokenIndexBoundsSql(), query_params: queryParams, format: 'JSONEachRow' })
+  const bounds = new Map((await boundsRes.json<{ contract: string; idx0: string; idx1: string }>()).map(r => [r.contract, r]))
+  const excused = new Map<string, bigint>()
+  for (const fold of folds) {
+    const bound = bounds.get(fold.contract)
+    if (!bound) continue
+    const account = ethMappedAccount(fold.holder)
+    excused.set(account, (excused.get(account) ?? 0n) + excusedInterest(fold, {
+      start: startSeconds, end: endSeconds, startIndex: BigInt(bound.idx0), endIndex: BigInt(bound.idx1),
+    }))
+  }
+  return weights.map(w => {
+    const paid = w.weight - (excused.get(w.account.toLowerCase()) ?? 0n)
+    return { ...w, weight: paid > 0n ? paid : 0n }
+  })
+}
+
+/**
+ * The weights an EXTERNAL split runs over. The internal payers' own interest is
+ * already carved out of the stream's booked total (revenue_events), so leaving
+ * their weight in would spread the total over too much debt: part of every
+ * borrower's payment would land on the protocol's accounts. Dropping the weight
+ * and the total together keeps the two sides equal.
+ */
+export async function externalBorrowWeights(
+  client: ClickHouseClient, reserve: string, startSeconds: number, endSeconds: number,
+): Promise<BorrowWeight[]> {
+  return (await loadBorrowWeights(client, reserve, startSeconds, endSeconds)).filter(w => !w.internal)
 }
 
 /**

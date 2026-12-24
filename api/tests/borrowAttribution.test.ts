@@ -3,8 +3,10 @@ import {
   accountBorrowInterestSql,
   assetReserveMintsSql,
   distributeUsd1e12,
+  externalBorrowWeights,
+  loadBorrowWeights,
 } from '../src/services/borrowAttribution.ts'
-import { attributablePayerSql } from '../src/services/revenueStreams.ts'
+import { HOLLAR_RESERVE_ADDRESS, attributablePayerSql, internalPayerFlagSql } from '../src/services/revenueStreams.ts'
 
 describe('accountBorrowInterestSql', () => {
   const sql = accountBorrowInterestSql()
@@ -58,6 +60,50 @@ describe('accountBorrowInterestSql', () => {
     expect(sql).toContain("startsWith(mapped, '0x455448006d6f646c')")
     // The executor's H160 mapped back is exactly the account the streams list.
     expect(sql).toContain('0x45544800000000000000000000000000000000000000090a0000000000000000')
+  })
+})
+
+describe('loadBorrowWeights', () => {
+  const RAY = 10n ** 27n
+  const E18 = 10n ** 18n
+  const VDEBT = '0x342923782ccaebf9c38dd9cb40436e82c42c73b5'
+  const mapped = (h160: string) => `0x45544800${h160.slice(2)}0000000000000000`
+  const LOOP = `0x${'b0'.repeat(20)}`
+  const BORROWER = `0x${'c0'.repeat(20)}`
+  const START = 1_000_000
+  const log = (over: Record<string, string>) => ({ c: VDEBT, h: LOOP, b: '10', e: '0', ts: String(START - 60), k: 'Mint', v: '0', bi: '0', i: '0', po: '0', pn: '0', ...over })
+  const client = {
+    query: async ({ query }: { query: string }) => ({
+      json: async () => {
+        if (query.includes('rev:borrow-weights:index-bounds')) return [{ contract: VDEBT, idx0: RAY.toString(), idx1: (RAY * 11n / 10n).toString() }]
+        // 1,000 HOLLAR of debt each, over a 10 % index move.
+        if (query.includes('-- rev:borrow-weights')) return [
+          { account: '', internal: 1, interest: (100n * E18).toString() },
+          { account: mapped(LOOP), internal: 0, interest: (100n * E18).toString() },
+          { account: mapped(BORROWER), internal: 0, interest: (100n * E18).toString() },
+        ]
+        if (query.includes('-- hollar:discounts')) return [
+          log({ k: 'DiscountPercentUpdated', pn: '9000' }),
+          log({ e: '1', v: (1000n * E18).toString(), i: RAY.toString() }),
+        ]
+        return []
+      },
+    }),
+  } as never
+
+  it('weighs a discounted HOLLAR borrower by the interest they pay, not the full rate', async () => {
+    const w = await loadBorrowWeights(client, HOLLAR_RESERVE_ADDRESS, START, START + 3_600)
+    expect(w.map(x => x.weight)).toEqual([100n * E18, 10n * E18, 100n * E18])
+    // Another reserve has no discount.
+    const other = await loadBorrowWeights(client, '0xother', START, START + 3_600)
+    expect(other.map(x => x.weight)).toEqual([100n * E18, 100n * E18, 100n * E18])
+  })
+
+  it('leaves the Treasury out of an external split though its name is blanked', async () => {
+    const w = await externalBorrowWeights(client, HOLLAR_RESERVE_ADDRESS, START, START + 3_600)
+    expect(w.map(x => x.account)).toEqual([mapped(LOOP), mapped(BORROWER)])
+    // The flag is read off the holder itself, not off the blanked name.
+    expect(accountBorrowInterestSql()).toContain(`${internalPayerFlagSql('mapped')} AS internal`)
   })
 })
 

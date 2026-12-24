@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { DATA_UPGRADES } from '../src/db/schemaBootstrap.ts'
 import {
-  HOLLAR_DEBT_LOGS_SELECT, HOLLAR_DEBT_LOGS_WHERE, HOLLAR_DEBT_TOKENS, discountSeries, foldHolderDiscount, principalScaledDelta, rateAt, seriesAt,
+  HOLLAR_DEBT_LOGS_SELECT, HOLLAR_DEBT_LOGS_WHERE, HOLLAR_DEBT_TOKENS, discountSeries, excusedInterest, foldHolderDiscount, principalScaledDelta, rateAt, seriesAt,
   type HollarDebtLog,
 } from '../src/services/hollarDiscount.ts'
 
@@ -95,6 +95,26 @@ describe('discountSeries', () => {
     expect(seriesAt(s, 10 * 6 - 1)).toEqual({ burned: 0n, rateScaled: 0n })
     expect(seriesAt(s, 10 * 6).rateScaled).toBe(4000n * 1000n * E18)
     expect(seriesAt(s, 15 * 6).rateScaled).toBe(4000n * 1000n * E18 + 9000n * 500n * E18)
+  })
+})
+
+describe('excusedInterest', () => {
+  it('excuses the rate in force on each stretch of the window, plus what the burned debt would have accrued', () => {
+    const b = borrower()
+    const at = (pct: bigint) => RAY * (100n + pct) / 100n
+    b.rate(10, 0n, 4000n); b.mint(10, 1000n * E18, 0n, RAY)
+    // At a 10 % higher index: 60 of the 100 owed is charged, the other 40 burned; 90 % from here.
+    b.rate(20, 4000n, 9000n); b.mint(20, 60n * E18, 60n * E18, at(10n))
+    const f = foldHolderDiscount(b.out)!
+    expect(f.mismatches).toBe(0)
+    const win = (from: number, to: number, i0: bigint, i1: bigint) => Number(excusedInterest(f, { start: from * 6, end: to * 6, startIndex: i0, endIndex: i1 })) / 1e18
+    expect(win(11, 20, RAY, at(10n))).toBeCloseTo(40, 9)
+    // The deltas still count the 40 / 1.1 scaled the chain burned: 10 % more index on it is all
+    // excused, and 90 % of what the remaining debt accrues.
+    const burned = 40 / 1.1
+    expect(win(20, 30, at(10n), at(20n))).toBeCloseTo(burned * 0.1 + 0.9 * (1000 - burned) * 0.1, 9)
+    // Whole life equals its parts.
+    expect(win(5, 30, 0n, at(20n))).toBeCloseTo(40 + burned * 0.1 + 0.9 * (1000 - burned) * 0.1, 9)
   })
 })
 

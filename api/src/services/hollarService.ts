@@ -4,7 +4,7 @@ import type { WarmedDashboard } from './dashboardWarmup.ts'
 import { bindCteSql, boundAccountSql, ensurePrices, getAtokenSuppliedHistory, getMoneyMarketReserves, mmMarkets, type AssetRef, type PriceInfo } from './explorerService.ts'
 import { displayDescriptor, priceAssetId } from './explorerAssets.ts'
 import { usdOfRaw } from './assetValue.ts'
-import { HOLLAR_ASSET_ID } from './revenueStreams.ts'
+import { HOLLAR_ASSET_ID, PROTOCOL_REVENUE_PREDICATE_SQL } from './revenueStreams.ts'
 import { CURRENCY_RESERVE_ACCOUNT, OMNIPOOL_ACCOUNT, erc20WalletPotSql, scaledUsd } from './valuation.ts'
 import { PAIR_VOLUME_5MIN_TABLE } from './pairVolume.ts'
 import { parsePoolAssetIds } from './stableswapSnapshot.ts'
@@ -807,14 +807,18 @@ async function supplyByMinterSeries(g: ChartGrid): Promise<{ borrowed: (number |
   }
 }
 
-/** Cumulative USD booked from HOLLAR borrow interest, folded onto the rows' replacement key first. */
+/**
+ * Cumulative USD the protocol earned from HOLLAR borrow interest, folded onto the rows'
+ * replacement key first: the /revenue figure, so the interest the protocol's own loans
+ * owe it (internal_payer) is left out.
+ */
 export function hollarRevenueSql(g: ChartGrid): string {
   return `
     SELECT k, round(toFloat64(sum(sum(usd)) OVER (ORDER BY k)), 0) AS v
     FROM (
       SELECT ${g.grain.keySql('block_timestamp')} AS k, argMax(amount_usd, computed_at) AS usd
       FROM price_data.revenue_events
-      WHERE stream = 'hollar_borrow' AND ${stateBoundsSql('block_timestamp', 'block_height')}
+      WHERE stream = 'hollar_borrow' AND ${PROTOCOL_REVENUE_PREDICATE_SQL} AND ${stateBoundsSql('block_timestamp', 'block_height')}
       GROUP BY block_height, event_index, leg_index, k)
     GROUP BY k ORDER BY k`
 }
