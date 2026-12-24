@@ -24,7 +24,7 @@ test('the ledger’s newest actions: one kind at one moment is one line', () => 
   assert.deepEqual(together([e('pause', 't2', 'a'), e('pause', 't2', 'b'), e('limit', 't2', 'c'), e('pause', 't1', 'd'), e('pause', 't1', 'e'), e('pause', 't0', 'f')], 3).map(x => [x.label, x.more]), [['a', 1], ['c', 0], ['d', 1]])
 })
 test('bridged tokens are called backed only when the page does', () => {
-  assert.deepEqual(['ok', 'surplus', 'attention', 'deficit', 'unverified', 'unconfigured'].map(worstStatus => backing({ worstStatus })[0]), ['Fully backed', 'Fully backed', 'Small shortfall', 'Backing deficit', 'Custody unread', 'Custody unread'])
+  assert.deepEqual(['ok', 'surplus', 'attention', 'deficit', 'unverified', 'unconfigured'].map(worstStatus => backing({ worstStatus })[0]), ['Fully backed', 'Fully backed', 'Small shortfall', 'Not fully backed', 'Unverified', 'Unverified'])
   assert.equal(backing({ worstStatus: 'unverified', indexBehind: true })[0], 'Index behind')
 })
 test('a price chart shorter than a day says since what time it moved', () => {

@@ -174,7 +174,7 @@ describe('Security section pages', () => {
     const cases: [SecuritySection, string][] = [
       ['cross-chain', 'Withdraw limit'],
       ['omnipool', 'Per-block limits'],
-      ['money-market', 'Solvency'],
+      ['money-market', 'Loans at risk'],
       ['freezes', 'Freezes &amp; pauses'],
       ['ledger', 'Safety ledger'],
       ['guardians', 'Guardians'],
@@ -202,25 +202,25 @@ describe('Security section pages', () => {
     }
     const crossChain = render(data, 'cross-chain')
     expect(crossChain).toContain('Frozen')
-    expect(crossChain).toContain('no deposit accepted')
+    expect(crossChain).toContain('every deposit is held')
     expect(crossChain).toContain('FRZ')
 
     // The overview counts it alongside the lockdown rather than reporting idle.
     const overview = render(data)
-    expect(overview).toContain('2 shut')
-    expect(overview).toContain('1 locked down · 1 held at a zero limit')
+    expect(overview).toContain('2 closed')
+    expect(overview).toContain('1 locked · 1 with a zero limit')
   })
 
   it('keeps the money market and the Omnipool on separate pages', () => {
     const mm = render(mockData(), 'money-market')
-    expect(mm).toContain('Solvency')
+    expect(mm).toContain('Loans at risk')
     expect(mm).toContain('Liquidations')
     expect(mm).not.toContain('Largest liquidity moves')
 
     const omni = render(mockData(), 'omnipool')
     expect(omni).toContain('Per-block limits')
     expect(omni).toContain('Largest liquidity moves')
-    expect(omni).not.toContain('Solvency')
+    expect(omni).not.toContain('Loans at risk')
   })
 
   // The page carries both kinds of number, and they do NOT convert at the same
@@ -277,7 +277,7 @@ describe('Security page overview', () => {
     const html = render(mockData())
     expect(html).toContain('sec-ribbon-cell')
     expect(html).toContain('Assets locked')
-    expect(html).toContain('Egress used')
+    expect(html).toContain('Withdraw limit used')
   })
 
   it('shows the posture numbers in the ribbon', () => {
@@ -292,7 +292,7 @@ describe('Security page overview', () => {
     expect(html).toContain('20,503,404')
     expect(html).toContain('1,000,000,000 HDX')
     expect(html).toContain('6 h')
-    expect(html).toContain('It has never been tripped.')
+    expect(html).toContain('Withdrawals have never been locked.')
     // The limit is armed in every state but a governance lockdown, so only the
     // lockdown earns a badge — an always-on "Armed" chip said nothing.
     expect(html).not.toContain('Locked down')
@@ -303,32 +303,32 @@ describe('Security page overview', () => {
     expect(fuses).toHaveLength(2)
     expect(html).toContain('class="fuse locked"')
     expect(html).toContain('LOCK')
-    expect(html).toContain('showing the 2 carrying load of 3')
-    expect(html).toContain('See the ingress detail')
+    expect(html).toContain('2 of 3 limits in use')
+    expect(html).toContain('See the deposit limits')
   })
 
   it('summarises each area in a card that opens its tab', () => {
     const html = render(mockData())
-    expect(html).toContain('Deposit fuses')
+    expect(html).toContain('Deposit limits')
     expect(html).toContain('Per-block limits')
-    expect(html).toContain('Breaker trips')
+    expect(html).toContain('Blocked by a limit')
     expect(html).toContain('Borrowed')
     expect(html).toContain('$15.7M')          // primary-market debt
     expect(html).toContain('Bad debt')
     expect(html).toContain('$8.8k')           // unrecoverable, not the under-water total
-    expect(html).toContain('unrecoverable, on 45 of the 54 positions under water')
+    expect(html).toContain('cannot be recovered, on 45 positions in the main market')
     expect(html).toContain('Liquidations')
     expect(html).toContain('487')
     expect(html).toContain('Switched off')
-    expect(html).toContain('2 calls')
-    expect(html).toContain('spec 435')
+    expect(html).toContain('2 functions')
+    expect(html).toContain('Runtime version')
     // Cards are buttons that switch tabs, not links that leave the page.
     expect(html).toContain('sec-ov-card')
   })
 
   it('previews the newest safety actions and offers the full ledger', () => {
     const html = render(mockData())
-    expect(html).toContain('Latest safety action')
+    expect(html).toContain('Latest safety actions')
     expect(html).toContain('Open the full ledger')
     expect(html).toContain('PolkadotXcm.claim_assets')
   })
@@ -346,7 +346,7 @@ describe('Security page overview', () => {
     data.withdraw = { ...data.withdraw, configured: false, usagePct: null, used: null, limit: null }
     data.risk = { ...data.risk, markets: data.risk.markets.map(m => ({ ...m, nearLiquidationCount: null, nearLiquidationDebtUsd: null })) }
     const html = render(data)
-    expect(html).toContain('Chain state is unavailable')
+    expect(html).toContain('The live limits cannot be read right now')
     expect(html).not.toContain('20,503,404')
     // The fuse grid and the summary cards still render from indexed data.
     expect(html).toContain('Value arriving, per asset')
@@ -360,8 +360,8 @@ describe('Security page overview', () => {
     data.freezes = { ...data.freezes, paused: [], delisted: [] }
     data.timeline = []
     const html = render(data)
-    expect(html).toContain('No asset is minting against its limit right now.')
-    expect(html).toContain('no asset is minting against its limit')
+    expect(html).toContain('No deposit limit is in use right now.')
+    expect(html).toContain('no deposit limit is in use')
     expect(html).toContain('No safety action on record')
   })
 
@@ -398,7 +398,7 @@ describe('Security page overview', () => {
       markets: data.risk.markets.map(m => ({ ...m, underwaterCount: 0, underwaterDebtUsd: 0, underwaterCollateralUsd: 0, badDebtCount: 0, badDebtUsd: 0, liquidatableCount: 0, liquidatableDebtUsd: 0, nearLiquidationCount: 0, nearLiquidationDebtUsd: 0 })),
     }
     const html = render(data)
-    expect(html).toContain('every position covers its debt')
+    expect(html).toContain('every position in the main market covers its debt')
   })
 
   // Under $5 a market's bad debt is dust: it reads as none, its positions leave
@@ -410,19 +410,17 @@ describe('Security page overview', () => {
       markets: data.risk.markets.map(m => m.key === 'core' ? { ...m, underwaterCount: 90, badDebtCount: 67, badDebtUsd: 1.57, liquidatableCount: 23 } : m),
     }
     const overview = render(data)
-    expect(overview).toContain('every position covers its debt')
-    expect(overview).toContain('$1.57 short across 67 positions — dust below $5, not counted as bad debt')
-    expect(overview).not.toContain('unrecoverable')
+    expect(overview).toContain('every position in the main market covers its debt')
+    expect(overview).toContain('$1.57 short across 67 positions. Under $5 is not counted as bad debt.')
+    expect(overview).not.toContain('cannot be recovered')
 
     const mm = render(data, 'money-market')
-    expect(mm).toContain('23 positions</span> in the primary market are under water')
-    expect(mm).toContain('no bad debt')
-    expect(mm).not.toContain('90 positions')
-    expect(mm).not.toContain('written off')
+    expect(mm).toContain('$1.57 short across 67 positions. Under $5 is not counted as bad debt.')
+    expect(mm).not.toContain('<span class="sec-amt-n">67</span>')
 
     data.risk.markets[0] = { ...data.risk.markets[0], badDebtUsd: 5 }
-    expect(render(data)).toContain('unrecoverable, on 67 of the 90 positions under water')
-    expect(render(data, 'money-market')).toContain('written off')
+    expect(render(data)).toContain('cannot be recovered, on 67 positions in the main market')
+    expect(render(data, 'money-market')).toContain('<span class="sec-amt-n">67</span>')
   })
 })
 

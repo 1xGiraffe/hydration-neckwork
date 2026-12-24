@@ -1760,8 +1760,8 @@ export function registryLimitChanges(rows: RegistryLimitRow[]): SafetyEvent[] {
     const label = froze
       ? 'Deposits frozen'
       : thawed ? 'Deposits unfrozen'
-        : next === null ? 'Deposit fuse limit cleared'
-          : prev === null ? 'Deposit fuse limit set' : 'Deposit fuse limit changed'
+        : next === null ? 'Deposit limit removed'
+          : prev === null ? 'Deposit limit set' : 'Deposit limit changed'
     const next_ = froze ? '0 — every deposit is held in reserve' : next === null ? 'no limit' : fuseAmount(next, descriptor.decimals)
     const was = prev === null || next === null ? '' : ` (was ${thawed ? '0' : fuseAmount(prev, descriptor.decimals)})`
     out.push({
@@ -2151,11 +2151,11 @@ const LIMIT_EVENT_LABEL: Record<string, string> = {
   'CircuitBreaker.AddLiquidityLimitChanged': 'Add-liquidity limit changed',
   'CircuitBreaker.RemoveLiquidityLimitChanged': 'Remove-liquidity limit changed',
   'CircuitBreaker.WithdrawLimitConfigUpdated': 'Global withdraw limit set',
-  'CircuitBreaker.WithdrawLockdownTriggered': 'Global withdraw lockdown armed',
+  'CircuitBreaker.WithdrawLockdownTriggered': 'Withdrawals locked',
   'CircuitBreaker.WithdrawLockdownLifted': 'Global withdraw lockdown lifted',
   'CircuitBreaker.WithdrawLockdownReset': 'Global withdraw lockdown reset',
-  'CircuitBreaker.EgressAccountsAdded': 'Egress sinks added',
-  'CircuitBreaker.EgressAccountsRemoved': 'Egress sinks removed',
+  'CircuitBreaker.EgressAccountsAdded': 'Exit accounts added',
+  'CircuitBreaker.EgressAccountsRemoved': 'Exit accounts removed',
 }
 
 // The global withdraw budget as the ledger states it: an HDX allowance per window.
@@ -2250,7 +2250,7 @@ export function lockdownTimelineEvents(
     const symbol = displayDescriptor(l.asset.assetId).symbol
     out.push({
       kind: 'lockdown',
-      label: 'Deposit fuse tripped',
+      label: 'Deposits locked',
       detail: `${symbol} locked until ${lockUntilLabel(l.untilBlock, lockTimes.actual, lockTimes.head, lockTimes.paceMs)}`,
       blockHeight: l.blockHeight,
       blockTimestamp: l.blockTimestamp,

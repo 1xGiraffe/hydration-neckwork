@@ -1292,7 +1292,7 @@ describe('reads pinned to the indexed head', () => {
     const usdc = (await getWormholeBridgeDetail()).assets.find(a => a.symbol === 'USDC')!
     expect(usdc.residual).toBe((-RACE_AMOUNT).toString())
     expect(usdc.status).toBe('ok')
-    expect(usdc.statusDetail).toContain('has not been confirmed by a second reading')
+    expect(usdc.statusDetail).toContain('no second one has confirmed it')
     expect((await getWormholeSummary())!.deficitUsd).toBe(0)
   })
 
@@ -1385,7 +1385,7 @@ describe('reads pinned to the indexed head', () => {
     usdc = detail.assets.find(a => a.symbol === 'USDC')!
     expect(detail.indexBehind).toBe(false)
     expect(usdc.status).toBe('ok')
-    expect(usdc.statusDetail).toContain('has not been confirmed by a second reading')
+    expect(usdc.statusDetail).toContain('no second one has confirmed it')
     await runWormholeBackingConfirmation()
     expect((await getWormholeBridgeDetail()).assets.find(a => a.symbol === 'USDC')!.status).toBe('deficit')
   })

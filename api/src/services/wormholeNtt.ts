@@ -398,17 +398,17 @@ export const WORMHOLE_CHAINS: Readonly<Record<number, WormholeChainInfo>> = {
   21: { name: 'Sui', family: 'sui', evmChainId: null, layer: 'l1', publicRpc: null, riskNote: null, explorer: 'https://suivision.xyz/object/' },
   30: {
     name: 'Base', family: 'evm', evmChainId: 8453, layer: 'l2', publicRpc: null,
-    riskNote: 'Base is an Ethereum L2 (OP Stack): custody there also rests on its sequencer and its bridge to Ethereum',
+    riskNote: 'Base is an Ethereum L2. Tokens locked there also depend on its operator and its bridge to Ethereum',
     explorer: 'https://basescan.org/address/',
   },
   47: {
     name: 'HyperEVM', family: 'evm', evmChainId: 999, layer: 'other', publicRpc: 'https://rpc.hyperliquid.xyz/evm',
-    riskNote: "HyperEVM is Hyperliquid's own chain: custody there is secured by Hyperliquid's validator set, not by Ethereum",
+    riskNote: "HyperEVM is Hyperliquid's own chain. Tokens locked there depend on Hyperliquid's validators, not on Ethereum",
     explorer: 'https://hyperevmscan.io/address/',
   },
   72: {
     name: 'Robinhood', family: 'evm', evmChainId: 4663, layer: 'l2', publicRpc: 'https://rpc.mainnet.chain.robinhood.com',
-    riskNote: 'Robinhood is an Ethereum L2 (Arbitrum Orbit): custody there also rests on its sequencer and its bridge to Ethereum',
+    riskNote: 'Robinhood is an Ethereum L2. Tokens locked there also depend on its operator and its bridge to Ethereum',
     explorer: 'https://robinhoodchain.blockscout.com/address/',
   },
   73: { name: 'Hydration', family: 'evm', evmChainId: 222222, layer: 'other', publicRpc: null, riskNote: null, explorer: null },
@@ -1500,10 +1500,10 @@ const rawToUsd = (raw: bigint, decimals: number, priceUsd: number | null): numbe
 export function classifyBacking(input: BackingInput): BackingVerdict {
   const { locked, issuance, inflightIn, inflightOut, decimals, priceUsd, originConfigured, scanEnabled } = input
   if (!originConfigured) {
-    return { status: 'unconfigured', residual: null, detail: 'The origin chain is not configured on this deployment, so custody could not be read.' }
+    return { status: 'unconfigured', residual: null, detail: 'The other chain is not read here, so the locked tokens are unknown.' }
   }
   if (locked == null || issuance == null) {
-    return { status: 'unconfigured', residual: null, detail: 'Custody or issuance could not be read this cycle, so backing is unknown rather than balanced.' }
+    return { status: 'unconfigured', residual: null, detail: 'The locked tokens or the supply on Hydration could not be read just now, so the backing is unknown.' }
   }
   const tol = backingTolerance(decimals, priceUsd)
   // Queued and outbound in-flight have identical sign logic: the supply is
@@ -1523,26 +1523,26 @@ export function classifyBacking(input: BackingInput): BackingVerdict {
   if (!scanEnabled || inflightIn == null || inflightOut == null) {
     const gap = locked - circulating - queued
     if (gap > tol) {
-      return { status: 'surplus', residual: gap, detail: `Custody exceeds minted supply, which is the safe direction; in-flight transfers are not being checked on this deployment.${burnedNote}` }
+      return { status: 'surplus', residual: gap, detail: `More is locked than was issued, which is the safe side. Transfers under way are not checked here.${burnedNote}` }
     }
     if (gap < -tol) {
-      return { status: 'unverified', residual: gap, detail: `Minted supply exceeds custody, but in-flight transfers are not being checked, so this may simply be a transfer that has not settled yet.${burnedNote}` }
+      return { status: 'unverified', residual: gap, detail: `More was issued than is locked, but transfers under way are not checked here, so this may be one that has not arrived yet.${burnedNote}` }
     }
-    return { status: 'ok', residual: gap, detail: `Custody matches minted supply; in-flight transfers are not being checked on this deployment.${burnedNote}` }
+    return { status: 'ok', residual: gap, detail: `What is locked matches what was issued. Transfers under way are not checked here.${burnedNote}` }
   }
 
-  const unconfirmed = 'A shortfall was read once and has not been confirmed by a second reading yet, so it is more likely a transfer caught mid-settlement than a gap in backing.'
+  const unconfirmed = 'One reading showed a shortfall and no second one has confirmed it. It is probably a transfer under way.'
 
   const residual = locked - circulating - inflightIn - inflightOut - queued
   // A transfer older than the lookback is invisible in BOTH directions, and both
   // blind directions push the residual up, so an aged stuck transfer degrades to
   // a visible surplus and can never mask a deficit.
-  const window = `Transfers are followed for ${input.lookbackDays} days; anything older shows up as surplus, never as a shortfall.${burnedNote}`
+  const window = `Transfers are followed for ${input.lookbackDays} days; an older one that never arrived counts as surplus, not as a shortfall.${burnedNote}`
   if (residual > tol) {
-    return { status: 'surplus', residual, detail: `Custody exceeds what the minted supply and in-flight transfers require. ${window}` }
+    return { status: 'surplus', residual, detail: `More is locked than the issued supply and the transfers under way need. ${window}` }
   }
   if (residual >= -tol) {
-    return { status: 'ok', residual, detail: `Custody covers the minted supply and every transfer still in flight. ${window}` }
+    return { status: 'ok', residual, detail: `What is locked covers the issued supply and every transfer under way. ${window}` }
   }
   // A shortfall measured against a balance this cycle could not read is not a
   // finding. The carried-over custody figure and the freshly read supply state
@@ -1554,7 +1554,7 @@ export function classifyBacking(input: BackingInput): BackingVerdict {
     return {
       status: 'unverified',
       residual,
-      detail: `Custody could not be read this cycle, so this shortfall stands against the last balance the origin chain reported rather than a current one.${burnedNote}`,
+      detail: `The locked tokens could not be read this cycle, so this shortfall is based on an older balance.${burnedNote}`,
     }
   }
   // The same failure from the other half of the equation: issuance is pinned
@@ -1569,7 +1569,7 @@ export function classifyBacking(input: BackingInput): BackingVerdict {
     return {
       status: 'unverified',
       residual,
-      detail: `${behind}, so supply is read at an older block than custody. Transfers the origin has already released since then still count as supply, so this shortfall is not graded until indexing catches up.${burnedNote}`,
+      detail: `${behind}, so the supply figure is older than the locked balance. This shortfall is not confirmed until it catches up.${burnedNote}`,
     }
   }
   // Sends counted in flight that their destination did not confirm either way
@@ -1584,7 +1584,7 @@ export function classifyBacking(input: BackingInput): BackingVerdict {
       return {
         status: 'unverified',
         residual,
-        detail: `${humanAmount(unresolved, decimals)} ${input.symbol} of outbound transfers were not confirmed executed or pending by their destination this cycle, so this shortfall may be transfers already released and is not graded.${burnedNote}`,
+        detail: `${humanAmount(unresolved, decimals)} ${input.symbol} of outgoing transfers were not confirmed by their destination this cycle. They may already be paid out, which would explain this shortfall.${burnedNote}`,
       }
     }
   }
@@ -1599,9 +1599,9 @@ export function classifyBacking(input: BackingInput): BackingVerdict {
   // a smaller share of the asset than it is.
   const minorByShare = circulating > 0n && shortfall * 1000n < circulating * MINOR_DEFICIT_PERMILLE_OF_ISSUANCE
   if (minorByValue && minorByShare) {
-    return { status: 'attention', residual: graded, detail: `Minted supply exceeds custody by a small amount. ${window}` }
+    return { status: 'attention', residual: graded, detail: `Slightly more was issued than is locked. ${window}` }
   }
-  return { status: 'deficit', residual: graded, detail: `Minted supply exceeds custody, so part of the supply is not backed. ${window}` }
+  return { status: 'deficit', residual: graded, detail: `More was issued than is locked, so part of the supply is not backed. ${window}` }
 }
 
 const STATUS_SEVERITY: Record<WormholeStatus, number> = {
@@ -1834,7 +1834,7 @@ export function lockboxPayout(input: LockboxPayoutInput): LockboxPayout {
   const out = { netFlow, baseline, capacity, potential, coversPotential }
   if (balance == null) return { ...out, status: 'unverified', detail: 'The lockbox could not be read this cycle.' }
   if (input.sharedWith.length) {
-    return { ...out, status: 'unverified', detail: `This lockbox also has peers on chain ${input.sharedWith.join(', ')}, so its custody backs supply there too and the flows through Hydration alone cannot account for it.${limitNote}` }
+    return { ...out, status: 'unverified', detail: `This lockbox also has peers on chain ${input.sharedWith.join(', ')}, and backs supply there, and the transfers through Hydration alone do not explain its balance.${limitNote}` }
   }
   if (netFlow == null || baseline == null) {
     return { ...out, status: 'unverified', detail: `Not every transfer through this lockbox could be measured, so what it owes cannot be stated.${limitNote}` }
@@ -1842,14 +1842,14 @@ export function lockboxPayout(input: LockboxPayoutInput): LockboxPayout {
   const shortRelease = capacity != null && capacity < -tol
   const shortFlows = baseline < -tol
   if ((shortRelease || shortFlows) && !input.fresh) {
-    return { ...out, status: 'unverified', detail: `A shortfall stands against a balance carried over from an earlier read, so it is not graded.${limitNote}` }
+    return { ...out, status: 'unverified', detail: `This shortfall is based on an older balance, so it is not confirmed.${limitNote}` }
   }
   // Sends its chain did not answer for may already be released from it: a gap
   // they alone could explain is not graded.
   const unresolved = input.pendingUnresolved ?? 0n
   if ((shortRelease || shortFlows) && unresolved > 0n
     && !(balance - (pendingOut - unresolved) < -tol) && !(baseline + unresolved < -tol)) {
-    return { ...out, status: 'unverified', detail: `${amt(unresolved)} of transfers toward it were not confirmed executed or pending by its chain this cycle, so the gap may be transfers it has already released and is not graded.${limitNote}` }
+    return { ...out, status: 'unverified', detail: `${amt(unresolved)} of transfers toward it were not confirmed by its chain this cycle. They may already be paid out, which would explain the gap.${limitNote}` }
   }
   if (shortRelease) {
     return { ...out, status: 'attention', detail: `Transfers already burned on Hydration toward this lockbox (${amt(pendingOut)}) exceed what it holds (${amt(balance)}).${limitNote}` }

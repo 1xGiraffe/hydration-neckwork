@@ -56,10 +56,10 @@ test.describe('Security page — desktop', () => {
     await expect(shown.first()).toBeVisible()
     // Of the fixture's seven, three are loaded and one is locked.
     await expect(shown).toHaveCount(4)
-    await expect(page.getByText('showing the 4 carrying load of 7')).toBeVisible()
+    await expect(page.getByText('4 of 7 limits in use')).toBeVisible()
     // And it offers the way in to the rest.
-    await expect(page.getByRole('link', { name: /See the ingress detail/ })).toBeVisible()
-    await expect(page.getByRole('link', { name: /See the egress detail/ })).toBeVisible()
+    await expect(page.getByRole('link', { name: /See the deposit limits/ })).toBeVisible()
+    await expect(page.getByRole('link', { name: /See the withdraw limit/ })).toBeVisible()
   })
 
   test('the egress meter fills to its real share of the budget', async ({ page }) => {
@@ -82,12 +82,12 @@ test.describe('Security page — desktop', () => {
 
     const cases: [string, string, string][] = [
       ['Cross-chain', 'cross-chain', 'Withdraw limit'],
-      ['Wormhole', 'wormhole', 'Backing, per asset'],
+      ['Wormhole', 'wormhole', 'Backing per asset'],
       ['Omnipool', 'omnipool', 'Per-block limits'],
-      ['Money market', 'money-market', 'Solvency'],
+      ['Money market', 'money-market', 'Loans at risk'],
       ['Freezes', 'freezes', 'Freezes & pauses'],
       ['Ledger', 'ledger', 'Safety ledger'],
-      ['Guardians', 'guardians', 'Assurance'],
+      ['Guardians', 'guardians', 'Audits and bug bounty'],
     ]
     await page.goto('/security/cross-chain')
     for (const [label, slug, heading] of cases) {
@@ -102,10 +102,10 @@ test.describe('Security page — desktop', () => {
 
   test('a deep link opens its section directly', async ({ page }) => {
     await page.goto('/security/money-market')
-    await expect(page.locator('.sec-title', { hasText: 'Solvency' })).toBeVisible()
+    await expect(page.locator('.sec-title', { hasText: 'Loans at risk' })).toBeVisible()
     // Isolated markets are reported separately, never blended.
     await expect(page.locator('.tbl', { hasText: 'Money Market' }).first()).toBeVisible()
-    await expect(page.getByText('isolated').first()).toBeVisible()
+    await expect(page.getByText('separate market').first()).toBeVisible()
     // The Omnipool's own numbers live on their own page, not mixed in here.
     await expect(page.locator('.sec-title', { hasText: 'Largest liquidity moves' })).toHaveCount(0)
   })
@@ -121,21 +121,18 @@ test.describe('Security page — desktop', () => {
     await expect(head).not.toContainText('of which')
     await expect(page.getByText(/not additive/)).toHaveCount(0)
 
-    // The near-threshold column names its own exclusion, and the cell repeats it —
-    // without it the figure is dominated by loops that live there on purpose.
+    // The near-threshold cell and the note below name what the figure leaves out:
+    // loops that live there on purpose would otherwise dominate it.
     await expect(head).toContainText('Within 5%')
-    await expect(head).toContainText('excl. loops')
-    await expect(page.locator('.sec-tbl td[data-label="Within 5% excl. loops"]').first())
-      .toHaveAttribute('title', /e-mode and isolation-mode/)
+    await expect(page.getByText(/Positions in e-mode or isolation mode are left out/)).toBeVisible()
+    await expect(page.locator('.sec-tbl td[data-label="Within 5% of liquidation"]').first())
+      .toHaveAttribute('title', /e-mode or isolation mode/)
 
     // Each column says what its set is, so a reader knows why they differ.
     await expect(page.locator('.sec-tbl td[data-label="Liquidatable"]').first())
       .toHaveAttribute('title', /collateral still covers the debt/)
     await expect(page.locator('.sec-tbl td[data-label="Bad debt"]').first())
       .toHaveAttribute('title', /no longer covers the debt/)
-
-    // The counts partition the under-water population.
-    await expect(page.getByText(/positions in the primary market are under water/)).toBeVisible()
   })
 
   // The tiles sit far down the overview. As tabs this kept the scroll offset, so a
@@ -150,7 +147,7 @@ test.describe('Security page — desktop', () => {
 
     await tile.click()
     await expect(page).toHaveURL(/\/security\/money-market$/)
-    const heading = page.locator('.sec-title', { hasText: 'Solvency' })
+    const heading = page.locator('.sec-title', { hasText: 'Loans at risk' })
     await expect(heading).toBeVisible()
     // As a tab switch this landed at whatever offset the tile sat at, which on a
     // shorter section clamped to its end — the heading was off-screen above.
@@ -162,7 +159,7 @@ test.describe('Security page — desktop', () => {
 
   test('a ribbon number opens the section that explains it', async ({ page }) => {
     await page.goto('/security')
-    await page.locator('.sec-ribbon-cell', { hasText: 'Egress used' }).click()
+    await page.locator('.sec-ribbon-cell', { hasText: 'Withdraw limit used' }).click()
     await expect(page).toHaveURL(/\/security\/cross-chain$/)
     await expect(page.locator('.sec-title', { hasText: 'Withdraw limit' })).toBeVisible()
   })

@@ -3292,13 +3292,13 @@ function peerRows(
     let payout: WormholePeerRow['payout'] = null
     if (!configured) {
       status = 'unconfigured'
-      statusDetail = `${chainName(p.chainId)} has no read endpoint on this deployment, so this ${role === 'spoke' ? 'supply' : 'lockbox'} is not counted and the asset reads unverified.`
+      statusDetail = `${chainName(p.chainId)} is not read here, so this ${role === 'spoke' ? 'supply' : 'lockbox'} is not counted and the token shows as unverified.`
     } else if (role === 'spoke') {
       status = leg?.amount == null || !leg.fresh ? 'unverified' : 'ok'
       statusDetail = leg?.amount == null
-        ? 'The supply minted on this chain could not be read this cycle.'
-        : leg.fresh ? 'Supply minted on this chain against custody elsewhere; counted on the supply side of the equation.'
-          : 'Supply carried over from an earlier read.'
+        ? 'The supply issued on this chain could not be read just now.'
+        : leg.fresh ? 'Supply issued on this chain, backed by tokens locked elsewhere.'
+          : 'Supply from an earlier reading.'
     } else {
       const result = lockboxPayout({
         balance: leg?.amount ?? null,
@@ -3413,7 +3413,7 @@ function lockboxRows(snap: WormholeSnapshot, asset: DiscoveredAsset, backing: As
       balanceUsd: usdOf(prices, asset.assetId, balance, asset.decimals),
       capacity: balance != null ? (balance - (backing.inflightOut ?? 0n)).toString() : null,
       status: graded,
-      statusDetail: `Hydration's own manager locks ${asset.symbol}; what it holds backs the supply minted on its peers. ${backing.statusDetail}`,
+      statusDetail: `Hydration locks ${asset.symbol} here to back the supply issued on other chains. ${backing.statusDetail}`,
     })
   }
   for (const p of peers) {

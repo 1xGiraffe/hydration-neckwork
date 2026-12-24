@@ -126,19 +126,19 @@ function BackingBeam({ row }: { row: WormholeAssetRow }) {
       row.hydrationRole === 'lockbox'
         ? `Locked on Hydration  ${amt(row.hydrationLocked ?? null)}`
         : `Minted on Hydration  ${amt(row.hydrationRole === 'spoke' ? (BigInt(row.issuance ?? '0') - peers.filter(p => p.role === 'spoke').reduce((t, p) => t + BigInt(p.balance ?? '0'), 0n)).toString() : row.issuance)}`,
-      ...peers.map(p => `${p.role === 'spoke' ? 'Minted' : 'Locked'} on ${p.chainName}  ${p.configured ? amt(p.balance) : 'no endpoint'}`),
+      ...peers.map(p => `${p.role === 'spoke' ? 'Minted' : 'Locked'} on ${p.chainName}  ${p.configured ? amt(p.balance) : 'not checked'}`),
     ]
     : [`Minted on Hydration  ${amt(row.issuance)}`, `Locked on ${row.originChainName}  ${amt(row.locked)}`]
   // The exact numbers live in the tooltip; the beam itself carries the shape.
   const title = [
     `${row.symbol} · asset ${row.assetId}`,
     ...sideLines,
-    row.burned == null || row.burned === '0' ? '' : `Burned at the dead address  ${amt(row.burned)} (needs no custody)`,
+    row.burned == null || row.burned === '0' ? '' : `Burned for good  ${amt(row.burned)} (needs no backing)`,
     peers.length > 1 || row.hydrationRole === 'lockbox' ? `Locked in total  ${amt(row.locked)} · minted in total  ${amt(row.issuance)}` : '',
     row.inflightCount == null
-      ? 'In flight  unchecked'
-      : `In flight  ${amt(row.inflightIn)} in · ${amt(row.inflightOut)} out`,
-    row.queued == null || row.queued === '0' ? '' : `Queued at rate limit  ${amt(row.queued)}`,
+      ? 'On the way  not checked'
+      : `On the way  ${amt(row.inflightIn)} in · ${amt(row.inflightOut)} out`,
+    row.queued == null || row.queued === '0' ? '' : `Held by a rate limit  ${amt(row.queued)}`,
     row.residual == null ? '' : `Difference  ${signedExact(row.residual, row.decimals)}`,
     row.statusDetail,
   ].filter(Boolean).join('\n')
@@ -151,7 +151,7 @@ function BackingBeam({ row }: { row: WormholeAssetRow }) {
           <span className={`badge ${meta.badge}`}>{meta.label}</span>
         </div>
         <div className="wh-beam unread" title={row.statusDetail} />
-        <div className="wh-beam-foot"><span className="muted">supply unread</span></div>
+        <div className="wh-beam-foot"><span className="muted">supply could not be read</span></div>
       </div>
     )
   }
@@ -173,7 +173,7 @@ function BackingBeam({ row }: { row: WormholeAssetRow }) {
         className={`wh-beam${locked == null ? ' unread' : ''}`}
         title={title}
         role="img"
-        aria-label={`${row.symbol} backing — ${meta.label.toLowerCase()}. ${row.statusDetail}`}
+        aria-label={`${row.symbol} backing: ${meta.label.toLowerCase()}. ${row.statusDetail}`}
       >
         {/* Minted supply. The asset's brand hue rides on `color`, so the fill can
             be a soft mix of it while the segment's end edge stays solid. */}
@@ -215,13 +215,13 @@ function BackingBeam({ row }: { row: WormholeAssetRow }) {
       <div className="wh-beam-foot">
         <span className="mono"><Amt raw={row.issuance} dec={row.decimals} /> minted</span>
         {row.burned != null && row.burned !== '0' &&
-          <span className="mono muted"><Amt raw={row.burned} dec={row.decimals} /> burned at dEaD</span>}
-        <span className="mono muted">{row.locked == null ? 'custody unread' : <><Amt raw={row.locked} dec={row.decimals} /> locked</>}</span>
+          <span className="mono muted"><Amt raw={row.burned} dec={row.decimals} /> burned</span>}
+        <span className="mono muted">{row.locked == null ? 'locked amount could not be read' : <><Amt raw={row.locked} dec={row.decimals} /> locked</>}</span>
         {/* An exactly covered asset says nothing more than that; only a real gap
             earns a figure. The token amount is the truth; dollars join it only
             when they round to something ("−$0.00" says less than nothing, and an
             unpriced asset still deserves its number). */}
-        {row.residual === '0' && <span className="mono wh-delta muted">exactly covered</span>}
+        {row.residual === '0' && <span className="mono wh-delta muted">exactly backed</span>}
         {row.residual != null && row.residual !== '0' && (
           <span className="mono wh-delta" style={{ color: residualTone(row) }}>
             {row.residual.startsWith('-') ? '' : '+'}<Amt raw={row.residual} dec={row.decimals} /> {row.symbol}
@@ -240,19 +240,18 @@ function BeamBoard({ d }: { d: WormholeBridgeDetail }) {
     <div className="pf-card">
       {d.assets.length
         ? <div className="wh-beams">{d.assets.map(r => <BackingBeam key={r.assetId} row={r} />)}</div>
-        : <div className="hdx-note">No Wormhole asset is registered on this chain.</div>}
+        : <div className="hdx-note">Hydration has no Wormhole assets.</div>}
       <div className="sec-legend">
-        <span><i className="wh-key minted" />minted supply</span>
-        <span><i className="wh-key flight" />in flight</span>
-        <span><i className="wh-key queued" />queued at rate limit</span>
-        <span><i className="wh-key tick" />custody</span>
+        <span><i className="wh-key minted" />minted</span>
+        <span><i className="wh-key flight" />on the way</span>
+        <span><i className="wh-key queued" />held by a rate limit</span>
+        <span><i className="wh-key tick" />locked</span>
         <span><i className="wh-key gap" />not backed</span>
-        <span><i className="wh-key spare" />spare custody</span>
+        <span><i className="wh-key spare" />extra backing</span>
       </div>
       <div className="hdx-note" style={{ marginTop: 12 }}>
-        Each beam compares one asset against itself: the bar is the supply minted on every chain plus what
-        is still moving, and the tick is what every lockbox holds in custody together. A tick at the end
-        of the bar means every token is backed; a tick short of it is the state this page exists to catch.
+        A bridged token is backed by the original, locked in a contract (a lockbox) on the chain it comes from. The bar is
+        what was minted, the mark is what is locked. A mark before the end of the bar means some tokens are not backed.
       </div>
     </div>
   )
@@ -275,7 +274,7 @@ function BeamBoard({ d }: { d: WormholeBridgeDetail }) {
 type FuseDirection = 'in' | 'out'
 const FUSE_DIR: Record<FuseDirection, { title: string; noun: string }> = {
   in: { title: 'Into Hydration', noun: 'entry' },
-  out: { title: 'Out of Hydration — release leg', noun: 'exit' },
+  out: { title: 'Out of Hydration', noun: 'exit' },
 }
 
 // One tile's subject: an asset, one of its peer chains, one direction.
@@ -321,36 +320,35 @@ const legKey = (l: FuseLegView) => `${l.row.assetId}:${l.chainId}:${l.leg.dir}`
 // the percentage means, and what actually happens to a transfer that does not fit.
 function fuseTitle(view: FuseLegView, now: number): string {
   const { row, leg, chainName } = view
-  const head = `${row.symbol} · ${FUSE_DIR[leg.dir].noun} fuse ${leg.dir === 'in' ? `from ${chainName}` : `to ${chainName}`}`
+  const head = `${row.symbol} ${leg.dir === 'in' ? `from ${chainName} to Hydration` : `from Hydration to ${chainName}`}`
   if (!leg.binding) {
-    const unread = leg.peerSide != null ? 'Hydration\'s own rate limiter for this leg' : `${chainName}'s rate limiter`
-    return [head, `${unread} could not be read on this deployment`,
-      'A limit nobody could read is not a limit of zero.'].join('\n')
+    const unread = leg.peerSide != null ? 'Hydration\'s limit' : `The limit on ${chainName}`
+    return [head, `${unread} could not be read. That does not mean it is zero.`].join('\n')
   }
   const describe = (fuse: WormholeFuse | null, who: string) => {
-    if (!fuse) return `${who}: unread`
+    if (!fuse) return `${who}: could not be read`
     const span = fmtDuration(fuse.durationSec * 1000)
     const uncapped = F.num(fuse.limit, row.decimals) >= HYDRATION_UNCAPPED_TOKENS
     return uncapped
-      ? `${who}: uncapped`
-      : `${who}: ${F.exact(fuse.capacity, row.decimals)} of ${F.exact(fuse.limit, row.decimals)} ${row.symbol} per ${span} left · ${fmtPct(fuse.utilizationPct)} consumed`
+      ? `${who}: no limit`
+      : `${who}: ${F.exact(fuse.capacity, row.decimals)} of ${F.exact(fuse.limit, row.decimals)} ${row.symbol} left per ${span}`
   }
   const fuse = leg.binding
   const span = fmtDuration(fuse.durationSec * 1000)
   const ago = fuse.lastConsumedAt == null ? null : now - parseUtcTimestamp(fuse.lastConsumedAt)
-  const peerWho = `${chainName} manager (${leg.dir === 'in' ? 'outbound' : 'inbound'})`
-  const hydrationWho = `Hydration manager (${leg.dir === 'in' ? `inbound from ${chainName}` : 'outbound, every chain'})`
+  const peerWho = `Limit on ${chainName}`
+  const hydrationWho = leg.dir === 'in' ? 'Limit on Hydration' : 'Limit on Hydration, shared by all chains'
   const other = leg.bindingSide === 'hydration' ? describe(leg.peerSide, peerWho) : describe(leg.hydrationSide, hydrationWho)
   return [
     head,
-    view.paused ? `The ${chainName} manager is paused — every transfer is refused until it resumes` : '',
-    `Limit ${F.exact(fuse.limit, row.decimals)} ${row.symbol} per ${span}`,
-    `Available now ${F.exact(fuse.capacity, row.decimals)} ${row.symbol} · ${fmtPct(fuse.utilizationPct)} consumed`,
-    `Binding: the ${leg.bindingSide === 'hydration' ? hydrationWho : peerWho} leg`,
-    `Other side — ${other}`,
-    `Refills fully over ${span}`,
-    `A transfer beyond the available headroom is held for ${span}, not lost`,
-    ago == null ? 'Never consumed' : ago > 0 ? `Last consumed ${fmtDuration(ago)} ago` : 'Last consumed just now',
+    view.paused ? `Paused on ${chainName}: every transfer is refused until it resumes` : '',
+    F.num(fuse.limit, row.decimals) >= HYDRATION_UNCAPPED_TOKENS
+      ? `${leg.bindingSide === 'hydration' ? hydrationWho : peerWho}: no limit`
+      : `${leg.bindingSide === 'hydration' ? hydrationWho : peerWho}: ${F.exact(fuse.limit, row.decimals)} ${row.symbol} per ${span}`,
+    `Available now ${F.exact(fuse.capacity, row.decimals)} ${row.symbol} · ${fmtPct(fuse.utilizationPct)} used`,
+    other,
+    `A transfer above what is left is held for ${span}, not lost`,
+    ago == null ? 'Never used' : ago > 0 ? `Last used ${fmtDuration(ago)} ago` : 'Last used just now',
   ].filter(Boolean).join('\n')
 }
 
@@ -384,10 +382,10 @@ function FuseTile({ view, now, plateDir }: {
       className={`fuse${fuse == null ? ' dormant' : ''}${locked ? ' locked' : ''}`}
       title={fuseTitle(view, now)}
       ariaLabel={fuse == null
-        ? `${subject}, not configured`
+        ? `${subject}, could not be read`
         : locked
-          ? `${subject}, ${view.chainName} manager paused`
-          : `${subject}, ${fmtPct(fuse.utilizationPct)} consumed`}
+          ? `${subject}, paused on ${view.chainName}`
+          : `${subject}, ${fmtPct(fuse.utilizationPct)} used`}
     >
       <span className="fuse-body" style={{ color: locked ? 'var(--red)' : loadColor(pct) }}>
         <span className="fuse-fill" style={{ height: `${fillPct}%` }} />
@@ -420,16 +418,15 @@ export function WormholeFuseStrip({ now }: { now: number }) {
     <>
       <SecTitle title="Wormhole rate limits"
         subtitle={legs.some(l => l.paused)
-          ? `showing the ${legs.length} of ${all.length} fuses carrying load or locked · ${span} rolling window`
-          : `showing the ${legs.length} carrying load of ${all.length} fuses · ${span} rolling window`} />
+          ? `${legs.length} of ${all.length} limits in use or paused · per ${span}`
+          : `${legs.length} of ${all.length} limits in use · per ${span}`} />
       <div className="pf-card">
         <div className="fuse-grid">
           {legs.map(l => <FuseTile key={legKey(l)} view={l} now={now} plateDir />)}
         </div>
         <div className="hdx-note" style={{ marginTop: 12 }}>
-          Every chain a bridged asset reaches caps how fast value can enter or leave Hydration through it, and a
-          transfer beyond the headroom is held for {span}, not lost.{' '}
-          <Link className="sec-inline-link" to={paths.security('wormhole')}>See the Wormhole detail →</Link>
+          A bridge transfer above what is left of its limit is held for {span}, not lost.{' '}
+          <Link className="sec-inline-link" to={paths.security('wormhole')}>See Wormhole →</Link>
         </div>
       </div>
     </>
@@ -437,36 +434,21 @@ export function WormholeFuseStrip({ now }: { now: number }) {
 }
 
 // What the grids can say about themselves, read off the rows rather than
-// assumed: the window every limiter shares, the hottest leg on the board, and
-// which legs Hydration's own manager caps (it used to cap none).
+// assumed: the window every limiter shares and the hottest leg on the board.
 interface FuseFacts {
   readable: boolean
   windowSec: number
   hottest: { view: FuseLegView; pct: number } | null
-  // Legs where Hydration's own limit is finite — one list entry per asset and chain.
-  hydrationCaps: { row: WormholeAssetRow; chainName: string; fuse: WormholeFuse; dir: FuseDirection }[]
 }
 function fuseFacts(rows: WormholeAssetRow[]): FuseFacts {
   const views = [...fuseLegs(rows, 'in'), ...fuseLegs(rows, 'out')]
   const read = views.filter(v => v.leg.binding != null)
   const hottest = read.filter(v => (v.leg.binding?.utilizationPct ?? 0) > 0)
     .sort((a, b) => (b.leg.binding!.utilizationPct) - (a.leg.binding!.utilizationPct))[0]
-  const caps: FuseFacts['hydrationCaps'] = []
-  const seen = new Set<string>()
-  for (const v of views) {
-    const fuse = v.leg.hydrationSide
-    if (!fuse || F.num(fuse.limit, v.row.decimals) >= HYDRATION_UNCAPPED_TOKENS) continue
-    // Hydration's outbound leg is one limit for every chain: said once.
-    const key = v.leg.dir === 'out' ? `${v.row.assetId}:out` : `${v.row.assetId}:${v.chainId}:in`
-    if (seen.has(key)) continue
-    seen.add(key)
-    caps.push({ row: v.row, chainName: v.chainName, fuse, dir: v.leg.dir })
-  }
   return {
     readable: read.length > 0,
     windowSec: read[0]?.leg.binding?.durationSec ?? 0,
     hottest: hottest ? { view: hottest, pct: hottest.leg.binding!.utilizationPct } : null,
-    hydrationCaps: caps,
   }
 }
 
@@ -476,7 +458,7 @@ function hottestFuseText(facts: Pick<FuseFacts, 'hottest'>): string | null {
   const h = facts.hottest
   if (!h) return null
   const chain = h.view.multi ? ` ${h.view.leg.dir === 'in' ? 'from' : 'to'} ${h.view.chainName}` : ''
-  return `${h.view.row.symbol}${chain} ${FUSE_DIR[h.view.leg.dir].noun} fuse at ${fmtPct(h.pct, 1)}`
+  return `${h.view.row.symbol}${chain} ${h.view.leg.dir === 'in' ? 'in' : 'out'} is the most used, at ${fmtPct(h.pct, 1)}`
 }
 
 function RateLimits({ d, facts, now }: { d: WormholeBridgeDetail; facts: FuseFacts; now: number }) {
@@ -494,18 +476,8 @@ function RateLimits({ d, facts, now }: { d: WormholeBridgeDetail; facts: FuseFac
       {/* No legend: the deposit-fuse board above already teaches the colour
           scale, and these tiles speak it identically (locked = paused manager). */}
       <div className="hdx-note" style={{ marginTop: 12 }}>
-        Each tile is one asset on one chain; where an asset reaches several chains the plate names the chain.
-        A transfer has to clear the far chain's limiter and Hydration's own for that chain, and the tile draws whichever has less left.{' '}
-        {facts.hydrationCaps.length
-          ? <>Hydration's own manager caps {facts.hydrationCaps.map((c, i) => (
-            <span key={`${c.row.assetId}:${c.chainName}:${c.dir}`}>
-              {i > 0 && (i === facts.hydrationCaps.length - 1 ? ' and ' : ', ')}
-              {c.row.symbol} {c.dir === 'in' ? `from ${c.chainName}` : 'out'} at <Amt raw={c.fuse.limit} dec={c.row.decimals} /> per {fmtDuration(c.fuse.durationSec * 1000)}
-            </span>
-          ))}; every other Hydration leg is uncapped.{' '}</>
-          : <>Hydration's own managers are uncapped, so the far chains' limiters are the only fuses that can bind.{' '}</>}
-        A transfer larger than the headroom left is held for {span} rather than lost: inbound always, and outbound when the
-        sender asked to be queued instead of reverted.
+        Both chains can limit a transfer. Each tile shows the limit with less left. A transfer above it is held for {span},
+        not lost. On the way out it is held only if the sender chose to wait in line; otherwise it fails.
       </div>
     </div>
   )
@@ -525,12 +497,12 @@ function PeerChain({ peer }: { peer: WormholePeerRow }) {
   return (
     <span className="wh-peer-chain">
       <ChainBadge chain={peer.chainName} />
-      <span className={`wh-role ${peer.role ?? 'unknown'}`} title={peer.mode ? `${peer.chainName} manager mode: ${peer.mode}` : 'mode unread'}>
+      <span className={`wh-role ${peer.role ?? 'unknown'}`} title={peer.role === 'lockbox' ? `The original tokens are locked on ${peer.chainName}` : peer.role === 'spoke' ? `${peer.chainName} has a minted copy, backed by tokens locked elsewhere` : 'Could not be read'}>
         {peer.role === 'lockbox' ? 'lockbox' : peer.role === 'spoke' ? 'mints' : '—'}
       </span>
-      {peer.primary && <span className="wh-tag" title="The asset's registered origin">origin</span>}
+      {peer.primary && <span className="wh-tag" title="The chain this token comes from">home chain</span>}
       {peer.layer && peer.layer !== 'l1' && peer.riskNote && <span className="wh-tag warn" title={peer.riskNote}>{peer.layer === 'l2' ? 'L2' : 'own chain'}</span>}
-      {custody && <a className="wh-out mono" href={custody.href} target="_blank" rel="noreferrer noopener" title={`${peer.chainName} NTT manager ${peer.manager} on ${custody.kind}`}>manager ↗</a>}
+      {custody && <a className="wh-out mono" href={custody.href} target="_blank" rel="noreferrer noopener" title={`Bridge contract ${peer.manager} on ${custody.kind}`}>contract ↗</a>}
     </span>
   )
 }
@@ -553,15 +525,15 @@ function PeerToken({ peer }: { peer: WormholePeerRow }) {
 function PeerLimits({ row, peer }: { row: WormholeAssetRow; peer: WormholePeerRow }) {
   if (!peer.limits) return <Dash />
   const both = (['in', 'out'] as const).map(dir => ({ dir, leg: peerFuseLeg(peer, dir) }))
-  const said = (fuse: WormholeFuse | null) => fuse == null ? 'unread'
-    : F.num(fuse.limit, row.decimals) >= HYDRATION_UNCAPPED_TOKENS ? 'uncapped'
+  const said = (fuse: WormholeFuse | null) => fuse == null ? 'could not be read'
+    : F.num(fuse.limit, row.decimals) >= HYDRATION_UNCAPPED_TOKENS ? 'no limit'
       : `${F.exact(fuse.capacity, row.decimals)} of ${F.exact(fuse.limit, row.decimals)} left`
   const title = [
     `${row.symbol} between Hydration and ${peer.chainName}, per ${fmtDuration((both[0].leg.binding?.durationSec ?? 86_400) * 1000)}`,
-    `${peer.chainName} outbound (into Hydration): ${said(peer.limits.peerOut)}`,
-    `Hydration inbound from ${peer.chainName}: ${said(peer.limits.hydrationIn)}`,
-    `Hydration outbound (every chain): ${said(peer.limits.hydrationOut)}`,
-    `${peer.chainName} inbound from Hydration (release leg): ${said(peer.limits.peerIn)}`,
+    `Into Hydration, limit on ${peer.chainName}: ${said(peer.limits.peerOut)}`,
+    `Into Hydration, limit on Hydration: ${said(peer.limits.hydrationIn)}`,
+    `Out of Hydration, limit on Hydration (all chains): ${said(peer.limits.hydrationOut)}`,
+    `Out of Hydration, limit on ${peer.chainName}: ${said(peer.limits.peerIn)}`,
   ].join('\n')
   return (
     <span className="wh-limits" title={title}>
@@ -569,7 +541,7 @@ function PeerLimits({ row, peer }: { row: WormholeAssetRow; peer: WormholePeerRo
         <span key={dir} className="wh-limit">
           <span className="muted">{dir}</span>{' '}
           {leg.binding == null ? <Dash />
-            : F.num(leg.binding.limit, row.decimals) >= HYDRATION_UNCAPPED_TOKENS ? <span className="muted">uncapped</span>
+            : F.num(leg.binding.limit, row.decimals) >= HYDRATION_UNCAPPED_TOKENS ? <span className="muted">no limit</span>
               : <span className="mono"><Amt raw={leg.binding.limit} dec={row.decimals} /></span>}
         </span>
       ))}
@@ -590,26 +562,26 @@ function PeersTable({ d, now }: { d: WormholeBridgeDetail; now: number }) {
           <thead>
             <tr>
               <th>Asset</th><th>Chain</th><th>Token there</th><th className="r">Holds</th>
-              <th className="r">Limits / 24 h</th><th className="r">Can pay out</th><th>Peer since</th><th className="r">Status</th>
+              <th className="r">Limits / 24 h</th><th className="r">Can pay out</th><th>Connected</th><th className="r">Status</th>
             </tr>
           </thead>
           <tbody>
-            {!rows.length && !hydrationLockboxes.length ? <EmptyRow cols={8}>No peer chain could be read</EmptyRow> : <>
+            {!rows.length && !hydrationLockboxes.length ? <EmptyRow cols={8}>No other chain could be read</EmptyRow> : <>
               {hydrationLockboxes.map(r => (
                 <tr key={`${r.assetId}:hydration`}>
                   <td data-label="Asset"><AssetChip asset={assetRef(r)} /></td>
-                  <td data-label="Chain"><span className="wh-peer-chain"><HydrationBadge /><span className="wh-role lockbox">lockbox</span><span className="wh-tag" title="The token is native to Hydration">origin</span></span></td>
+                  <td data-label="Chain"><span className="wh-peer-chain"><HydrationBadge /><span className="wh-role lockbox">lockbox</span><span className="wh-tag" title="The token comes from Hydration">home chain</span></span></td>
                   <td data-label="Token there">
                     <span className="wh-token"><span className="wh-token-sym">{r.symbol}</span>
-                      {r.hydrationToken && <Link className="hash mono wh-mgr" to={paths.account(r.manager)} title={`Locked by Hydration's NTT manager ${r.manager}`}>{F.shortAddr(r.manager)}</Link>}
+                      {r.hydrationToken && <Link className="hash mono wh-mgr" to={paths.account(r.manager)} title={`Locked in Hydration's bridge contract ${r.manager}`}>{F.shortAddr(r.manager)}</Link>}
                     </span>
                   </td>
                   <td data-label="Holds" className={`r${r.hydrationLocked == null ? ' cell-empty' : ''}`}>
                     {r.hydrationLocked == null ? <Dash /> : <span className="mono"><Amt raw={r.hydrationLocked} dec={r.decimals} /></span>}
                   </td>
                   <td data-label="Limits / 24 h" className="r"><Dash /></td>
-                  <td data-label="Can pay out" className="r muted">backs every spoke</td>
-                  <td data-label="Peer since"><Dash /></td>
+                  <td data-label="Can pay out" className="r muted">backs all copies</td>
+                  <td data-label="Connected"><Dash /></td>
                   <td data-label="Status" className="r"><span className={`badge ${WORMHOLE_STATUS[r.status].badge}`} title={r.statusDetail}>{WORMHOLE_STATUS[r.status].label}</span></td>
                 </tr>
               ))}
@@ -630,16 +602,16 @@ function PeersTable({ d, now }: { d: WormholeBridgeDetail; now: number }) {
                     <td data-label="Limits / 24 h" className="r"><PeerLimits row={row} peer={peer} /></td>
                     <td data-label="Can pay out" className={`r${payout?.capacity == null ? ' cell-empty' : ''}`}
                         title={payout?.baseline != null && BigInt(payout.baseline) !== 0n
-                          ? `${F.exact(payout.baseline, row.decimals)} ${row.symbol} of it was funded outside Wormhole (custody the transfers through Hydration do not explain)`
+                          ? `${F.exact(payout.baseline, row.decimals)} ${row.symbol} of it was not deposited through Hydration`
                           : undefined}>
                       {payout?.capacity == null ? <Dash /> : <>
                         <span className="mono"><Amt raw={payout.capacity} dec={row.decimals} /></span>
                         {payout.coversPotential === false && payout.potential != null && (
-                          <span className="muted mono sec-usd">of up to <Amt raw={payout.potential} dec={row.decimals} /> sendable</span>
+                          <span className="muted mono sec-usd">up to <Amt raw={payout.potential} dec={row.decimals} /> could be sent</span>
                         )}
                       </>}
                     </td>
-                    <td data-label="Peer since" className={peer.since ? undefined : 'cell-empty'}>
+                    <td data-label="Connected" className={peer.since ? undefined : 'cell-empty'}>
                       {peer.since ? (
                         <span className="wh-since">
                           <MomentLink at={{ blockHeight: peer.since.blockHeight, extrinsicIndex: peer.since.extrinsicIndex, timestamp: peer.since.timestamp }} now={now} />
@@ -660,8 +632,8 @@ function PeersTable({ d, now }: { d: WormholeBridgeDetail; now: number }) {
       {riskNotes.length > 0 && (
         <div className="hdx-note wh-risk">
           {riskNotes.map(p => <span key={p.chainId}>{p.riskNote}. </span>)}
-          A lockbox holds only what was deposited on its own chain, so an exit toward a small lockbox can wait for
-          deposits there even while the asset as a whole is fully backed.
+          Each lockbox pays out only what it holds. A transfer to a chain with a small lockbox can wait for new deposits
+          there, even when the asset as a whole is fully backed.
         </div>
       )}
     </>
@@ -680,12 +652,12 @@ function AssetsTable({ d }: { d: WormholeBridgeDetail }) {
       <table className="tbl sec-tbl">
         <thead>
           <tr>
-            <th>Asset</th><th>Lockboxes</th><th className="r">Locked</th><th className="r">Minted</th>
-            <th className="r">In flight</th><th className="r">Difference</th><th className="r">Status</th>
+            <th>Asset</th><th>Locked on</th><th className="r">Locked</th><th className="r">Minted</th>
+            <th className="r">On the way</th><th className="r">Difference</th><th className="r">Status</th>
           </tr>
         </thead>
         <tbody>
-          {!d.assets.length ? <EmptyRow cols={7}>No Wormhole asset is registered on this chain</EmptyRow> : d.assets.map(r => {
+          {!d.assets.length ? <EmptyRow cols={7}>Hydration has no Wormhole assets</EmptyRow> : d.assets.map(r => {
             const meta = WORMHOLE_STATUS[r.status]
             const paused = r.pausedLocal === true || r.pausedOrigin === true
             // Every chain holding custody, Hydration included where it locks.
@@ -705,21 +677,21 @@ function AssetsTable({ d }: { d: WormholeBridgeDetail }) {
             const pendingCount = (r.inflightCount ?? 0) + (r.queuedCount ?? 0)
             const pendingTitle = held != null && held > 0n
               ? [
-                moving == null ? 'In flight unchecked' : `${F.exact(moving.toString(), r.decimals)} ${r.symbol} in flight`,
-                `${F.exact(held.toString(), r.decimals)} ${r.symbol} queued at the origin rate limit`,
+                moving == null ? 'Transfers on the way not checked' : `${F.exact(moving.toString(), r.decimals)} ${r.symbol} on the way`,
+                `${F.exact(held.toString(), r.decimals)} ${r.symbol} held by a rate limit`,
               ].join(' · ')
-              : r.inflightCount == null && scanOff ? 'In-flight transfers are not checked on this deployment' : undefined
+              : r.inflightCount == null && scanOff ? 'Transfers on the way are not checked' : undefined
             return (
               <tr key={r.assetId} className={r.status === 'unconfigured' ? 'dim' : undefined}>
                 <td data-label="Asset">
                   <span className="wh-asset">
                     <AssetChip asset={assetRef(r)} />
-                    <Link className="hash mono wh-mgr" to={paths.account(r.manager)} title={`Hydration NTT manager ${r.manager}`}>
+                    <Link className="hash mono wh-mgr" to={paths.account(r.manager)} title={`Bridge contract on Hydration ${r.manager}`}>
                       {F.shortAddr(r.manager)}
                     </Link>
                   </span>
                 </td>
-                <td data-label="Lockboxes">
+                <td data-label="Locked on">
                   <span className="wh-origin" title={boxes.length > 1 ? `${boxes.length} lockboxes: ${joinChains(boxes.map(b => b.name))}` : undefined}>
                     {boxes.map(b => {
                       const peer = (r.peers ?? []).find(p => p.chainId === b.chainId)
@@ -729,13 +701,13 @@ function AssetsTable({ d }: { d: WormholeBridgeDetail }) {
                           <span className="wh-chain">{b.name}</span>
                           {link && (
                             <a className="wh-out mono" href={link.href} target="_blank" rel="noreferrer noopener"
-                               title={`Custody ${peer?.manager ?? r.peer} on ${link.kind}`}>custody ↗</a>
+                               title={`Lockbox ${peer?.manager ?? r.peer} on ${link.kind}`}>lockbox ↗</a>
                           )}
                         </span>
                       )
                     })}
                     {spokes.length > 0 && <span className="muted wh-spokes">minted on {joinChains(spokes.map(p => p.chainName))}</span>}
-                    {paused && <span className="badge pending" title={r.pausedOrigin === true ? 'A peer manager is paused' : 'The Hydration manager is paused'}>Paused</span>}
+                    {paused && <span className="badge pending" title={r.pausedOrigin === true ? 'Transfers are paused on another chain' : 'Transfers are paused on Hydration'}>Paused</span>}
                   </span>
                 </td>
                 <td data-label="Locked" className={`r${r.locked == null ? ' cell-empty' : ''}`}>
@@ -752,11 +724,11 @@ function AssetsTable({ d }: { d: WormholeBridgeDetail }) {
                         figure was a tooltip; it is a line now, because the amount
                         beside it owns the hover. */}
                     {r.burned != null && r.burned !== '0' &&
-                      <span className="muted mono sec-usd"><Amt raw={r.burned} dec={r.decimals} /> burned at dEaD</span>}
+                      <span className="muted mono sec-usd"><Amt raw={r.burned} dec={r.decimals} /> burned</span>}
                     {r.issuanceUsd != null && <span className="muted mono sec-usd"><Usd v={r.issuanceUsd} /></span>}
                   </>}
                 </td>
-                <td data-label="In flight" className={`r mono muted${pending == null || pending === 0n ? ' cell-empty' : ''}`}
+                <td data-label="On the way" className={`r mono muted${pending == null || pending === 0n ? ' cell-empty' : ''}`}
                     title={pendingTitle}>
                   {pending == null || pending === 0n ? <Dash /> : <>
                     <Amt raw={pending.toString()} dec={r.decimals} />
@@ -792,15 +764,15 @@ function AssetsTable({ d }: { d: WormholeBridgeDetail }) {
 function ReleaseTiming({ q, now }: { q: WormholeQueuedRelease; now: number }) {
   if (q.releasable) {
     return (
-      <span className="wh-release ready" title="Releasable now — anyone can call completeInboundQueuedTransfer to let it out">
-        releasable {q.releasableAt == null ? 'now' : <Ago ts={q.releasableAt} now={now} />}
+      <span className="wh-release ready" title="The wait is over. Anyone can release it by calling completeInboundQueuedTransfer.">
+        ready {q.releasableAt == null ? 'now' : <Ago ts={q.releasableAt} now={now} />}
       </span>
     )
   }
   if (q.releasableAt == null) return <Dash />
   const left = parseUtcTimestamp(q.releasableAt) - now
   return (
-    <span className="wh-release" title={`Held by the origin rate limiter until ${F.datetime(q.releasableAt)}`}>
+    <span className="wh-release" title={`Held by a rate limit until ${F.datetime(q.releasableAt)}`}>
       releases in {fmtDuration(left)}
     </span>
   )
@@ -826,7 +798,7 @@ function InflightPanel({ d, queued, now, name }: {
         <thead><tr><th>Route</th><th>Asset</th><th className="r">Amount</th><th className="r">When</th><th className="r">Reference</th></tr></thead>
         <tbody>
           {!d.inflight.length && !queued.length
-            ? <EmptyRow cols={5}>Nothing in flight — every transfer is settled.</EmptyRow>
+            ? <EmptyRow cols={5}>No transfer is on the way.</EmptyRow>
             : <>
               {d.inflight.map(op => (
                 <tr key={op.id}>
@@ -838,7 +810,7 @@ function InflightPanel({ d, queued, now, name }: {
                   </td>
                   <td data-label="Asset">{op.symbol && op.assetId != null
                     ? <AssetChip asset={assetRef({ assetId: op.assetId, symbol: op.symbol, decimals: decimals.get(op.assetId) ?? 0 })} />
-                    : <span className="muted">unmatched</span>}</td>
+                    : <span className="muted">unknown</span>}</td>
                   <td data-label="Amount" className="r">
                     {amount(op)}
                     {op.amountUsd != null && <span className="muted mono sec-usd"><Usd v={op.amountUsd} /></span>}
@@ -856,8 +828,8 @@ function InflightPanel({ d, queued, now, name }: {
                   <tr key={q.digest} className="wh-queued-row">
                     <td data-label="Route" className="wh-route">
                       <span className="wh-hop" title={arrival
-                        ? `Sent from ${name(q.fromChainId ?? q.chainId)}, received on Hydration, and held by Hydration's own inbound rate limiter for that chain`
-                        : 'Sent from Hydration, redeemed on the far chain, and held by its inbound rate limiter'}>
+                        ? `Arrived on Hydration and held by Hydration's rate limit for ${name(q.fromChainId ?? q.chainId)}`
+                        : `Arrived on ${name(q.chainId)} and held by the rate limit there`}>
                         {arrival
                           ? <>{name(q.fromChainId ?? q.chainId)} <span className="wh-arrow">→</span> {name(d.hydrationChainId)}</>
                           : <>{name(d.hydrationChainId)} <span className="wh-arrow">→</span> {name(q.chainId)}</>}
@@ -893,13 +865,13 @@ function TransfersTable({ d, now, name }: { d: WormholeBridgeDetail; now: number
   const dec = (row: WormholeTransferRow) => decimals.get(row.assetId) ?? 0
   // A locking manager releases and locks; a minting one mints and burns.
   const verb = (row: WormholeTransferRow) => locking.has(row.assetId)
-    ? row.direction === 'in' ? 'released in' : 'locked out'
-    : row.direction === 'in' ? 'minted in' : 'burned out'
+    ? row.direction === 'in' ? 'in · unlocked' : 'out · locked'
+    : row.direction === 'in' ? 'in · minted' : 'out · burned'
   return (
     <div className="panel">
       <table className="tbl sec-tbl">
         <thead>
-          <tr><th>When</th><th>Direction</th><th>Asset</th><th className="r">Amount</th><th>Account</th><th>Counterparty</th><th className="r">Sequence</th></tr>
+          <tr><th>When</th><th>Direction</th><th>Asset</th><th className="r">Amount</th><th>Account</th><th>Other chain</th><th className="r">Sequence</th></tr>
         </thead>
         <tbody>
           {!d.recent.length ? <EmptyRow cols={7}>No Wormhole transfer on record</EmptyRow> : d.recent.map(r => (
@@ -918,7 +890,7 @@ function TransfersTable({ d, now, name }: { d: WormholeBridgeDetail; now: number
               <td data-label="Account" className={r.accountRef ? undefined : 'cell-empty'}>
                 {r.accountRef ? <AddrPill account={r.accountRef} /> : <Dash />}
               </td>
-              <td data-label="Counterparty">
+              <td data-label="Other chain">
                 <span className="wh-counterparty">
                   <span className="mono muted">{name(r.counterpartyChainId)}</span>
                   {/* The far chain's own token — Robinhood's WETH is not Ethereum's. */}
@@ -969,20 +941,20 @@ function Headline({ d }: { d: WormholeBridgeDetail }) {
       <Card label="Locked in lockboxes" value={t.lockedUsd == null ? <Dash /> : <Usd v={t.lockedUsd} />}
         sub={lockboxes
           ? `${F.int(lockboxes.length)} lockboxes · ${F.int(chainsRead)} of ${F.int(d.chains.length)} chains read`
-          : `custody across ${F.int(chainsRead)} of ${F.int(d.chains.length)} chains`} />
-      <Card label="Bridged supply" value={t.issuanceUsd == null ? <Dash /> : <Usd v={t.issuanceUsd} />}
-        sub={`minted against it · ${F.int(d.assets.length)} assets`} />
-      <Card label="In flight"
+          : `on ${F.int(chainsRead)} of ${F.int(d.chains.length)} chains`} />
+      <Card label="Minted" value={t.issuanceUsd == null ? <Dash /> : <Usd v={t.issuanceUsd} />}
+        sub={`copies of ${F.int(d.assets.length)} assets`} />
+      <Card label="On the way"
         value={inflightUnchecked ? <Dash /> : F.int(d.inflight.length)}
         sub={inflightUnchecked
-          ? 'transfers in transit are not checked'
-          : t.inflightUsd != null && d.inflight.length ? <><Usd v={t.inflightUsd} /> between chains</> : 'every transfer is settled'} />
+          ? 'not checked'
+          : t.inflightUsd != null && d.inflight.length ? <><Usd v={t.inflightUsd} /> between chains</> : 'every transfer has arrived'} />
       {/* The number this page exists to keep at zero. */}
-      <Card label="Backing deficit"
+      <Card label="Not backed"
         value={unpricedShortfall || deficit == null ? <Dash /> : deficit > 0 ? <Usd v={deficit} /> : '$0'}
         tone={unpricedShortfall ? 'var(--red)' : deficit == null ? undefined : deficit > 0 ? (graded ? 'var(--red)' : 'var(--amber)') : 'var(--green)'}
-        sub={unpricedShortfall ? 'shortfall in an asset with no live price'
-          : deficit == null ? 'custody unread' : deficit > 0 ? 'supply beyond its custody backing' : 'every token is backed'} />
+        sub={unpricedShortfall ? 'some tokens of an asset without a price'
+          : deficit == null ? 'could not be checked' : deficit > 0 ? 'minted without locked tokens behind it' : 'every token is backed'} />
     </div>
   )
 }
@@ -998,24 +970,23 @@ function AsOf({ d, now }: { d: WormholeBridgeDetail; now: number }) {
   return (
     <div className="hdx-note sec-asof sec-wh-asof">
       {read.length > 0 && <>
-        Custody read from {read.map((c, i) => (
+        Locked amounts checked on {read.map((c, i) => (
           <span key={c.chainId}>{i > 0 && (i === read.length - 1 ? ' and ' : ', ')}{c.name} <Ago ts={c.asOf as string} now={now} /></span>
         ))}.{' '}
       </>}
-      {missing.length > 0 && <>{missing.map(c => c.name).join(', ')} {missing.length === 1 ? 'is' : 'are'} not configured, so those assets are unverified.{' '}</>}
-      {failing.length > 0 && <>{failing.map(c => c.name).join(', ')} did not answer the last poll, so its custody is the previous read.{' '}</>}
-      {d.asOf && <>Issuance read from chain state <Ago ts={d.asOf} now={now} />.{' '}</>}
+      {missing.length > 0 && <>{missing.map(c => c.name).join(', ')} cannot be checked, so assets there are unverified.{' '}</>}
+      {failing.length > 0 && <>{failing.map(c => c.name).join(', ')} did not answer the last check, so the previous amounts are shown.{' '}</>}
+      {d.asOf && <>Minted amounts checked <Ago ts={d.asOf} now={now} />.{' '}</>}
       {d.scan.configured
-        ? <>Wormholescan {d.scan.ok && d.scan.asOf ? <>read <Ago ts={d.scan.asOf} now={now} /></> : 'did not answer'}.{' '}</>
-        : <>Wormholescan is not configured.{' '}</>}
-      {d.indexedThrough && <>History indexed through block {F.int(d.indexedThrough.block)}.{' '}</>}
+        ? <>Transfers on the way {d.scan.ok && d.scan.asOf ? <>checked <Ago ts={d.scan.asOf} now={now} /></> : 'could not be checked'}.{' '}</>
+        : <>Transfers on the way are not checked.{' '}</>}
+      {d.indexedThrough && <>History up to block {F.int(d.indexedThrough.block)}.{' '}</>}
       {d.indexBehind && <>
-        The index was {d.indexLagSec != null ? <>{F.int(Math.round(d.indexLagSec / 60))} min</> : 'too far'} behind the chain when supply was read, so supply is older than custody and any shortfall is held as unverified until indexing catches up.{' '}
+        This explorer was {d.indexLagSec != null ? <>{F.int(Math.round(d.indexLagSec / 60))} min</> : 'too far'} behind the chain, so a shortfall is shown as unverified until it catches up.{' '}
       </>}
       {unpriced.length > 0 && <>
         {unpriced.join(', ')} {unpriced.length === 1 ? 'has' : 'have'} no current price, so the dollar totals leave {unpriced.length === 1 ? 'it' : 'them'} out.{' '}
       </>}
-      Supply not minted through Wormhole is shown per asset as legacy remainder.
     </div>
   )
 }
@@ -1024,15 +995,15 @@ function WormholeSkeleton() {
   return (
     <>
       <ChartSkeleton h={92} />
-      <SecTitle title="Backing, per asset" subtitle="custody against minted supply · problems first, then by bridged value" />
+      <SecTitle title="Backing per asset" subtitle="locked compared with minted · problems first" />
       <ChartSkeleton h={260} />
       <SecTitle title="Assets" />
       <div className="panel"><table className="tbl sec-tbl"><tbody><TableSkeleton cols={7} rows={6} /></tbody></table></div>
-      <SecTitle title="Lockboxes & peers" />
+      <SecTitle title="Chains and lockboxes" />
       <div className="panel"><table className="tbl sec-tbl"><tbody><TableSkeleton cols={8} rows={6} /></tbody></table></div>
       <SecTitle title="Rate limits" />
       <ChartSkeleton h={190} />
-      <SecTitle title="In flight" />
+      <SecTitle title="On the way" />
       <div className="panel"><table className="tbl sec-tbl"><tbody><TableSkeleton cols={5} rows={2} /></tbody></table></div>
     </>
   )
@@ -1044,7 +1015,7 @@ export function WormholeSection({ now }: { now: number }) {
     return (
       <>
         <SecTitle title="Wormhole backing" />
-        <LoadError card="pf-card" title="Couldn’t load the Wormhole backing snapshot" onRetry={() => { void refetch() }} />
+        <LoadError card="pf-card" title="Couldn’t load the Wormhole backing" onRetry={() => { void refetch() }} />
       </>
     )
   }
@@ -1063,55 +1034,52 @@ export function WormholeSection({ now }: { now: number }) {
   const fuses = fuseFacts(d.assets)
   const notSettled = inflightChecked
     ? queued.length
-      ? `${F.int(d.inflight.length)} in flight · ${F.int(queued.length)} queued at a rate limit`
-      : `${F.int(d.inflight.length)} transfers not yet settled`
-    : queued.length ? `${F.int(queued.length)} queued at a rate limit` : undefined
+      ? `${F.int(d.inflight.length)} sent · ${F.int(queued.length)} held by a rate limit`
+      : `${F.int(d.inflight.length)} transfers not yet arrived`
+    : queued.length ? `${F.int(queued.length)} held by a rate limit` : undefined
 
   return (
     <>
       {!anyConfigured && (
         <div className="pf-card sec-warn">
-          Origin-chain custody is not configured on this deployment, so backing cannot be verified.
+          The other chains cannot be checked, so backing cannot be verified.
         </div>
       )}
 
       {/* Subscribing lives in the page head — one Security rule up there covers
           the bridge's states as well as the chain's own safety actions. */}
-      <SecTitle title="Backing" subtitle={d.asOf ? undefined : 'no snapshot yet'} />
+      <SecTitle title="Backing" subtitle={d.asOf ? undefined : 'not checked yet'} />
       <Headline d={d} />
 
-      <SecTitle title="Backing, per asset" subtitle="custody against minted supply · problems first, then by bridged value" />
+      <SecTitle title="Backing per asset" subtitle="locked compared with minted · problems first" />
       <BeamBoard d={d} />
 
-      <SecTitle title="Assets" subtitle={`${F.int(d.assets.length)} bridged through Wormhole · problems first, then by bridged value`} />
+      <SecTitle title="Assets" subtitle={`${F.int(d.assets.length)} bridged through Wormhole`} />
       <AssetsTable d={d} />
 
       {/* Every chain of every asset: which hold custody, which mint, the token
           on each, the limits on both sides and what each lockbox can pay out. */}
-      <SecTitle title="Lockboxes & peers"
-        subtitle={`${F.int((d.lockboxes ?? []).length)} lockboxes · ${F.int(d.assets.reduce((n, a) => n + (a.peers?.length ?? 0), 0))} peer chains`} />
+      <SecTitle title="Chains and lockboxes" subtitle="where each token is locked or minted" />
       <PeersTable d={d} now={now} />
 
       {/* The window comes from the limiters themselves, so the subtitle never
           promises a period the chain has stopped using. */}
       <SecTitle title="Rate limits"
         subtitle={[
-          'per asset and chain',
-          fuses.windowSec > 0 ? `${fmtDuration(fuses.windowSec * 1000)} rolling window` : null,
+          fuses.windowSec > 0 ? `per ${fmtDuration(fuses.windowSec * 1000)}` : null,
           hottestFuseText(fuses),
         ].filter(Boolean).join(' · ')} />
       {fuses.readable
         ? <RateLimits d={d} facts={fuses} now={now} />
         : <div className="pf-card"><div className="hdx-note">
-          No peer chain's rate limiter could be read, so how much of each transfer allowance is left is unknown.
+          The rate limits could not be read, so how much of each is left is unknown.
         </div></div>}
 
-      <SecTitle title="In flight" subtitle={notSettled} />
+      <SecTitle title="On the way" subtitle={notSettled} />
       {!inflightChecked && (
         <div className="pf-card">
           <div className="hdx-note">
-            In-flight transfers are not checked on this deployment, so a transfer between chains counts as
-            spare custody until it lands. That direction can only overstate backing, never hide a shortfall.
+            Transfers on the way are not checked, so they count as extra backing until they arrive.
           </div>
         </div>
       )}

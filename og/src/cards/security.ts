@@ -46,12 +46,12 @@ async function limits(g: G, d: Security, title: string): Promise<void> {
   for (const q of [.25, .5, .75]) line(g, PAD + FULL * q, 212, PAD + FULL * q, 246, T.line)
   text(g, 'Arriving, per token', PAD, 300, 'body', 24, T.mid); words(g, 'used of its limit, 24H', W - PAD, 300, 24, T.mid, { align: 'right' })
   await tiles(g, fullest(d.fuses.rows.map(f => ({ asset: f.asset, pct: f.usagePct }))), 318, 190)
-  foot(g, [['Tokens locked', count(d.fuses.lockedCount)], ['Calls paused', count(d.freezes.paused.length)], ['Breaker trips', count(d.trips.enforcementTotal)]])
+  foot(g, [['Tokens locked', count(d.fuses.lockedCount)], ['Calls paused', count(d.freezes.paused.length)], ['Blocked by a limit', count(d.trips.enforcementTotal)]])
 }
 const foot = (g: G, items: readonly Stat[]): void => stats(g, items, { y: 554, veil: false })
 /** The page's verdict on what stands behind the bridged tokens. */
 export function backing(w: { worstStatus: string; indexBehind?: boolean }): [word: string, color: string] {
-  return w.worstStatus === 'deficit' ? ['Backing deficit', T.redText] : w.worstStatus === 'attention' ? ['Small shortfall', T.amberText] : w.worstStatus === 'unverified' && w.indexBehind ? ['Index behind', T.mid] : /^(unverified|unconfigured)$/.test(w.worstStatus) ? ['Custody unread', T.mid] : ['Fully backed', T.greenText]
+  return w.worstStatus === 'deficit' ? ['Not fully backed', T.redText] : w.worstStatus === 'attention' ? ['Small shortfall', T.amberText] : w.worstStatus === 'unverified' && w.indexBehind ? ['Index behind', T.mid] : /^(unverified|unconfigured)$/.test(w.worstStatus) ? ['Unverified', T.mid] : ['Fully backed', T.greenText]
 }
 function wormhole(g: G, d: Security): void {
   const w = d.wormhole; if (!w) { text(g, 'Its custody has not been read yet', PAD, 420, 'body', 36, T.mid); return }
@@ -64,7 +64,7 @@ function wormhole(g: G, d: Security): void {
 }
 async function omnipool(g: G, d: Security): Promise<void> {
   const p = d.perBlock; await tiles(g, fullest(p.rows.map(r => ({ asset: r.asset, pct: r.peakPressurePct }))), 288, 214)
-  foot(g, [['Trades per block', `${p.defaultTradePct}%`], ['Adding', `${p.defaultAddPct}%`], ['Removing', `${p.defaultRemovePct}%`], ['Breaker trips', count(d.trips.enforcementTotal)]])
+  foot(g, [['Trades per block', `${p.defaultTradePct}%`], ['Adding', `${p.defaultAddPct}%`], ['Removing', `${p.defaultRemovePct}%`], ['Blocked by a limit', count(d.trips.enforcementTotal)]])
 }
 /** Less is dust, as on the page (BAD_DEBT_DUST_USD in explorer-ui/src/pages/Security.tsx). */
 const DUST_USD = 5

@@ -401,7 +401,7 @@ export function RemoteTokenRow({ row }: { row: Pick<ActivityRow, 'xcmDir' | 'rem
       {t.explorerUrl
         ? <a className="ext-link mono" href={t.explorerUrl} target="_blank" rel="noopener" title={t.address}>{F.shortAddr(t.address)} ↗</a>
         : <span className="mono muted" title={t.address}>{F.shortAddr(t.address)}</span>}
-      {t.role && <span className="muted"> · {t.role === 'lockbox' ? 'locked there' : 'minted there'}</span>}
+      {t.role && <span className="muted"> · {t.role === 'lockbox' ? 'the original token' : 'a bridged copy'}</span>}
     </div>
   </>
 }

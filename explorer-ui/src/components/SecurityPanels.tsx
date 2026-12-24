@@ -16,11 +16,11 @@ import type { SecurityFuse, SecurityFuseStatus } from '../types'
 // existing panels, tables and stat cards.
 
 const FUSE_STATUS_TEXT: Record<SecurityFuseStatus, string> = {
-  locked: 'Locked — minting is held in reserve until the lockdown lifts',
-  frozen: 'Frozen — the limit is zero, so any deposit at all is held in reserve',
-  active: 'Armed — inside the 24h window',
-  expired: 'Window elapsed — the next mint starts a fresh 24h allowance',
-  unarmed: 'No window open yet — the next mint starts the first one',
+  locked: 'Locked: new deposits are held until the lockdown ends',
+  frozen: 'Frozen: the limit is zero, so every deposit is held',
+  active: 'Active: counting deposits in the current 24 hours',
+  expired: 'Idle: the next deposit starts a new 24 hours',
+  unarmed: 'Not used yet: the next deposit starts the first 24 hours',
 }
 
 // One asset's fuse. The gauge body fills from the bottom; the plate underneath
@@ -42,8 +42,8 @@ function Fuse({ fuse }: { fuse: SecurityFuse }) {
     `${fuse.asset.symbol} · asset ${fuse.asset.assetId}`,
     FUSE_STATUS_TEXT[fuse.status],
     frozen ? 'Limit 0 per 24h' : `Limit ${F.exact(fuse.limit, fuse.asset.decimals)} per 24h`,
-    frozen ? '' : dormant ? 'Used 0 (window not running)' : `Minted ${F.exact(fuse.used, fuse.asset.decimals)} · ${fmtPct(fuse.usagePct)} of the allowance`,
-    fuse.lockdownCount > 0 ? `Tripped ${fuse.lockdownCount}× historically` : '',
+    frozen ? '' : dormant ? 'Deposited 0' : `Deposited ${F.exact(fuse.used, fuse.asset.decimals)} · ${fmtPct(fuse.usagePct)} of the limit`,
+    fuse.lockdownCount > 0 ? `Locked ${fuse.lockdownCount}× so far` : '',
   ].filter(Boolean).join('\n')
 
   return (
@@ -51,7 +51,7 @@ function Fuse({ fuse }: { fuse: SecurityFuse }) {
       to={paths.asset(fuse.asset.assetId)}
       className={`fuse${shut ? ' locked' : ''}${dormant ? ' dormant' : ''}`}
       title={title}
-      ariaLabel={`${fuse.asset.symbol} deposit fuse, ${locked ? 'locked' : frozen ? 'frozen' : `${fmtPct(fuse.usagePct)} used`}`}
+      ariaLabel={`${fuse.asset.symbol} deposit limit, ${locked ? 'locked' : frozen ? 'frozen' : `${fmtPct(fuse.usagePct)} used`}`}
     >
       <span className="fuse-body" style={{ color }}>
         <span className="fuse-fill" style={{ height: `${fillPct}%` }} />

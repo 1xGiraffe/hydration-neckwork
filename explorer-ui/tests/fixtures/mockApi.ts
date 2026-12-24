@@ -2002,7 +2002,7 @@ export function buildSecurityWormholeMultiPeer(): WormholeBridgeDetail {
       }),
       whPeer(weth, {
         chainId: WH_ROBINHOOD, chainName: 'Robinhood', role: 'lockbox', layer: 'l2',
-        riskNote: 'Robinhood is an Ethereum L2 (Arbitrum Orbit): custody there also rests on its sequencer and its bridge to Ethereum',
+        riskNote: 'Robinhood is an Ethereum L2. Tokens locked there also depend on its operator and its bridge to Ethereum',
         token: { address: '0x0bd7d308f8e1639fab988df18a8011f41eacad73', name: 'WETH', symbol: 'WETH', decimals: 18 },
         balance: rhLocked.toString(), balanceUsd: usd(rhLocked, 18, price),
         // 69 WETH a day on both sides of the Robinhood route.
@@ -2030,7 +2030,7 @@ export function buildSecurityWormholeMultiPeer(): WormholeBridgeDetail {
   const hdxFuse = (limit: number) => ({ ...local, limit: raw(limit, 12), capacity: raw(limit, 12), utilizationPct: 0, lastConsumedAt: null })
   hdx.peers = [whPeer(hdx, {
     chainId: WH_ROBINHOOD, chainName: 'Robinhood', role: 'spoke', layer: 'l2',
-    riskNote: 'Robinhood is an Ethereum L2 (Arbitrum Orbit): custody there also rests on its sequencer and its bridge to Ethereum',
+    riskNote: 'Robinhood is an Ethereum L2. Tokens locked there also depend on its operator and its bridge to Ethereum',
     token: { address: '0xb423c0b59c615793b0903668dc414e4fa3a64a33', name: 'Hdx', symbol: 'HDX', decimals: 12 },
     balance: hdxLocked.toString(), balanceUsd: usd(hdxLocked, 12, hdxPrice), burned: '0',
     limits: { peerOut: hdxFuse(10_000_000), peerIn: hdxFuse(10_000_000), hydrationIn: hdxFuse(10_000_000), hydrationOut: hdxFuse(10_000_000) },

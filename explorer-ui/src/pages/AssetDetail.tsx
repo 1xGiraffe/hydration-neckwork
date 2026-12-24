@@ -451,15 +451,15 @@ export function BridgeRow({ bridge }: { bridge: WormholeAssetBridge }) {
         {lockboxes.map(p => <ChainBadge key={p.chainId} chain={p.chainName} />)}
         <span>
           {native
-            ? <>Native — locked on {['Hydration', ...lockboxes.map(p => p.chainName)].join(' + ')}</>
+            ? <>Native, locked on {['Hydration', ...lockboxes.map(p => p.chainName)].join(' + ')}</>
             : lockboxes.length ? lockboxes.map(p => p.chainName).join(' + ') : bridge.primaryChainName}
           {boxes > 1 && <span className="muted"> ({boxes} lockboxes)</span>}
         </span>
       </span>
       <span className="muted asset-bridge-sub">
         via Wormhole NTT{spokes.length > 0 && <> · minted on {spokes.map(p => p.chainName).join(' + ')}</>}
-        {unread.length > 0 && <> · also peered with {unread.map(p => p.chainName).join(' + ')} (not read yet)</>}
-        {' · '}<Link className="sec-inline-link" to={paths.security('wormhole')}>backing →</Link>
+        {unread.length > 0 && <> · also linked to {unread.map(p => p.chainName).join(' + ')} (details not known yet)</>}
+        {' · '}<Link className="sec-inline-link" to={paths.security('wormhole')}>see what backs it →</Link>
       </span>
       {notes.length > 0 && <span className="asset-bridge-risk">{notes.join('. ')}.</span>}
     </div>

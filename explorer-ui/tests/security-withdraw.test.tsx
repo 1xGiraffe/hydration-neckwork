@@ -26,19 +26,18 @@ describe('withdraw limit breakdown', () => {
     // The fixture's lines are the dashboard's own `used`, as the API's are.
     expect(d.totals.outflowHdx - d.totals.inflowHdx + d.span.openingHdx).toBeCloseTo(d.valueHdx, 3)
     const t = text(render(d))
-    expect(t).toContain('What the accumulator holds')
-    expect(t).toContain('Outflow still counted')
-    expect(t).toContain('Arrivals still offsetting')
-    expect(t).toContain('since it last stood at zero')
+    expect(t).toContain('What uses the limit now')
+    expect(t).toContain('Withdrawals still counted')
+    expect(t).toContain('Arrivals taken off')
+    expect(t).toContain('since the amount used was last zero')
     expect(t).toContain('+44M − 2.18M = 41.8M HDX')
-    // Rounding is stated, and so is what the operations do not explain.
-    expect(t).toContain('of integer rounding')
-    expect(t).toContain('is not explained by any operation the events show')
+    // What the operations do not explain is stated, never folded away.
+    expect(t).toContain('of it has no known cause')
   })
 
   it('ranks the accounts on each side with their share', () => {
     const html = render(buildWithdrawBreakdown())
-    expect(html).toContain('Outflow (+)')
+    expect(html).toContain('Withdrawals (+)')
     expect(html).toContain('Arrivals (−)')
     // The fox's 28M of 44M still counted outflow.
     expect(text(html)).toMatch(/63\.6%/)
@@ -49,13 +48,13 @@ describe('withdraw limit breakdown', () => {
     const html = render(buildWithdrawBreakdown())
     expect(html).toContain(`href="/cross-chain/${buildWithdrawBreakdown().rows[0].link.kind === 'activity' ? (buildWithdrawBreakdown().rows[0].link as { id: string }).id : ''}"`)
     const t = text(html)
-    expect(t).toContain('XCM out to AssetHub')
+    expect(t).toContain('Cross-chain out to AssetHub')
     expect(t).toContain('Wormhole → Ethereum')
-    expect(t).toContain('XCM in from Moonbeam')
+    expect(t).toContain('Cross-chain in from Moonbeam')
     // A fee is not a transfer: the default filter leaves it out.
     expect(t).not.toContain('Fee in a non-native asset')
     // A share split by hourly prices says so.
-    expect(html).toContain('approximate')
+    expect(html).toContain('Estimate: ')
   })
 
   it('names a route the way the activity feed would', () => {
@@ -68,12 +67,12 @@ describe('withdraw limit breakdown', () => {
 
   it('says it is reconstructing rather than showing an empty ledger', () => {
     const t = text(render({ status: 'building', generation: 0, error: null }))
-    expect(t).toContain('reconstructing from chain history')
-    expect(t).not.toContain('Outflow still counted')
+    expect(t).toContain('still loading')
+    expect(t).not.toContain('Withdrawals still counted')
   })
 
   it('stays out of the way where no limit is configured', () => {
     const t = text(render({ status: 'unconfigured', generation: 0, error: null }))
-    expect(t).not.toContain('What the accumulator holds')
+    expect(t).not.toContain('What uses the limit now')
   })
 })

@@ -7,7 +7,7 @@ import { DashboardSectionTitle as SecTitle } from './DashboardPrimitives'
 import { fmtPct, routeLabel } from '../utils/security'
 import type { WithdrawBreakdownAccount, WithdrawBreakdownLink, WithdrawBreakdownQuery, WithdrawBreakdownReady, WithdrawBreakdownRow } from '../types'
 
-// What the global withdraw limit's accumulator is made of right now: every block
+// What uses the global withdraw limit (its accumulator) right now: every block
 // that changed it since it last stood at zero, each block's exact net split over
 // the transfers that caused it, and what of each the decay has left. Read from the
 // API's ledger (/explorer/security/withdraw-limit), which follows the chain within
@@ -17,7 +17,7 @@ const PAGE = 25
 
 const DIRS: { v: WithdrawBreakdownQuery['dir']; label: string }[] = [
   { v: 'all', label: 'Both ways' },
-  { v: 'out', label: 'Outflow' },
+  { v: 'out', label: 'Withdrawals' },
   { v: 'in', label: 'Arrivals' },
 ]
 const KINDS: { v: WithdrawBreakdownQuery['kind']; label: string }[] = [
@@ -41,7 +41,7 @@ function hrefOf(link: WithdrawBreakdownLink): string {
 
 function SignedHdx({ v, approx }: { v: number; approx?: boolean }) {
   return (
-    <span className="mono" title={approx ? 'Split from its block by hourly prices: approximate' : undefined}>
+    <span className="mono" title={approx ? 'Estimate: its block had several transfers, split by hourly prices' : undefined}>
       {approx && <span className="muted">≈</span>}{v > 0 ? '+' : v < 0 ? '−' : ''}<Num v={Math.abs(v)} />
     </span>
   )
@@ -59,10 +59,10 @@ function Card({ label, value, sub, tone }: { label: string; value: ReactNode; su
 
 function sinceText(d: WithdrawBreakdownReady): string {
   switch (d.span.startKind) {
-    case 'zero': return 'since it last stood at zero'
-    case 'genesis': return 'since it was first written'
-    case 'decayed': return 'older changes keep under 0.01% and are carried as one balance'
-    default: return 'as far back as the chain state reaches'
+    case 'zero': return 'since the amount used was last zero'
+    case 'genesis': return 'since the limit started'
+    case 'decayed': return 'with older ones, now under 0.01%, added as one sum'
+    default: return 'as far back as the data goes'
   }
 }
 
@@ -72,19 +72,19 @@ function Summary({ d, now }: { d: WithdrawBreakdownReady; now: number }) {
   return (
     <>
       <div className="hdx-cards">
-        <Card label="Outflow still counted" value={<>+<Num v={t.outflowHdx} suffix=" HDX" /></>}
-          sub={<><Usd v={d.hdxUsd != null ? t.outflowHdx * d.hdxUsd : null} /> of withdrawals and sends, after decay</>} tone="var(--sky)" />
-        <Card label="Arrivals still offsetting" value={<>−<Num v={t.inflowHdx} suffix=" HDX" /></>}
-          sub={<>deposits and returns{t.feesHdx > 0 ? <>, <Num v={t.feesHdx} /> of it fees</> : null}</>} tone="var(--green)" />
-        <Card label="Held now" value={<Num v={d.valueHdx} suffix=" HDX" />}
+        <Card label="Withdrawals still counted" value={<>+<Num v={t.outflowHdx} suffix=" HDX" /></>}
+          sub={<Usd v={d.hdxUsd != null ? t.outflowHdx * d.hdxUsd : null} />} tone="var(--sky)" />
+        <Card label="Arrivals taken off" value={<>−<Num v={t.inflowHdx} suffix=" HDX" /></>}
+          sub={t.feesHdx > 0 ? <><Num v={t.feesHdx} suffix=" HDX" /> of it from fees</> : <>they free up the limit</>} tone="var(--green)" />
+        <Card label="Used now" value={<Num v={d.valueHdx} suffix=" HDX" />}
           sub={<>{fmtPct(d.usagePct)} of the {compact(d.limitHdx)} HDX limit</>} />
-        <Card label="Reconstructed from" value={from ? <Ago ts={from} now={now} /> : <Dash />}
-          sub={<>{F.int(d.span.changes)} changed blocks {sinceText(d)}</>} />
+        <Card label="Counted from" value={from ? <Ago ts={from} now={now} /> : <Dash />}
+          sub={<>{F.int(d.span.changes)} blocks {sinceText(d)}</>} />
       </div>
       <div className="hdx-note sec-wl-sum">
-        <span className="mono">+{compact(t.outflowHdx)} − {compact(t.inflowHdx)}{d.span.openingHdx > 0 ? <> + {compact(d.span.openingHdx)} carried</> : null} = {compact(d.valueHdx)} HDX</span>
-        {' '}— the lines below sum to the chain&apos;s own figure at block {F.int(d.asOfBlock)}{Math.abs(t.roundingHdx) > 0 ? <>, to within {F.int(Math.round(Math.abs(t.roundingHdx) * 1e12))} planck (10⁻¹² HDX) of integer rounding</> : null}.
-        {t.unexplainedHdx !== 0 && <> {signedCompact(t.unexplainedHdx)} HDX is not explained by any operation the events show, and is listed as such.</>}
+        <span className="mono">+{compact(t.outflowHdx)} − {compact(t.inflowHdx)}{d.span.openingHdx > 0 ? <> + {compact(d.span.openingHdx)} older</> : null} = {compact(d.valueHdx)} HDX</span>
+        {' '}used at block {F.int(d.asOfBlock)}.
+        {t.unexplainedHdx !== 0 && <> {signedCompact(t.unexplainedHdx)} HDX of it has no known cause and is listed under Everything.</>}
       </div>
     </>
   )
@@ -99,12 +99,12 @@ function AccountTable({ title, rows, tone, sign }: { title: string; rows: Withdr
       <div className="sec-sub">{title}</div>
       <div className="panel">
         <table className="tbl sec-tbl sec-wl-acc">
-          <thead><tr><th>Account</th><th className="r">Held now</th><th className="r">Share</th></tr></thead>
+          <thead><tr><th>Account</th><th className="r">Counts now</th><th className="r">Share</th></tr></thead>
           <tbody>
             {!rows.length ? <EmptyRow cols={3}>None</EmptyRow> : rows.map(a => (
               <tr key={a.account.accountId}>
                 <td data-label="Account"><AddrPill account={a.account} /></td>
-                <td data-label="Held now" className="r">
+                <td data-label="Counts now" className="r">
                   <span className="mono" style={{ color: tone }}>{sign}<Num v={a.remainingHdx} /></span>
                   <span className="muted mono sec-usd"><Usd v={a.remainingUsd} />{a.contributions > 1 ? ` · ${F.int(a.contributions)} transfers` : ''}</span>
                 </td>
@@ -135,11 +135,11 @@ function ContributionRow({ r, now }: { r: WithdrawBreakdownRow; now: number }) {
         {r.asset && r.amount ? <AssetAmount asset={r.asset} raw={r.amount} /> : <Dash />}
         {r.operations > 1 && <span className="muted mono sec-usd">{F.int(r.operations)} movements</span>}
       </td>
-      <td data-label="Then" className="r">
+      <td data-label="At first" className="r">
         <SignedHdx v={r.valueHdx} />
         <span className="muted mono sec-usd"><Usd v={r.valueUsd} /></span>
       </td>
-      <td data-label="Held now" className="r">
+      <td data-label="Counts now" className="r">
         <SignedHdx v={r.remainingHdx} approx={!r.exact} />
         <span className="muted mono sec-usd"><Usd v={r.remainingUsd} /></span>
       </td>
@@ -160,7 +160,7 @@ function Seg<T extends string>({ label, options, value, onChange }: { label: str
 function BreakdownSkeleton({ note }: { note?: string }) {
   return (
     <>
-      <SecTitle title="What the accumulator holds" subtitle={note} />
+      <SecTitle title="What uses the limit now" subtitle={note} />
       <ChartSkeleton h={92} />
       <div className="panel"><table className="tbl sec-tbl"><tbody><TableSkeleton cols={7} rows={6} /></tbody></table></div>
     </>
@@ -176,32 +176,32 @@ export function WithdrawLimitBreakdown({ now }: { now: number }) {
   if (isError && !data) {
     return (
       <>
-        <SecTitle title="What the accumulator holds" />
-        <LoadError card="pf-card" title="Couldn’t load the accumulator’s breakdown" onRetry={() => { void refetch() }} />
+        <SecTitle title="What uses the limit now" />
+        <LoadError card="pf-card" title="Couldn’t load what uses the limit" onRetry={() => { void refetch() }} />
       </>
     )
   }
   if (!data) return <BreakdownSkeleton />
   if (data.status === 'unconfigured') return null
-  if (data.status !== 'ready') return <BreakdownSkeleton note="reconstructing from chain history — about a minute after a restart" />
+  if (data.status !== 'ready') return <BreakdownSkeleton note="still loading, this can take a minute" />
   const d = data
   const pages = Math.max(1, Math.ceil(d.total / PAGE))
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setPage(0) }
 
   return (
     <>
-      <SecTitle title="What the accumulator holds" subtitle={`as of block ${F.int(d.asOfBlock)} · ${F.int(d.span.changes)} changed blocks`} />
+      <SecTitle title="What uses the limit now" subtitle={`as of block ${F.int(d.asOfBlock)}`} />
       <div className="pf-card">
         <Summary d={d} now={now} />
       </div>
 
-      <SecTitle title="Accounts" subtitle="what each account's transfers still hold, after decay" />
+      <SecTitle title="Accounts" subtitle="how much of the limit their transfers use now" />
       <div className="sec-split">
-        <AccountTable title="Outflow (+)" rows={d.accounts.outflow} tone="var(--sky)" sign="+" />
+        <AccountTable title="Withdrawals (+)" rows={d.accounts.outflow} tone="var(--sky)" sign="+" />
         <AccountTable title="Arrivals (−)" rows={d.accounts.inflow} tone="var(--green)" sign="−" />
       </div>
 
-      <SecTitle title="Contributions" subtitle={`${F.int(d.total)} ${kind === 'fees' ? 'fee payments' : kind === 'all' ? 'contributions' : 'transfers'}`} />
+      <SecTitle title="What was counted" subtitle={`${F.int(d.total)} ${kind === 'fees' ? 'fee payments' : kind === 'all' ? 'entries' : 'transfers'}`} />
       <div className="sec-wl-controls">
         <Seg label="Direction" options={DIRS} value={dir} onChange={reset(setDir)} />
         <Seg label="Kind" options={KINDS} value={kind} onChange={reset(setKind)} />
@@ -212,12 +212,12 @@ export function WithdrawLimitBreakdown({ now }: { now: number }) {
           <thead>
             <tr>
               <th>When</th><th>Flow</th><th>Route</th><th>Account</th><th className="r">Amount</th>
-              <th className="r">Then<span className="th-sub">HDX</span></th>
-              <th className="r">Held now<span className="th-sub">HDX</span></th>
+              <th className="r">At first<span className="th-sub">HDX</span></th>
+              <th className="r">Counts now<span className="th-sub">HDX</span></th>
             </tr>
           </thead>
           <tbody {...pendingRows(isPlaceholderData)}>
-            {!d.rows.length ? <EmptyRow cols={7}>Nothing on this side holds any of the accumulator</EmptyRow>
+            {!d.rows.length ? <EmptyRow cols={7}>Nothing here uses the limit now</EmptyRow>
               : d.rows.map(r => <ContributionRow key={`${r.blockHeight}:${r.kind}:${r.extrinsicIndex ?? ''}:${r.eventIndex ?? ''}`} r={r} now={now} />)}
           </tbody>
         </table>
@@ -225,14 +225,8 @@ export function WithdrawLimitBreakdown({ now }: { now: number }) {
       {pages > 1 && <Pager page={page} totalPages={pages} onPage={setPage} />}
 
       <div className="hdx-note sec-wl-note">
-        How this is read: the chain keeps one figure and the time it last changed, so its history is walked back one change at a time,
-        and each block&apos;s own effect is exact — the new figure less the old one after the pallet&apos;s decay. Carried forward, a
-        contribution shrinks with every later decay step, which is what <em>held now</em> shows. Within a block the effect is split over
-        the operations the runtime counts: withdrawals and sends into bridge or sibling-chain accounts add; arrivals and returns subtract;
-        a fee paid in a non-native asset subtracts too, because only its deposit is counted. One operation in a block takes the
-        block&apos;s exact figure ({fmtPct(d.totals.exactPct, 1)} of what is held now). Several are split by their value at the
-        hour&apos;s close — the chain prices through its ten-minute oracle, which is not indexed — and are marked ≈. Anything the
-        operations do not explain is listed, never folded away.
+        Every amount shrinks over time: <em>at first</em> is what the chain counted, <em>counts now</em> is what is left of it.
+        Fees paid in another asset than HDX take some off too. ≈ marks an estimate.
       </div>
     </>
   )

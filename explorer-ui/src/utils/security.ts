@@ -65,19 +65,19 @@ export function fmtDuration(ms: number): string {
 // rendered from the member count rather than hard-coded.
 export interface ControlOrigin { control: string; committee: 'majority' | 'super' | null; others: string; speed: string }
 export const CONTROL_ORIGINS: ControlOrigin[] = [
-  { control: 'Circuit-breaker limits, lockdowns & egress config', committee: 'majority', others: 'Root · Omnipool admin referendum', speed: 'Immediate' },
-  { control: 'Paused calls', committee: 'majority', others: 'Root · General admin referendum', speed: 'Immediate' },
-  { control: 'Omnipool tradability & slip fee', committee: 'majority', others: 'Root · Omnipool admin referendum', speed: 'Immediate' },
-  { control: 'Stablepool tradability', committee: 'majority', others: 'Root', speed: 'Immediate' },
-  { control: 'Asset ban & registry rate limits', committee: 'majority', others: 'Root · General admin referendum', speed: 'Immediate' },
-  { control: 'Bridge minter shutdown (NTT)', committee: 'majority', others: 'Root · General admin referendum', speed: 'Immediate' },
-  { control: 'Emergency-admin dispatch (money market)', committee: 'majority', others: 'Root', speed: 'Immediate' },
-  { control: 'XCMP channel suspension', committee: 'super', others: 'Root', speed: 'Immediate' },
-  { control: 'Anything root-level, via the call whitelist', committee: 'majority', others: 'Whitelisted-caller referendum', speed: '≈4h 20m floor' },
-  { control: 'Omnipool weight caps, token listing & removal', committee: null, others: 'Root · Omnipool admin referendum', speed: '7-day decision' },
-  { control: 'HOLLAR Stability Module parameters', committee: null, others: 'Root · Economic parameters · General admin referendum', speed: '7-day decision' },
-  { control: 'Duster whitelist', committee: null, others: 'Root · General admin referendum', speed: '7-day decision' },
-  { control: 'Runtime upgrade', committee: null, others: 'Root referendum', speed: '7-day decision + 12h confirm' },
+  { control: 'Withdraw limit, limits per block and lockdowns', committee: 'majority', others: 'Root or Omnipool admin referendum', speed: 'at once (committee)' },
+  { control: 'Pausing functions', committee: 'majority', others: 'Root or General admin referendum', speed: 'at once (committee)' },
+  { control: 'Freezing Omnipool assets, slip fee', committee: 'majority', others: 'Root or Omnipool admin referendum', speed: 'at once (committee)' },
+  { control: 'Freezing stablepool assets', committee: 'majority', others: 'Root referendum', speed: 'at once (committee)' },
+  { control: 'Deposit limits, banning assets', committee: 'majority', others: 'Root or General admin referendum', speed: 'at once (committee)' },
+  { control: 'Shutting down a Wormhole token\'s minting', committee: 'majority', others: 'Root or General admin referendum', speed: 'at once (committee)' },
+  { control: 'Money market emergency actions', committee: 'majority', others: 'Root referendum', speed: 'at once (committee)' },
+  { control: 'Suspending a channel to another chain', committee: 'super', others: 'Root referendum', speed: 'at once (committee)' },
+  { control: 'Any other change, through a fast referendum', committee: 'majority', others: 'also needs a whitelisted-caller referendum', speed: 'at least 4h 20m' },
+  { control: 'Listing and removing Omnipool assets, their maximum share', committee: null, others: 'Root or Omnipool admin referendum', speed: '7 days' },
+  { control: 'HOLLAR Stability Module settings', committee: null, others: 'Root, Economic parameters or General admin referendum', speed: '7 days' },
+  { control: 'Accounts exempt from dust removal', committee: null, others: 'Root or General admin referendum', speed: '7 days' },
+  { control: 'Runtime upgrade', committee: null, others: 'Root referendum', speed: '7 days + 12 h to confirm' },
 ]
 
 // Calls the runtime refuses to let the pause filter touch, so the committee can
@@ -111,11 +111,11 @@ export interface WormholeStatusMeta {
 }
 export const WORMHOLE_STATUS: Record<WormholeStatus, WormholeStatusMeta> = {
   ok: { label: 'Backed', badge: 'ok', tone: 'var(--green)' },
-  surplus: { label: 'Surplus', badge: 'finalized', tone: 'var(--sky)' },
-  attention: { label: 'Attention', badge: 'pending', tone: 'var(--amber)' },
-  deficit: { label: 'Deficit', badge: 'fail', tone: 'var(--red)' },
+  surplus: { label: 'Extra backing', badge: 'finalized', tone: 'var(--sky)' },
+  attention: { label: 'Small shortfall', badge: 'pending', tone: 'var(--amber)' },
+  deficit: { label: 'Not fully backed', badge: 'fail', tone: 'var(--red)' },
   unverified: { label: 'Unverified', badge: 'pending', tone: 'var(--amber)' },
-  unconfigured: { label: 'Unconfigured', badge: 'wh-quiet', tone: 'var(--text-low)' },
+  unconfigured: { label: 'Not checked', badge: 'wh-quiet', tone: 'var(--text-low)' },
 }
 
 // Where a custody handle lives, per Wormhole chain id. Each chain names its own
@@ -156,7 +156,7 @@ export const WORMHOLE_PEER_STATUS: Record<WormholePeerRow['status'], { label: st
   ok: { label: 'OK', badge: 'ok' },
   attention: { label: 'Attention', badge: 'pending' },
   unverified: { label: 'Unverified', badge: 'pending' },
-  unconfigured: { label: 'No endpoint', badge: 'wh-quiet' },
+  unconfigured: { label: 'Not checked', badge: 'wh-quiet' },
 }
 
 // A chain on a fuse plate, where only a few characters fit.
@@ -182,9 +182,9 @@ export function joinChains(names: readonly string[]): string {
 
 // Who made a peer change, in a few words.
 export function changeOriginLabel(origin: WormholeChangeOrigin): string {
-  if (origin.kind === 'technical-committee') return origin.motionIndex != null ? `TC motion #${origin.motionIndex}` : 'Technical Committee'
+  if (origin.kind === 'technical-committee') return origin.motionIndex != null ? `Committee motion #${origin.motionIndex}` : 'Technical Committee'
   if (origin.kind === 'account') return `${origin.account.slice(0, 6)}…${origin.account.slice(-4)}`
-  if (origin.kind === 'scheduled') return 'scheduled dispatch'
+  if (origin.kind === 'scheduled') return 'scheduled change'
   return 'unknown origin'
 }
 
@@ -226,8 +226,8 @@ export function routeLabel(r: Pick<WithdrawBreakdownRow, 'kind' | 'direction' | 
   const toward = r.direction === 'out' ? '→' : '←'
   const far = r.counterparty ? ` ${toward} ${r.counterparty}` : ''
   switch (r.kind) {
-    case 'xcm-in': return `XCM in${r.counterparty ? ` from ${r.counterparty}` : ''}`
-    case 'xcm-out': return r.bridge ? `${r.bridge}${far}` : `XCM out${r.counterparty ? ` to ${r.counterparty}` : ''}`
+    case 'xcm-in': return `Cross-chain in${r.counterparty ? ` from ${r.counterparty}` : ''}`
+    case 'xcm-out': return r.bridge ? `${r.bridge}${far}` : `Cross-chain out${r.counterparty ? ` to ${r.counterparty}` : ''}`
     case 'evm': return r.bridge ? `${r.bridge}${far}` : 'EVM call'
     case 'extrinsic': return r.bridge ? `${r.bridge}${far}` : r.counterparty ? `Transfer${far}` : (r.call ?? 'Extrinsic')
     case 'hook': return 'Block hook'

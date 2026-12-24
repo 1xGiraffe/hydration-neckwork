@@ -294,7 +294,7 @@ describe('registryLimitChanges', () => {
       row(15, 13_644_113, '534100582229883'),
     ])
     expect(out.map(e => e.label)).toEqual([
-      'Deposit fuse limit set', 'Deposit fuse limit changed', 'Deposit fuse limit changed',
+      'Deposit limit set', 'Deposit limit changed', 'Deposit limit changed',
     ])
     expect(out.map(e => e.blockHeight)).toEqual([9_116_348, 9_288_306, 13_644_113])
     expect(out[2].detail).toBe('#15 → 534.1 (was 15,000)')
@@ -317,7 +317,7 @@ describe('registryLimitChanges', () => {
 
   it('reports a limit being removed rather than dropping the row', () => {
     const out = registryLimitChanges([row(14, 100, '518134604599066000'), row(14, 200, '')])
-    expect(out.map(e => e.label)).toEqual(['Deposit fuse limit set', 'Deposit fuse limit cleared'])
+    expect(out.map(e => e.label)).toEqual(['Deposit limit set', 'Deposit limit removed'])
     expect(out[1].detail).toBe('#14 → no limit')
   })
 
@@ -335,7 +335,7 @@ describe('registryLimitChanges', () => {
       row(14, 100, '1000000000000'), row(14, 200, '0'), row(14, 300, '2000000000000'),
     ])
     expect(out.map(e => `${e.kind}:${e.label}:${e.detail}`)).toEqual([
-      'limit:Deposit fuse limit set:#14 → 1',
+      'limit:Deposit limit set:#14 → 1',
       'freeze:Deposits frozen:#14 → 0 — every deposit is held in reserve (was 1)',
       'unfreeze:Deposits unfrozen:#14 → 2 (was 0)',
     ])

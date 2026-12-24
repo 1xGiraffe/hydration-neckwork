@@ -193,7 +193,7 @@ const DESCRIPTION = `The protocol's own dashboards: headline figures plus top-N 
 - 'juicer' — the Juicer vaults: TVL and cap, est. APY (official formula), Main and PRIME-loop health, top positions, withdrawals, activity since launch.
 - 'bil' — Brazilian Invoice Loans: NAV (BIL and uBIL valued at it), stated vs realized APY, TVL and cap, maturity ladder, redemption queue and wait, borrowing against BIL, pool 10055's premium to NAV.
 - 'hollar-bonds'/'hdx-bonds' — Treasury bonds by round: yield, sales, redemptions, holders (HDX's sold for DOT via LBP, yield in HDX). Buys: get_activity type=bond.
-- 'security' — egress usage vs limit, per-asset deposit fuses and distance to lockdown, the Omnipool's per-block allowances and peak pressure, circuit-breaker trips, what is paused, lending-market solvency, runtime version, the Technical Committee, Wormhole backing.
+- 'security' — egress usage vs limit, per-asset deposit limits and distance to lockdown, the Omnipool's per-block allowances and peak pressure, circuit-breaker trips, what is paused, lending-market solvency, runtime version, the Technical Committee, Wormhole backing.
 - 'liquidity' — the TVL split across Omnipool, stableswaps, XYK and Uniswap v3, then the Omnipool asset by asset with each weight against its CAP.
 - 'volume' — 24H/7D/30D with change: ROUTED (each trade once, netted — the DefiLlama figure), then per VENUE (each fill in its pool; sums to MORE than routed — never mix them), then 7D top pools (volume/TVL), assets and traders.
 
@@ -912,12 +912,12 @@ function renderSecurity(d: SecurityDashboard, ctx: ToolContext): string {
     w?.configured
       ? note('Two cautions on this figure. The accounted set is NOT the override count above: the runtime also charges every registry External and Erc20 asset that carries no override at all, an order of magnitude more assets than governance has promoted, while local assets are charged only into a sink. And each withdrawal converts at its asset\'s ten-minute oracle price along its route to HDX — an asset with no such route falls back to the fixed price governance set for paying fees in it, which can sit far from the market and moves only when governance moves it.')
       : null,
-    h3('Deposit fuses'),
+    h3('Deposit limits'),
     kv([
       ['Assets locked', formatCount(d.fuses?.lockedCount)],
       ['Assets frozen', formatCount(d.fuses?.frozenCount)],
       ['Lockdowns ever', `${formatCount(d.fuses?.lockdownTotal)} (${formatCount(d.fuses?.releaseTotal)} releases)`],
-      ['Fuse period', `${formatCount(d.fuses?.periodBlocks)} blocks`],
+      ['Limit period', `${formatCount(d.fuses?.periodBlocks)} blocks`],
     ]),
     table(['Asset', 'Status', 'Used', 'Limit', 'Usage', 'Lockdowns'], fuses.map(f => [
       explorerLink(assetLabelWithId(f.asset), assetUrl(ctx.explorerBaseUrl, f.asset.assetId)),
