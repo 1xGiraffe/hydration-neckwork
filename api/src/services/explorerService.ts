@@ -33800,7 +33800,9 @@ async function assetDetailBase(assetId: number): Promise<AssetDetail> {
     let priceDates: string[] = []
     const closesP = (async () => {
       const end = new Date()
-      const start = new Date(0)
+      // From the day after the epoch: the genesis block carries no timestamp, so its
+      // $1 seed prices of USDT and USDC sit in a 1970-01-01 candle.
+      const start = new Date(86_400_000)
       const pxRes = await client.query({
         query: `SELECT toString(interval_start) AS ts, toFloat64(close) AS px
                 FROM price_data.${INTERVAL_VIEW_MAP['1d']}(asset_id={id:UInt32}, start_time={s:DateTime}, end_time={e:DateTime})
