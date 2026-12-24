@@ -100,7 +100,7 @@ describe('Notifications — logged-out teaser', () => {
     // Persona examples, not a list of trigger kinds.
     expect(html).toContain('Warn me before I get liquidated')
     expect(html).toContain('Do not let me miss a referendum')
-    expect(html).toContain('Tell me the moment a fuse trips')
+    expect(html).toContain('Tell me when something is paused')
     // All three delivery channels are named up front.
     expect(html).toContain('Browser push')
     expect(html).toContain('Telegram')
@@ -143,8 +143,8 @@ describe('Notifications — channels', () => {
 
   it('says so when a channel is not configured on this deployment', () => {
     const unconfigured = render(<ChannelsSection channels={[]} vapidPublicKey="" telegramBot="" onChanged={() => {}} />)
-    expect(unconfigured).toContain('Web Push is not configured on this deployment.')
-    expect(unconfigured).toContain('Telegram is not configured on this deployment.')
+    expect(unconfigured).toContain('Push notifications are not available on this site.')
+    expect(unconfigured).toContain('Telegram alerts are not available on this site.')
     // No dead buttons for a channel that cannot work.
     expect(unconfigured).not.toContain('Link Telegram')
   })
@@ -192,12 +192,12 @@ describe('Notifications — rules', () => {
   })
 
   it('states each rule\'s frequency in the shared wording', () => {
-    expect(cooldownLabel(0)).toBe('every match')
-    expect(cooldownLabel(300)).toBe('5m')
-    expect(cooldownLabel(3600)).toBe('1h')
-    expect(cooldownLabel(86_400)).toBe('1d')
-    expect(html).toContain('every match')
-    expect(html).toContain('1h')
+    expect(cooldownLabel(0)).toBe('every time')
+    expect(cooldownLabel(300)).toBe('at most every 5m')
+    expect(cooldownLabel(3600)).toBe('at most every 1h')
+    expect(cooldownLabel(86_400)).toBe('at most every 1d')
+    expect(html).toContain('every time')
+    expect(html).toContain('at most every 1h')
   })
 
   // The chain-wide feeds with no page of their own to be subscribed from —
@@ -206,7 +206,7 @@ describe('Notifications — rules', () => {
   // is part of that kind, not a second subscription beside it.
   it('offers the chain-wide feeds as quick adds', () => {
     expect(html).toContain('Quick add')
-    for (const label of ['Watch referenda', 'Watch TC motions', 'Watch security events']) {
+    for (const label of ['Watch referenda', 'Watch technical committee', 'Watch security events']) {
       expect(html, label).toContain(label)
     }
     expect(html).not.toContain('Wormhole')
@@ -253,7 +253,7 @@ describe('Notifications — inbox', () => {
   })
 
   it('says nothing about a page when the whole history is on screen', () => {
-    expect(clearInboxConfirmBody(7, 7)).toBe('Clear all 7 notifications? Alerts keep firing; this only empties the history.')
+    expect(clearInboxConfirmBody(7, 7)).toBe('Clear all 7 notifications? Your alerts stay on. The cleared messages cannot be restored.')
     expect(clearInboxConfirmBody(1, 1)).toContain('Clear all 1 notification?')
   })
 
@@ -609,7 +609,7 @@ describe('buildRuleParams — account-activity targets', () => {
     const bad = buildRuleParams('mm-cap', {}, sets)
     expect(bad.ok).toBe(false)
     expect(bad.ok === false && bad.error).toContain('market')
-    expect(KIND_LABELS['mm-cap']).toBe('Money market cap')
+    expect(KIND_LABELS['mm-cap']).toBe('Supply or borrow cap')
     expect(NOTIFICATION_KINDS).toContain('mm-cap')
   })
 
@@ -639,7 +639,7 @@ describe('buildRuleParams — account-activity targets', () => {
       .toEqual({ ok: true, params: { section: 'Omnipool', signer: EVM_ADDRESS } })
     // And a tag can never reach this parameter (the picker runs address-only).
     const bad = buildRuleParams('extrinsic', { section: 'Omnipool', signer: 'kraken' }, sets)
-    expect(bad.ok === false && bad.error).toContain('SS58 or 0x address')
+    expect(bad.ok === false && bad.error).toContain('valid address')
   })
 })
 
@@ -729,10 +729,10 @@ describe('buildRuleParams — security', () => {
     expect(dialog).toContain('label="Security event kinds"')
     expect(dialog).toContain("safetyKinds.includes('deficit')")
     expect(dialog).toContain("safetyKinds.includes('fuse')")
-    expect(dialog).toContain('Deficit over (USD)')
-    expect(dialog).toContain('Fuse threshold (%)')
+    expect(dialog).toContain('Missing backing over (USD)')
+    expect(dialog).toContain('Bridge limit used (%)')
     expect(dialog).toContain("safetyKinds.includes('egress')")
-    expect(dialog).toContain('Withdraw limit threshold (%)')
+    expect(dialog).toContain('Withdraw limit used (%)')
     expect(SAFETY_KINDS).toHaveLength(13)
     expect(SAFETY_KINDS).toEqual([
       'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
@@ -942,7 +942,7 @@ describe('rule-kind registry mirror', () => {
 describe('subscribedLabel', () => {
   it('turns Watch into Watching', () => {
     expect(subscribedLabel('Watch referenda')).toBe('Watching referenda ✓')
-    expect(subscribedLabel('Watch TC motions')).toBe('Watching TC motions ✓')
+    expect(subscribedLabel('Watch technical committee')).toBe('Watching technical committee ✓')
     expect(subscribedLabel('Watch security events')).toBe('Watching security events ✓')
   })
   it('keeps a specific subject and appends the check', () => {

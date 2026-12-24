@@ -16,7 +16,7 @@ import type { DetailTab } from '../components/ui'
 import { NotifyButton } from '../components/NotifyButton'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { clearInboxConfirmBody, cooldownLabel, deleteRuleConfirmBody, ruleTagTarget, ruleHeadline } from '../notificationKinds'
-import { disablePush, enablePush, isStandalone, pushAvailability } from '../push'
+import { disablePush, enablePush, pushAvailability } from '../push'
 import type { NotificationChannel, NotificationInboxRow, NotificationRule, NotificationRuleInput, NotificationTelegramLink } from '../types'
 import '../styles/notifications.css'
 
@@ -56,7 +56,7 @@ export function notificationTabs({ unread, ruleCount, channelCount }: { unread: 
       key: 'channels',
       label: 'Channels',
       dot: ruleCount > 0 && channelCount === 0,
-      ...(ruleCount > 0 && channelCount === 0 ? { title: 'No channel linked — alerts only land in your inbox' } : {}),
+      ...(ruleCount > 0 && channelCount === 0 ? { title: 'No channel linked: alerts arrive only in this inbox' } : {}),
     },
   ]
 }
@@ -156,12 +156,12 @@ export function Notifications() {
 // trigger TYPES ("account activity", "event matcher") describes the machinery,
 // not the reason anyone would want it.
 const PERSONAS: { who: string; want: string; how: string }[] = [
-  { who: 'Treasury watcher', want: 'Tell me when the treasury moves', how: 'Account activity over $50k on one address' },
-  { who: 'Borrower', want: 'Warn me before I get liquidated', how: 'Health factor below 1.1 on my position' },
-  { who: 'Trader', want: 'Ping me when HDX crosses my price', how: 'Price alert, above or below, on any token' },
-  { who: 'Whale spotter', want: 'Show me the big trades as they land', how: 'Any trade over $10k, chain-wide or per token' },
-  { who: 'Voter', want: 'Do not let me miss a referendum', how: 'Referenda entering the phases you pick' },
-  { who: 'Risk desk', want: 'Tell me the moment a fuse trips', how: 'Every circuit breaker, pause, freeze and lockdown' },
+  { who: 'Treasury watcher', want: 'Tell me when the Treasury moves funds', how: 'Activity over $50k on one account' },
+  { who: 'Borrower', want: 'Warn me before I get liquidated', how: 'Health factor below 1.1 on my loan' },
+  { who: 'Trader', want: 'Ping me when HDX crosses my price', how: 'Any token rising above or falling below a price' },
+  { who: 'Whale spotter', want: 'Show me the big trades as they land', how: 'Trades over $10k, in any token or just one' },
+  { who: 'Voter', want: 'Do not let me miss a referendum', how: 'Referenda reaching the stages you pick' },
+  { who: 'Security watcher', want: 'Tell me when something is paused', how: 'Every pause, freeze, limit and deposit lock' },
 ]
 
 function NotificationsTeaser() {
@@ -171,13 +171,12 @@ function NotificationsTeaser() {
         <div className="notif-hero-copy">
           <h2>Get told the moment it happens.</h2>
           <p>
-            Pick what matters — an address, a token, a position, a referendum, a circuit breaker — and the explorer
-            watches every finalized block for you. Alerts arrive as a browser or home-screen push, on Telegram, or
-            both, and every one of them is also kept here in your inbox.
+            Pick an account, a token, a loan or a referendum. We message you in your browser, on your phone or in
+            Telegram, and keep every alert here in your inbox.
           </p>
           <div className="notif-hero-actions">
             <button type="button" className="btn primary" onClick={requestConnect}>Sign in to set up alerts</button>
-            <span className="muted notif-hero-note">Your wallet is the login — no email, no password.</span>
+            <span className="muted notif-hero-note">Your wallet is the login. No email, no password.</span>
           </div>
         </div>
         <div className="notif-hero-channels">
@@ -196,10 +195,6 @@ function NotificationsTeaser() {
             <div className="notif-persona-how">{p.how}</div>
           </div>
         ))}
-      </div>
-
-      <div className="muted notif-foot-note">
-        Alerts only ever fire forward, on finalized blocks — a backfill or a repair can never wake you up.
       </div>
     </>
   )
@@ -264,14 +259,14 @@ function PushChannels({ channels, vapidPublicKey, loading, onChanged }: {
         )}
       </div>
       {!vapidPublicKey ? (
-        <div className="notif-note">Web Push is not configured on this deployment.</div>
+        <div className="notif-note">Push notifications are not available on this site.</div>
       ) : availability === 'ios-install' ? (
         <div className="notif-note">
-          On iPhone and iPad, push works only from an installed app: open the Share menu and choose
-          “Add to Home Screen”, then enable push from there.
+          On iPhone and iPad, first add this site to your home screen: open the Share menu and choose
+          “Add to Home Screen”. Then open it from there and enable push.
         </div>
       ) : availability === 'unsupported' ? (
-        <div className="notif-note">This browser cannot receive push notifications. Telegram works everywhere.</div>
+        <div className="notif-note">This browser cannot receive push notifications. Use Telegram instead.</div>
       ) : null}
       {error && <div className="dialog-error">{error}</div>}
       {loading && !channels.length ? null : channels.map(channel => (
@@ -279,7 +274,7 @@ function PushChannels({ channels, vapidPublicKey, loading, onChanged }: {
       ))}
       {!channels.length && vapidPublicKey && availability === 'supported' && (
         <div className="notif-note">
-          No browser registered yet{isStandalone() ? ' for this installed app' : ''}. Each browser and device is its own channel.
+          Not enabled yet. Enable it in each browser and on each device where you want alerts.
         </div>
       )}
     </>
@@ -301,7 +296,7 @@ function TelegramChannels({ channels, telegramBot, onChanged }: {
         )}
       </div>
       {!telegramBot ? (
-        <div className="notif-note">Telegram is not configured on this deployment.</div>
+        <div className="notif-note">Telegram alerts are not available on this site.</div>
       ) : channels.length ? (
         channels.map(channel => <ChannelRow key={channel.id} channel={channel} onChanged={onChanged} />)
       ) : linking ? (
@@ -310,7 +305,7 @@ function TelegramChannels({ channels, telegramBot, onChanged }: {
           onLinked={() => { setLinking(false); onChanged() }}
         />
       ) : (
-        <div className="notif-note">Not linked. Linking opens a chat with @{telegramBot} and takes one tap.</div>
+        <div className="notif-note">Not linked. Linking opens a Telegram chat with @{telegramBot}.</div>
       )}
     </>
   )
@@ -359,7 +354,7 @@ function TelegramLinkPanel({ onCancel, onLinked }: { onCancel: () => void; onLin
 
   if (error) return <div className="dialog-error">{error}</div>
   if (status === 'claimed') return <div className="notif-linked">✓ Telegram linked.</div>
-  if (status === 'expired') return <div className="notif-note">That code expired. Close this and link again.</div>
+  if (status === 'expired') return <div className="notif-note">This code expired. <button type="button" className="link-btn" onClick={onCancel}>Start again</button></div>
   if (!link) return <div className="notif-note">Creating a link code…</div>
 
   return (
@@ -370,7 +365,7 @@ function TelegramLinkPanel({ onCancel, onLinked }: { onCancel: () => void; onLin
         <span className="mono">/start {link.code}</span>
         <Copy text={`/start ${link.code}`} />
       </div>
-      <div className="muted notif-note">The bot names your account and asks you to send /confirm; this updates once you have. Anyone holding this code can ask to attach their chat, so keep it to yourself.</div>
+      <div className="muted notif-note">The bot shows your account. Send /confirm there to finish. Keep this code to yourself: anyone who has it could link their own chat to your alerts.</div>
       <button type="button" className="btn sm" onClick={onCancel}>Cancel</button>
     </div>
   )
@@ -430,8 +425,8 @@ function ChannelRow({ channel, onChanged }: { channel: NotificationChannel; onCh
         onOpenChange={open => { setConfirming(open); if (!open) setBusy(false) }}
         title={telegram ? 'Unlink Telegram' : 'Remove channel'}
         body={telegram
-          ? `Unlink "${title}"? Alerts stop arriving in that chat. Linking again takes one tap.`
-          : `Remove "${title}"? Alerts stop arriving on that browser until it is registered again.`}
+          ? `Unlink "${title}"? Alerts stop arriving in that chat until you link it again.`
+          : `Remove "${title}"? Alerts stop arriving on that browser until you enable push there again.`}
         confirmLabel={telegram ? 'Unlink' : 'Remove'}
         pending={busy}
         error={confirmError}
@@ -469,7 +464,7 @@ export function RulesSection({ rules, channels, loading, onNew, onEdit }: {
         <thead><tr><th>Alert</th><th>Channels</th><th className="r">Frequency</th><th className="r"></th></tr></thead>
         <tbody>
           {loading && !rules.length ? <TableSkeleton cols={4} rows={3} />
-            : !rules.length ? <EmptyRow cols={4}>No alerts yet — “New alert”, or the bell on any account, asset or filter.</EmptyRow>
+            : !rules.length ? <EmptyRow cols={4}>No alerts yet. Press “New alert”, or the bell on an account or asset page.</EmptyRow>
               : rules.map(rule => (
                 <tr key={rule.id} className={rule.muted ? 'notif-rule-muted' : undefined}>
                   <td data-label="Alert">
@@ -520,7 +515,7 @@ export function RulesSection({ rules, channels, loading, onNew, onEdit }: {
       <div className="notif-quick-add">
         <span className="muted">Quick add</span>
         <NotifyButton rule={{ kind: 'referendum', params: {}, name: 'New referenda' }} label="Watch referenda" manage={false} />
-        <NotifyButton rule={{ kind: 'tc-motion', params: {}, name: 'TC motions' }} label="Watch TC motions" manage={false} />
+        <NotifyButton rule={{ kind: 'tc-motion', params: {}, name: 'Technical committee motions' }} label="Watch technical committee" manage={false} />
         <NotifyButton rule={{ kind: 'safety', params: {}, name: 'Security' }} label="Watch security events" manage={false} />
         <NotifyButton rule={{ kind: 'forum-reply', params: {}, name: 'Forum replies' }} label="Watch replies to me" manage={false} />
         <NotifyButton rule={{ kind: 'forum-mention', params: {}, name: 'Forum mentions' }} label="Watch mentions of me" manage={false} />
@@ -565,7 +560,7 @@ function RuleTargetPill({ rule }: { rule: NotificationRule }) {
     </>
   )
   return to
-    ? <Link to={to} className="addr-pill" title={`${rule.targetLabel} — open the tag`}>{body}</Link>
+    ? <Link to={to} className="addr-pill" title={`${rule.targetLabel} (open the tag)`}>{body}</Link>
     : <span className="addr-pill">{body}</span>
 }
 
@@ -616,7 +611,7 @@ export function InboxSection({ rows, total, unread, loading, now }: {
           {loading && !rows.length ? <TableSkeleton cols={3} rows={5} />
             : !rows.length ? (
               <EmptyRow cols={3}>
-                Nothing yet — <Link to={paths.notifications('alerts')} className="hash">create an alert</Link> and every one it fires lands here.
+                Nothing yet. <Link to={paths.notifications('alerts')} className="hash">Create an alert</Link> and its messages arrive here.
               </EmptyRow>
             )
               : rows.map(row => (

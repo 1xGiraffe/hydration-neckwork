@@ -22,9 +22,6 @@ test('the logged-out page sells the feature and its CTA opens the connect dialog
   await expect(personas.first()).toContainText('Treasury watcher')
   await expect(page.locator('.notif-personas')).toContainText('Warn me before I get liquidated')
 
-  // The invariant that makes the feature trustworthy is stated on the page.
-  await expect(page.locator('.notif-foot-note')).toContainText('never wake you up')
-
   // Nothing the logged-out visitor could manage is offered — and no tabs
   // either: none of the three has anything to show without a session.
   await expect(page.locator('.detail-tabs')).toHaveCount(0)

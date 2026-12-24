@@ -135,11 +135,11 @@ describe('new-alert form → rule params', () => {
 
   it('names what is wrong before spending a round trip', () => {
     expect(buildRuleParams('account-activity', { address: 'nope' }, noSets))
-      .toEqual({ ok: false, error: 'Pick an account or tag to watch, or paste an SS58 or 0x address' })
+      .toEqual({ ok: false, error: 'Pick an account or tag, or paste an address' })
     expect(buildRuleParams('large-trade', { minUsd: '50' }, noSets))
-      .toEqual({ ok: false, error: 'Set a floor of at least $100' })
+      .toEqual({ ok: false, error: 'Enter an amount of at least $100' })
     expect(buildRuleParams('large-transfer', { minUsd: '' }, noSets))
-      .toEqual({ ok: false, error: 'Set a floor of at least $100' })
+      .toEqual({ ok: false, error: 'Enter an amount of at least $100' })
     expect(buildRuleParams('price', { assetId: '', price: '1' }, noSets))
       .toEqual({ ok: false, error: 'Pick a token' })
     expect(buildRuleParams('health-factor', { address: OWL, threshold: '99' }, noSets))

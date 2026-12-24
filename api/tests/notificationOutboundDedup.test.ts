@@ -134,7 +134,7 @@ describe('outbound identity', () => {
   })
 
   // A catch-up window renders a rule's own per-block digests identically
-  // ("2 × Event matcher", block after block); those are separate events.
+  // ("2 × Chain event", block after block); those are separate events.
   it('separates identical wording at different blocks', () => {
     expect(outboundIdentity(OWNER, 1, message('Swap'))).not.toBe(outboundIdentity(OWNER, 2, message('Swap')))
   })

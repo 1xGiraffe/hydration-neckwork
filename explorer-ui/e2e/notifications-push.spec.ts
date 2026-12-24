@@ -57,7 +57,7 @@ test('enabling push registers this browser as a channel and hands the API the su
   // Channels are their own tab; the plain URL is the inbox.
   await page.goto('/notifications?tab=channels')
   const origin = await allowNotifications(context, page)
-  await expect(page.locator('.notif-note', { hasText: 'No browser registered yet' })).toBeVisible()
+  await expect(page.locator('.notif-note', { hasText: 'Not enabled yet' })).toBeVisible()
   await page.getByRole('button', { name: 'Enable push' }).click()
 
   // Exactly the shape the API stores — endpoint plus the two keys, nothing else.

@@ -51,7 +51,7 @@ const render = (r: TcMotionEventRow, ruleParams: unknown = {}) => {
 describe('tc-motion registry', () => {
   it('is its own kind, with its own phase vocabulary', () => {
     expect(NOTIFICATION_KINDS).toContain('tc-motion')
-    expect(KIND_LABELS['tc-motion']).toBe('TC motion')
+    expect(KIND_LABELS['tc-motion']).toBe('Technical committee motion')
     expect(ROW_LANE_KINDS).toContain('tc-motion')
     // Its own cursor, so subscribing to motions cannot move the referendum lane.
     expect(cursorKey('tc-motion')).toBe('cursor:tc-motion')
@@ -61,7 +61,7 @@ describe('tc-motion registry', () => {
     // And the separation holds in both directions: a referendum rule cannot name a
     // motion phase, so nobody can subscribe to committee traffic by accident.
     expect(parseRuleParams('referendum', { phases: ['proposed'] }).ok).toBe(false)
-    expect(describeRule('tc-motion', { phases: ['approved'] })).toBe('technical committee motions — approved')
+    expect(describeRule('tc-motion', { phases: ['approved'] })).toBe('technical committee motions: approved')
   })
 })
 

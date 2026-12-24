@@ -26,7 +26,6 @@
 .notif-persona-who { font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-low); }
 .notif-persona-want { color: var(--text-high); font-size: 15px; margin-top: 6px; }
 .notif-persona-how { color: var(--text-medium); font-size: 12.5px; margin-top: 8px; }
-.notif-foot-note { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; margin-top: 16px; }
 
 /* Channels panel: grouped rows inside one .panel, same box as .device-row. */
 .notif-panel { padding: 4px 0; }

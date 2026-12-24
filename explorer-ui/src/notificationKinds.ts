@@ -25,13 +25,13 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
   price: 'Price alert',
   'health-factor': 'Health factor',
   referendum: 'Referendum',
-  'tc-motion': 'TC motion',
+  'tc-motion': 'Technical committee motion',
   safety: 'Security',
-  extrinsic: 'Extrinsic matcher',
-  event: 'Event matcher',
-  'protocol-revenue': 'Protocol Revenue',
+  extrinsic: 'Extrinsic',
+  event: 'Chain event',
+  'protocol-revenue': 'Protocol revenue',
   liquidation: 'Liquidation',
-  'mm-cap': 'Money market cap',
+  'mm-cap': 'Supply or borrow cap',
   block: 'Future block',
   'forum-reply': 'Forum replies',
   'forum-mention': 'Forum mentions',
@@ -42,25 +42,25 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
 
 // One line of "what this kind watches", shown under the kind in the picker.
 export const KIND_HINTS: Record<NotificationKind, string> = {
-  'account-activity': 'Everything one address does — optionally one category, or only above a value.',
-  'large-trade': 'Any trade over a threshold, chain-wide or on one token.',
-  'large-transfer': 'Any transfer over a threshold, chain-wide or of one token.',
-  price: 'A token crossing a price, in either direction.',
-  'health-factor': 'A position in one money market falling toward liquidation.',
-  referendum: 'Governance referenda entering the phases you care about.',
-  'tc-motion': 'Technical committee motions — proposals, member votes and outcomes.',
-  safety: 'Circuit breakers, pauses, freezes, lockdowns, the chain-wide withdraw limit filling up, the Wormhole bridge losing its backing or filling a rate limit, and old-governance (Democracy) proposals and referenda.',
-  extrinsic: 'A specific call, by pallet and method.',
-  event: 'A specific runtime event, by pallet and method.',
-  'protocol-revenue': 'An extrinsic earning the protocol more than a threshold — the protocol share, not the LPs\'.',
-  liquidation: 'A money-market position being liquidated, chain-wide or for one account.',
-  'mm-cap': 'A money market\'s borrow or supply cap being raised, lowered, reached, or opening up again — every reserve, or one token.',
-  block: 'One future block being reached. Fires once, then the alert deletes itself.',
-  'forum-reply': 'Someone replying to one of your posts or comments in the forum.',
-  'forum-mention': 'Someone mentioning your account (@address) in a forum post or comment.',
-  'forum-thread': 'A new comment in one forum thread you follow — use Follow on the thread itself.',
-  'gov-unvoted': 'A live referendum one account has not voted on (nor delegated for) coming within hours of its decision or confirmation end.',
-  'gov-unlockable': 'Part of one account\'s conviction-voting lock reaching the block from which it can be unlocked.',
+  'account-activity': 'Anything one account or tag does. You can narrow it by type or value.',
+  'large-trade': 'Trades above a value you set, in any token or just one.',
+  'large-transfer': 'Transfers above a value you set, of any token or just one.',
+  price: 'A token rising above or falling below a price.',
+  'health-factor': 'A loan getting close to liquidation. Below 1 it can be liquidated.',
+  referendum: 'Referenda reaching the stages you pick.',
+  'tc-motion': 'Proposals, votes and results of the technical committee.',
+  safety: 'Pauses, freezes, safety limits, Wormhole bridge problems and proposals in the old governance system.',
+  extrinsic: 'Any extrinsic that makes the call you name, e.g. Omnipool.sell.',
+  event: 'Any event with the name you pick, e.g. Referenda.Submitted.',
+  'protocol-revenue': 'One extrinsic earning the protocol more than you set. Fees earned by liquidity providers do not count.',
+  liquidation: 'A loan being liquidated: anyone’s, or only the account or tag you pick.',
+  'mm-cap': 'The most that can be supplied or borrowed is changed, reached, or has room again.',
+  block: 'The chain reaching a block. You get one message, then the alert is deleted.',
+  'forum-reply': 'Someone replies to your post or comment in the forum.',
+  'forum-mention': 'Someone mentions your account (@address) in the forum.',
+  'forum-thread': 'A new comment in a forum thread.',
+  'gov-unvoted': 'A referendum is about to end and this account has not voted or delegated its vote.',
+  'gov-unlockable': 'HDX locked by this account’s votes can be unlocked.',
 }
 
 // The vote reminder's lead time, in hours: the server's bounds and default,
@@ -101,16 +101,31 @@ export const HEALTH_FACTOR_DEFAULT_MARKET = 'core'
 // The activity-type union the explorer feed routes accept. A rule naming a type
 // the feed cannot filter would silently never match.
 export const ACTIVITY_TYPES = ['all', 'transfer', 'trade', 'dca', 'liquidity', 'mm', 'xcm', 'stake', 'vote', 'otc', 'bond', 'intent', 'xcswap', 'juicer', 'bil'] as const
+// The activity filters' own words for the categories they offer, and the badge's for the rest.
+export const ACTIVITY_TYPE_LABELS: Record<typeof ACTIVITY_TYPES[number], string> = {
+  all: 'Everything', transfer: 'Transfer', trade: 'Trade', dca: 'DCA', liquidity: 'Liquidity', mm: 'Borrow', xcm: 'Cross-chain',
+  stake: 'Stake', vote: 'Vote', otc: 'OTC', bond: 'Bond', intent: 'Limit orders and other intents', xcswap: 'Cross-chain swap',
+  juicer: 'Juicer', bil: 'BIL',
+}
 
 // Referenda lifecycle phases the evaluator watches. `confirming` (entering the
 // confirmation period) and `confirmed` (surviving it) are two different moments,
 // and `confirm-aborted` is the fall back out of the former.
 export const REFERENDUM_PHASES = ['submitted', 'deciding', 'confirming', 'confirm-aborted', 'confirmed', 'executed', 'rejected', 'cancelled', 'timed-out', 'killed'] as const
 
+// How each phase reads on its chip.
+export const REFERENDUM_PHASE_LABELS: Record<typeof REFERENDUM_PHASES[number], string> = {
+  submitted: 'Submitted', deciding: 'Deciding', confirming: 'Confirming', 'confirm-aborted': 'Back to deciding', confirmed: 'Confirmed',
+  executed: 'Executed', rejected: 'Rejected', cancelled: 'Cancelled', 'timed-out': 'Timed out', killed: 'Killed',
+}
+
 // Technical Committee motion phases the evaluator watches. Its own kind, never a
 // phase of `referendum`: committee business is not what somebody subscribing to
 // public referenda asked for, so nobody receives it without choosing it here.
 export const TC_MOTION_PHASES = ['proposed', 'voted', 'approved', 'disapproved', 'executed', 'closed'] as const
+export const TC_MOTION_PHASE_LABELS: Record<typeof TC_MOTION_PHASES[number], string> = {
+  proposed: 'Proposed', voted: 'Voted', approved: 'Approved', disapproved: 'Rejected', executed: 'Executed', closed: 'Closed',
+}
 
 // Everything the one security kind can alert on: the safety-timeline actions
 // the security service emits from indexed rows, and the Wormhole bridge states
@@ -124,6 +139,14 @@ export const SAFETY_KINDS = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
   'deficit', 'queued', 'released', 'fuse', 'egress', 'democracy',
 ] as const
+// How each reads on its chip. `limit` also carries the chain-wide withdraw lockdown,
+// so its label names both.
+export const SAFETY_KIND_LABELS: Record<typeof SAFETY_KINDS[number], string> = {
+  limit: 'Limit changed or withdrawals locked', pause: 'Paused', unpause: 'Resumed',
+  lockdown: 'Deposits locked', 'lockdown-lifted': 'Deposits reopened', freeze: 'Token frozen', unfreeze: 'Token unfrozen',
+  deficit: 'Bridge backing missing', queued: 'Bridge transfer held', released: 'Held transfer released',
+  fuse: 'Bridge limit almost used', egress: 'Withdraw limit almost used', democracy: 'Old governance',
+}
 // The three numeric floors, restated from the server's own schema defaults so the
 // form shows the values an omitted parameter would get: how much bridged supply
 // may go unbacked before `deficit` fires, how spent a rate limit has to be
@@ -214,7 +237,7 @@ export function isNotificationKind(value: unknown): value is NotificationKind {
 
 // Cooldown choices offered by the new-alert form. 0 = every match fires.
 export const COOLDOWN_CHOICES: { value: number; label: string }[] = [
-  { value: 0, label: 'Every match' },
+  { value: 0, label: 'Every time' },
   { value: 300, label: 'At most every 5 min' },
   { value: 3600, label: 'At most hourly' },
   { value: 86_400, label: 'At most daily' },
@@ -448,16 +471,16 @@ export function deleteRuleConfirmBody(rule: { name?: string; summary?: string })
 // the table is actually showing.
 export function clearInboxConfirmBody(total: number, shown: number): string {
   const scope = total > shown ? ` (the newest ${shown.toLocaleString('en-US')} are shown)` : ''
-  return `Clear all ${total.toLocaleString('en-US')} notification${total === 1 ? '' : 's'}${scope}? Alerts keep firing; this only empties the history.`
+  return `Clear all ${total.toLocaleString('en-US')} notification${total === 1 ? '' : 's'}${scope}? Your alerts stay on. The cleared messages cannot be restored.`
 }
 
 // How a rule's cooldown reads in the rules list.
 export function cooldownLabel(cooldownS: number): string {
-  if (!cooldownS) return 'every match'
-  if (cooldownS % 86_400 === 0) return `${cooldownS / 86_400}d`
-  if (cooldownS % 3600 === 0) return `${cooldownS / 3600}h`
-  if (cooldownS % 60 === 0) return `${cooldownS / 60}m`
-  return `${cooldownS}s`
+  if (!cooldownS) return 'every time'
+  if (cooldownS % 86_400 === 0) return `at most every ${cooldownS / 86_400}d`
+  if (cooldownS % 3600 === 0) return `at most every ${cooldownS / 3600}h`
+  if (cooldownS % 60 === 0) return `at most every ${cooldownS / 60}m`
+  return `at most every ${cooldownS}s`
 }
 
 // The subscribed state keeps the button's subject — two quick-add buttons both

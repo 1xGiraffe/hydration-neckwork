@@ -8,10 +8,10 @@ import { addressOption, AlertTargetPicker, type TargetOption } from './AlertTarg
 import { useFilterNames } from '../hooks/useExplorerData'
 import { useNotificationsOverview } from '../hooks/useNotifications'
 import {
-  ACTIVITY_TYPES, COOLDOWN_CHOICES, GOV_UNVOTED_LEAD_HOURS, GOV_UNVOTED_LEAD_PRESETS, HEALTH_FACTOR_DEFAULT, HEALTH_FACTOR_DEFAULT_MARKET, HEALTH_FACTOR_MAX, HEALTH_FACTOR_MIN,
+  ACTIVITY_TYPE_LABELS, ACTIVITY_TYPES, COOLDOWN_CHOICES, GOV_UNVOTED_LEAD_HOURS, GOV_UNVOTED_LEAD_PRESETS, HEALTH_FACTOR_DEFAULT, HEALTH_FACTOR_DEFAULT_MARKET, HEALTH_FACTOR_MAX, HEALTH_FACTOR_MIN,
   HEALTH_FACTOR_PRESETS, KIND_HINTS, KIND_LABELS, LARGE_VALUE_MIN_USD, NOTIFICATION_KINDS, PRICE_STEP_PCTS,
-  REFERENDUM_PHASES, SAFETY_DEFICIT_DEFAULT_USD, SELF_DELETING_KINDS, SAFETY_EGRESS_DEFAULT_PCT, SAFETY_FUSE_DEFAULT_PCT, SAFETY_KINDS,
-  TC_MOTION_PHASES, USD_FLOOR_PRESETS, isAddressLike,
+  REFERENDUM_PHASE_LABELS, REFERENDUM_PHASES, SAFETY_DEFICIT_DEFAULT_USD, SELF_DELETING_KINDS, SAFETY_EGRESS_DEFAULT_PCT, SAFETY_FUSE_DEFAULT_PCT, SAFETY_KIND_LABELS, SAFETY_KINDS,
+  TC_MOTION_PHASE_LABELS, TC_MOTION_PHASES, USD_FLOOR_PRESETS, isAddressLike,
   isForumKind, isForumThreadKey, isGovKind, isPalletNameLike, priceAtStep, priceStepLabel, readTarget, suggestPriceDirection, targetParams,
 } from '../notificationKinds'
 import type { AssetFilterItem, NotificationKind, NotificationMarket, NotificationRule, NotificationRuleInput, NotificationTarget } from '../types'
@@ -137,7 +137,7 @@ export function buildRuleParams(
       // (typed, never picked) is accepted verbatim, since the search endpoint
       // only knows accounts it has already seen.
       const target = sets.target ?? (isAddressLike(address) ? ({ kind: 'address', address } as const) : null)
-      if (!target) return { ok: false, error: 'Pick an account or tag to watch, or paste an SS58 or 0x address' }
+      if (!target) return { ok: false, error: 'Pick an account or tag, or paste an address' }
       const minUsd = num(v.minUsd ?? '')
       const action = (v.action ?? '').trim()
       return { ok: true, params: {
@@ -152,7 +152,7 @@ export function buildRuleParams(
     case 'large-trade':
     case 'large-transfer': {
       const minUsd = num(v.minUsd ?? '')
-      if (minUsd == null || minUsd < LARGE_VALUE_MIN_USD) return { ok: false, error: `Set a floor of at least $${LARGE_VALUE_MIN_USD}` }
+      if (minUsd == null || minUsd < LARGE_VALUE_MIN_USD) return { ok: false, error: `Enter an amount of at least $${LARGE_VALUE_MIN_USD}` }
       const assetId = num(v.assetId ?? '')
       return { ok: true, params: {
         minUsd,
@@ -168,7 +168,7 @@ export function buildRuleParams(
     // hundreds. Any floor at all is what keeps the rule from firing on everything.
     case 'protocol-revenue': {
       const minUsd = num(v.minUsd ?? '')
-      if (minUsd == null || minUsd < 1) return { ok: false, error: 'Set a floor of at least $1' }
+      if (minUsd == null || minUsd < 1) return { ok: false, error: 'Enter an amount of at least $1' }
       return { ok: true, params: { minUsd } }
     }
     // Liquidations are rare enough to need no floor, and the target is optional: with
@@ -195,7 +195,7 @@ export function buildRuleParams(
       // isolated and a borrower in two has two health factors. The market is sent
       // explicitly, default included, so a stored rule and the form agree.
       const target = sets.target ?? (isAddressLike(address) ? ({ kind: 'address', address } as const) : null)
-      if (!target) return { ok: false, error: 'Pick an account or tag to watch, or paste an SS58 or 0x address' }
+      if (!target) return { ok: false, error: 'Pick an account or tag, or paste an address' }
       const threshold = num(v.threshold ?? '') ?? HEALTH_FACTOR_DEFAULT
       if (threshold < HEALTH_FACTOR_MIN || threshold > HEALTH_FACTOR_MAX) {
         return { ok: false, error: `The threshold must be between ${HEALTH_FACTOR_MIN} and ${HEALTH_FACTOR_MAX}` }
@@ -228,13 +228,13 @@ export function buildRuleParams(
       const fusePct = num(v.fusePct ?? '')
       const egressPct = num(v.egressPct ?? '')
       if (watches('deficit') && deficitUsd != null && deficitUsd < 0) {
-        return { ok: false, error: 'The deficit floor cannot be negative' }
+        return { ok: false, error: 'The missing-backing amount cannot be negative' }
       }
       if (watches('fuse') && fusePct != null && (fusePct < 0 || fusePct > 100)) {
-        return { ok: false, error: 'The fuse threshold must be between 0 and 100' }
+        return { ok: false, error: 'The bridge limit must be between 0 and 100%' }
       }
       if (watches('egress') && egressPct != null && (egressPct < 0 || egressPct > 100)) {
-        return { ok: false, error: 'The withdraw-limit threshold must be between 0 and 100' }
+        return { ok: false, error: 'The withdraw limit must be between 0 and 100%' }
       }
       return { ok: true, params: {
         ...(kinds.length ? { kinds } : {}),
@@ -250,7 +250,7 @@ export function buildRuleParams(
       if (method && !isPalletNameLike(method)) return { ok: false, error: 'Enter a call name, e.g. sell' }
       const picked = sets.signerTarget
       const signer = (picked && picked.kind === 'address' ? picked.address : (v.signer ?? '')).trim()
-      if (signer && !isAddressLike(signer)) return { ok: false, error: 'The signer must be an SS58 or 0x address' }
+      if (signer && !isAddressLike(signer)) return { ok: false, error: 'The signer must be a valid address' }
       return { ok: true, params: {
         section,
         ...(method ? { method } : {}),
@@ -271,7 +271,7 @@ export function buildRuleParams(
       return { ok: true, params: {} }
     case 'forum-thread': {
       const threadKey = (v.threadKey ?? '').trim()
-      if (!isForumThreadKey(threadKey)) return { ok: false, error: 'Follow a thread from its own page (the Follow button above its comments)' }
+      if (!isForumThreadKey(threadKey)) return { ok: false, error: 'Open the thread and press the bell above its comments' }
       return { ok: true, params: { threadKey } }
     }
     // One account each, never a tag: a vote and a lock belong to one voter. The
@@ -280,11 +280,11 @@ export function buildRuleParams(
     case 'gov-unlockable': {
       const picked = sets.target
       const account = (picked && picked.kind === 'address' ? picked.address : address).trim()
-      if (!isAddressLike(account)) return { ok: false, error: 'Pick the account to watch, or paste an SS58 or 0x address' }
+      if (!isAddressLike(account)) return { ok: false, error: 'Pick an account, or paste its address' }
       if (kind === 'gov-unlockable') return { ok: true, params: { address: account } }
       const leadHours = num(v.leadHours ?? '') ?? GOV_UNVOTED_LEAD_HOURS.default
       if (!Number.isInteger(leadHours) || leadHours < GOV_UNVOTED_LEAD_HOURS.min || leadHours > GOV_UNVOTED_LEAD_HOURS.max) {
-        return { ok: false, error: `The lead time must be a whole number of hours from ${GOV_UNVOTED_LEAD_HOURS.min} to ${GOV_UNVOTED_LEAD_HOURS.max}` }
+        return { ok: false, error: `Enter a whole number of hours from ${GOV_UNVOTED_LEAD_HOURS.min} to ${GOV_UNVOTED_LEAD_HOURS.max}` }
       }
       return { ok: true, params: { address: account, leadHours } }
     }
@@ -309,8 +309,9 @@ export function actionOptions(type: string | undefined): { v: string; label: str
 
 // A set of on/off chips — referendum phases and safety kinds are both "any of
 // these", and none selected means all of them (the key is simply omitted).
-function ChipSet({ options, selected, onToggle, label, disabled }: {
+function ChipSet({ options, names, selected, onToggle, label, disabled }: {
   options: readonly string[]
+  names: Record<string, string>
   selected: string[]
   onToggle: (value: string) => void
   label: string
@@ -326,7 +327,7 @@ function ChipSet({ options, selected, onToggle, label, disabled }: {
           aria-pressed={selected.includes(option)}
           disabled={disabled}
           onClick={() => onToggle(option)}
-        >{option}</button>
+        >{names[option]}</button>
       ))}
     </div>
   )
@@ -501,9 +502,9 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
           </div>
           <div className="dialog-body">
             <Dialog.Description className="dialog-hint">
-              {preset ? `${KIND_HINTS[kind]} ` : ''}{isForumKind(kind)
-                ? 'Forum alerts fire for posts and comments written from now on — never for older ones.'
-                : 'Alerts run on finalized blocks only and never fire for backfilled history.'}
+              {preset || editRule ? `${KIND_HINTS[kind]} ` : ''}{isForumKind(kind)
+                ? 'You are alerted about new posts and comments only, not older ones.'
+                : 'You are alerted about new activity only, once it is final on the chain.'}
             </Dialog.Description>
             {error && <div className="dialog-error">{error}</div>}
             {/* Idempotent create: an identical rule was already there and was kept.
@@ -511,7 +512,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                 and the alert list is where anything more is done about it. */}
             {existingNote && (
               <div className="dialog-note">
-                You are already alerting on exactly this — your existing alert was kept.
+                You already have this alert. Nothing was changed.
               </div>
             )}
 
@@ -533,7 +534,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                 <input {...noAutofill} id="alert-thread" type="text" maxLength={160}
                   placeholder="e.g. opengov:450 or s248"
                   value={values.threadKey ?? ''} disabled={pending} onChange={e => set('threadKey', e.target.value)} />
-                <div className="muted" style={{ fontSize: 11 }}>Easier: open the discussion or referendum and press Follow above its comments.</div>
+                <div className="muted" style={{ fontSize: 11 }}>Easier: open the thread and press the bell above its comments.</div>
               </div>
             )}
 
@@ -555,7 +556,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                       value={values.leadHours ?? ''} disabled={pending} onChange={e => set('leadHours', e.target.value)} />
                     <PresetChips options={GOV_UNVOTED_LEAD_PRESETS} value={values.leadHours ?? String(GOV_UNVOTED_LEAD_HOURS.default)}
                       label="Lead time presets" disabled={pending} onPick={v => set('leadHours', v)} />
-                    <div className="muted" style={{ fontSize: 11 }}>Fires once when a referendum’s decision or confirmation end comes this close (once more if a confirmation aborts back to the decision end) — never for one already that close when you create the alert.</div>
+                    <div className="muted" style={{ fontSize: 11 }}>One reminder per referendum, and one more if its end moves later. None for a referendum that is already this close to its end.</div>
                   </div>
                 )}
               </>
@@ -567,7 +568,6 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                 <input {...noAutofill} id="alert-block" type="number" min={1} step={1} inputMode="numeric"
                   placeholder="e.g. 15172059"
                   value={values.block ?? ''} disabled={pending} onChange={e => set('block', e.target.value)} />
-                <div className="muted" style={{ fontSize: 11 }}>Fires once when this block is reached, then the alert deletes itself.</div>
               </div>
             )}
 
@@ -577,7 +577,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                     address, a tag by its name, the viewer's own account offered
                     before anything is typed. A tag watches every member's
                     position — membership is followed live. */}
-                <label htmlFor="alert-hf-target" className="field-label">Whose position</label>
+                <label htmlFor="alert-hf-target" className="field-label">Whose loan</label>
                 <AlertTargetPicker inputId="alert-hf-target" value={target} onChange={setTarget}
                   onTextChange={t => set('address', t)} disabled={pending} />
               </div>
@@ -588,7 +588,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                 {/* Optional, unlike the other target kinds: with nothing picked the
                     rule watches every liquidation on the chain, which is the common
                     case. A tag follows its membership live. */}
-                <label htmlFor="alert-liq-target" className="field-label">Whose position (optional)</label>
+                <label htmlFor="alert-liq-target" className="field-label">Whose loan (optional)</label>
                 <AlertTargetPicker inputId="alert-liq-target" value={target} onChange={setTarget}
                   onTextChange={t => set('address', t)} disabled={pending} />
               </div>
@@ -597,15 +597,12 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
             {(kind === 'liquidation' || kind === 'protocol-revenue') && (
               <div className="field">
                 <label htmlFor="alert-min-rev">
-                  {kind === 'protocol-revenue' ? 'Protocol earns over (USD)' : 'Position over (USD, optional)'}
+                  {kind === 'protocol-revenue' ? 'Protocol earns over (USD)' : 'Only above (USD, optional)'}
                 </label>
                 <input {...noAutofill} id="alert-min-rev" type="number"
                   min={kind === 'protocol-revenue' ? 1 : 0}
                   placeholder={kind === 'protocol-revenue' ? '10' : 'any size'}
                   value={values.minUsd ?? ''} disabled={pending} onChange={e => set('minUsd', e.target.value)} />
-                {/* The protocol's own share of the fees, not the LPs'. A big routed
-                    swap can pay LPs handsomely and the protocol very little. */}
-                <div className="muted" style={{ fontSize: 11 }}>{KIND_HINTS[kind]}</div>
               </div>
             )}
 
@@ -615,7 +612,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                     account by name or address, a tag by its name. A tag target
                     follows the tag: accounts added to it later are watched too. */}
                 <div className="field">
-                  <label htmlFor="alert-target" className="field-label">Watch what</label>
+                  <label htmlFor="alert-target" className="field-label">Account or tag</label>
                   <AlertTargetPicker inputId="alert-target" value={target} onChange={setTarget}
                     onTextChange={t => set('address', t)} disabled={pending} />
                 </div>
@@ -626,7 +623,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                   <label htmlFor="alert-type">Category</label>
                   <select id="alert-type" value={values.type ?? 'all'} disabled={pending}
                     onChange={e => setValues(current => ({ ...current, type: e.target.value, action: '' }))}>
-                    {ACTIVITY_TYPES.map(t => <option key={t} value={t}>{t === 'all' ? 'Everything' : t}</option>)}
+                    {ACTIVITY_TYPES.map(t => <option key={t} value={t}>{ACTIVITY_TYPE_LABELS[t]}</option>)}
                   </select>
                 </div>
                 {/* The actions a category HAS, from the same map the activity
@@ -641,7 +638,6 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                       <option value="">Any action</option>
                       {actionOptions(values.type).map(a => <option key={a.v} value={a.v}>{a.label}</option>)}
                     </select>
-                    <div className="muted" style={{ fontSize: 11 }}>The action label the activity feed shows, within the category above.</div>
                   </div>
                 )}
                 <div className="field">
@@ -690,20 +686,17 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                     <option value={shownMarket}>{shownMarket === HEALTH_FACTOR_DEFAULT_MARKET ? 'Primary money market' : shownMarket}</option>
                   )}
                 </select>
-                <div className="muted" style={{ fontSize: 11 }}>
-                  {kind === 'health-factor'
-                    ? 'Each market has its own health factor; this rule watches this one only.'
-                    : 'Every capped reserve of this market, on both the borrow and the supply side.'}
-                </div>
+                {kind === 'health-factor' && (
+                  <div className="muted" style={{ fontSize: 11 }}>Each market has its own health factor. This alert watches only this one.</div>
+                )}
               </div>
             )}
 
             {kind === 'mm-cap' && (
               <div className="field">
                 <label className="field-label">Token</label>
-                <Combo value={values.assetId ?? ''} placeholder="Every reserve" label="Token"
+                <Combo value={values.assetId ?? ''} placeholder="Every token" label="Token"
                   options={tokenOptions} onChange={v => set('assetId', v)} />
-                <div className="muted" style={{ fontSize: 11 }}>Optional — narrow to one reserve, e.g. HOLLAR.</div>
               </div>
             )}
 
@@ -739,11 +732,11 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                 behaving the way its owner expects. */}
             {kind === 'large-trade' && (
               <div className="field">
-                <label htmlFor="alert-dca-start">DCA schedules</label>
+                <label htmlFor="alert-dca-start">DCA orders</label>
                 <select id="alert-dca-start" value={values.dcaStart === 'no' ? 'no' : 'yes'} disabled={pending}
                   onChange={e => set('dcaStart', e.target.value)}>
-                  <option value="yes">Also alert when one starts at this rate per hour</option>
-                  <option value="no">Only alert on individual trades</option>
+                  <option value="yes">Also new DCAs trading this much per hour</option>
+                  <option value="no">Only single trades</option>
                 </select>
               </div>
             )}
@@ -791,9 +784,6 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                     <option value="above">Rises above</option>
                     <option value="below">Falls below</option>
                   </select>
-                  {currentPrice != null && values.direction == null && num(values.price ?? '') != null && (
-                    <div className="muted" style={{ fontSize: 11 }}>Suggested from the price you entered — change it if you meant the other way.</div>
-                  )}
                 </div>
               </>
             )}
@@ -801,20 +791,20 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
             {kind === 'referendum' && (
               <>
                 <div className="field">
-                  <label className="field-label">Phases</label>
-                  <ChipSet options={REFERENDUM_PHASES} selected={phases} label="Referendum phases" disabled={pending}
+                  <label className="field-label">Stages</label>
+                  <ChipSet options={REFERENDUM_PHASES} names={REFERENDUM_PHASE_LABELS} selected={phases} label="Referendum phases" disabled={pending}
                     onToggle={value => setPhases(current => toggle(current, value))} />
-                  <div className="muted" style={{ fontSize: 11 }}>{phases.length ? `${phases.length} selected` : 'None selected — every phase.'}</div>
+                  <div className="muted" style={{ fontSize: 11 }}>{phases.length ? `${phases.length} selected` : 'Select none to get them all.'}</div>
                 </div>
               </>
             )}
 
             {kind === 'tc-motion' && (
               <div className="field">
-                <label className="field-label">Phases</label>
-                <ChipSet options={TC_MOTION_PHASES} selected={motionPhases} label="Motion phases" disabled={pending}
+                <label className="field-label">Stages</label>
+                <ChipSet options={TC_MOTION_PHASES} names={TC_MOTION_PHASE_LABELS} selected={motionPhases} label="Motion phases" disabled={pending}
                   onToggle={value => setMotionPhases(current => toggle(current, value))} />
-                <div className="muted" style={{ fontSize: 11 }}>{motionPhases.length ? `${motionPhases.length} selected` : 'None selected — every phase.'}</div>
+                <div className="muted" style={{ fontSize: 11 }}>{motionPhases.length ? `${motionPhases.length} selected` : 'Select none to get them all.'}</div>
               </div>
             )}
 
@@ -828,13 +818,13 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
               <>
                 <div className="field">
                   <label className="field-label">Events</label>
-                  <ChipSet options={SAFETY_KINDS} selected={safetyKinds} label="Security event kinds" disabled={pending}
+                  <ChipSet options={SAFETY_KINDS} names={SAFETY_KIND_LABELS} selected={safetyKinds} label="Security event kinds" disabled={pending}
                     onToggle={value => setSafetyKinds(current => toggle(current, value))} />
-                  <div className="muted" style={{ fontSize: 11 }}>{safetyKinds.length ? `${safetyKinds.length} selected` : 'None selected — every security event.'}</div>
+                  <div className="muted" style={{ fontSize: 11 }}>{safetyKinds.length ? `${safetyKinds.length} selected` : 'Select none to get them all.'}</div>
                 </div>
                 {(!safetyKinds.length || safetyKinds.includes('deficit')) && (
                   <div className="field">
-                    <label htmlFor="alert-safety-deficit">Deficit over (USD)</label>
+                    <label htmlFor="alert-safety-deficit">Missing backing over (USD)</label>
                     <input {...noAutofill} id="alert-safety-deficit" type="number" min={0}
                       placeholder={String(SAFETY_DEFICIT_DEFAULT_USD)}
                       value={values.deficitUsd ?? ''} disabled={pending} onChange={e => set('deficitUsd', e.target.value)} />
@@ -842,13 +832,13 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                         is what separates the seeded noise from supply that has
                         genuinely lost its backing. */}
                     <div className="muted" style={{ fontSize: 11 }}>
-                      How much bridged supply may go unbacked before this alerts.
+                      Alerts when bridged tokens worth more than this have no backing.
                     </div>
                   </div>
                 )}
                 {(!safetyKinds.length || safetyKinds.includes('fuse')) && (
                   <div className="field">
-                    <label htmlFor="alert-safety-fuse">Fuse threshold (%)</label>
+                    <label htmlFor="alert-safety-fuse">Bridge limit used (%)</label>
                     <input {...noAutofill} id="alert-safety-fuse" type="number" min={0} max={100}
                       placeholder={String(SAFETY_FUSE_DEFAULT_PCT)}
                       value={values.fusePct ?? ''} disabled={pending} onChange={e => set('fusePct', e.target.value)} />
@@ -856,13 +846,13 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                         transfer is held for a whole window, so the alert is
                         worth having while there is still headroom to use. */}
                     <div className="muted" style={{ fontSize: 11 }}>
-                      How much of a bridge rate limit may be spent before this alerts.
+                      Alerts when this share of a bridge limit is used. Beyond the limit, transfers are held.
                     </div>
                   </div>
                 )}
                 {(!safetyKinds.length || safetyKinds.includes('egress')) && (
                   <div className="field">
-                    <label htmlFor="alert-safety-egress">Withdraw limit threshold (%)</label>
+                    <label htmlFor="alert-safety-egress">Withdraw limit used (%)</label>
                     <input {...noAutofill} id="alert-safety-egress" type="number" min={0} max={100}
                       placeholder={String(SAFETY_EGRESS_DEFAULT_PCT)}
                       value={values.egressPct ?? ''} disabled={pending} onChange={e => set('egressPct', e.target.value)} />
@@ -870,7 +860,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                         so the meter never reads 100%: 99% is "full", and alerts
                         whatever this threshold is. */}
                     <div className="muted" style={{ fontSize: 11 }}>
-                      How full the chain-wide withdraw limit may get before this warns; a full limit (99%) always alerts. The other events have no threshold.
+                      Alerts when this share of the chain’s withdraw limit is used, and always when it is full (99%).
                     </div>
                   </div>
                 )}
@@ -892,7 +882,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                 <div className="field">
                   <label htmlFor="alert-method">{kind === 'event' ? 'Event' : 'Call'}</label>
                   <Combo inputId="alert-method" value={values.method ?? ''} freeText options={methods}
-                    placeholder={values.section ? 'Any in this pallet' : 'Optional — any'}
+                    placeholder={values.section ? 'Any in this pallet' : 'Any'}
                     label={kind === 'event' ? 'Event' : 'Call'}
                     onChange={v => set('method', v)} />
                 </div>
@@ -913,17 +903,16 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                     accounts: a signer is one address, so a tag row here would offer
                     something this parameter cannot express. */}
                 <div className="field">
-                  <label htmlFor="alert-signer" className="field-label">Signer</label>
+                  <label htmlFor="alert-signer" className="field-label">Signer (optional)</label>
                   <AlertTargetPicker inputId="alert-signer" value={signerTarget} addressOnly
                     onChange={setSignerTarget} onTextChange={t => set('signer', t)} disabled={pending} />
-                  <div className="muted" style={{ fontSize: 11 }}>Optional — any signer when empty.</div>
                 </div>
               </>
             )}
 
             <div className="field">
-              <label htmlFor="alert-name">Name</label>
-              <input {...noAutofill} id="alert-name" placeholder="Optional — how it reads in your list" maxLength={64}
+              <label htmlFor="alert-name">Name (optional)</label>
+              <input {...noAutofill} id="alert-name" placeholder="Shown in your list of alerts" maxLength={64}
                 value={name} disabled={pending} onChange={e => setName(e.target.value)} />
             </div>
             {!SELF_DELETING_KINDS.includes(kind) && <div className="field">

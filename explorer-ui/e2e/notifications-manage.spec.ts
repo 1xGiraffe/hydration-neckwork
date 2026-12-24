@@ -110,7 +110,7 @@ test('the channels tab is marked when rules exist with nowhere to deliver', asyn
   await page.goto('/notifications?tab=alerts')
   const channels = tab(page, 'Channels')
   await expect(channels.locator('.tab-dot')).toHaveCount(1)
-  await expect(channels).toHaveAttribute('title', 'No channel linked — alerts only land in your inbox')
+  await expect(channels).toHaveAttribute('title', 'No channel linked: alerts arrive only in this inbox')
 
   // Link one, and the mark goes with it.
   await channels.click()
@@ -159,20 +159,20 @@ test('the rules list renders each kind, its summary, its channel routing and its
   await expect(whale.locator('.badge.notif-kind')).toHaveText('Large trade')
   await expect(whale.locator('.notif-row-meta')).toHaveText('trades over $10k on HDX')
   await expect(whale.locator('td[data-label="Channels"]')).toHaveText('All channels')
-  await expect(whale.locator('td[data-label="Frequency"]')).toHaveText('every match')
+  await expect(whale.locator('td[data-label="Frequency"]')).toHaveText('every time')
 
   // An unnamed one reads as its summary, and a rule pinned to one channel
   // names that channel the same way the channels list does.
   const price = rules.filter({ hasText: 'HDX price above $0.03' })
   await expect(price.locator('.badge.notif-kind')).toHaveText('Price alert')
   await expect(price.locator('.notif-chip')).toHaveText('@hydrationwatcher')
-  await expect(price.locator('td[data-label="Frequency"]')).toHaveText('1h')
+  await expect(price.locator('td[data-label="Frequency"]')).toHaveText('at most every 1h')
 
   const muted = rules.filter({ hasText: 'Owl watch' })
   await expect(muted).toHaveClass(/notif-rule-muted/)
   await expect(muted.locator('.badge.pending')).toHaveText('muted')
   await expect(muted.getByRole('button', { name: 'Unmute' })).toBeVisible()
-  await expect(muted.locator('td[data-label="Frequency"]')).toHaveText('5m')
+  await expect(muted.locator('td[data-label="Frequency"]')).toHaveText('at most every 5m')
 
   // A tag target renders as the tag itself — its icon, its colour, how many
   // accounts wear it — and leads to the tag, not to one of its members.
@@ -199,7 +199,7 @@ test('creates an account-activity alert from the New alert dialog', async ({ pag
   const dialog = page.locator('.dialog')
   await expect(dialog.locator('.dialog-head h2')).toHaveText('New alert')
   // The form says the invariant out loud, on the surface where a rule is born.
-  await expect(dialog.locator('.dialog-hint')).toContainText('never fire for backfilled history')
+  await expect(dialog.locator('.dialog-hint')).toContainText('new activity only')
 
   await dialog.locator('#alert-kind').selectOption('account-activity')
   // An address the search has never seen is still a target: typed straight
@@ -226,7 +226,7 @@ test('creates an account-activity alert from the New alert dialog', async ({ pag
   await expect(page.locator('.dialog')).toHaveCount(0)
   const row = page.locator('.sec-title-row + .panel tbody tr', { hasText: 'Treasury watch' })
   await expect(row.locator('.badge.notif-kind')).toHaveText('Account activity')
-  await expect(row.locator('td[data-label="Frequency"]')).toHaveText('5m')
+  await expect(row.locator('td[data-label="Frequency"]')).toHaveText('at most every 5m')
   await expect.poll(() => userMock.state.notifications.rules.map(r => r.kind)).toEqual(['account-activity'])
 })
 
@@ -321,7 +321,7 @@ test('a bad parameter is refused before a round trip, and the dialog stays open 
   await dialog.locator('#alert-target').fill('not-an-address')
   await dialog.getByRole('button', { name: 'Create alert' }).click()
 
-  await expect(dialog.locator('.dialog-error')).toContainText('Pick an account or tag to watch')
+  await expect(dialog.locator('.dialog-error')).toContainText('Pick an account or tag')
   expect(userMock.state.notifications.rules).toHaveLength(0)
 
   // Correcting it submits the same form, no reopen needed.
@@ -393,7 +393,7 @@ test('the quick-add row creates a chain-wide alert in one click, and reads as su
   // (and would read the same on another device).
   await page.reload()
   await expect(page.locator('.notif-quick-add').getByRole('button', { name: 'Watching referenda ✓' })).toBeVisible()
-  await expect(page.locator('.notif-quick-add').getByRole('button', { name: 'Watch safety actions' })).toBeVisible()
+  await expect(page.locator('.notif-quick-add').getByRole('button', { name: 'Watch security events' })).toBeVisible()
 
   // …and it is a toggle: clicking it removes the rule it stands for — through
   // the same confirm the rules table uses, since switching an alert off IS
@@ -411,17 +411,17 @@ test('cancelling the toggle-off keeps the alert', async ({ page, userMock }) => 
   await seedSession(page, userMock)
 
   await page.goto('/notifications?tab=alerts')
-  await page.locator('.notif-quick-add').getByRole('button', { name: 'Watch safety actions' }).click()
-  const alerting = page.locator('.notif-quick-add').getByRole('button', { name: 'Watching safety actions ✓' })
+  await page.locator('.notif-quick-add').getByRole('button', { name: 'Watch security events' }).click()
+  const alerting = page.locator('.notif-quick-add').getByRole('button', { name: 'Watching security events ✓' })
   await expect(alerting).toBeVisible()
 
   await alerting.click()
-  await expect(confirm(page)).toContainText('Delete "Safety actions"?')
+  await expect(confirm(page)).toContainText('Delete "Security"?')
   await confirm(page).getByRole('button', { name: 'Cancel' }).click()
   await expect(confirm(page)).toHaveCount(0)
   await page.waitForTimeout(500)
   expect(userMock.state.notifications.rules.map(r => r.kind)).toEqual(['safety'])
-  await expect(page.locator('.notif-quick-add').getByRole('button', { name: 'Watching safety actions ✓' })).toBeVisible()
+  await expect(page.locator('.notif-quick-add').getByRole('button', { name: 'Watching security events ✓' })).toBeVisible()
 })
 
 // Two clicks inside one tick — before any re-render can disable the button —
@@ -436,10 +436,10 @@ test('a double click on a subscribe button creates exactly one rule', async ({ p
   })
 
   await page.goto('/notifications?tab=alerts')
-  await expect(page.locator('.notif-quick-add').getByRole('button', { name: 'Watch safety actions' })).toBeVisible()
+  await expect(page.locator('.notif-quick-add').getByRole('button', { name: 'Watch security events' })).toBeVisible()
   await page.evaluate(() => {
     const button = [...document.querySelectorAll('.notif-quick-add button')]
-      .find(b => b.textContent?.includes('Watch safety actions')) as HTMLButtonElement
+      .find(b => b.textContent?.includes('Watch security events')) as HTMLButtonElement
     button.click()
     button.click()
   })
@@ -460,7 +460,7 @@ test('linking Telegram shows a deep link and a code, then flips to the linked ac
     .toHaveAttribute('href', `https://t.me/${E2E_TELEGRAM_BOT}?start=${E2E_TELEGRAM_LINK_CODE}`)
   // The code itself is shown too, for a desktop browser handing it to a phone.
   await expect(panel.locator('.notif-link-code .mono')).toHaveText(`/start ${E2E_TELEGRAM_LINK_CODE}`)
-  await expect(panel).toContainText('keep it to yourself')
+  await expect(panel).toContainText('Keep this code to yourself')
   await expect.poll(() => userMock.state.notifications.telegramLinks[E2E_TELEGRAM_LINK_CODE]).toBe('pending')
 
   // Someone taps /start in the bot.
@@ -485,7 +485,7 @@ test('unlinking Telegram asks first, and names the chat', async ({ page, userMoc
   const telegram = page.locator('.notif-panel .notif-row', { hasText: '@hydrationwatcher' })
   await telegram.getByRole('button', { name: 'Unlink' }).click()
   await expect(confirm(page).locator('.dialog-head h2')).toHaveText('Unlink Telegram')
-  await expect(confirm(page)).toContainText('Unlink "@hydrationwatcher"? Alerts stop arriving in that chat.')
+  await expect(confirm(page)).toContainText('Unlink "@hydrationwatcher"? Alerts stop arriving in that chat until you link it again.')
 
   await confirm(page).getByRole('button', { name: 'Cancel' }).click()
   await expect(confirm(page)).toHaveCount(0)
@@ -515,7 +515,7 @@ test('clearing the inbox asks first, then empties it and clears the badge', asyn
   const clear = page.getByRole('button', { name: 'Clear inbox' })
   await clear.click()
   await expect(confirm(page).locator('.dialog-head h2')).toHaveText('Clear inbox')
-  await expect(confirm(page)).toContainText('Clear all 2 notifications? Alerts keep firing; this only empties the history.')
+  await expect(confirm(page)).toContainText('Clear all 2 notifications? Your alerts stay on. The cleared messages cannot be restored.')
 
   // Cancelling keeps the history.
   await confirm(page).getByRole('button', { name: 'Cancel' }).click()
@@ -542,8 +542,8 @@ test('a deployment with no push or bot configured says so instead of offering th
   userMock.state.notifications.telegramBot = ''
 
   await page.goto('/notifications?tab=channels')
-  await expect(page.locator('.notif-note', { hasText: 'Web Push is not configured on this deployment.' })).toBeVisible()
-  await expect(page.locator('.notif-note', { hasText: 'Telegram is not configured on this deployment.' })).toBeVisible()
+  await expect(page.locator('.notif-note', { hasText: 'Push notifications are not available on this site.' })).toBeVisible()
+  await expect(page.locator('.notif-note', { hasText: 'Telegram alerts are not available on this site.' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Enable push' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Link Telegram' })).toHaveCount(0)
 })

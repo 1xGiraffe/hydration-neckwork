@@ -147,10 +147,10 @@ describe('describeRule', () => {
     expect(describeRule('large-transfer', { assetId: 0, minUsd: 10_000 }, symbolOf)).toBe('transfers over $10k of HDX')
     expect(describeRule('price', { assetId: 0, direction: 'below', price: 0.005 }, symbolOf)).toBe('HDX price below $0.005')
     expect(describeRule('health-factor', { address: SS58, threshold: 1.1 })).toContain('health factor below 1.1')
-    expect(describeRule('referendum', { phases: ['deciding'] })).toBe('referenda — deciding')
-    expect(describeRule('tc-motion', {})).toBe('technical committee motions — any phase')
-    expect(describeRule('tc-motion', { phases: ['voted', 'approved'] })).toBe('technical committee motions — voted, approved')
-    expect(describeRule('safety', {})).toBe('Security · every action')
+    expect(describeRule('referendum', { phases: ['deciding'] })).toBe('referenda: deciding')
+    expect(describeRule('tc-motion', {})).toBe('technical committee motions: any step')
+    expect(describeRule('tc-motion', { phases: ['voted', 'approved'] })).toBe('technical committee motions: voted, approved')
+    expect(describeRule('safety', {})).toBe('Security: everything')
     expect(describeRule('extrinsic', { section: 'Utility', success: false })).toBe('extrinsic Utility.* (failed)')
     expect(describeRule('event', { section: 'Balances', method: 'Slashed' })).toBe('event Balances.Slashed')
     expect(REFERENDUM_PHASES.length).toBeGreaterThan(0)
@@ -167,7 +167,7 @@ describe('describeRule', () => {
     expect(describeRule('large-transfer', { minUsd: 250 })).toBe('transfers over $250')
     expect(describeRule('account-activity', { address: SS58, minUsd: 1_500 })).toBe('any activity over $1.5k')
     expect(describeRule('protocol-revenue', { minUsd: 1_500 })).toBe('extrinsics earning the protocol over $1.5k')
-    expect(describeRule('safety', { kinds: ['deficit'], deficitUsd: 1_500 })).toBe('Security · deficit ≥ $1.5k · deficit')
+    expect(describeRule('safety', { kinds: ['deficit'], deficitUsd: 1_500 })).toBe('Security: bridge backing missing ($1.5k or more)')
   })
 
   // A tag target names a group, so the summary names the group — and says so
@@ -214,7 +214,7 @@ describe('money-market rules name their market', () => {
     expect(parseRuleParams('mm-cap', { market: 'gigahdx', assetId: 222 }).ok).toBe(true)
     expect(parseRuleParams('mm-cap', {}).ok).toBe(false)
     expect(parseRuleParams('mm-cap', { market: 'gigahdx', minUsd: 5 }).ok).toBe(false)
-    expect(KIND_LABELS['mm-cap']).toBe('Money market cap')
+    expect(KIND_LABELS['mm-cap']).toBe('Supply or borrow cap')
   })
 
   it('names the market in a summary unless it is the primary one', () => {

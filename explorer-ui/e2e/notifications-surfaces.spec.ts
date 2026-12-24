@@ -166,7 +166,7 @@ test('the asset page opens trade and transfer alerts on a $10k floor, editable',
   // reporting an error or quietly making a duplicate.
   await transfer.click()
   await dialog.getByRole('button', { name: 'Save alert' }).click()
-  await expect(dialog.locator('.dialog-note')).toContainText('already alerting on exactly this')
+  await expect(dialog.locator('.dialog-note')).toContainText('already have this alert')
   await expect(dialog.locator('.dialog-error')).toHaveCount(0)
   await expect.poll(() => userMock.state.notifications.rules).toHaveLength(2)
 })

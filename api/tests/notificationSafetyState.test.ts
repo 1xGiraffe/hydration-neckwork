@@ -158,14 +158,14 @@ describe('the unified security kind', () => {
   })
 
   it('describes itself in one line, naming a floor only for an event it watches', () => {
-    expect(describeRule('safety', {})).toBe('Security · every action')
-    expect(describeRule('safety', { kinds: ['freeze'] })).toBe('Security · freeze')
+    expect(describeRule('safety', {})).toBe('Security: everything')
+    expect(describeRule('safety', { kinds: ['freeze'] })).toBe('Security: token frozen')
     expect(describeRule('safety', { kinds: ['deficit', 'fuse'] }))
-      .toBe('Security · deficit ≥ $100, fuse ≥ 90% · deficit, fuse')
+      .toBe('Security: bridge backing missing ($100 or more), bridge limit almost used (90% or more)')
     expect(describeRule('safety', { kinds: ['deficit'], deficitUsd: 5_000 }))
-      .toBe('Security · deficit ≥ $5k · deficit')
+      .toBe('Security: bridge backing missing ($5k or more)')
     expect(describeRule('safety', { kinds: ['egress'], egressPct: 80 }))
-      .toBe('Security · egress ≥ 80% · egress')
+      .toBe('Security: withdraw limit almost used (80% or more)')
   })
 })
 

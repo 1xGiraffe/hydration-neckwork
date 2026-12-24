@@ -64,7 +64,7 @@ export function NotifyButton({ rule, label = 'Get notified', title, variant = 'b
         disabled={busy}
         aria-pressed={existing ? true : undefined}
         title={existing
-          ? 'Alerting — click to stop'
+          ? 'You get alerts for this. Click to stop.'
           : (title ?? (session ? 'Create an alert for this' : 'Sign in to get alerts for this'))}
         onClick={() => {
           setError(null)

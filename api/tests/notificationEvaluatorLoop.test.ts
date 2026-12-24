@@ -230,7 +230,7 @@ describe('evaluator delivery', () => {
     await flush()
     expect(inbox()).toHaveLength(6)
     expect(sends).toHaveLength(MAX_OUTBOUND_SENDS)
-    expect(sends[0]).toContain('2 × Event matcher')
+    expect(sends[0]).toContain('2 × Chain event')
     for (const one of sends.slice(1)) expect(one).not.toContain('×')
     expect(evaluatorCounters().coalesced).toBe(1)
   })
@@ -245,7 +245,7 @@ describe('evaluator delivery', () => {
     await flush()
     expect(inbox()).toHaveLength(3)
     expect(sends).toHaveLength(2)
-    expect(sends[0]).toContain('2 × Event matcher')
+    expect(sends[0]).toContain('2 × Chain event')
     expect(sends[1]).not.toContain('×')
   })
 
@@ -298,13 +298,13 @@ describe('evaluator delivery', () => {
     const rows = inbox()
     expect(rows).toHaveLength(21)                  // 20 detail rows plus one digest
     expect(client.inserts.filter(i => i.table.endsWith('user_notification_inbox'))).toHaveLength(before + 1)
-    expect(rows.at(-1)?.title).toBe('80 × Event matcher')
+    expect(rows.at(-1)?.title).toBe('80 × Chain event')
     // Outbound is bounded by the per-tick cap however many blocks matched: the
     // oldest blocks collapse into one digest, the newest keep their own message
     // (two matches per block here, so each of those is itself a 2x digest).
     expect(sends).toHaveLength(MAX_OUTBOUND_SENDS)
-    expect(sends[0]).toContain('92 × Event matcher')
-    for (const one of sends.slice(1)) expect(one).toContain('2 × Event matcher')
+    expect(sends[0]).toContain('92 × Chain event')
+    for (const one of sends.slice(1)) expect(one).toContain('2 × Chain event')
   })
 
   // "At most daily" is one message per period: the tick that opens it sends one
@@ -318,7 +318,7 @@ describe('evaluator delivery', () => {
     await flush()
     expect(inbox()).toHaveLength(3)
     expect(sends).toHaveLength(1)
-    expect(sends[0]).toContain('3 × Event matcher')
+    expect(sends[0]).toContain('3 × Chain event')
   })
 
   // The cooldown clock lived in process memory, so every restart let an

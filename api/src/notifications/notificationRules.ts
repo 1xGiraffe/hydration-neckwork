@@ -388,6 +388,18 @@ export function threadKeyLabel(threadKey: string): string {
   const label = labels[m[1]] ?? 'post'
   return /^0x/.test(m[2]) ? `${label} ${m[2].slice(0, 8)}…` : `${label} #${m[2]}`
 }
+// How a rule's own codes read in its sentence, in the words of the form that makes it
+// (explorer-ui/src/notificationKinds.ts). An unlisted code reads as itself.
+const PHASE_WORDS: Record<string, string> = {
+  'confirm-aborted': 'back to deciding', 'timed-out': 'timed out', disapproved: 'rejected',
+}
+const SAFETY_WORDS: Record<string, string> = {
+  limit: 'limit changed or withdrawals locked', pause: 'paused', unpause: 'resumed',
+  lockdown: 'deposits locked', 'lockdown-lifted': 'deposits reopened', freeze: 'token frozen', unfreeze: 'token unfrozen',
+  deficit: 'bridge backing missing', queued: 'bridge transfer held', released: 'held transfer released',
+  fuse: 'bridge limit almost used', egress: 'withdraw limit almost used', democracy: 'old governance',
+}
+const phaseWords = (phases: readonly string[] | undefined): string => phases?.length ? phases.map(p => PHASE_WORDS[p] ?? p).join(', ') : 'any step'
 const marketLabel = (key: string, labelOf?: MarketLabelLookup): string => labelOf?.(key) ?? key
 
 // One line describing what a rule watches, used by the rules list, the inbox
@@ -446,23 +458,21 @@ export function describeRule(
     }
     case 'referendum': {
       const p = parsed.params as RuleParams['referendum']
-      return `referenda — ${p.phases?.length ? p.phases.join(', ') : 'any phase'}`
+      return `referenda: ${phaseWords(p.phases)}`
     }
     case 'tc-motion': {
       const p = parsed.params as RuleParams['tc-motion']
-      return `technical committee motions — ${p.phases?.length ? p.phases.join(', ') : 'any phase'}`
+      return `technical committee motions: ${phaseWords(p.phases)}`
     }
     case 'safety': {
       const p = parsed.params as RuleParams['safety']
       // A floor is stated only for an event the rule NAMES. An unnarrowed rule
       // watches everything and reads as such; spelling out both defaults it
       // never chose would bury what it actually watches.
-      const floors: string[] = []
-      if (p.kinds?.includes('deficit')) floors.push(`deficit ≥ ${compactUsd(p.deficitUsd)}`)
-      if (p.kinds?.includes('fuse')) floors.push(`fuse ≥ ${p.fusePct}%`)
-      if (p.kinds?.includes('egress')) floors.push(`egress ≥ ${p.egressPct}%`)
-      const events = p.kinds?.length ? p.kinds.join(', ') : 'every action'
-      return `Security · ${floors.length ? `${floors.join(', ')} · ` : ''}${events}`
+      const floors: Record<string, string> = {
+        deficit: ` (${compactUsd(p.deficitUsd)} or more)`, fuse: ` (${p.fusePct}% or more)`, egress: ` (${p.egressPct}% or more)`,
+      }
+      return `Security: ${p.kinds?.length ? p.kinds.map(k => `${SAFETY_WORDS[k] ?? k}${floors[k] ?? ''}`).join(', ') : 'everything'}`
     }
     case 'extrinsic': {
       const p = parsed.params as RuleParams['extrinsic']
@@ -519,13 +529,13 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
   price: 'Price alert',
   'health-factor': 'Health factor',
   referendum: 'Referendum',
-  'tc-motion': 'TC motion',
+  'tc-motion': 'Technical committee motion',
   safety: 'Security',
-  extrinsic: 'Extrinsic matcher',
-  event: 'Event matcher',
+  extrinsic: 'Extrinsic',
+  event: 'Chain event',
   'protocol-revenue': 'Protocol Revenue',
   liquidation: 'Liquidation',
-  'mm-cap': 'Money market cap',
+  'mm-cap': 'Supply or borrow cap',
   block: 'Future block',
   'forum-reply': 'Forum replies',
   'forum-mention': 'Forum mentions',

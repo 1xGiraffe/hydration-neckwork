@@ -412,7 +412,7 @@ export function notificationIdFor(ruleId: string, identity: string): string {
 // words. What identifies a buzz is its wording AT A BLOCK — rules whose wording
 // differs are telling the reader different things and both still arrive, and
 // the block keeps a rule's OWN per-block messages apart when a catch-up window
-// renders several of them identically ("2 × Event matcher" for block after
+// renders several of them identically ("2 × Chain event" for block after
 // block), which the outbound split exists to separate.
 export function outboundIdentity(accountId: string, blockHeight: number, message: RenderedNotification): string {
   return createHash('sha256')
@@ -1056,8 +1056,8 @@ const BOND_SALE_HEADLINE: Record<string, Record<string, string>> = {
 const JUICER_HEADLINE: Record<string, string> = {
   Deposit: 'Juicer deposit', Withdraw: 'Juicer withdrawal requested', Unwind: 'Juicer withdrawal unwinding',
   Settle: 'Juicer withdrawal settled', Claim: 'Juicer withdrawal claimed', ClaimSurplus: 'Juicer surplus claimed',
-  Harvest: 'Juicer harvest', Rebalance: 'Juicer rebalance', Delever: 'Juicer de-lever',
-  Lever: 'Juicer loop levered', Unlever: 'Juicer loop unlevered',
+  Harvest: 'Juicer harvest', Rebalance: 'Juicer rebalance', Delever: 'Juicer debt repaid',
+  Lever: 'Juicer loop increased', Unlever: 'Juicer loop reduced',
 }
 const JUICER_SLUG: Record<string, string> = {
   Deposit: 'juicer-deposit', Withdraw: 'juicer-withdraw', Unwind: 'juicer-unwind', Settle: 'juicer-settle',
@@ -1121,7 +1121,7 @@ function activityAmountLine(row: ActivityRow, viewerTag: ViewerTag): RenderPart[
 // the body names the member and their side, and the headline says what happened.
 const TC_MOTION_PHASE_LABEL: Record<TcMotionPhase, string> = {
   proposed: 'proposed', voted: 'voted', approved: 'approved',
-  disapproved: 'disapproved', executed: 'executed', closed: 'closed',
+  disapproved: 'rejected', executed: 'executed', closed: 'closed',
 }
 
 const PHASE_LABEL: Record<ReferendumPhase, string> = {
