@@ -259,6 +259,7 @@ function SummaryPartView({ part }: { part: SummaryPart }) {
   switch (part.t) {
     case 'text': return <>{part.v}</>
     case 'code': return <code className="wtd-code">{part.v}</code>
+    case 'quote': return <q className="wtd-quote">{part.v}</q>
     case 'account': return <Link to={paths.account(part.v)} className="hash mono">{F.shortAddr(part.v)}</Link>
     case 'asset': return <AssetName id={part.id} />
     case 'ref': return <Link to={paths.referendum('opengov', part.index)} className="hash">referendum #{part.index}</Link>

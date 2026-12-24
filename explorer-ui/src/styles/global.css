@@ -1994,6 +1994,9 @@ a.apx-mark-go:hover, a.apx-mark-go:active { text-decoration: underline; }
 .row { display: flex; align-items: center; gap: 10px; }
 .gap6 { gap: 6px; } .gap16 { gap: 16px; }
 .wrap-anywhere { word-break: break-all; }
+/* Bytes that are text: the words as written, and the bytes they came from. */
+.bytes-text { white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; }
+.bytes-raw { margin-top: 6px; font-size: 11px; color: var(--text-low); }
 
 /* utility */
 
@@ -3339,6 +3342,7 @@ a.gov-moment:hover { border-bottom-color: currentColor; }
 .gov-ref-links { gap: 8px; align-items: center; flex-wrap: wrap; }
 .gov-wtd { background: var(--bg-elev); border: 1px solid var(--separator); border-radius: 16px; padding: 16px 20px; font-size: 14.5px; line-height: 1.6; }
 .wtd-line { color: var(--text-high); overflow-wrap: anywhere; }
+.wtd-quote { display: block; margin-top: 8px; color: var(--text-medium); white-space: pre-wrap; overflow-wrap: anywhere; }
 .wtd-children { margin: 6px 0 2px; padding-left: 22px; color: var(--text-medium); font-size: 13.5px; }
 .wtd-children li { margin: 3px 0; }
 .wtd-children li::marker { color: var(--text-low); font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; }

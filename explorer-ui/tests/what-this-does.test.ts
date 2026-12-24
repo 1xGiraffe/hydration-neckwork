@@ -15,7 +15,7 @@ describe('what this does', () => {
     expect(text(line)).toBe('Runs 2 calls together (all succeed or none do):')
     expect(line.children!.map(text)).toEqual([
       'Sets the Omnipool weight cap of asset 0 to 22% of the pool',
-      'Cancels #248; whoever placed its deposits can then reclaim them',
+      'Cancels #248; its deposits can then be refunded',
     ])
   })
 
@@ -57,6 +57,29 @@ describe('what this does', () => {
     const tail = line.children!.map(text)
     expect(tail).toContain('…and 6 more calls (see the full call below)')
     expect(tail).toContain('Inside: transfers 1000000000000/12 HDX to <0x9999>')
+  })
+
+  it('reads through wrappers that only add gas or name the caller', () => {
+    const swap = { __kind: 'Router', value: { __kind: 'sell', assetIn: 10, assetOut: 0, amountIn: '700', minAmountOut: '1', route: [] } }
+    expect(text(summarizeCall({ pallet: 'Dispatcher', method: 'dispatch_with_extra_gas', args: { call: swap, extraGas: '1' } }))).toBe('Sells 700 of asset 10 for asset 0')
+    const asOrigin = { __kind: 'system', value: { __kind: 'Signed', value: `0x${'ab'.repeat(32)}` } }
+    expect(text(summarizeCall({ pallet: 'Utility', method: 'dispatch_as', args: { asOrigin, call: swap } }))).toBe('As <0xabab>, sells 700 of asset 10 for asset 0')
+    // An older record keeps the stored call behind a `Value` wrapper.
+    expect(text(summarizeCall({ pallet: 'Scheduler', method: 'schedule_after', args: { after: 5, call: { __kind: 'Value', value: swap } } }))).toBe('5 blocks later, sells 700 of asset 10 for asset 0')
+  })
+
+  it('says what a DCA trades, how often and its limit, on the side the order names', () => {
+    const owner = `0x${'cd'.repeat(32)}`
+    const dca = (order: object, totalAmount: string) => text(summarizeCall({ pallet: 'DCA', method: 'schedule', args: { schedule: { owner, period: 1200, totalAmount, order }, startExecutionBlock: null } }))
+    expect(dca({ __kind: 'Sell', assetIn: 10, assetOut: 0, amountIn: '5' }, '50')).toBe('Starts a DCA for <0xcdcd>: every 1,200 blocks it sells 5 of asset 10 for asset 0, up to 50 of asset 10 in total')
+    expect(dca({ __kind: 'Buy', assetIn: 10, assetOut: 0, amountOut: '5' }, '0')).toBe('Starts a DCA for <0xcdcd>: every 1,200 blocks it buys 5 of asset 0 with asset 10, with no total limit')
+  })
+
+  it('tells created balances from destroyed ones, and an OTC order by what its maker gives', () => {
+    const who = `0x${'cd'.repeat(32)}`
+    expect(text(summarizeCall({ pallet: 'Currencies', method: 'update_balance', args: { who, currencyId: 36, amount: '9' } }))).toBe('Creates 9 of asset 36 for <0xcdcd>')
+    expect(text(summarizeCall({ pallet: 'Currencies', method: 'update_balance', args: { who, currencyId: 36, amount: '-9' } }))).toBe('Destroys 9 of asset 36 held by <0xcdcd>')
+    expect(text(summarizeCall({ pallet: 'OTC', method: 'place_order', args: { assetIn: 11, assetOut: 3, amountIn: '4', amountOut: '7', partiallyFillable: true } }))).toBe('Offers 7 of asset 3 for 4 of asset 11 (OTC order)')
   })
 
   it('falls back to the call name, and to nothing for an undecoded proposal', () => {

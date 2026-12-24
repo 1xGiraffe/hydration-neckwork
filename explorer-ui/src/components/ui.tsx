@@ -7,6 +7,7 @@ import type { AccountRef, AssetOrigin, AssetRef, FailureReason, FeePayment } fro
 import { parseUtcTimestamp, tsDate, tsDateTime, utcDay } from '../utils/time'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { voteSideLabel } from '../utils/voteRows'
+import { textOfArg } from '../utils/bytesText'
 import { BIL_ACTION_FILTERS, BOND_LABELS, CAT, JUICER_LABELS, LIQ_LABELS, MM_LABELS, OTC_LABELS, intentLabel } from './activityColors'
 import { ZoomReset, ZoomSelection, bracketToView, fracOfTime, useChartZoom, useZoomRefine } from './chartZoom'
 import type { RefinedSeries } from './chartZoom'
@@ -1777,7 +1778,9 @@ export function ParamsTable({ args }: { args: Record<string, unknown> }) {
         else if (typeof v === 'boolean') { type = 'bool'; body = String(v) }
         else {
           const s = String(v)
-          if (looksAddr(s)) { type = 'address'; body = <Link className="hash" to={paths.account(s)}>{F.shortAddr(s)}</Link> }
+          const words = k !== 'remark' && looksAddr(s) ? null : textOfArg(k, s)
+          if (words != null) { type = 'text'; body = <><div className="bytes-text">{words}</div><div className="wrap-anywhere bytes-raw">{s}</div></> }
+          else if (looksAddr(s)) { type = 'address'; body = <Link className="hash" to={paths.account(s)}>{F.shortAddr(s)}</Link> }
           else if (looksHash(s)) { type = 'hash'; body = <span className="wrap-anywhere">{s}</span> }
           else { type = 'string'; body = s }
         }

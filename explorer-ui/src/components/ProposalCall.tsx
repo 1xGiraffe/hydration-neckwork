@@ -4,6 +4,7 @@ import {
   asInlineVariant, asNestedCall, asPlainVariant, callFoldHint, proposalCallRows,
   CALL_LIST_CAP, FOLD_ROW_THRESHOLD,
 } from '../utils/proposalCall'
+import { textOfArg } from '../utils/bytesText'
 
 // The referendum's actual proposal, decoded from its preimage.
 //
@@ -23,11 +24,13 @@ const HEX = /^0x[0-9a-f]*$/i
 
 // Digit groups make a 128-bit amount readable; the exact value stays in the title, since
 // grouping is presentation and these are financial quantities.
-function formatLeaf(value: unknown): { text: string; title?: string; cls: string } {
+function formatLeaf(value: unknown, name?: string): { text: string; title?: string; cls: string } {
   if (value == null) return { text: '—', cls: 'muted' }
   if (typeof value === 'boolean') return { text: value ? 'true' : 'false', cls: 'mono' }
   if (typeof value === 'number') return { text: value.toLocaleString('en-US'), cls: 'mono' }
   const text = String(value)
+  const words = textOfArg(name, text)
+  if (words != null) return { text: words, title: text, cls: 'mono bytes-text' }
   if (HEX.test(text) && text.length > 22) {
     return { text: `${text.slice(0, 10)}…${text.slice(-8)}`, title: text, cls: 'mono' }
   }
@@ -37,8 +40,8 @@ function formatLeaf(value: unknown): { text: string; title?: string; cls: string
   return { text, cls: 'mono' }
 }
 
-function Leaf({ value }: { value: unknown }) {
-  const { text, title, cls } = formatLeaf(value)
+function Leaf({ value, name }: { value: unknown; name?: string }) {
+  const { text, title, cls } = formatLeaf(value, name)
   return <span className={cls} title={title}>{text}</span>
 }
 
@@ -65,7 +68,7 @@ function ArgList({ items, depth, folded }: { items: unknown[]; depth: number; fo
   )
 }
 
-function ArgTree({ value, depth, folded }: { value: unknown; depth: number; folded: boolean }) {
+function ArgTree({ value, name, depth, folded }: { value: unknown; name?: string; depth: number; folded: boolean }) {
   const nested = asNestedCall(value)
   if (nested) return <CallNode pallet={nested.pallet} call={nested.call} args={nested.args} depth={depth + 1} folded={folded} />
 
@@ -89,14 +92,14 @@ function ArgTree({ value, depth, folded }: { value: unknown; depth: number; fold
         {Object.entries(value as Record<string, unknown>).map(([key, item]) => (
           <div className="pc-arg" key={key}>
             <span className="pc-key">{key}</span>
-            <div className="pc-val"><ArgTree value={item} depth={depth} folded={folded} /></div>
+            <div className="pc-val"><ArgTree value={item} name={key} depth={depth} folded={folded} /></div>
           </div>
         ))}
       </div>
     )
   }
 
-  return <Leaf value={value} />
+  return <Leaf value={value} name={name} />
 }
 
 function CallNode({ pallet, call, args, depth, folded, action }: {
