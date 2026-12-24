@@ -408,21 +408,32 @@ function SupplyHoldersSection({ t }: { t: HollarTrends }) {
 //
 // HOLLAR is a GHO-style token: every mint moves a facilitator's bucket level, so
 // total supply splits exactly into what the money markets minted against debt
-// (their outstanding borrowed PRINCIPAL) and what everything else minted — the
-// HSM, selling against collateral. Debt itself runs a little higher than the
-// borrowed principal: interest accrues as debt and is never minted, so "supply
-// minus debt" would understate the HSM's share and could even go negative.
-const MINTER_OTHER_COLOR = 'var(--neutral)'
+// (their outstanding borrowed PRINCIPAL) and what everything else minted: the HSM,
+// selling against collateral, and the Treasury, which sold nothing for it. Debt
+// itself runs a little higher than the borrowed principal: interest accrues as
+// debt and is never minted, so "supply minus debt" would understate the rest and
+// could even go negative.
+const MINTERS = [
+  { id: 'hsm', label: 'Created by the Stability Module', card: 'From the Stability Module', note: 'sold for stablecoins, no loan behind it', color: 'var(--sky)' },
+  { id: 'treasury', label: 'Created by the Treasury', card: 'From the Treasury', note: 'approved by governance, no loan behind it', color: 'var(--neutral)' },
+  { id: 'rest', label: 'Created by other contracts', card: null, note: null, color: '#9165D6' },
+] as const
+// A payload cached before the api split them states the three as one.
+const MINTERS_UNSPLIT = [{ id: 'other', label: 'Created without a loan', card: 'Created without a loan', note: 'by the protocol', color: 'var(--neutral)' }] as const
 function BorrowingSection({ t }: { t: HollarTrends }) {
   // The borrowed band wears HOLLAR's own brand color — the same icon-sampled
   // hue its pool segments use (useAssetColors), not the generic borrow gold.
   const colorFor = useAssetColors([HOLLAR_ASSET])
   const hollarColor = colorFor(HOLLAR_ASSET)
   const minted = t.supplyByMinter
+  const minters = (minted?.hsm ? MINTERS : MINTERS_UNSPLIT).flatMap(minter => {
+    const values = minted?.[minter.id]
+    return values?.some(v => v) ? [{ ...minter, values }] : []
+  })
   const minterBands: AreaSeries[] = minted
     ? [
         { key: 'borrowed', label: 'Borrowed', color: hollarColor, values: minted.borrowed.map(positive) },
-        { key: 'other', label: 'Minted by the HSM', color: MINTER_OTHER_COLOR, values: minted.other.map(positive) },
+        ...minters.map(({ id, label, color, values }) => ({ key: id, label, color, values: values.map(positive) })),
       ]
     : [{ key: 'debt', label: 'HOLLAR borrowed', color: hollarColor, values: t.debt.map(positive) }]
   const borrowersSeries: AreaSeries[] = [
@@ -433,14 +444,13 @@ function BorrowingSection({ t }: { t: HollarTrends }) {
   ]
   const debtNow = lastNum(t.debt) ?? 0
   const borrowedNow = minted ? lastNum(minted.borrowed) : null
-  const otherNow = minted ? lastNum(minted.other) : null
   const borrowersNow = lastNum(t.borrowers) ?? 0
   const revNow = lastNum(t.revenueCumUsd) ?? 0
   return (
     <>
       <SecTitle title="Borrowing" subtitle="HOLLAR is minted by borrowing it against collateral" />
       <div className="pf-card">
-        <div className="sec-title" style={{ marginBottom: 6 }}>Supply by minter{trendSub('borrowed from the money markets, or minted by the HSM — the stack top is total supply')}</div>
+        <div className="sec-title" style={{ marginBottom: 6 }}>How HOLLAR was created{trendSub('borrowed, or created by the protocol; the top of the stack is total supply')}</div>
         {minted && <ChartLegend items={minterBands.map(b => ({ label: b.label, color: b.color }))} />}
         <StackedBarChart buckets={t.weeks} series={minterBands} h={180} yFmt={v => fmtAmt(v)} totalLabel="Total supply" zoomKey="zdebt"
           refine={minted ? gridRefine(hollarWindow('supplyByMinter'), minterBands, positive) : undefined} />
@@ -450,13 +460,13 @@ function BorrowingSection({ t }: { t: HollarTrends }) {
             <div className="hv"><Num v={debtNow} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HOLLAR</span></div>
             <div className="hs">{borrowedNow != null ? <>owed across all markets, interest included — <Num v={borrowedNow} /> of it minted as principal</> : 'an all-time high'}</div>
           </div>
-          {otherNow != null && (
-            <div className="hdx-card">
-              <div className="hk"><i style={{ background: MINTER_OTHER_COLOR }} />Minted by the HSM</div>
-              <div className="hv"><Num v={otherNow} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HOLLAR</span></div>
-              <div className="hs">sold against collateral, no debt behind it</div>
+          {minters.map(({ id, card, note, color, values }) => card && (
+            <div className="hdx-card" key={id}>
+              <div className="hk"><i style={{ background: color }} />{card}</div>
+              <div className="hv"><Num v={lastNum(values) ?? 0} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HOLLAR</span></div>
+              <div className="hs">{note}</div>
             </div>
-          )}
+          ))}
           <div className="hdx-card">
             <div className="hk"><i style={{ background: '#3f88dd' }} />Borrowers</div>
             <div className="hv">{F.int(borrowersNow)}</div>

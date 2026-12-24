@@ -2018,9 +2018,13 @@ export interface HollarTrends {
   debt: (number | null)[]
   borrowers: (number | null)[]
   // Total supply by minter: money-market facilitators (borrowed principal still
-  // outstanding) and every other facilitator (HSM, flash minter). Sums to supply.
-  // Optional: absent from a dashboard cached before it existed.
-  supplyByMinter?: { borrowed: (number | null)[]; other: (number | null)[] }
+  // outstanding) and every other facilitator, itself split into the HSM, the
+  // Treasury and the rest. Borrowed + other sums to supply. Optional: absent from
+  // a dashboard cached before it existed.
+  supplyByMinter?: {
+    borrowed: (number | null)[]; other: (number | null)[]
+    hsm?: (number | null)[]; treasury?: (number | null)[]; rest?: (number | null)[]
+  }
   revenueCumUsd: (number | null)[]
   depth: { stableswap: (number | null)[]; omnipool: (number | null)[] }
   months: string[]

@@ -72,7 +72,7 @@ function mockData(): HollarDashboard {
       holders: [57, 63, 70],
       peg: { close: [0.9985, 0.999, 0.9992], low: [0.997, 0.9982, 0.9985], high: [1.0002, 1.0004, 1.0001] },
       debt: [2.0e6, 2.4e6, 2.9e6],
-      supplyByMinter: { borrowed: [1.9e6, 2.3e6, 2.8e6], other: [6e5, 8e5, 1.9e6] },
+      supplyByMinter: { borrowed: [1.9e6, 2.3e6, 2.8e6], other: [6e5, 8e5, 1.9e6], hsm: [6e5, 8e5, 6e5], treasury: [0, 0, 1.3e6], rest: [0, 0, 0] },
       borrowers: [118, 130, 141],
       revenueCumUsd: [1_400, 3_200, 5_400],
       depth: { stableswap: [2.4e6, 2.9e6, 3.1e6], omnipool: [null, null, 4e5] },
@@ -177,15 +177,19 @@ describe('Hollar dashboard page', () => {
 })
 
 describe('Hollar borrowing section', () => {
-  it('stacks supply by minter — borrowed principal under HSM-minted, topping out at total supply', () => {
+  it('stacks supply by minter — borrowed principal under what the module and the Treasury minted, topping out at total supply', () => {
     const data = mockData()
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     queryClient.setQueryData(['hollar-dashboard'], data)
     const html = renderToStaticMarkup(<QueryClientProvider client={queryClient}><Hollar /></QueryClientProvider>)
     const text = html.replace(/<[^>]+>/g, '')
-    expect(text).toContain('Supply by minter')
-    expect(text).toContain('the stack top is total supply')
-    expect(text).toContain('Minted by the HSM')
+    expect(text).toContain('How HOLLAR was created')
+    expect(text).toContain('the top of the stack is total supply')
+    // Only the module sold its HOLLAR for stablecoins: the Treasury's is its own figure.
+    expect(text).toContain('From the Stability Module600k HOLLARsold for stablecoins')
+    expect(text).toContain('From the Treasury1.3M HOLLAR')
+    // A minter with nothing outstanding takes no band.
+    expect(text).not.toContain('Created by other contracts')
     // Debt (interest included) and the principal minted against it are both stated.
     expect(text).toContain('2.9M HOLLAR')
     expect(text).toContain('2.8M of it minted as principal')

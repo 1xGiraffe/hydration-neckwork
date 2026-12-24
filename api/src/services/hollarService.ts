@@ -4,7 +4,7 @@ import type { WarmedDashboard } from './dashboardWarmup.ts'
 import { bindCteSql, boundAccountSql, ensurePrices, getAtokenSuppliedHistory, getMoneyMarketReserves, mmMarkets, type AssetRef, type PriceInfo } from './explorerService.ts'
 import { displayDescriptor, priceAssetId } from './explorerAssets.ts'
 import { usdOfRaw } from './assetValue.ts'
-import { HOLLAR_ASSET_ID, PROTOCOL_REVENUE_PREDICATE_SQL } from './revenueStreams.ts'
+import { HOLLAR_ASSET_ID, PROTOCOL_REVENUE_PREDICATE_SQL, TREASURY_H160 } from './revenueStreams.ts'
 import { CURRENCY_RESERVE_ACCOUNT, OMNIPOOL_ACCOUNT, erc20WalletPotSql, scaledUsd } from './valuation.ts'
 import { PAIR_VOLUME_5MIN_TABLE } from './pairVolume.ts'
 import { parsePoolAssetIds } from './stableswapSnapshot.ts'
@@ -183,9 +183,9 @@ export interface HollarTrends {
   peg: { close: (number | null)[]; low: (number | null)[]; high: (number | null)[] } // weekly USD price band
   debt: (number | null)[]               // HOLLAR owed, all markets (principal + accrued interest)
   // Total supply split by minter: money-market facilitators (borrowed principal
-  // outstanding) and every other facilitator (the HSM, the flash minter).
+  // outstanding) and every other facilitator (the HSM, the Treasury, the rest).
   // Sums to total supply.
-  supplyByMinter: { borrowed: (number | null)[]; other: (number | null)[] }
+  supplyByMinter: HollarSupplyByMinter
   borrowers: (number | null)[]          // accounts with > 0.5 HOLLAR open debt
   revenueCumUsd: (number | null)[]      // cumulative hollar_borrow revenue
   depth: { stableswap: (number | null)[]; omnipool: (number | null)[] } // HOLLAR in pools
@@ -778,9 +778,11 @@ async function borrowersSeries(g: ChartGrid): Promise<(number | null)[]> {
  * the NEW level), so the levels sum to total supply at every instant. The money
  * market's facilitators are its HOLLAR aTokens — their level is the borrowed
  * PRINCIPAL still outstanding (interest accrues as debt, is never minted, and on
- * repayment goes to the treasury rather than being burned) — and the rest (the
- * HSM, the flash minter) is HOLLAR minted without debt behind it. Integer levels;
- * a level is absolute, so a replayed event resolves to the same argMax.
+ * repayment goes to the treasury rather than being burned) — and the rest is
+ * HOLLAR minted without debt behind it: the HSM's, sold for stablecoins it holds;
+ * the Treasury's own, which nothing was sold for; and any other facilitator's (the
+ * flash minter's is zero between transactions). Integer levels; a level is
+ * absolute, so a replayed event resolves to the same argMax.
  */
 export function hollarFacilitatorLevelsSql(g: ChartGrid): string {
   return `
@@ -794,16 +796,32 @@ export function hollarFacilitatorLevelsSql(g: ChartGrid): string {
     GROUP BY f, mm, k`
 }
 
-async function supplyByMinterSeries(g: ChartGrid): Promise<{ borrowed: (number | null)[]; other: (number | null)[] }> {
+const HSM_FACILITATOR = HSM_ACCOUNT.slice(0, 42)
+
+export type HollarSupplyByMinter = {
+  borrowed: (number | null)[]
+  /** Every facilitator without debt behind it: hsm + treasury + rest. */
+  other: (number | null)[]
+  hsm: (number | null)[]
+  treasury: (number | null)[]
+  rest: (number | null)[]
+}
+
+async function supplyByMinterSeries(g: ChartGrid): Promise<HollarSupplyByMinter> {
   const res = await client.query({ query: hollarFacilitatorLevelsSql(g), query_params: gridParams(g), format: 'JSONEachRow' })
   const rows = (await res.json<{ f: string; mm: number; k: string; lvl: string }>()).map(r => ({ entity: r.f, mm: Number(r.mm) === 1, k: r.k, raw: BigInt(r.lvl) }))
   const toUnits = (v: bigint | null) => (v == null ? null : raw18(v.toString()))
-  const borrowed = sumCarriedStates(g.keys, rows.filter(r => r.mm)).map(toUnits)
-  const other = sumCarriedStates(g.keys, rows.filter(r => !r.mm)).map(toUnits)
-  // Once any facilitator has a level, the other side's absent level is a zero, not an unknown.
+  const levels = (of: (r: { entity: string; mm: boolean }) => boolean) => sumCarriedStates(g.keys, rows.filter(of)).map(toUnits)
+  const borrowed = levels(r => r.mm)
+  const other = levels(r => !r.mm)
+  // Once any facilitator has a level, another's absent level is a zero, not an unknown.
+  const known = (values: (number | null)[]) => values.map((v, i) => v ?? (borrowed[i] != null || other[i] != null ? 0 : null))
   return {
-    borrowed: borrowed.map((v, i) => v ?? (other[i] != null ? 0 : null)),
-    other: other.map((v, i) => v ?? (borrowed[i] != null ? 0 : null)),
+    borrowed: known(borrowed),
+    other: known(other),
+    hsm: known(levels(r => r.entity === HSM_FACILITATOR)),
+    treasury: known(levels(r => r.entity === TREASURY_H160)),
+    rest: known(levels(r => !r.mm && r.entity !== HSM_FACILITATOR && r.entity !== TREASURY_H160)),
   }
 }
 

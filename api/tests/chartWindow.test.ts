@@ -203,19 +203,26 @@ describe('getHollarChartWindow', () => {
   const from = at('2026-09-20T00:00:00')
   const to = at('2026-09-20T05:00:00')
 
-  it('splits supply into borrowed and HSM-minted, carrying each facilitator level through quiet buckets', async () => {
+  it('splits supply into borrowed, HSM-minted and Treasury-minted, carrying each facilitator level through quiet buckets', async () => {
+    const HSM = '0x6d6f646c70792f68736d6f640000000000000000'
     facilitatorRows = [
       // bucket 0 holds the folded pre-window level of every facilitator
       { f: '0xatoken', mm: 1, k: '2026-09-20 00:00:00', lvl: '5000000000000000000000' },
-      { f: '0xhsm', mm: 0, k: '2026-09-20 00:00:00', lvl: '2000000000000000000000' },
+      { f: HSM, mm: 0, k: '2026-09-20 00:00:00', lvl: '2000000000000000000000' },
       { f: '0xatoken', mm: 1, k: '2026-09-20 02:00:00', lvl: '6000000000000000000000' },
-      { f: '0xhsm', mm: 0, k: '2026-09-20 04:00:00', lvl: '1000000000000000000000' },
+      { f: HSM, mm: 0, k: '2026-09-20 04:00:00', lvl: '1000000000000000000000' },
+      // The Treasury mints as a facilitator of its own: nothing was sold for it.
+      { f: '0x6d6f646c70792f74727372790000000000000000', mm: 0, k: '2026-09-20 03:00:00', lvl: '3000000000000000000000' },
+      { f: '0xother', mm: 0, k: '2026-09-20 05:00:00', lvl: '7000000000000000000' },
     ]
     const w = await getHollarChartWindow('supplyByMinter', { fromSec: from, toSec: to, points: 180 })
     expect(w.stepSec).toBe(H)
     expect(w.buckets).toEqual(['2026-09-20 00:00:00', '2026-09-20 01:00:00', '2026-09-20 02:00:00', '2026-09-20 03:00:00', '2026-09-20 04:00:00', '2026-09-20 05:00:00'])
     expect(w.series.borrowed).toEqual([5000, 5000, 6000, 6000, 6000, 6000])
-    expect(w.series.other).toEqual([2000, 2000, 2000, 2000, 1000, 1000])
+    expect(w.series.other).toEqual([2000, 2000, 2000, 5000, 4000, 4007])
+    expect(w.series.hsm).toEqual([2000, 2000, 2000, 2000, 1000, 1000])
+    expect(w.series.treasury).toEqual([0, 0, 0, 3000, 3000, 3000])
+    expect(w.series.rest).toEqual([0, 0, 0, 0, 0, 7])
   })
 
   it('zero-fills a flow inside the indexed range', async () => {
