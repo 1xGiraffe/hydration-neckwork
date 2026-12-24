@@ -36440,7 +36440,10 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
         account: isTag ? null : accountRef(r.sample),
         tag: userGroup
           ? { tagId: userGroup.tagId, name: userGroup.name, color: userGroup.color, icon: userGroup.icon, memberCount: userGroup.memberCount, userTagId: userGroup.tagId, listId: userGroup.listId }
-          : (r.label_id !== '' ? { tagId: r.label_id, name: r.lname, color: r.color, icon: tagIcon(r.label_id, r.icon), memberCount: Number(r.members) } : null),
+          : (r.label_id !== '' ? { tagId: r.label_id, name: r.lname, color: r.color, icon: tagIcon(r.label_id, r.icon),
+            // The tag's own size, as every other surface states it: `members` counts only those holding
+            // something. A viewer's fold can take members out of a system tag's row, so there it is the row's.
+            memberCount: (viewerFold ? undefined : getTagRecord(r.label_id)?.members.length) ?? Number(r.members) } : null),
         portfolioUsd: r.usd_total, lastBlock: r.last_block,
         healthFactor: hasMm ? (r.mm_hf === MAX_UINT256 ? 'inf' : r.mm_hf) : null,
         // Prefer the on-chain identity display name for single-account rows; tag
@@ -37062,9 +37065,11 @@ async function enrichAccountRows(
   const all = [...new Set(rowAccounts.flat())]
   const moduleAccounts = [...new Set(rowModuleAccounts.flat())]
   if (!all.length && !moduleAccounts.length) return
-  // User Revenue reads EVERY member (a foreign treasury's sovereign is a `user`; the module exclusion above is the
-  // observation scan's alone) and their twins, under the one identity rule the user-revenue sort ranks by.
-  const userRevenueCandidates = [...new Set(rowMembers.flatMap(members => [...members, ...members.map(m => evmAccountForm(m)).filter((t): t is string => t != null)]))]
+  // Trading, liquidations, revenue and User Revenue read EVERY member (the module exclusion above is the observation
+  // scan's alone: the Treasury's pots trade, a foreign treasury's sovereign is a `user`) and their twins: the set the
+  // account and tag pages sum (tradingVolumeAccountSet) and the sorts rank by.
+  const rowFlowAccounts: string[][] = rowMembers.map(tradingVolumeAccountSet)
+  const flowAccounts = [...new Set(rowFlowAccounts.flat())]
 
   // The per-column reads depend only on the account set, so they start now and
   // run beside the sparkline reads below rather than after them. Each is
@@ -37074,10 +37079,10 @@ async function enrichAccountRows(
   const optionalSource = <T,>(label: string, read: Promise<T>, fallback: T): Promise<T> =>
     read.catch(error => { console.warn(`[accounts] ${label} enrichment unavailable:`, error instanceof Error ? error.message : error); return fallback })
   const columnSources = Promise.all([
-    optionalSource('trading volume', tradingVolumeByAccount(all), new Map<string, number>()),
-    optionalSource('liquidation volume', liquidationVolumeByAccount(all), new Map<string, number>()),
-    optionalSource('revenue', revenueByAccount(all), new Map<string, number>()),
-    optionalSource('user revenue', userRevenueNetByAccount(client, userRevenueCandidates), { complete: false, byAccount: new Map<string, bigint>() }),
+    optionalSource('trading volume', tradingVolumeByAccount(flowAccounts), new Map<string, number>()),
+    optionalSource('liquidation volume', liquidationVolumeByAccount(flowAccounts), new Map<string, number>()),
+    optionalSource('revenue', revenueByAccount(flowAccounts), new Map<string, number>()),
+    optionalSource('user revenue', userRevenueNetByAccount(client, flowAccounts), { complete: false, byAccount: new Map<string, bigint>() }),
     optionalSource('user revenue identities', userRevenueTwinOwners(client), new Map<string, string>()),
     // Without it a row simply carries no class and renders as before.
     optionalSource('holder class', loadHolderClassifier(client), null),
@@ -37332,14 +37337,13 @@ async function enrichAccountRows(
       spark[SPARK_WEEKS - 1] = +Number(raw[i].usd_total ?? raw[i].usd ?? 0).toFixed(2)
       row.sparkline = spark
     }
-    if (accs.length) {
-      const volume = accs.reduce((s, a) => s + (volumeByAccount.get(a) ?? 0), 0)
-      if (volume > 0) row.tradingVolumeUsd = volume
-      const liquidationVolume = accs.reduce((s, a) => s + (liquidationByAccount.get(a) ?? 0), 0)
-      if (liquidationVolume > 0) row.liquidationVolumeUsd = liquidationVolume
-      const revenue = accs.reduce((s, a) => s + (revenueByAccountAll.get(a) ?? 0), 0)
-      if (revenue > 0) row.revenueUsd = revenue
-    }
+    const flowAccs = rowFlowAccounts[i]
+    const volume = flowAccs.reduce((s, a) => s + (volumeByAccount.get(a) ?? 0), 0)
+    if (volume > 0) row.tradingVolumeUsd = volume
+    const liquidationVolume = flowAccs.reduce((s, a) => s + (liquidationByAccount.get(a) ?? 0), 0)
+    if (liquidationVolume > 0) row.liquidationVolumeUsd = liquidationVolume
+    const revenue = flowAccs.reduce((s, a) => s + (revenueByAccountAll.get(a) ?? 0), 0)
+    if (revenue > 0) row.revenueUsd = revenue
     // Every row's User Revenue, or null while unpublished (a module-only row —
     // pallet and sovereign accounts are never holder class `user` — reads 0).
     // Whether User Revenue describes this row at all: over the row's OWN accounts

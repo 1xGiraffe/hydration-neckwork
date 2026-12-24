@@ -43,6 +43,24 @@ describe('sparkline account sets', () => {
     expect(body).toContain('members.filter(isModuleAccount)')
   })
 
+  // The volume, liquidation and revenue columns are keyed reads, not observation scans.
+  // Leaving pallet members out of them would state less than the tag's own page and break
+  // the order of the `volume` sort, which ranks by the full sum.
+  it('sums the flow columns over every member, the set the account and tag pages sum', () => {
+    const body = fn('enrichAccountRows')
+
+    expect(body).toContain('rowMembers.map(tradingVolumeAccountSet)')
+    for (const read of ['tradingVolumeByAccount', 'liquidationVolumeByAccount', 'revenueByAccount']) {
+      expect(body).toContain(`${read}(flowAccounts)`)
+    }
+    expect(body).not.toMatch(/accs\.reduce\(\(s, a\) => s \+ \((volume|liquidation|revenue)/)
+  })
+
+  // A member that holds nothing still belongs to the tag.
+  it('states a system tag row s size as the tag s own, except under a viewer s fold', () => {
+    expect(fn('accountsPage')).toContain('memberCount: (viewerFold ? undefined : getTagRecord(r.label_id)?.members.length) ?? Number(r.members)')
+  })
+
   it('still contributes each member s EVM-side twin', () => {
     const body = fn('directoryRowAccounts')
 
