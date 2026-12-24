@@ -11,10 +11,12 @@ import {
   INTENT_ORDER_EVENT_NAMES,
   isIntentOrderRow,
   isMoneyMarketActionRow,
-  moneyMarketOwnsTransfer,
+  isPlainSwapRow,
+  partOwnsTransfer,
   ownsTransfersInPart,
-  moneyMarketOwnsTransferSql,
+  partOwnsTransferSql,
   suppressSubordinateActivityRows,
+  SWAP_FEE_COLLECTORS,
   type ActivityRow,
 } from '../src/services/explorerService.ts'
 
@@ -63,8 +65,8 @@ describe('a money-market action owns only part of its extrinsic', () => {
 
   it('leaves full ownership to any other row in the same extrinsic', () => {
     const send = row('transfer', { eventIndex: 14, who: account(HELPER), to: account(OWNER) })
-    const trade = row('trade', { eventIndex: 44 })
-    expect(suppressSubordinateActivityRows([withdraw, trade, send])).toEqual([withdraw, trade])
+    const deposit = row('liquidity', { eventIndex: 44, liqAction: 'Add' })
+    expect(suppressSubordinateActivityRows([withdraw, deposit, send])).toEqual([withdraw, deposit])
   })
 
   it('is the money-market ACTIONS only — a reward claim keeps owning its payout', () => {
@@ -79,7 +81,7 @@ describe('a money-market action owns only part of its extrinsic', () => {
   // The count's twin over the candidate's raw columns. A truncated module id reads as
   // the module, as accountRef folds it.
   it('states the same test in SQL as on built rows', () => {
-    const sql = moneyMarketOwnsTransferSql('from_account', 'to_account', 'erc20')
+    const sql = partOwnsTransferSql('from_account', 'to_account', 'erc20', 'part_venues')
     expect(sql).toContain('erc20 = 1')
     const pattern = /match\(lower\(from_account\), '([^']+)'\)/.exec(sql)?.[1]
     expect(pattern).toBeTruthy()
@@ -91,7 +93,7 @@ describe('a money-market action owns only part of its extrinsic', () => {
     for (const [from, to, erc20, owned] of [
       [HELPER, OWNER, false, false], [HELPER, TREASURY, false, true], [HELPER, OWNER, true, true],
     ] as const) {
-      expect(moneyMarketOwnsTransfer(account(from), account(to), erc20)).toBe(owned)
+      expect(partOwnsTransfer(account(from), account(to), erc20, new Set())).toBe(owned)
     }
   })
 
@@ -100,10 +102,10 @@ describe('a money-market action owns only part of its extrinsic', () => {
     expect(body('moneyMarketExtrinsicSql')).toContain('account_money_market_activity')
     // One keyed set: a fully owning row's extrinsic under both keys, a money-market
     // action's under the key of the legs it owns.
-    expect(body('accountTransferArm')).toContain('arrayJoin([toUInt8(0), toUInt8(1)]) AS mm_key')
+    expect(body('accountTransferArm')).toContain('arrayJoin([toUInt8(0), toUInt8(1)]) AS part_key')
     // The shared subordination, the account page, the chain-wide feed, the asset feed
     // and the transfer-only candidate path all apply the same predicate.
-    expect((explorerService.match(/&& moneyMarketOwnsTransfer\(/g) ?? []).length).toBe(5)
+    expect((explorerService.match(/&& partOwnsTransfer\(/g) ?? []).length).toBe(5)
   })
 })
 
@@ -149,28 +151,74 @@ describe('an ICE order owns only part of its extrinsic', () => {
   })
 
   it('leaves full ownership to any other row in the same extrinsic', () => {
-    const trade = row('trade', { ...at, eventIndex: 44 })
-    expect(suppressSubordinateActivityRows([place, trade, hdx])).toEqual([place, trade])
+    const fill = row('otc', { ...at, eventIndex: 44, otcAction: 'Fill' })
+    expect(suppressSubordinateActivityRows([place, fill, hdx])).toEqual([place, fill])
   })
 
   // The same split on every surface: the transfer-candidate path by event name, the
   // global, asset and account feeds by row, and the count as a key-1-only set.
   it('is stated the same way on the candidate path, the feeds and the count', () => {
     const candidates = body('suppressTransferCandidates')
-    expect(candidates).toContain('if (INTENT_ORDER_EVENT_NAMES.includes(event.event_name)) moneyMarketExtrinsics.add(key)')
-    expect(candidates).toContain('return !(moneyMarketExtrinsics.has(key) && moneyMarketOwnsTransfer(row.from, row.to, row.erc20Log))')
-    expect(body('suppressSubordinateActivityRows')).toContain('if (ownsTransfersInPart(row)) moneyMarketByExtrinsic.add(')
+    expect(candidates).toContain('if (SWAP_EVENTS.includes(event.event_name) || INTENT_ORDER_EVENT_NAMES.includes(event.event_name)) partExtrinsics.add(key)')
+    expect(candidates).toContain('return !(partExtrinsics.has(key) && partOwnsTransfer(row.from, row.to, row.erc20Log, venues))')
+    expect(body('suppressSubordinateActivityRows')).toContain('if (ownsTransfersInPart(row)) partByExtrinsic.add(')
     expect((explorerService.match(/const intentExtrinsics = activityExtrinsicSet\(intents\.filter\(r => !isIntentOrderRow\(r\)\)\)/g) ?? []).length).toBe(3)
     expect((explorerService.match(/const intentExtrinsics = activityExtrinsicSet\(intents\)/g) ?? []).length).toBe(0)
-    expect((explorerService.match(/const mmExtrinsics = activityExtrinsicSet\(\[\.\.\.mm, \.\.\.intents\]\.filter\(ownsTransfersInPart\)\)/g) ?? []).length).toBe(2)
-    expect(explorerService).toContain('const mmExtrinsics = activityExtrinsicSet([...mmTx, ...intents.filter(isIntentOrderRow)])')
+    expect((explorerService.match(/const partExtrinsics = new Set\(\[\.\.\.tradeExtrinsics, \.\.\.activityExtrinsicSet\(\[\.\.\.mm, \.\.\.intents\]\.filter\(ownsTransfersInPart\)\)\]\)/g) ?? []).length).toBe(2)
+    expect(explorerService).toContain('const partExtrinsics = new Set([...tradeExt, ...activityExtrinsicSet([...mmTx, ...intents.filter(isIntentOrderRow)])])')
     const plan = body('planExactActivity')
     expect(plan).toContain('!isStrategyRow(row) && !ownsTransfersInPart(row)')
     expect(plan).toContain('row.extrinsicIndex != null && ownsTransfersInPart(row)')
     expect(plan).toContain('partialExtrinsics: keep(partialExtrinsics),')
     const arm = body('accountTransferArm')
-    expect(arm).toContain('evmList || args.partialExtrinsics.length ?')
-    expect(arm).toContain('toUInt8(1) AS mm_key\n           FROM (SELECT arrayJoin(${sortedBlockPairsSql(args.partialExtrinsics)}) AS pair)')
+        expect(arm).toContain('toUInt8(1) AS part_key\n           FROM (SELECT arrayJoin(${sortedBlockPairsSql(args.partialExtrinsics)}) AS pair)')
+  })
+})
+
+// A batch that swaps and then pays someone: block 18,507,726, extrinsic 2 swaps to HOLLAR
+// and sends 30 of it to another account. The swap settles against pools and pallets.
+describe('a swap owns only part of its extrinsic', () => {
+  const at = { blockHeight: 18_507_726, extrinsicIndex: 2 }
+  const swap = row('trade', { ...at, eventIndex: 40, who: account(OWNER) })
+  const send = row('transfer', { ...at, eventIndex: 60, who: account(OWNER), to: account(HELPER) })
+  const POOL = '0x4554480098db179d65b8abc53946bd89b3433a4fd3bfb60c0000000000000000'
+
+  it('keeps a send between two ordinary accounts beside it', () => {
+    expect(suppressSubordinateActivityRows([swap, send])).toEqual([swap, send])
+  })
+
+  it('still owns its pallet and venue legs, its ERC-20 logs and the app fee it pays', () => {
+    const legs = [
+      row('transfer', { ...at, eventIndex: 41, who: account(OWNER), to: account(TREASURY) }),
+      row('transfer', { ...at, eventIndex: 42, who: account(POOL), to: account(OWNER) }),
+      row('transfer', { ...at, eventIndex: 43, who: account(OWNER), to: account(HELPER), erc20Log: true }),
+      row('transfer', { ...at, eventIndex: 44, who: account(OWNER), to: account(SWAP_FEE_COLLECTORS[0]) }),
+    ]
+    expect(suppressSubordinateActivityRows([swap, ...legs, send], undefined, new Set([POOL]))).toEqual([swap, send])
+  })
+
+  it('shows a payment to the fee collector that no swap made', () => {
+    const paid = row('transfer', { ...at, extrinsicIndex: 5, who: account(OWNER), to: account(SWAP_FEE_COLLECTORS[0]) })
+    expect(suppressSubordinateActivityRows([swap, paid])).toEqual([swap, paid])
+  })
+
+  it('is not a v3 swap, an OTC fill or an intent fill, which own their extrinsic whole', () => {
+    expect(isPlainSwapRow(swap)).toBe(true)
+    for (const whole of [row('trade', { ...at, poolAddress: '0x00' }), row('otc', { ...at, otcAction: 'Fill' }), row('intent', { ...at, intentAction: 'Fill' })]) {
+      expect(ownsTransfersInPart(whole)).toBe(false)
+      expect(suppressSubordinateActivityRows([swap, whole, send])).toEqual([swap, whole])
+    }
+  })
+
+  it('is stated the same way in the count', () => {
+    const sql = partOwnsTransferSql('from_account', 'to_account', 'erc20', 'part_venues')
+    for (const party of ['from_account', 'to_account']) expect(sql).toContain(`has(part_venues, lower(${party}))`)
+    expect(sql).toContain(`lower(to_account) IN ('${SWAP_FEE_COLLECTORS[0]}')`)
+    expect(body('semanticExtrinsicSql')).not.toContain('account_swap_activity')
+    expect(body('swapExtrinsicSql')).toContain('account_swap_activity')
+    const arm = body('accountTransferArm')
+    expect(arm).toContain('toUInt8(1) AS part_key FROM (${swapExtrinsicSql(list, bound, args.withHsm)})')
+    expect(arm).toContain('AS Array(String)) AS part_venues')
   })
 })
 
@@ -283,11 +331,11 @@ describe('an ERC-20 send between ordinary accounts', () => {
     const sql = body('erc20TransferCandidateSql')
     expect(sql).toContain("${erc20OrdinarySql('f', 't', 'erc20_venues')} AS free")
     const arm = body('accountTransferArm')
-    expect(arm).toContain('xi = 4294967295 OR free = 1 OR (block_height, xi, ${mmKey}) NOT IN (SELECT block_height, extrinsic_index, mm_key FROM own_ext)')
-    expect(arm).toContain("toUInt8(${moneyMarketOwnsTransferSql('from_account', 'to_account', 'erc20')})")
+    expect(arm).toContain('xi = 4294967295 OR free = 1 OR (block_height, xi, ${partKey}) NOT IN (SELECT block_height, extrinsic_index, part_key FROM own_ext)')
+    expect(arm).toContain("toUInt8(${partOwnsTransferSql('from_account', 'to_account', 'erc20', 'part_venues')})")
     expect(arm).toContain('xi != 4294967295 OR free = 1 OR (')
     expect(explorerService).toContain('const scopedTransfers = transfers.filter(t => t.erc20Send || (')
-    expect(explorerService).toContain('if (r.extrinsic_index != null && !erc20Free.has(key) && (tradeExt.has(')
+    expect(explorerService).toContain('if (r.extrinsic_index != null && !erc20Free.has(key) && (otcExt.has(')
     expect(body('erc20TransferLegsOf')).toContain('free: erc20OrdinaryLeg(t.from, t.to, venues)')
     // The BIL issuance contracts are venues by their existing tags, not a second list.
     expect(body('erc20VenueH160s')).toContain('BIL_TAG_IDS.has(t.tagId)')
@@ -481,7 +529,7 @@ describe('direct HSM trades', () => {
     // No feed drops a direct HSM trade as liquidation plumbing, the count neither.
     expect(body('accountSwapTradeArm')).toContain('ext_index IS NULL OR hsm = 1 OR (block_height, ext_index) NOT IN (')
     expect(explorerService).not.toContain('hsmLiqExt')
-    expect(body('semanticExtrinsicSql')).toContain('hsmDirectTradeKeysSql(list, bound)')
+    expect(body('swapExtrinsicSql')).toContain('hsmDirectTradeKeysSql(list, bound)')
     const hooks = body('hookOwnerSql')
     expect(hooks).toContain('hsmDirectTradeKeysSql(list, bound)')
     expect(hooks).toContain('FROM price_data.account_swap_activity FINAL')

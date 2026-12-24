@@ -21,7 +21,7 @@ const row = (type: ActivityRow['type'], overrides: Partial<ActivityRow> = {}): A
 })
 
 describe('suppressSubordinateActivityRows', () => {
-  it.each(['trade', 'dca', 'xcm', 'liquidity', 'mm', 'staking', 'vote', 'otc'] as const)(
+  it.each(['dca', 'xcm', 'liquidity', 'mm', 'staking', 'vote', 'otc'] as const)(
     'lets a %s activity own transfer legs in its extrinsic',
     type => {
       const parent = row(type)
@@ -29,6 +29,14 @@ describe('suppressSubordinateActivityRows', () => {
       expect(suppressSubordinateActivityRows([transfer, parent])).toEqual([parent])
     },
   )
+
+  // A swap owns its pallet and venue legs only (ownsTransfersInPart; accountTransferOwnership.test.ts).
+  it('lets a swap own its pallet leg and keeps a send made beside it', () => {
+    const swap = row('trade')
+    const leg = row('transfer', { eventIndex: 2, who: account('0xaaa'), to: account('0x6d6f646c6f6d6e69706f6f6c') })
+    const send = row('transfer', { eventIndex: 3, who: account('0xbbb'), to: account('0xccc') })
+    expect(suppressSubordinateActivityRows([leg, send, swap])).toEqual([send, swap])
+  })
 
   it('matches hook/finalization transfer legs by block and involved account', () => {
     const dca = row('trade', { extrinsicIndex: null, eventIndex: 59, dca: true, who: account('0xowner') })

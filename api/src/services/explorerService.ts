@@ -21520,7 +21520,7 @@ function activityExtrinsicSet(rows: ActivityRow[]): Set<string> {
 // pallet account is one side of it. It still owns every ERC-20 Transfer log beside it
 // (`erc20Log`): the market runs in the EVM, and a contract route into it — BIL's
 // gateway taking the HOLLAR a deposit is paid in — moves tokens only as logs.
-// Exported for the tests; moneyMarketOwnsTransferSql is the count's twin.
+// Exported for the tests; partOwnsTransferSql is the count's twin.
 export function isMoneyMarketActionRow(row: Pick<ActivityRow, 'type' | 'mmAction'>): boolean {
   return row.type === 'mm' && (MONEY_MARKET_EVENT_NAMES as readonly string[]).includes(row.mmAction ?? '')
 }
@@ -21532,7 +21532,7 @@ export function isMoneyMarketActionRow(row: Pick<ActivityRow, 'type' | 'mmAction
 // 10 an XYK swap's pool legs (owned by the trade row) and 19, in 10 extrinsics, an
 // ordinary account funding a contract wallet in the batch that places the wallet's
 // order — a send the reader must see. So it owns its extrinsic as a money-market action
-// does (moneyMarketOwnsTransfer); the ERC-20 logs it keeps are a contract wallet's own
+// does (partOwnsTransfer); the ERC-20 logs it keeps are a contract wallet's own
 // route into the market. A fill (INTENT_FILL_ACTIONS) settles through the ICE pot and
 // owns its extrinsic whole.
 const INTENT_ORDER_ACTIONS: readonly IntentAction[] = ['Place', 'Cancel', 'Expire']
@@ -21540,20 +21540,49 @@ export const INTENT_ORDER_EVENT_NAMES: readonly string[] = INTENT_ORDER_ACTIONS.
 export function isIntentOrderRow(row: Pick<ActivityRow, 'type' | 'intentAction'>): boolean {
   return row.type === 'intent' && row.intentAction != null && INTENT_ORDER_ACTIONS.includes(row.intentAction)
 }
-// The rows that own only the legs moneyMarketOwnsTransfer selects in their extrinsic.
-export function ownsTransfersInPart(row: Pick<ActivityRow, 'type' | 'mmAction' | 'intentAction'>): boolean {
-  return isMoneyMarketActionRow(row) || isIntentOrderRow(row)
+// A swap settles against a pool or a pallet account, so a pallet transfer between two
+// ordinary accounts beside it is a send the batch made as well (block 18,507,726: a
+// wallet swaps to HOLLAR, then sends 30 HOLLAR to another account). What a swap still
+// owns is a leg against a venue contract the transfer reads do not drop by counterparty
+// (partOwnerVenueAccounts) and the fee an app's batch pays for the swap
+// (SWAP_FEE_COLLECTORS). A Uniswap v3 swap (`poolAddress`) settles between its caller and
+// the pool contract and keeps its extrinsic whole, and so does an OTC or intent fill.
+export function isPlainSwapRow(row: Pick<ActivityRow, 'type' | 'poolAddress'>): boolean {
+  return row.type === 'trade' && !row.poolAddress
 }
-export function moneyMarketOwnsTransfer(from: AccountRef | null | undefined, to: AccountRef | null | undefined, erc20Log: boolean | undefined): boolean {
+// Accounts an app's swap batch pays its fee to: a transfer into one beside a swap is that
+// swap's fee, as a pallet's own fee leg is. Every transfer into 0x035f…8841 sits beside a
+// swap and takes a small fixed share of its output.
+export const SWAP_FEE_COLLECTORS: readonly string[] = ['0x035ff76d86ca67ef0499f8597101aab0e6ad894a805cd93a51409bd6d71a8841']
+// The rows that own only the legs partOwnsTransfer selects in their extrinsic.
+export function ownsTransfersInPart(row: Pick<ActivityRow, 'type' | 'mmAction' | 'intentAction' | 'poolAddress'>): boolean {
+  return isMoneyMarketActionRow(row) || isIntentOrderRow(row) || isPlainSwapRow(row)
+}
+export function partOwnsTransfer(from: AccountRef | null | undefined, to: AccountRef | null | undefined, erc20Log: boolean | undefined, venues: ReadonlySet<string>): boolean {
   return !!erc20Log || isModuleAcct(from) || isModuleAcct(to)
+    || (from != null && venues.has(from.accountId.toLowerCase()))
+    || (to != null && (venues.has(to.accountId.toLowerCase()) || SWAP_FEE_COLLECTORS.includes(to.accountId.toLowerCase())))
+}
+// The venue accounts a part owner owns the legs of: the contracts erc20VenueH160s names, by
+// their account ids, and the LBP pools. The XYK and stableswap pool accounts are not
+// repeated — every transfer read drops their legs by counterparty (ammPoolAccounts).
+async function partOwnerVenueAccounts(): Promise<ReadonlySet<string>> {
+  return cached('explorer:part-owner-venues', 60_000, async () => {
+    const pools = new Set([...ammPoolAccounts()].map(evmAddressOfAccount))
+    const [venues, lbp] = await Promise.all([erc20VenueH160s(), lbpPools()])
+    return new Set([...venues.filter(h => !pools.has(h)).map(erc20LegAccountId), ...lbp.map(p => p.account.toLowerCase())])
+  })
 }
 // The same test over a transfer candidate's raw columns: a pallet account, or the
 // ETH\0-truncated form accountRef folds back to one.
 function moduleAccountIdSql(column: string): string {
   return `match(lower(${column}), '^0x(6d6f646c|455448006d6f646c[0-9a-f]{32}0{16}$)')`
 }
-export function moneyMarketOwnsTransferSql(fromColumn: string, toColumn: string, erc20Column: string): string {
-  return `(${erc20Column} = 1 OR ${moduleAccountIdSql(fromColumn)} OR ${moduleAccountIdSql(toColumn)})`
+// `venues` names an Array(String) expression holding partOwnerVenueAccounts.
+export function partOwnsTransferSql(fromColumn: string, toColumn: string, erc20Column: string, venues: string): string {
+  return `(${erc20Column} = 1 OR ${moduleAccountIdSql(fromColumn)} OR ${moduleAccountIdSql(toColumn)}
+      OR has(${venues}, lower(${fromColumn})) OR has(${venues}, lower(${toColumn}))
+      OR lower(${toColumn}) IN (${SWAP_FEE_COLLECTORS.map(a => `'${a}'`).join(',')}))`
 }
 
 // Keep the semantic (highest-level) activity and hide its transfer plumbing.
@@ -21679,11 +21708,11 @@ export class HookTransferOwners {
   }
 }
 
-export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[], ends?: HookDispatchEnds): T[] {
+export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[], ends?: HookDispatchEnds, venues: ReadonlySet<string> = new Set()): T[] {
   const semanticByExtrinsic = new Set<string>()
-  // Extrinsics a money-market action or an ICE order's placement, cancellation or
+  // Extrinsics a swap, a money-market action or an ICE order's placement, cancellation or
   // expiry is in, which own only some of their transfers (see ownsTransfersInPart).
-  const moneyMarketByExtrinsic = new Set<string>()
+  const partByExtrinsic = new Set<string>()
   // Extrinsics a strategy act is in (with its families), which own only the legs a
   // contract of that strategy is a party to.
   const strategyByExtrinsic = new Map<string, Set<string>>()
@@ -21714,7 +21743,7 @@ export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[]
     }
     if (row.type === 'transfer') continue
     if (row.extrinsicIndex != null) {
-      if (ownsTransfersInPart(row)) moneyMarketByExtrinsic.add(`${row.blockHeight}:${row.extrinsicIndex}`)
+      if (ownsTransfersInPart(row)) partByExtrinsic.add(`${row.blockHeight}:${row.extrinsicIndex}`)
       else if (isStrategyRow(row)) { const k = `${row.blockHeight}:${row.extrinsicIndex}`; (strategyByExtrinsic.get(k) ?? strategyByExtrinsic.set(k, new Set()).get(k)!).add(row.type) }
       else semanticByExtrinsic.add(`${row.blockHeight}:${row.extrinsicIndex}`)
       continue
@@ -21750,7 +21779,7 @@ export function suppressSubordinateActivityRows<T extends ActivityRow>(rows: T[]
       const key = `${row.blockHeight}:${row.extrinsicIndex}`
       if (semanticByExtrinsic.has(key)) return false
       if (strategyOwnsLeg(strategyByExtrinsic, key, row.who, row.to)) return false
-      return !(moneyMarketByExtrinsic.has(key) && moneyMarketOwnsTransfer(row.who, row.to, row.erc20Log))
+      return !(partByExtrinsic.has(key) && partOwnsTransfer(row.who, row.to, row.erc20Log, venues))
     }
     return !hookOwners.owns(row.blockHeight, row.eventIndex, [row.who?.accountId, row.to?.accountId])
   }).map(row => replacedSends.get(row) ?? row)
@@ -21813,7 +21842,10 @@ async function contestedHookDispatchEnds(rows: readonly ActivityRow[]): Promise<
 // a feed that can hold those swaps (feedHoldsXcswaps).
 async function suppressActivityPlumbing<T extends ActivityRow>(rows: T[], opts: { keepPot?: boolean; assetId?: number; foldIntents?: boolean } = {}): Promise<T[]> {
   const ends = await contestedHookDispatchEnds(rows)
-  let out = await suppressDustTransferRows(suppressXcswapPlumbingRows(await adoptOrphanXcswapLegs(suppressIcePotSettlementTrades(suppressSubordinateActivityRows(rows, ends), opts.keepPot), { assetId: opts.assetId })))
+  // Asked only when a part owner could share an extrinsic with a transfer.
+  const venues = rows.some(r => r.type === 'transfer' && r.extrinsicIndex != null && !r.erc20Send) && rows.some(ownsTransfersInPart)
+    ? await partOwnerVenueAccounts() : undefined
+  let out = await suppressDustTransferRows(suppressXcswapPlumbingRows(await adoptOrphanXcswapLegs(suppressIcePotSettlementTrades(suppressSubordinateActivityRows(rows, ends, venues), opts.keepPot), { assetId: opts.assetId })))
   // Last: until here an intent's rows still own its transfers and the pot's trades.
   if (opts.foldIntents) out = await suppressXcswapIntentRows(out)
   await applyXcmFeeUsd(out)
@@ -21840,8 +21872,8 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
     .map(row => row.blockHeight))]
   const semanticExtrinsics = new Set<string>()
   // The extrinsics whose owner owns only some of their transfers (ownsTransfersInPart):
-  // a money-market action's, or an ICE order's placement, cancellation or expiry.
-  const moneyMarketExtrinsics = new Set<string>()
+  // a swap's, a money-market action's, or an ICE order's placement, cancellation or expiry.
+  const partExtrinsics = new Set<string>()
   // A hook act owns only the transfers of its own dispatch (HOOK_DISPATCH_END_EVENTS).
   const hookOwners = new HookTransferOwners(hookBlocks.length ? await hookDispatchEnds(hookBlocks) : undefined)
   const addHookAccount = (blockHeight: number, eventIndex: number | null | undefined, account: string | null | undefined) => {
@@ -21917,7 +21949,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
     }
     if (event.extrinsic_index != null) {
       const key = `${event.block_height}:${event.extrinsic_index}`
-      if (INTENT_ORDER_EVENT_NAMES.includes(event.event_name)) moneyMarketExtrinsics.add(key)
+      if (SWAP_EVENTS.includes(event.event_name) || INTENT_ORDER_EVENT_NAMES.includes(event.event_name)) partExtrinsics.add(key)
       else semanticExtrinsics.add(key)
       continue
     }
@@ -21952,7 +21984,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
   // A money-market action owns only some of its extrinsic's transfers (isMoneyMarketActionRow).
   for (const row of mmRows) {
     const index = mmExtrinsics.get(`${row.block_height}:${row.event_index}`)
-    if (index != null) moneyMarketExtrinsics.add(`${row.block_height}:${index}`)
+    if (index != null) partExtrinsics.add(`${row.block_height}:${index}`)
     else addHookAccount(row.block_height, row.event_index, row.account_id)
   }
 
@@ -22060,6 +22092,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
     }
   }
 
+  const venues = await partOwnerVenueAccounts()
   return transfers.filter(row => {
     // An ERC-20 send between two ordinary accounts is no sibling's leg (erc20VenueH160s).
     if (row.erc20Send) return true
@@ -22067,7 +22100,7 @@ async function suppressTransferCandidates(transfers: TransferRow[]): Promise<Tra
       const key = `${row.blockHeight}:${row.extrinsicIndex}`
       if (semanticExtrinsics.has(key)) return false
       if (strategyOwnsLeg(strategyExtrinsics, key, row.from, row.to)) return false
-      return !(moneyMarketExtrinsics.has(key) && moneyMarketOwnsTransfer(row.from, row.to, row.erc20Log))
+      return !(partExtrinsics.has(key) && partOwnsTransfer(row.from, row.to, row.erc20Log, venues))
     }
     return !hookOwners.owns(row.blockHeight, row.eventIndex, [row.from.accountId, row.to.accountId])
   })
@@ -23174,12 +23207,12 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
       // send that is in the page still receives the purchase before the trade goes.
       const feeSwapKeys = await feePurchaseSwapKeys(trades)
       const userTrades = dropShareRoutedTrades(trades, liquidityExtrinsics)
-      // Drop swap-internal transfer legs: any transfer in a trade's extrinsic (the
-      // pure-plumbing pot and pool legs are already out in SQL; a pallet pot's other
-      // legs are candidates like anyone's). OTC fills settle peer-to-peer (real
+      // Drop swap-internal transfer legs: a trade's extrinsic owns the legs against a
+      // pallet or venue account (the pure-plumbing pot and pool legs are already out in
+      // SQL), and a send between two ordinary accounts beside it stays (isPlainSwapRow).
+      // OTC fills settle peer-to-peer (real
       // Transfer events between taker/maker, unlike an AMM swap's pool-internal
-      // Withdrawn/Deposited), so their extrinsics own their transfer legs the same
-      // way trades/staking/mm do. A hook-phase leg — a DCA execution's keeper fee —
+      // Withdrawn/Deposited), so their extrinsics own every transfer leg, as staking's do. A hook-phase leg — a DCA execution's keeper fee —
       // falls to its DCA row through suppressSubordinateActivityRows below.
       const tradeExtrinsics = new Set([...trades, ...hsmTrades].filter(t => t.extrinsicIndex != null).map(t => `${t.blockHeight}:${t.extrinsicIndex}`))
       // A Router-routed v3 hop already stands as the route's trade; its Swap log is not a second one.
@@ -23189,17 +23222,17 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
       const strategyExtrinsics = strategyExtrinsicOwners(strategies)
       // An ICE order's placement, cancellation or expiry owns its extrinsic only in part.
       const intentExtrinsics = activityExtrinsicSet(intents.filter(r => !isIntentOrderRow(r)))
-      const mmExtrinsics = activityExtrinsicSet([...mm, ...intents].filter(ownsTransfersInPart))
+      const partExtrinsics = new Set([...tradeExtrinsics, ...activityExtrinsicSet([...mm, ...intents].filter(ownsTransfersInPart))])
+      const partVenues = await partOwnerVenueAccounts()
       const otcExtrinsics = activityExtrinsicSet(otc)
       // An ERC-20 send between two ordinary accounts is no sibling's leg (erc20VenueH160s).
       const userTransfers = sourceFilteredTransfers.filter(t => t.erc20Send || (
-        !(t.extrinsicIndex != null && tradeExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
         !(t.extrinsicIndex != null && stakingExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
         !(t.extrinsicIndex != null && bondExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
         !(t.extrinsicIndex != null && strategyOwnsLeg(strategyExtrinsics, `${t.blockHeight}:${t.extrinsicIndex}`, t.from, t.to)) &&
         !(t.extrinsicIndex != null && intentExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
-        // A money-market action or an ICE order owns only some of its extrinsic's legs (ownsTransfersInPart).
-        !(t.extrinsicIndex != null && mmExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`) && moneyMarketOwnsTransfer(t.from, t.to, t.erc20Log)) &&
+        // A swap, a money-market action or an ICE order owns only some of its extrinsic's legs (ownsTransfersInPart).
+        !(t.extrinsicIndex != null && partExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`) && partOwnsTransfer(t.from, t.to, t.erc20Log, partVenues)) &&
         !(t.extrinsicIndex != null && otcExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`))))
       // Module-account MM rows are pool-proxy internals, not user activity.
       const userMm = mm.filter(r => !isModuleAcct(r.who))
@@ -26337,7 +26370,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
     : Promise.resolve([])
 
   const [transfers, trades, dcaFailures, rewards, liquidity, xcm, xcmIn, xcmOutRemote, xcmExecuted, nttOut, nttIn, mm, otc, staking, bonds, strategies, intents, xcswaps, votes, v3Trades, v3Liquidity, hsmTrades] = await Promise.all([transfersP, tradesP, dcaFailuresP, rewardsP, liquidityP, xcmP, xcmInP, xcmOutRemoteP, xcmExecutedP, nttOutP, nttInP, mmP, otcP, stakingP, bondsP, strategiesP, intentsP, xcswapsP, votesP, v3TradesP, v3LiquidityP, hsmTradesP])
-  // Drop transfer legs of the asset's own trades (hops/fee legs share the extrinsic).
+  // The trades' extrinsics own their hop and fee legs (hops/fee legs share the extrinsic).
   const tradeExtrinsics = new Set([...trades, ...hsmTrades].filter(t => t.extrinsicIndex != null).map(t => `${t.blockHeight}:${t.extrinsicIndex}`))
   const userV3Trades = v3Trades.filter(r => !(r.extrinsicIndex != null && tradeExtrinsics.has(`${r.blockHeight}:${r.extrinsicIndex}`)))
   const stakingExtrinsics = activityExtrinsicSet(staking)
@@ -26345,20 +26378,20 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   const strategyExtrinsics = strategyExtrinsicOwners(strategies)
   // An ICE order's placement, cancellation or expiry owns its extrinsic only in part.
   const intentExtrinsics = activityExtrinsicSet(intents.filter(r => !isIntentOrderRow(r)))
-  const mmExtrinsics = activityExtrinsicSet([...mm, ...intents].filter(ownsTransfersInPart))
+  const partExtrinsics = new Set([...tradeExtrinsics, ...activityExtrinsicSet([...mm, ...intents].filter(ownsTransfersInPart))])
+  const partVenues = await partOwnerVenueAccounts()
   const otcExtrinsics = activityExtrinsicSet(otc)
   // The fee-leg and fee-purchase reads are independent of each other, so they run together.
   // The asset page sees the fee purchase (an HDX or GLMR page) without the send it
   // funded (a sUSDS page), so the fold is asked of SQL here (see feePurchaseSwapSelectSql).
   const [treasuryKept, feeSwapKeys] = await Promise.all([dropTreasuryFeeLegs(transfers), feePurchaseSwapKeys(trades)])
   const userTransfers = treasuryKept.filter(t => t.erc20Send || (
-    !(t.extrinsicIndex != null && tradeExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
     !(t.extrinsicIndex != null && stakingExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
     !(t.extrinsicIndex != null && bondExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
     !(t.extrinsicIndex != null && strategyOwnsLeg(strategyExtrinsics, `${t.blockHeight}:${t.extrinsicIndex}`, t.who, t.to)) &&
     !(t.extrinsicIndex != null && intentExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
-    // A money-market action or an ICE order owns only some of its extrinsic's legs (ownsTransfersInPart).
-    !(t.extrinsicIndex != null && mmExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`) && moneyMarketOwnsTransfer(t.who, t.to, t.erc20Log)) &&
+    // A swap, a money-market action or an ICE order owns only some of its extrinsic's legs (ownsTransfersInPart).
+    !(t.extrinsicIndex != null && partExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`) && partOwnsTransfer(t.who, t.to, t.erc20Log, partVenues)) &&
     !(t.extrinsicIndex != null && otcExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`))))
   const userTrades = dropShareRoutedTrades(trades, activityExtrinsicSet(liquidity))
   const userMm = mm.filter(r => !isModuleAcct(r.who))
@@ -28938,21 +28971,26 @@ function erc20CandidateLiteralSql(rows: readonly Erc20CandidateRow[]): string {
 
 // Every (block, extrinsic) the feed gives to a NON-transfer row, so a transfer sharing
 // it is that row's plumbing. Four sources state it in SQL; the enumerated sources
-// hand theirs over as a bound array. A money-market action owns its extrinsic only in
-// part, so its extrinsics are a set of their own (moneyMarketExtrinsicSql), and so are an
-// enumerated ICE order's (accountTransferArm's partialExtrinsics).
+// hand theirs over as a bound array. A swap and a money-market action own their
+// extrinsic only in part, so their extrinsics are sets of their own (swapExtrinsicSql,
+// moneyMarketExtrinsicSql), and so are an enumerated ICE order's (accountTransferArm's
+// partialExtrinsics).
 //
 // The swap and liquidity arms are deliberately the SOURCE sets rather than the row
 // sets: a liquidation's internal swap and a share-routed pool leg produce no trade row
 // yet still own their extrinsic's transfer legs, which is exactly the distinction the
 // builder draws with `tradeExt` before it drops those rows.
-function semanticExtrinsicSql(list: string, bound: string, enumeratedExtrinsics: [number, number][], withHsm: boolean): string {
-  const arms = [
+function swapExtrinsicSql(list: string, bound: string, withHsm: boolean): string {
+  return [
     `SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index FROM price_data.account_swap_activity FINAL
        WHERE ${bound} AND account IN (${list}) AND extrinsic_index IS NOT NULL`,
     // A direct HSM trade is a trade like any other (hsmDirectTradeRows).
     ...(withHsm ? [`SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index FROM (${hsmDirectTradeKeysSql(list, bound)})
        WHERE extrinsic_index IS NOT NULL`] : []),
+  ].join('\n      UNION DISTINCT\n      ')
+}
+function semanticExtrinsicSql(list: string, bound: string, enumeratedExtrinsics: [number, number][]): string {
+  const arms = [
     `SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index FROM ${liquidityScopedSourceSql(bound, list)}
        WHERE event_name IN (${sqlEventNameList(LIQUIDITY_EVENTS)})
          AND extrinsic_index IS NOT NULL`,
@@ -28970,7 +29008,7 @@ function semanticExtrinsicSql(list: string, bound: string, enumeratedExtrinsics:
 }
 
 // Every (block, extrinsic) holding one of the accounts' money-market actions, which owns
-// the transfers moneyMarketOwnsTransferSql selects there and no others. Money-market rows
+// the transfers partOwnsTransferSql selects there and no others. Money-market rows
 // are EVM logs; the substrate extrinsic that emitted them is resolved through raw_events
 // by (block, event) — a primary-key read, the same lookup extrinsicIndexFor does for the
 // rendered rows.
@@ -29072,6 +29110,8 @@ function accountTransferArm(args: {
   // The extrinsics of the enumerated rows that own only the legs a money-market action
   // owns (ownsTransfersInPart: an ICE order's placement, cancellation or expiry).
   partialExtrinsics: [number, number][]
+  // The venue accounts a part owner owns the legs of (partOwnerVenueAccounts).
+  partVenues: readonly string[]
   // The extrinsics of the enumerated strategy rows, per strategy, which own only the legs
   // a contract of that strategy is a party to (strategyOwnsTransferSql).
   strategyExtrinsics: Array<{ type: StrategyType; pairs: [number, number][] }>
@@ -29097,21 +29137,24 @@ function accountTransferArm(args: {
       SELECT block_height, event_index, xi, from_account, to_account, asset_id, amount, toUInt8(1) AS erc20, free
       FROM (${args.erc20Candidates})` : ''}`
   // The extrinsics the other rows own, as ONE set keyed by whether the leg is one a
-  // money-market action owns (moneyMarketOwnsTransferSql): a fully owning row's extrinsic
-  // is in it under both keys, a money-market action's or an ICE order's (placement,
+  // part owner owns (partOwnsTransferSql): a fully owning row's extrinsic is in it
+  // under both keys, a swap's, a money-market action's or an ICE order's (placement,
   // cancellation, expiry: partialExtrinsics) under key 1 only, so a leg is owned
   // exactly when (block, extrinsic, its key) is in the set. One set, as before the split —
   // two (one per kind) cost the count ~100 ms more.
-  const mmKey = evmList || args.partialExtrinsics.length ? `toUInt8(${moneyMarketOwnsTransferSql('from_account', 'to_account', 'erc20')})` : 'toUInt8(0)'
-  const owned = `SELECT block_height, extrinsic_index, arrayJoin([toUInt8(0), toUInt8(1)]) AS mm_key
-           FROM (${semanticExtrinsicSql(list, bound, args.enumeratedExtrinsics, args.withHsm)})${evmList ? `
+  const partKey = `toUInt8(${partOwnsTransferSql('from_account', 'to_account', 'erc20', 'part_venues')})`
+  const owned = `SELECT block_height, extrinsic_index, arrayJoin([toUInt8(0), toUInt8(1)]) AS part_key
+           FROM (${semanticExtrinsicSql(list, bound, args.enumeratedExtrinsics)})
            UNION DISTINCT
-           SELECT block_height, extrinsic_index, toUInt8(1) AS mm_key FROM (${moneyMarketExtrinsicSql(evmList, bound)})` : ''}${args.partialExtrinsics.length ? `
+           SELECT block_height, extrinsic_index, toUInt8(1) AS part_key FROM (${swapExtrinsicSql(list, bound, args.withHsm)})${evmList ? `
            UNION DISTINCT
-           SELECT tupleElement(pair, 1) AS block_height, tupleElement(pair, 2) AS extrinsic_index, toUInt8(1) AS mm_key
+           SELECT block_height, extrinsic_index, toUInt8(1) AS part_key FROM (${moneyMarketExtrinsicSql(evmList, bound)})` : ''}${args.partialExtrinsics.length ? `
+           UNION DISTINCT
+           SELECT tupleElement(pair, 1) AS block_height, tupleElement(pair, 2) AS extrinsic_index, toUInt8(1) AS part_key
            FROM (SELECT arrayJoin(${sortedBlockPairsSql(args.partialExtrinsics)}) AS pair)` : ''}`
   return `SELECT block_height, count() AS rows FROM (
-      WITH cand AS (${candidates}),
+      WITH CAST([${args.partVenues.map(a => `'${a}'`).join(',')}] AS Array(String)) AS part_venues,
+           cand AS (${candidates}),
            own_ext AS (${owned}),
            hook_owner AS (${hookOwnerSql(list, accounts, evmList, bound, args.enumeratedOwners, args.withHsm)}),
            -- The dispatch boundaries of the blocks a hook act is in (hookDispatchEnds), and each
@@ -29125,7 +29168,7 @@ function accountTransferArm(args: {
                o.owner AS owner
              FROM hook_owner AS o LEFT JOIN hook_end AS e ON e.hb = o.block_height)
       SELECT block_height FROM cand LEFT JOIN hook_end ON hook_end.hb = cand.block_height
-      WHERE (xi = 4294967295 OR free = 1 OR (block_height, xi, ${mmKey}) NOT IN (SELECT block_height, extrinsic_index, mm_key FROM own_ext))${args.strategyExtrinsics.filter(x => x.pairs.length).map(x => `
+      WHERE (xi = 4294967295 OR free = 1 OR (block_height, xi, ${partKey}) NOT IN (SELECT block_height, extrinsic_index, part_key FROM own_ext))${args.strategyExtrinsics.filter(x => x.pairs.length).map(x => `
         AND (xi = 4294967295 OR free = 1 OR NOT ${strategyOwnsTransferSql(x.type, 'from_account', 'to_account')}
           OR (block_height, xi) NOT IN (SELECT tupleElement(pair, 1), tupleElement(pair, 2) FROM (SELECT arrayJoin(${sortedBlockPairsSql(x.pairs)}) AS pair)))`).join('')}
         AND (xi != 4294967295 OR free = 1 OR (
@@ -29905,6 +29948,7 @@ async function planExactActivity(
     : []
   // An ICE order's placement, cancellation or expiry owns its extrinsic only in part,
   // as a money-market action does (ownsTransfersInPart).
+  const partVenues = transferInputs ? [...await partOwnerVenueAccounts()].sort() : []
   const partialExtrinsics: [number, number][] = transferInputs
     ? [...new Set(all.filter(row => row.extrinsicIndex != null && ownsTransfersInPart(row)).map(row => `${row.blockHeight}:${row.extrinsicIndex}`))].map(pairOf)
     : []
@@ -29960,6 +30004,7 @@ async function planExactActivity(
         viewingTreasury: accCond.includes(TREASURY_POT),
         enumeratedExtrinsics: keep(enumeratedExtrinsics),
         partialExtrinsics: keep(partialExtrinsics),
+        partVenues,
         strategyExtrinsics: strategyExtrinsics.map(x => ({ type: x.type, pairs: keep(x.pairs) })),
         enumeratedOwners: keep(enumeratedOwners),
       }))
@@ -30198,8 +30243,9 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
   const wantVotes = type === 'all' || type === 'vote' || wantTransfers
   // 1. The account's signed swaps. Signer scope and value predicates are joined
   // before LIMIT so a rare token/value match cannot sit beyond a signer window.
-  // Extrinsics that actually emitted a swap — their transfer legs (hops/fee) are
-  // swap noise and get dropped from the transfer feed. Built from the swap events
+  // Extrinsics that actually emitted a swap — their hop and fee legs are swap noise and
+  // get dropped from the transfer feed (ownsTransfersInPart: a send between two ordinary
+  // accounts beside the swap stays). Built from the swap events
   // below, NOT from every signed extrinsic: a plain Balances.transfer_allow_death
   // signed by the account (incl. member→member within a tag) is a genuine transfer
   // and must NOT be filtered out.
@@ -30471,13 +30517,12 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
       const key = `${r.block_height}:${r.event_index}`
       if (seenTr.has(key)) continue
       seenTr.add(key)
-      // Drop transfers that are a leg of one of our own signed trades or OTC
-      // fills (swap/settlement noise) — and of any OTC settlement at all, since the
+      // Drop transfers that are a leg of one of our own OTC fills (settlement noise; a
+      // signed trade's own legs go below, by partExtrinsics) — and of any OTC settlement at all, since the
       // maker's side of a fill is the same plumbing without a row of its own to be
       // recognised by (see otcSettlementExtrinsics). An ERC-20 send between two
       // ordinary accounts is no sibling's leg (erc20VenueH160s).
-      if (r.extrinsic_index != null && !erc20Free.has(key) && (tradeExt.has(`${r.block_height}:${r.extrinsic_index}`)
-        || otcExt.has(`${r.block_height}:${r.extrinsic_index}`)
+      if (r.extrinsic_index != null && !erc20Free.has(key) && (otcExt.has(`${r.block_height}:${r.extrinsic_index}`)
         || otcSettlementExt.has(`${r.block_height}:${r.extrinsic_index}`))) continue
       // A transfer to the treasury whose extrinsic dispatches no transfer call is a
       // fee/deposit (register_code, an XCM inherent, a non-swap batch fee), not a
@@ -30787,14 +30832,15 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
   const strategyExtrinsics = strategyExtrinsicOwners(strategies)
   // An ICE order's placement, cancellation or expiry owns its extrinsic only in part.
   const intentExtrinsics = activityExtrinsicSet(intents.filter(r => !isIntentOrderRow(r)))
-  const mmExtrinsics = activityExtrinsicSet([...mmTx, ...intents.filter(isIntentOrderRow)])
+  const partExtrinsics = new Set([...tradeExt, ...activityExtrinsicSet([...mmTx, ...intents.filter(isIntentOrderRow)])])
+  const partVenues = await partOwnerVenueAccounts()
   const scopedTransfers = transfers.filter(t => t.erc20Send || (
     !(t.extrinsicIndex != null && stakingExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
     !(t.extrinsicIndex != null && bondExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
     !(t.extrinsicIndex != null && strategyOwnsLeg(strategyExtrinsics, `${t.blockHeight}:${t.extrinsicIndex}`, t.who, t.to)) &&
     !(t.extrinsicIndex != null && intentExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`)) &&
-    // A money-market action or an ICE order owns only some of its extrinsic's legs (ownsTransfersInPart).
-    !(t.extrinsicIndex != null && mmExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`) && moneyMarketOwnsTransfer(t.who, t.to, t.erc20Log)) &&
+    // A swap, a money-market action or an ICE order owns only some of its extrinsic's legs (ownsTransfersInPart).
+    !(t.extrinsicIndex != null && partExtrinsics.has(`${t.blockHeight}:${t.extrinsicIndex}`) && partOwnsTransfer(t.who, t.to, t.erc20Log, partVenues)) &&
     !(t.extrinsicIndex != null && liqCreateExt.has(`${t.blockHeight}:${t.extrinsicIndex}`))))
   // Same SQL rule the exact count's swap arm applies (accountSwapTradeArm), so the
   // Trade tab — which fetches no xcm context — and its total agree on a fee purchase.

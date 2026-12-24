@@ -45,9 +45,9 @@ describe('suppressXcswapPlumbingRows', () => {
     expect(suppressXcswapPlumbingRows([swap, routerLeg, bridgeLeg]).map(r => r.type)).toEqual(['xcswap'])
     expect(suppressXcswapPlumbingRows.length, 'a keepPot-style escape hatch came back').toBe(1)
     const fold = explorerService.slice(explorerService.indexOf('async function suppressActivityPlumbing'))
-    expect(fold.slice(0, 600)).toContain('suppressXcswapPlumbingRows(await adoptOrphanXcswapLegs(suppressIcePotSettlementTrades(')
+    expect(fold.slice(0, 900)).toContain('suppressXcswapPlumbingRows(await adoptOrphanXcswapLegs(suppressIcePotSettlementTrades(')
     // The ICE pot keeps its switch; only the xcswap call lost one.
-    expect(fold.slice(0, 600)).toContain('suppressSubordinateActivityRows(rows, ends), opts.keepPot)')
+    expect(fold.slice(0, 900)).toContain('suppressSubordinateActivityRows(rows, ends, venues), opts.keepPot)')
   })
 
   // keepPot keeps the legs BESIDE the swap — it cannot put the swap there. A cross-chain
