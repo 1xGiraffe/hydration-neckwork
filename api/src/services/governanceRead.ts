@@ -1209,6 +1209,18 @@ export async function getGovernanceCalendar(fromMs: number, toMs: number): Promi
     })
     const inWindow = (m: BlockMoment) => { const t = Date.parse(m.ts); return t >= fromMs && t <= toMs }
     const push = (e: CalendarEvent) => { if (inWindow(e.at)) events.push(e) }
+    // A running referendum's milestone can already lie behind the head (its prepare period
+    // over, no deposit yet): dated by its indexed block, never projected backward.
+    const milestones = [...refs.values()].flatMap(r => {
+      const def = r.track != null ? trackById(r.track) : null
+      if (r.concluded || !r.phase || !def) return []
+      const { submittedBlock, decisionStartBlock, confirmStartBlock } = r.phase
+      return [
+        ...(decisionStartBlock == null ? [submittedBlock + def.preparePeriod, submittedBlock + undecidingTimeoutBlocks()] : [decisionStartBlock + def.decisionPeriod]),
+        ...(confirmStartBlock != null ? [confirmStartBlock + def.confirmPeriod] : []),
+      ]
+    })
+    const reached = await blockTimes(milestones, h)
     for (const r of refs.values()) {
       const def = r.track != null ? trackById(r.track) : null
       if (r.concluded) {
@@ -1217,12 +1229,12 @@ export async function getGovernanceCalendar(fromMs: number, toMs: number): Promi
       }
       if (!r.phase || !def) continue
       if (r.phase.decisionStartBlock == null) {
-        push({ kind: 'prepare-end', at: momentOf(h, r.phase.submittedBlock + def.preparePeriod), referendum: refInfo(r), spend: null, detail: null })
-        if (!r.phase.decisionDepositPlaced) push({ kind: 'timeout', at: momentOf(h, r.phase.submittedBlock + undecidingTimeoutBlocks()), referendum: refInfo(r), spend: null, detail: null })
+        push({ kind: 'prepare-end', at: momentOf(h, r.phase.submittedBlock + def.preparePeriod, null, reached), referendum: refInfo(r), spend: null, detail: null })
+        if (!r.phase.decisionDepositPlaced) push({ kind: 'timeout', at: momentOf(h, r.phase.submittedBlock + undecidingTimeoutBlocks(), null, reached), referendum: refInfo(r), spend: null, detail: null })
       } else {
-        push({ kind: 'decision-end', at: momentOf(h, r.phase.decisionStartBlock + def.decisionPeriod), referendum: refInfo(r), spend: null, detail: null })
+        push({ kind: 'decision-end', at: momentOf(h, r.phase.decisionStartBlock + def.decisionPeriod, null, reached), referendum: refInfo(r), spend: null, detail: null })
       }
-      if (r.phase.confirmStartBlock != null) push({ kind: 'confirm-end', at: momentOf(h, r.phase.confirmStartBlock + def.confirmPeriod), referendum: refInfo(r), spend: null, detail: null })
+      if (r.phase.confirmStartBlock != null) push({ kind: 'confirm-end', at: momentOf(h, r.phase.confirmStartBlock + def.confirmPeriod, null, reached), referendum: refInfo(r), spend: null, detail: null })
     }
     for (const e of await enactments(refs)) {
       const r = refs.get(e.index)
