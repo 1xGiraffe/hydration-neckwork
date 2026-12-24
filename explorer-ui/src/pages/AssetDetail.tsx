@@ -19,6 +19,7 @@ import { AssetVolumeSection } from '../components/VolumeCharts'
 import { FilterZone, useFilters } from '../components/Filters'
 import { activityFilterFields } from '../components/activityFilters'
 import { PriceChart, ema7 } from '../components/PriceChart'
+import { seriesEndedOn } from '../components/performance'
 import { ActivityTable, ChainBadge, HydrationBadge } from '../components/ActivityTable'
 import { BellIcon } from '../components/NotifyButton'
 import type { AlertPreset } from '../components/NewAlertDialog'
@@ -72,7 +73,10 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
   const activityPage = Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 0
   const a = data?.asset
   const chCol = (c: number | null | undefined) => c == null ? 'var(--text-low)' : c >= 0 ? 'var(--green)' : 'var(--red)'
-  const emaNow = data ? ema7(data.priceSeries) : null
+  // A series that stopped has no current average, and preis no longer lists the asset.
+  const [openedAt] = useState(() => Date.now())
+  const priceEnded = seriesEndedOn(data?.priceDates, openedAt) != null
+  const emaNow = data && !priceEnded ? ema7(data.priceSeries) : null
   // The asset activity is fetched server-side, scoped to this asset over the full
   // block range (the global activity only carries the last ~100 rows, which never
   // include low-activity assets). The type chip filters server-side too, so rare
@@ -180,9 +184,9 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
             {data.priceSeries.length > 1 && (
               <>
                 <h2 className="sec-title" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>Price
-                  <a className="ext-link" style={{ marginLeft: 'auto', textTransform: 'none', letterSpacing: 0 }} href={preisPairUrl(assetId)} target="_blank" rel="noopener">Open in preis ↗</a>
+                  {!priceEnded && <a className="ext-link" style={{ marginLeft: 'auto', textTransform: 'none', letterSpacing: 0 }} href={preisPairUrl(assetId)} target="_blank" rel="noopener">Open in preis ↗</a>}
                 </h2>
-                <PriceChart data={data.priceSeries} dates={data.priceDates} price={a.price} change24h={a.change24h}
+                <PriceChart data={data.priceSeries} dates={data.priceDates} price={a.price} change24h={a.change24h} change7d={a.change7d}
                   liquidations={data.liquidations} asset={a} zoomKey="zp"
                   refine={(dates => dates && dates.length === data.priceSeries.length
                     ? async (fromSec: number, toSec: number, points: number) => {

@@ -68,6 +68,17 @@ export function changeOverDays(series: number[], dates: string[] | undefined, da
   return (last - base) / base * 100
 }
 
+// A price series that stopped more than this ago is history: its last days are not
+// "the last 7 days". The bound is the api's own staleness rule for a price.
+const SERIES_FRESH_DAYS = 7
+
+/** The day (YYYY-MM-DD) a daily series stopped, or null while it still runs. */
+export function seriesEndedOn(dates: string[] | undefined, nowMs: number): string | null {
+  const last = dates?.[dates.length - 1]
+  const ms = parsePointTime(last)
+  return ms != null && nowMs - ms > (SERIES_FRESH_DAYS + 1) * DAY_MS ? last!.slice(0, 10) : null
+}
+
 export function performancePoints(series: number[], dates: string[] | undefined, windows = DEFAULT_PERFORMANCE_WINDOWS, guards: ChangeGuards = {}): PerformancePoint[] {
   return windows.flatMap(w => {
     const value = changeOverDays(series, dates, w.days, guards)

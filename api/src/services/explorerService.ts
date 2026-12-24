@@ -1771,7 +1771,8 @@ export function eventValueAlternativesFilterSql(
 // price moves rather than on every block, and it starts from the wall clock so a
 // generation number is never reused across a restart (it rides in URLs the
 // nginx micro-cache keys on).
-export interface PriceInfo { price: number; change24h: number; priceRaw?: string }
+/** `change24h` is null where the price has no 24h history behind it: unknown, never 0. */
+export interface PriceInfo { price: number; change24h: number | null; priceRaw?: string }
 export interface PriceState {
   map: Map<number, PriceInfo>
   // The ids this map took from the money market's own oracle (no venue prices
@@ -2210,7 +2211,7 @@ async function recomposePriceState(head: number, base: PriceBase): Promise<Price
   // ever fills a gap; the aliases then run again for its aToken. A share keeps
   // the redeemable-value rule and is never filled this way. See mmOraclePrices.ts.
   const oracle = new Map([...currentMmOraclePrices()].filter(([id]) => !isStableswapShareToken(id)))
-  const oracleFilled = new Set(withMmOraclePrices(m, oracle, entry => ({ price: entry.price, priceRaw: entry.priceRaw, change24h: 0 })))
+  const oracleFilled = new Set(withMmOraclePrices(m, oracle, entry => ({ price: entry.price, priceRaw: entry.priceRaw, change24h: null })))
   if (oracleFilled.size) applyAliases()
   // Last: a v3 vault share is priced from its two tokens, which only now all have
   // theirs (aDOT through its alias, a reserve through the oracle).
@@ -2975,6 +2976,22 @@ export function bondChange24h(t: BondTerms, underlyingChange: number, nowMs: num
   if (now == null || then == null || then <= 0n) return null
   return (1 + underlyingChange) * wadNumber(now) / wadNumber(then) - 1
 }
+/**
+ * The 24h change of each derived price, read from the feeds before they are replaced:
+ * a pool share's own feed, else its underlying's; a strategy share's collateral. That
+ * collateral can itself be a pool share without a feed (jETH over 2-Pool-GETH), whose
+ * move is then the one just set. Null where nothing states a move.
+ */
+export function derivedShareChanges(
+  m: ReadonlyMap<number, PriceInfo>,
+  shareIds: Iterable<number>,
+  rates: readonly Pick<StrategyShareRate, 'shareAssetId' | 'collateralAssetId'>[],
+): Map<number, number | null> {
+  const change = new Map<number, number | null>()
+  for (const id of shareIds) change.set(id, (m.get(id) ?? m.get(priceAssetId(id)))?.change24h ?? null)
+  for (const r of rates) change.set(r.shareAssetId, change.get(r.collateralAssetId) ?? m.get(r.collateralAssetId)?.change24h ?? null)
+  return change
+}
 async function withExplorerDerivedSharePrices(m: Map<number, PriceInfo>): Promise<void> {
   const pools = await currentStableswapSharePools(client)
   let rates: StrategyShareRate[] = []
@@ -2990,19 +3007,20 @@ async function withExplorerDerivedSharePrices(m: Map<number, PriceInfo>): Promis
   // carries its underlying's 24h move.
   const shareIds = new Set<number>([...m.keys()].filter(isStableswapShareToken))
   for (const pool of pools ?? []) shareIds.add(pool.poolId)
-  const change = new Map<number, number>()
-  for (const id of shareIds) change.set(id, (m.get(id) ?? m.get(priceAssetId(id)))?.change24h ?? 0)
-  for (const r of rates) change.set(r.shareAssetId, m.get(r.collateralAssetId)?.change24h ?? 0)
+  const change = derivedShareChanges(m, shareIds, rates)
   // A bond's entry is the bond rule's (bonds.ts), set or removed; its 24h move is its own
   // series' — the underlying's move and the factor's (bondChange24h).
   const nowMs = Date.now()
-  for (const [bondId, t] of BOND_TERMS) change.set(bondId, bondChange24h(t, m.get(t.underlyingId)?.change24h ?? 0, nowMs) ?? 0)
+  for (const [bondId, t] of BOND_TERMS) {
+    const underlying = m.get(t.underlyingId)?.change24h
+    change.set(bondId, underlying == null ? null : bondChange24h(t, underlying, nowMs))
+  }
   for (const id of change.keys()) {
     const derived = priced.get(id)
     m.delete(id)
     if (derived == null) continue
     const priceRaw = formatUnits(derived.toString(), PRICE_USD_DECIMALS)
-    m.set(id, { price: Number(priceRaw), priceRaw, change24h: change.get(id) ?? 0 })
+    m.set(id, { price: Number(priceRaw), priceRaw, change24h: change.get(id) ?? null })
   }
 }
 
@@ -3033,7 +3051,7 @@ async function withExplorerVaultSharePrices(m: Map<number, PriceInfo>): Promise<
     const value = Number(t.total0) / 10 ** d0 * p0 + Number(t.total1) / 10 ** d1 * p1
     const price = value / (Number(t.shares) / 10 ** ds)
     if (!Number.isFinite(price) || price <= 0) continue
-    m.set(id, { price, priceRaw: price.toFixed(PRICE_USD_DECIMALS), change24h: 0 })
+    m.set(id, { price, priceRaw: price.toFixed(PRICE_USD_DECIMALS), change24h: null })
   }
 }
 
@@ -10486,7 +10504,7 @@ async function getExtrinsicSummaryAt(height: number, index: number): Promise<Ext
 // assets registry with prices + total value on Hydration
 export type ExplorerAssetType = 'Native' | 'Derivative' | 'Token' | 'Cross-chain'
 export interface AssetListItem extends AssetRef {
-  price: number | null; change24h: number | null; type: ExplorerAssetType
+  price: number | null; change24h: number | null; change7d?: number | null; type: ExplorerAssetType
   amountUsd: number | null; holderCount?: number
   // Present ONLY on a cross-chain destination — an asset a swap delivers on
   // another chain, which Hydration never holds. Its `assetId` is a negative
@@ -10784,9 +10802,29 @@ export const SPARKLINE_BUCKET_HOURS = 4
 // the series length never exceeds what the list has always rendered (the
 // 2400-block stride this replaced produced exactly 42 buckets).
 export const SPARKLINE_BUCKETS = SPARKLINE_WINDOW_HOURS / SPARKLINE_BUCKET_HOURS
-async function getWeeklyPriceSamples(): Promise<Map<number, number[]>> {
+// The first sample is a bucket's LAST price, up to four hours into the window, so
+// the 7D change is not read from it: `thenPx` is the price at the window's start,
+// exactly 7 × 24 h back. Every surface that states a 7D price change reads this one.
+export interface WeeklyPriceSamples { spark: number[]; thenPx: number | null }
+/** An asset first priced later than this into the window has no price of a week ago. */
+const WEEK_START_TOLERANCE_SECONDS = 86_400
+export function weeklySamplesFrom(rows: readonly { asset_id: number; px: number; first_px: number; first_ts: number | string }[]): Map<number, WeeklyPriceSamples> {
+  const m = new Map<number, WeeklyPriceSamples>()
+  const windowStart = rows.reduce((s, r) => Math.min(s, Number(r.first_ts)), Infinity)
+  for (const r of rows) { // ordered oldest → newest by the bucket timestamp
+    const got = m.get(r.asset_id)
+    if (got) got.spark.push(r.px)
+    else m.set(r.asset_id, { spark: [r.px], thenPx: Number(r.first_ts) - windowStart <= WEEK_START_TOLERANCE_SECONDS ? r.first_px : null })
+  }
+  for (const s of m.values()) if (s.spark.length > SPARKLINE_BUCKETS) s.spark = s.spark.slice(-SPARKLINE_BUCKETS)
+  return m
+}
+export function weeklyChange(s: WeeklyPriceSamples | undefined): number | null {
+  return s && s.thenPx != null && s.thenPx > 0 && s.spark.length >= 2 ? (s.spark[s.spark.length - 1] - s.thenPx) / s.thenPx : null
+}
+async function getWeeklyPriceSamples(): Promise<Map<number, WeeklyPriceSamples>> {
   return cached('explorer:price-samples-7d', 60000, async () => {
-    const m = new Map<number, number[]>()
+    let m = new Map<number, WeeklyPriceSamples>()
     try {
       const head = await latestPriceBlock()
       if (!head) return m
@@ -10794,7 +10832,8 @@ async function getWeeklyPriceSamples(): Promise<Map<number, number[]>> {
       const res = await client.query({
         query: `
           SELECT asset_id, toStartOfInterval(block_timestamp, INTERVAL ${SPARKLINE_BUCKET_HOURS} HOUR) AS bucket,
-            toFloat64(argMax(usd_price, block_height)) AS px
+            toFloat64(argMax(usd_price, block_height)) AS px,
+            toFloat64(argMin(usd_price, block_height)) AS first_px, toUnixTimestamp(min(block_timestamp)) AS first_ts
           FROM price_data.prices
           WHERE block_height > {weekStart:UInt32} AND block_height <= {head:UInt32} AND usd_price > 0
           GROUP BY asset_id, bucket
@@ -10802,14 +10841,7 @@ async function getWeeklyPriceSamples(): Promise<Map<number, number[]>> {
         query_params: { head, weekStart },
         format: 'JSONEachRow',
       })
-      for (const r of await res.json<{ asset_id: number; bucket: string; px: number }>()) {
-        const arr = m.get(r.asset_id) ?? []
-        arr.push(r.px) // ordered oldest → newest by the bucket timestamp
-        m.set(r.asset_id, arr)
-      }
-      for (const [assetId, arr] of m) {
-        if (arr.length > SPARKLINE_BUCKETS) m.set(assetId, arr.slice(-SPARKLINE_BUCKETS))
-      }
+      m = weeklySamplesFrom(await res.json<{ asset_id: number; px: number; first_px: number; first_ts: number }>())
       // aTokens borrow the (transitively resolved) underlying's sparkline + 7D.
       for (const aToken of Object.keys(PRICE_ALIAS_ID)) {
         const u = m.get(priceAssetId(Number(aToken)))
@@ -10877,9 +10909,8 @@ function pricedAssetsDirectory({ totals, holderCounts, samples, xcDestinations }
       const raw = totals.get(a.assetId) ?? 0n
       const amountUsd = p ? (Number(raw) / 10 ** a.decimals) * p.price : null
       const holderCount = holderCounts.get(a.assetId)
-      const spark = samples.get(a.assetId)
-      const change7d = spark && spark.length >= 2 && spark[0] > 0 ? (spark[spark.length - 1] - spark[0]) / spark[0] : null
-      return { ...a, price: p?.price ?? null, change24h: p?.change24h ?? null, change7d, type, amountUsd, holderCount, sparkline: spark }
+      const week = samples.get(a.assetId)
+      return { ...a, price: p?.price ?? null, change24h: p?.change24h ?? null, change7d: weeklyChange(week), type, amountUsd, holderCount, sparkline: week?.spark }
     })
     // Default ordering: total value held on Hydration, descending.
     .sort((x, y) => (y.amountUsd ?? 0) - (x.amountUsd ?? 0) || (y.price ?? 0) - (x.price ?? 0))
@@ -33777,11 +33808,15 @@ export async function getAssetDetail(assetId: number): Promise<AssetDetail> {
   // the holder count (`holderCount`, the account count — see HoldersPage) and
   // total held USD (a one-row page carries both via the window aggregates), so
   // the asset-detail payload stays small.
-  const [base, prices, hsummary] = await Promise.all([assetDetailBase(assetId), ensurePrices(), getHolders(assetId, 1, 0)])
+  const [base, prices, hsummary, week] = await Promise.all([
+    assetDetailBase(assetId), ensurePrices(), getHolders(assetId, 1, 0),
+    // The directory's own weekly samples, so the page and the list state one 7D change.
+    assetsDirectoryBase().then(d => d.samples.get(assetId)).catch(() => undefined),
+  ])
   const p = prices.get(assetId)
   // `amountUsd` is the total USD held of this asset — the same value the asset
   // list surfaces — so reuse the holder summary's total here.
-  const assetItem: AssetListItem = { ...base.asset, price: p?.price ?? null, change24h: p?.change24h ?? null, amountUsd: hsummary.totalUsd }
+  const assetItem: AssetListItem = { ...base.asset, price: p?.price ?? null, change24h: p?.change24h ?? null, change7d: weeklyChange(week), amountUsd: hsummary.totalUsd }
   const bond = assetBondInfo(assetId)
   return { ...base, asset: assetItem, holderCount: hsummary.holderCount, totalUsd: hsummary.totalUsd, bridge: wormholeAssetBridge(assetId), ...(bond ? { bond } : {}) }
 }

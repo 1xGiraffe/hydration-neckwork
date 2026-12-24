@@ -197,7 +197,7 @@ export function currentMmOraclePrices(nowMs = Date.now()): ReadonlyMap<number, M
  * a DEX price always wins. Returns the ids it filled, so the caller can re-run
  * its alias pass (an aToken over a newly priced reserve).
  */
-export function withMmOraclePrices<P extends { price: number; change24h: number; priceRaw?: string }>(
+export function withMmOraclePrices<P extends { price: number; change24h: number | null; priceRaw?: string }>(
   map: Map<number, P>,
   oracle: ReadonlyMap<number, MmOraclePrice>,
   make: (entry: MmOraclePrice) => P,

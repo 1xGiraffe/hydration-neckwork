@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeOverDays, performancePoints, WINDOWS_24H_7D_30D_12M } from '../src/components/performance'
+import { changeOverDays, performancePoints, seriesEndedOn, WINDOWS_24H_7D_30D_12M } from '../src/components/performance'
 
 // Daily series ending 2026-07-08; index 0 is the oldest point.
 function daily(values: number[]): { series: number[]; dates: string[] } {
@@ -48,5 +48,16 @@ describe('performancePoints', () => {
     expect(WINDOWS_24H_7D_30D_12M).toEqual([{ label: '24H', days: 1 }, { label: '7D', days: 7 }, { label: '30D', days: 30 }, { label: '12M', days: 365 }])
     const { series, dates } = daily(Array.from({ length: 400 }, (_, i) => 100 + i))
     expect(performancePoints(series, dates).map(p => p.label)).toEqual(['7D', '30D', '12M'])
+  })
+})
+
+describe('seriesEndedOn', () => {
+  const now = Date.parse('2026-12-24T12:00:00Z')
+  it('names the last day of a series that stopped, and nothing for one that runs', () => {
+    expect(seriesEndedOn(['2026-07-01 00:00:00', '2026-07-02 00:00:00'], now)).toBe('2026-07-02')
+    expect(seriesEndedOn(['2026-12-23 00:00:00', '2026-12-24 00:00:00'], now)).toBeNull()
+    // A thinly traded asset with a price some days old is still priced.
+    expect(seriesEndedOn(['2026-12-18 00:00:00'], now)).toBeNull()
+    expect(seriesEndedOn([], now)).toBeNull()
   })
 })

@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- chart component + ema7/bucketing helpers */
 import { useMemo, useRef, useState } from 'react'
-import { performancePoints } from './performance'
+import { performancePoints, seriesEndedOn } from './performance'
 import { CAT, UNFILTERED_COLOR } from './activityColors'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { utcDay } from '../utils/time'
@@ -148,8 +148,8 @@ export function foldIntoBuckets(byDay: Map<number, LiquidationBucket>, bucketOfP
 // Asset price chart with an EMA7 overlay, an availability-based performance row,
 // money-market liquidation bars, and a crosshair tooltip that reads price and
 // liquidation together over one span.
-export function PriceChart({ data, dates, price, change24h, liquidations, asset, refine, zoomKey }: {
-  data: number[]; dates?: string[]; price: number | null; change24h: number | null
+export function PriceChart({ data, dates, price, change24h, change7d, liquidations, asset, refine, zoomKey }: {
+  data: number[]; dates?: string[]; price: number | null; change24h: number | null; change7d?: number | null
   liquidations?: AssetLiquidations | null; asset?: AssetRef
   /** Zoom refinement loader: a finer series for base-index window [lo, hi]. */
   refine?: (fromSec: number, toSec: number, points: number) => Promise<RefinedSeries | null>
@@ -195,13 +195,18 @@ export function PriceChart({ data, dates, price, change24h, liquidations, asset,
   // The performance chips and the headline price read the FULL series — their
   // windows (24H, 7D, …) are calendar claims that must not follow the zoom.
   // They are percents; the api's change24h is a fraction.
+  const [openedAt] = useState(() => Date.now())
+  const endedOn = seriesEndedOn(dates, openedAt)
   const perfItems = useMemo(() => {
-    if (!data || data.length < 2) return []
+    if (!data || data.length < 2 || endedOn) return []
     return [
       ...(change24h != null ? [{ label: '24H', value: change24h * 100 }] : []),
-      ...performancePoints(data, dates && dates.length === data.length ? dates : undefined),
+      // The api's own 7 × 24 h change, the one the asset list shows; a daily close is
+      // up to a day off it, so it only stands in where the api states none.
+      ...performancePoints(data, dates && dates.length === data.length ? dates : undefined)
+        .map(p => (p.label === '7D' && change7d != null ? { ...p, value: change7d * 100 } : p)),
     ]
-  }, [data, dates, change24h])
+  }, [data, dates, change24h, change7d, endedOn])
   const last = data && data.length ? data[data.length - 1] : 0
 
   // Pure geometry over the (windowed) series: two path strings a thousand-odd
@@ -303,7 +308,9 @@ export function PriceChart({ data, dates, price, change24h, liquidations, asset,
     <div className="pf-card">
       <div className="pf-head pf-head-asset">
         <div className="pf-now">{F.priceUsd(price ?? last)}</div>
-        <div className="perf-row">{perfItems.map(p => perf(p.label, p.value))}</div>
+        {endedOn
+          ? <div className="muted" style={{ fontSize: 12 }}>last market price {endedOn}</div>
+          : <div className="perf-row">{perfItems.map(p => perf(p.label, p.value))}</div>}
       </div>
       {/* Same pointer wiring as AreaChart (ui.tsx): touch scrubs, tap sticks, mouse
           leave clears; a mouse drag selects a zoom window, pinch zooms on touch,
