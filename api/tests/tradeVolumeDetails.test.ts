@@ -6,6 +6,7 @@ vi.mock('../src/services/omniwatchIdentity.ts', async importOriginal => ({
 }))
 
 const { queryTradeVolumeDetails } = await import('../src/services/tradeVolumeService.ts')
+const { accountRef } = await import('../src/services/explorerService.ts')
 
 // The volume-details response carries the candle's own volume beside the
 // accounts' figures, so a reader can state what no account explains — an ICE
@@ -49,5 +50,17 @@ describe('queryTradeVolumeDetails', () => {
     const candleQuery = queries.find(q => q.includes('FROM price_data.prices'))!
     expect(candleQuery).toMatch(/GROUP BY p\.block_height/)
     expect(candleQuery).toContain('p.asset_id = {asset_id:UInt32}')
+  })
+
+  // One name for an account on both sites: the trader is the explorer's accountRef,
+  // without the identity's contact fields and without keys that do not apply.
+  it('names a trader as the explorer does and sends only the names it has', async () => {
+    const { client } = fakeClient({ volume_buy: '0', volume_sell: '0', native_volume_buy: '0', native_volume_sell: '0' })
+    const details = await queryTradeVolumeDetails(client as never, { assetId: 5, intervalStart: new Date('2026-11-07T07:00:00Z'), interval: '5min' })
+    const id = '0x' + 'a1'.repeat(32)
+    const ref = accountRef(id)
+    const [trader] = details.accounts
+    expect(trader).toMatchObject({ accountId: id, account: ref.address, shortAccount: ref.address.slice(-3), emoji: ref.emoji })
+    for (const absent of ['tag', 'profile', 'identity', 'isContract', 'contractName', 'displayName']) expect(trader).not.toHaveProperty(absent)
   })
 })

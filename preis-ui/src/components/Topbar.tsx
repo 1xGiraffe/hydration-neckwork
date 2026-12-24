@@ -80,15 +80,15 @@ export default function Topbar({
           position: relative; z-index: 60;
           display: flex; align-items: center; gap: 12px;
           padding: 0 16px;
-          height: 56px;
-          min-height: 56px;
+          height: 60px;
+          min-height: 60px;
           border-bottom: 1px solid var(--separator);
           background: var(--bg);
         }
         .brand { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; line-height: 1; }
         .brand .logo { color: var(--accent); }
         .brand .wordmark { font-family: 'Gazpacho', serif; font-weight: 500; font-size: 18px; letter-spacing: 0; color: var(--text-high); line-height: 1; }
-        .brand .product { font-family: 'Gazpacho', serif; font-style: italic; font-weight: 400; font-size: 18px; color: var(--accent); line-height: 1; }
+        .brand .product { font-family: 'Gazpacho', serif; font-style: italic; font-weight: 400; font-size: 18px; color: var(--accent-text); line-height: 1; }
 
         .vdiv { width: 1px; height: 24px; background: var(--separator); flex-shrink: 0; }
 
@@ -161,7 +161,7 @@ export default function Topbar({
           background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px;
           min-width: 160px; box-shadow: var(--shadow-pop);
           /* A phone held sideways is shorter than the list: it scrolls. */
-          max-height: calc(100vh - 56px); max-height: calc(100dvh - 56px);
+          max-height: calc(100vh - 60px); max-height: calc(100dvh - 60px);
           overflow-y: auto; overscroll-behavior: contain;
           animation: preis-list-row-in var(--dur-fast) var(--ease-out-soft);
         }

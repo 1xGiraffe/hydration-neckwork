@@ -206,10 +206,9 @@ export default function AssetPickerDialog({
           dialog closes, while the overlay and panel still need these rules to
           play their exit. */}
       <style>{`
-        .picker-overlay { position: fixed; inset: 0; z-index: 100; background: rgba(13, 4, 26, 0.74); backdrop-filter: blur(8px) saturate(140%); -webkit-backdrop-filter: blur(8px) saturate(140%); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; animation: preis-dialog-overlay-in var(--dur-fast) ease-out; }
+        .picker-overlay { position: fixed; inset: 0; z-index: 100; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; animation: preis-dialog-overlay-in var(--dur-fast) ease-out; }
         .picker-overlay[data-state="closed"] { animation: preis-dialog-overlay-out var(--dur-fast) ease-in both; }
-        [data-theme="light"] .picker-overlay { background: rgba(36, 14, 50, 0.34); }
-        .picker-modal { width: 880px; max-width: calc(100vw - 32px); max-height: 78vh; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 24px; box-shadow: var(--shadow-modal); overflow: hidden; display: flex; flex-direction: column; outline: none; animation: preis-dialog-panel-in var(--dur-slow) var(--ease-out-soft); }
+        .picker-modal { width: 880px; max-width: calc(100vw - 32px); max-height: 78vh; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow-modal); overflow: hidden; display: flex; flex-direction: column; outline: none; animation: preis-dialog-panel-in var(--dur-slow) var(--ease-out-soft); }
         .picker-modal[data-state="closed"] { animation: preis-dialog-panel-out var(--dur-fast) var(--ease-standard) both; }
         /* height:100% (not 100svh) — a fixed, top:0 dialog fills the real
            viewport; iOS standalone under-reports svh, which would leave a strip

@@ -25,6 +25,16 @@ export interface OmniwatchTrader {
   volumeTotal: number
   netVolume: number
   tradeCount: number
+  // Who the account is, exactly as an explorer pill names it (accountRef): its tag,
+  // else its self-set profile, else its on-chain identity, else a verified contract's
+  // name. Only what applies is present, because every candle carries its top trader.
+  accountId: string
+  tag?: { id: string; name: string; color: string; icon: string; memberCount?: number }
+  profile?: { name: string; avatarVersion: number }
+  identity?: { display: string; verified: boolean }
+  isContract?: boolean
+  contractName?: string
+  displayName?: string
   // Traded amounts in the base asset's own raw integer units, kept as exact
   // decimal strings; the client scales by the asset's decimals to display them.
   nativeVolumeBuy: string

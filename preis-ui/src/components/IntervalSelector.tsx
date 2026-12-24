@@ -23,7 +23,7 @@ export default function IntervalSelector({ value, onChange }: IntervalSelectorPr
         .intervals .active-indicator {
           position: absolute; top: 3px; bottom: 3px; left: 3px;
           width: var(--interval-width); border-radius: 9999px;
-          background: var(--accent);
+          background: var(--accent-fill);
           transform: translateX(calc(var(--active-index) * (var(--interval-width) + var(--interval-gap))));
           transition: transform var(--dur) var(--ease-out-soft), background var(--dur-fast);
           pointer-events: none;

@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState, useCallback, useSyncExternalStore, type SyntheticEvent, type UIEvent } from 'react'
+import { memo, useEffect, useId, useRef, useState, useCallback, useSyncExternalStore, type UIEvent } from 'react'
 import {
   createChart,
   CandlestickSeries,
@@ -15,8 +15,7 @@ import type {
   CandlestickData,
   HistogramData,
 } from 'lightweight-charts'
-import { INTERVAL_LABELS } from '../types'
-import type { ApiCandle, OHLCVInterval, OmniwatchTrader, OmniwatchVolumeDetails } from '../types'
+import type { ApiCandle, OHLCVInterval, OmniwatchVolumeDetails } from '../types'
 import { fetchCandles, fetchVolumeDetails } from '../api/candles'
 import {
   compactAmount,
@@ -38,16 +37,11 @@ import { pairKeyString } from '../utils/pairs'
 import { candleEndTimestamp, previousCandleRange, recentCandleRange } from '../utils/candleTime'
 import { headStreamHealthy, subscribeHead } from '../live'
 import { useModalShell } from '../hooks/useModalShell'
+import AccountPill, { AccountIcon } from './AccountPill'
+import { accountText } from '../utils/account'
 import { ToolController } from '../chart-tools/ToolController'
 import type { ToolState } from '../chart-tools/ToolController'
 import type { ToolId } from '../chart-tools/types'
-
-// Account pills link into the sibling explorer app (mirrors the explorer's
-// VITE_PREIS_URL wiring). Build-time env; falls back to the local docker UI.
-const EXPLORER_URL = (import.meta.env.VITE_EXPLORER_URL as string | undefined) || 'http://localhost:5174'
-function explorerAccountUrl(address: string): string {
-  return `${EXPLORER_URL.replace(/\/+$/, '')}/account/${encodeURIComponent(address)}`
-}
 
 const INITIAL_CANDLES = 300
 const LOAD_MORE_THRESHOLD = 50
@@ -202,39 +196,17 @@ const ChartLegend = memo(function ChartLegend({ store, tail, base, pairVolume, u
   )
 })
 
-function formatCandleDate(ts: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: 'UTC',
-    timeZoneName: 'short',
-  }).format(new Date(ts * 1000))
+// The explorer's date notation: ISO, UTC. A candle of a day or longer opens at
+// midnight, so its clock time says nothing.
+function formatCandleDate(ts: number, interval: OHLCVInterval): string {
+  const iso = new Date(ts * 1000).toISOString()
+  if (interval === '1M') return iso.slice(0, 7)
+  return interval === '1d' || interval === '1w' ? iso.slice(0, 10) : `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
 }
 
-function showIconFallback(event: SyntheticEvent<HTMLImageElement>) {
-  event.currentTarget.style.display = 'none'
-  const fallback = event.currentTarget.nextElementSibling
-  if (fallback instanceof HTMLElement) fallback.style.display = 'inline'
-}
-
-function OmniwatchIcon({ trader }: { trader: OmniwatchTrader }) {
-  if (!trader.emojiUrl) return <span className="emoji">{trader.emoji}</span>
-
-  return (
-    <>
-      <img
-        className="emoji-img"
-        src={trader.emojiUrl}
-        alt={trader.emojiName ?? trader.emoji}
-        title={trader.emojiName}
-        onError={showIconFallback}
-      />
-      <span className="emoji icon-fallback">{trader.emoji}</span>
-    </>
-  )
+const CANDLE_NAMES: Record<OHLCVInterval, string> = {
+  '5min': '5-minute', '15min': '15-minute', '30min': '30-minute', '1h': '1-hour', '4h': '4-hour',
+  '1d': 'Daily', '1w': 'Weekly', '1M': 'Monthly',
 }
 
 // Axis and crosshair labels share the legend's face and the drawing tools'
@@ -289,6 +261,8 @@ interface ChartPalette {
   textHigh: string
   textMedium: string
   textLow: string
+  /** Axis tags carry white text in both themes. */
+  tag: string
   separator: string
   green: string
   red: string
@@ -311,8 +285,9 @@ function readPalette(): ChartPalette {
   const palette: ChartPalette = {
     bg: read('--bg', '#030816'),
     textHigh: read('--text-high', '#f5f1f8'),
-    textMedium: read('--text-medium', '#a59cab'),
-    textLow: read('--text-low', '#6e6776'),
+    textMedium: read('--text-medium', '#a4abbd'),
+    textLow: read('--text-low', '#8890a6'),
+    tag: theme === 'light' ? read('--text-low', '#686571') : read('--text-lowest', '#454c5e'),
     separator: read('--separator', 'rgba(255, 255, 255, 0.05)'),
     green: read('--green', '#74C742'),
     red: read('--red', '#ff6868'),
@@ -856,8 +831,8 @@ export default function Chart({
       crosshair: {
         mode: 0,
         // Hairline dashes: the crosshair is a guide, not a mark on the data.
-        vertLine: { color: txtLow, width: 1, style: 3, labelBackgroundColor: txtLow },
-        horzLine: { color: txtLow, width: 1, style: 3, labelBackgroundColor: txtLow },
+        vertLine: { color: txtLow, width: 1, style: 3, labelBackgroundColor: palette.tag },
+        horzLine: { color: txtLow, width: 1, style: 3, labelBackgroundColor: palette.tag },
       },
       width: container.clientWidth,
       height: container.clientHeight,
@@ -1014,8 +989,8 @@ export default function Chart({
         panes: { separatorColor: palette.separator },
       },
       crosshair: {
-        vertLine: { color: palette.textLow, labelBackgroundColor: palette.textLow },
-        horzLine: { color: palette.textLow, labelBackgroundColor: palette.textLow },
+        vertLine: { color: palette.textLow, labelBackgroundColor: palette.tag },
+        horzLine: { color: palette.textLow, labelBackgroundColor: palette.tag },
       },
     })
     candle.applyOptions({
@@ -1207,8 +1182,8 @@ export default function Chart({
       lineVisible: false,
       axisLabelVisible: true,
       title: '',
-      axisLabelColor: initial.textLow,
-      axisLabelTextColor: initial.textHigh,
+      axisLabelColor: initial.tag,
+      axisLabelTextColor: '#ffffff',
     })
 
     const tick = () => {
@@ -1224,8 +1199,8 @@ export default function Chart({
       line.applyOptions({
         price: lastCandle.close,
         axisLabelVisible: true,
-        axisLabelColor: pal.textLow,
-        axisLabelTextColor: pal.textHigh,
+        axisLabelColor: pal.tag,
+        axisLabelTextColor: '#ffffff',
         title: formatCountdown(remaining),
       })
     }
@@ -1308,24 +1283,19 @@ export default function Chart({
         .omniwatch-marker:active { transform: translate(-50%, 0) scale(0.96); }
         .omniwatch-marker.net-buy { background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 55%, transparent); }
         .omniwatch-marker.net-sell { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 55%, transparent); }
-        .omniwatch-marker .emoji { font-size: 18px; line-height: 1; }
-        .omniwatch-marker .emoji-img {
-          width: 20px; height: 20px; object-fit: contain; border-radius: 4px; flex: 0 0 auto;
-        }
+        .omniwatch-marker { padding-left: 3px; }
         .omniwatch-marker .id { color: var(--text-high); margin-left: 1px; }
         .omniwatch-marker .more { margin-left: 2px; color: var(--text-medium); }
         .omniwatch-marker.net-buy .more, .omniwatch-marker.net-buy .id { color: var(--green); }
         .omniwatch-marker.net-sell .more, .omniwatch-marker.net-sell .id { color: var(--red); }
         .omniwatch-scrim {
           position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center;
-          padding: 8vh 16px 24px; background: rgba(3, 8, 22, 0.78);
-          backdrop-filter: blur(8px) saturate(140%); -webkit-backdrop-filter: blur(8px) saturate(140%);
+          padding: 8vh 16px 24px; background: var(--scrim);
           animation: preis-dialog-overlay-in var(--dur-fast) ease-out;
         }
-        [data-theme="light"] .omniwatch-scrim { background: rgba(36, 14, 50, 0.34); }
         .omniwatch-modal {
           width: min(860px, calc(100vw - 32px)); max-height: min(820px, calc(100vh - 64px));
-          background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px;
+          background: var(--bg-elev); border: 1px solid var(--border); border-radius: 18px;
           box-shadow: var(--shadow-modal); overflow: hidden;
           display: flex; flex-direction: column;
           animation: preis-dialog-panel-mobile-in var(--dur-slow) var(--ease-out-soft);
@@ -1340,10 +1310,11 @@ export default function Chart({
         }
         .omniwatch-modal-title .sub { font-family: 'GeistMono', monospace; font-size: 13px; color: var(--text-medium); }
         .omniwatch-close {
-          margin-left: auto; width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center;
-          border-radius: 9999px; color: var(--text-medium); font-size: 24px; line-height: 1;
+          margin-left: auto; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center;
+          border-radius: 9999px; color: var(--text-medium);
           transition: color var(--dur-fast), background var(--dur-fast), transform var(--dur-fast) var(--ease-out-soft);
         }
+        .omniwatch-close svg { width: 16px; height: 16px; }
         .omniwatch-close:active { transform: scale(0.94); }
         .omniwatch-close:hover { background: var(--panel-hover); color: var(--text-high); }
         .omniwatch-stats {
@@ -1381,36 +1352,19 @@ export default function Chart({
           overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
         }
         .omniwatch-row {
-          display: grid; grid-template-columns: 240px 1fr 150px; gap: 22px; align-items: center;
-          padding: 18px 0; border-bottom: 1px solid var(--separator);
+          display: grid; grid-template-columns: 250px 1fr 150px; gap: 22px; align-items: center;
+          padding: 13px 0; border-bottom: 1px solid var(--separator);
         }
         .omniwatch-row:last-child { border-bottom: 0; }
-        .omniwatch-account { display: flex; align-items: center; gap: 12px; min-width: 0; }
-        .omniwatch-pill {
-          display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 8px;
-          border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
-          font-family: 'GeistMono', monospace; font-size: 13px; font-weight: 700; color: var(--text-high);
-          text-decoration: none;
-          transition: color var(--dur-fast), border-color var(--dur-fast);
-        }
-        .omniwatch-pill:hover { border-color: var(--accent); color: var(--accent); }
-        .omniwatch-pill .emoji { font-size: 22px; line-height: 1; }
-        .omniwatch-pill .emoji-img {
-          width: 24px; height: 24px; object-fit: contain; border-radius: 5px; flex: 0 0 auto;
-        }
-        .icon-fallback { display: none; }
-        .omniwatch-count { font-family: 'GeistMono', monospace; font-size: 13px; color: var(--text-low); }
+        .omniwatch-account { display: flex; align-items: center; gap: 8px; min-width: 0; }
+        .omniwatch-count { flex: 0 0 auto; font-family: 'GeistMono', monospace; font-size: 12px; color: var(--text-low); }
         .omniwatch-flow { min-width: 0; display: flex; flex-direction: column; gap: 9px; }
         .omniwatch-flow-track { width: 100%; height: 9px; border-radius: 5px; background: var(--panel); overflow: hidden; }
         .omniwatch-flow-bar { display: flex; height: 100%; min-width: 20px; }
         .omniwatch-flow-bar .buy { background: var(--green); }
         .omniwatch-flow-bar .sell { background: var(--red); }
         .omniwatch-flow-bar .none { background: var(--text-low); opacity: 0.45; }
-        .omniwatch-pill-none {
-          color: var(--text-medium); border-style: dashed; background: transparent;
-          padding: 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em;
-        }
-        .omniwatch-pill-none:hover { border-color: var(--border); color: var(--text-medium); }
+        .omniwatch-none { font-family: 'GeistMono', monospace; font-size: 12.5px; color: var(--text-medium); }
         .omniwatch-flow-note { font-size: 12px; line-height: 1.35; color: var(--text-medium); }
         .omniwatch-flow-compact { display: none; }
         .omniwatch-flow-nums { display: flex; flex-wrap: wrap; gap: 16px; font-family: 'GeistMono', monospace; font-size: 12px; }
@@ -1418,7 +1372,7 @@ export default function Chart({
         .omniwatch-flow-nums .sell { color: var(--red); }
         .omniwatch-flow-nums .token { margin-left: 6px; color: var(--text-low); }
         .omniwatch-net { display: flex; flex-direction: column; gap: 4px; text-align: right; min-width: 0; }
-        .omniwatch-net .value { font-family: 'GeistMono', monospace; font-size: 18px; font-weight: 700; line-height: 1.2; }
+        .omniwatch-net .value { font-family: 'GeistMono', monospace; font-size: 15px; font-weight: 600; line-height: 1.2; }
         .omniwatch-net .token {
           font-family: 'GeistMono', monospace; font-size: 12px; line-height: 1.2; color: var(--text-medium);
           overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -1442,8 +1396,7 @@ export default function Chart({
           .omniwatch-marker {
             height: 24px; min-width: 24px; padding: 0 4px; justify-content: center; gap: 0;
           }
-          .omniwatch-marker .emoji { font-size: 16px; }
-          .omniwatch-marker .emoji-img { width: 18px; height: 18px; }
+          .omniwatch-marker .emoji { width: 18px; height: 18px; font-size: 11px; }
           .omniwatch-marker .id, .omniwatch-marker .more { display: none; }
           .omniwatch-scrim {
             /* Float the card inside the safe area: clear the status bar / Dynamic
@@ -1462,7 +1415,7 @@ export default function Chart({
           .omniwatch-modal-title { gap: 5px; }
           .omniwatch-modal-title .pair { font-size: 24px; }
           .omniwatch-modal-title .sub { font-size: 12px; line-height: 1.3; }
-          .omniwatch-close { width: 40px; height: 40px; flex: 0 0 auto; font-size: 24px; }
+          .omniwatch-close { width: 40px; height: 40px; flex: 0 0 auto; }
           .omniwatch-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
           .omniwatch-stat { padding: 12px; }
           .omniwatch-stat:first-child,
@@ -1475,21 +1428,15 @@ export default function Chart({
           }
           .omniwatch-rows { padding: 0 16px 16px; }
           .omniwatch-row {
-            grid-template-columns: 78px minmax(120px, 1fr) max-content;
-            column-gap: 12px; row-gap: 0; align-items: center; padding: 12px 0;
+            /* The name keeps the full width of the left column, its flow under it. */
+            grid-template-columns: minmax(0, 1fr) max-content; grid-template-areas: 'who net' 'flow net';
+            column-gap: 14px; row-gap: 8px; padding: 12px 0;
           }
-          .omniwatch-account {
-            grid-column: auto; min-width: 0; justify-content: flex-start; align-items: center; gap: 6px; flex-wrap: nowrap;
-          }
-          .omniwatch-pill {
-            flex: 0 0 72px; width: 72px; min-width: 0; max-width: 72px; height: 30px; padding: 0 8px 0 5px;
-            gap: 5px; overflow: hidden; font-size: 12px;
-          }
-          .omniwatch-pill .emoji { font-size: 18px; }
-          .omniwatch-pill .emoji-img { width: 20px; height: 20px; }
-          .omniwatch-count { display: none; }
+          .omniwatch-account { grid-area: who; }
+          .omniwatch-flow { grid-area: flow; }
+          .omniwatch-net { grid-area: net; }
           .omniwatch-flow { width: 100%; min-width: 0; gap: 4px; }
-          .omniwatch-flow-track { height: 10px; }
+          .omniwatch-flow-track { height: 6px; }
           .omniwatch-flow-nums { display: none; }
           .omniwatch-flow-compact {
             display: flex; flex-wrap: wrap; column-gap: 8px; row-gap: 0;
@@ -1498,8 +1445,6 @@ export default function Chart({
           .omniwatch-flow-compact .buy { color: var(--green); }
           .omniwatch-flow-compact .sell { color: var(--red); }
           .omniwatch-flow-note { font-size: 10.5px; }
-          .omniwatch-pill.omniwatch-pill-none { flex-basis: auto; width: auto; max-width: none; padding: 0 6px; font-size: 9.5px; letter-spacing: 0.02em; }
-          .omniwatch-row.omniwatch-row-reconcile { grid-template-columns: max-content minmax(0, 1fr) max-content; }
           .omniwatch-net {
             align-self: center; justify-self: end; align-items: flex-end; justify-content: center;
             gap: 2px; text-align: right; min-width: 72px;
@@ -1520,8 +1465,6 @@ export default function Chart({
             padding-top: env(safe-area-inset-top);
           }
           .omniwatch-rows { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
-          .omniwatch-row { grid-template-columns: 72px minmax(96px, 1fr) max-content; column-gap: 9px; }
-          .omniwatch-pill { flex-basis: 66px; width: 66px; max-width: 66px; padding: 0 6px 0 5px; }
           .omniwatch-net { min-width: 66px; }
           .omniwatch-net .value { font-size: 13px; }
           .omniwatch-net .token { font-size: 10px; }
@@ -1543,10 +1486,10 @@ export default function Chart({
               className={`omniwatch-marker ${direction}`}
               style={{ left: marker.x, top: marker.y }}
               onClick={() => openVolumeModal(marker.candle)}
-              aria-label={`Volume contributors for ${formatCandleDate(marker.candle.intervalStart)}`}
-              title={`${summary.topTrader.shortAccount} ${formatSignedUsd(summary.netVolume)}${netToken ? ` · ${netToken}` : ''}`}
+              aria-label={`Who traded: ${formatCandleDate(marker.candle.intervalStart, interval)}`}
+              title={`${accountText(summary.topTrader)} ${formatSignedUsd(summary.netVolume)}${netToken ? ` · ${netToken}` : ''}`}
             >
-              <OmniwatchIcon trader={summary.topTrader} />
+              <AccountIcon account={summary.topTrader} />
               {marker.showAccount && more === 0 && <span className="id">{summary.topTrader.shortAccount}</span>}
               {more > 0 && <span className="more">+{compactCount(more)}</span>}
             </button>
@@ -1585,9 +1528,11 @@ export default function Chart({
             <div className="omniwatch-modal-head">
               <div className="omniwatch-modal-title">
                 <span id={volumeModalTitleId} className="pair">{base}</span>
-                <span className="sub">{INTERVAL_LABELS[interval]} candle · {formatCandleDate(modalCandle.intervalStart)}</span>
+                <span className="sub">{CANDLE_NAMES[interval]} candle · {interval === '1w' ? 'week of ' : ''}{formatCandleDate(modalCandle.intervalStart, interval)}</span>
               </div>
-              <button ref={volumeModalCloseRef} type="button" className="omniwatch-close" onClick={closeVolumeModal} aria-label="Close">×</button>
+              <button ref={volumeModalCloseRef} type="button" className="omniwatch-close" onClick={closeVolumeModal} aria-label="Close">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+              </button>
             </div>
 
             <div className="omniwatch-stats">
@@ -1632,7 +1577,7 @@ export default function Chart({
                   return (
                     <div className="omniwatch-row omniwatch-row-reconcile">
                       <div className="omniwatch-account">
-                        <span className="omniwatch-pill omniwatch-pill-none">{unattributed ? 'Unattributed' : 'Peer-to-peer'}</span>
+                        <span className="omniwatch-none">{unattributed ? 'No account' : 'Matched directly'}</span>
                       </div>
                       <div className="omniwatch-flow">
                         <div className="omniwatch-flow-track">
@@ -1640,19 +1585,19 @@ export default function Chart({
                         </div>
                         <div className="omniwatch-flow-note">
                           {unattributed
-                            ? 'Pool volume no account is booked for: ICE routes that could not be attributed to one intent, fee conversions.'
-                            : 'Accounts traded more than the pool volume: ICE matched their intents against each other, off the pools.'}
+                            ? 'Pool trades that belong to no single account, such as orders filled together and fee conversions.'
+                            : 'Orders matched directly between accounts, without a pool.'}
                         </div>
                       </div>
                       <div className="omniwatch-net neutral">
                         <span className="value">{formatUsd(modalReconciliation.usd)}</span>
                         {recToken && <span className="token">{recToken}</span>}
-                        <span className="label">{unattributed ? 'In candle only' : 'In accounts only'}</span>
+                        <span className="label">{unattributed ? 'In pools only' : 'Off the pools'}</span>
                       </div>
                     </div>
                   )
                 })()}
-                {modalDetails.accounts.map(account => {
+                {modalDetails.accounts.map((account, index) => {
                   const denom = account.volumeBuy + account.volumeSell || 1
                   const buyPct = (account.volumeBuy / denom) * 100
                   const sellPct = 100 - buyPct
@@ -1667,18 +1612,9 @@ export default function Chart({
                   const sellToken = tokenLabel(account.nativeVolumeSell)
                   const netToken = tokenLabel(account.nativeNetVolume, true)
                   return (
-                    <div className="omniwatch-row" key={account.account}>
+                    <div className="omniwatch-row" key={`${account.account}:${index}`}>
                       <div className="omniwatch-account">
-                        <a
-                          className="omniwatch-pill"
-                          href={explorerAccountUrl(account.account)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={account.account}
-                          aria-label={`${account.account}, open in the explorer`}
-                        >
-                          <OmniwatchIcon trader={account} />{account.shortAccount}
-                        </a>
+                        <AccountPill account={account} />
                         <span className="omniwatch-count">×{formatCount(account.tradeCount)}</span>
                       </div>
                       <div className="omniwatch-flow">

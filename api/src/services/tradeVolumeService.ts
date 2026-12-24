@@ -1,7 +1,7 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import type { OmniwatchCandleSummary, OmniwatchTrader } from '../types.ts'
-import { accountIcon, ensureSnakewatchEmojiSourceLoaded, polkadotAddress, shortAccount } from './omniwatchIdentity.ts'
-import { normalizeAddress } from './addressIdentity.ts'
+import { ensureSnakewatchEmojiSourceLoaded, shortAccount } from './omniwatchIdentity.ts'
+import { accountRef } from './explorerService.ts'
 import { toClickHouseDateTime, type OHLCVInterval } from './ohlcvService.ts'
 
 const INTERVAL_BUCKET: Record<OHLCVInterval, string> = {
@@ -174,19 +174,9 @@ function parseRawAmount(value: string | number | null | undefined): string {
   return /^-?\d+$/.test(text) ? text : '0'
 }
 
-// The explorer's account notation, for the one identity preis renders: an EVM
-// account shows its H160, everything else its Polkadot SS58 (`accountRef`). The
-// stored id is an AccountId32 either way, so encoding it unconditionally would
-// give an unbound EVM trader an SS58 nobody else ever shows it under — a
-// different last-three code on the chart marker than on its own explorer pill,
-// and one the explorer's suffix search cannot find. `normalizeAddress` also
-// folds the module/sovereign ETH-prefixed truncations back to the real
-// substrate account, as the pill does.
-function displayAddress(account: string): string {
-  const n = normalizeAddress(account)
-  return n?.evmAddress ?? n?.ss58Polkadot ?? polkadotAddress(account)
-}
-
+// Named through the explorer's own `accountRef`, so an account wears one name, one
+// icon and one address (an EVM account its H160, everything else its Polkadot SS58)
+// on both sites. The identity's contact fields stay behind: a chart does not show them.
 function toTrader(row: {
   account: string
   volume_buy: string
@@ -199,14 +189,20 @@ function toTrader(row: {
   native_volume_total: string
   native_net_volume: string
 }): OmniwatchTrader {
-  const address = displayAddress(row.account)
-  const icon = accountIcon(row.account)
+  const ref = accountRef(row.account)
   return {
-    account: address,
-    shortAccount: shortAccount(address),
-    emoji: icon.emoji,
-    ...(icon.emojiName ? { emojiName: icon.emojiName } : {}),
-    ...(icon.emojiUrl ? { emojiUrl: icon.emojiUrl } : {}),
+    account: ref.address,
+    shortAccount: shortAccount(ref.address),
+    accountId: ref.accountId,
+    emoji: ref.emoji,
+    ...(ref.emojiName ? { emojiName: ref.emojiName } : {}),
+    ...(ref.emojiUrl ? { emojiUrl: ref.emojiUrl } : {}),
+    ...(ref.tag ? { tag: ref.tag } : {}),
+    ...(ref.profile ? { profile: ref.profile } : {}),
+    ...(ref.identity?.display ? { identity: { display: ref.identity.display, verified: ref.identity.verified } } : {}),
+    ...(ref.isContract ? { isContract: true } : {}),
+    ...(ref.contractName ? { contractName: ref.contractName } : {}),
+    ...(ref.displayName ? { displayName: ref.displayName } : {}),
     volumeBuy: parseNumber(row.volume_buy),
     volumeSell: parseNumber(row.volume_sell),
     volumeTotal: parseNumber(row.volume_total),

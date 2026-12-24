@@ -1,9 +1,21 @@
-export interface OmniwatchTrader {
+/** An account as the explorer names it. Everything past the emoji is absent when it does not apply. */
+export interface AccountRef {
+  /** The address people know: 0x… for an EVM account, else Polkadot SS58. */
   account: string
-  shortAccount: string
+  accountId?: string
   emoji: string
   emojiName?: string
   emojiUrl?: string
+  tag?: { id: string; name: string; color: string; icon: string; memberCount?: number }
+  profile?: { name: string; avatarVersion: number }
+  identity?: { display: string; verified: boolean }
+  isContract?: boolean
+  contractName?: string
+  displayName?: string
+}
+
+export interface OmniwatchTrader extends AccountRef {
+  shortAccount: string
   volumeBuy: number
   volumeSell: number
   volumeTotal: number

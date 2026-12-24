@@ -410,7 +410,7 @@ export default function App() {
              100% resolves to the true edge-to-edge viewport. */
           height: 100%;
           display: grid;
-          grid-template-rows: 56px 1fr;
+          grid-template-rows: 60px 1fr;
           background: var(--bg);
           /* Offset the whole app below the status bar. The padding strip shows the
              app's own --bg (== the topbar's), so the bar reads as a seamless

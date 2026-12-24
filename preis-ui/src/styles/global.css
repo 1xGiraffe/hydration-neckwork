@@ -36,25 +36,35 @@
   --bg-elev: #0d1525;
   --panel: rgba(255, 255, 255, 0.03);
   --panel-hover: rgba(255, 255, 255, 0.06);
-  --border: rgba(255, 255, 255, 0.08);
-  --separator: rgba(255, 255, 255, 0.05);
+  --border: rgba(255, 255, 255, 0.09);
+  --separator: rgba(255, 255, 255, 0.055);
 
   --text-high: #f5f1f8;
-  --text-medium: #a59cab;
-  --text-low: #6e6776;
-  --text-lowest: #4a414f;
+  --text-medium: #a4abbd;
+  --text-low: #8890a6;
+  --text-lowest: #454c5e;
 
   --accent: #e53e76;
-  --accent-soft: rgba(229, 62, 118, 0.16);
+  --accent-soft: rgba(229, 62, 118, 0.14);
   --accent-on: #ffffff;
 
   --green: #74C742;
-  --green-soft: rgba(116, 199, 66, 0.16);
+  --green-soft: rgba(116, 199, 66, 0.15);
 
   --red: #ff6868;
-  --red-soft: rgba(255, 104, 104, 0.14);
+  --red-soft: rgba(255, 104, 104, 0.13);
 
   --amber: #F7BF06;
+
+  /* Text and fill steps of the same hues, and the two hues that name accounts
+     (an address, a tag): the explorer's values. */
+  --accent-text: #f0628f;
+  --accent-fill: #d6336c;
+  --green-text: var(--green);
+  --amber-text: var(--amber);
+  --sky: #95caff;
+  --lavender: #dfb1f3;
+  --scrim: rgba(0, 0, 0, 0.55);
 
   --kbd-bg: rgba(255, 255, 255, 0.06);
 
@@ -68,15 +78,15 @@
   color-scheme: light;
   --bg: #EFEDEA;
   --bg-elev: #ffffff;
-  --panel: rgba(36, 14, 50, 0.04);
-  --panel-hover: rgba(36, 14, 50, 0.08);
-  --border: rgba(36, 14, 50, 0.14);
+  --panel: rgba(36, 14, 50, 0.035);
+  --panel-hover: rgba(36, 14, 50, 0.07);
+  --border: rgba(36, 14, 50, 0.13);
   --separator: rgba(36, 14, 50, 0.08);
 
   --text-high: #232226;
-  --text-medium: #6b6770;
-  --text-low: #8d8995;
-  --text-lowest: #c5b9cf;
+  --text-medium: #5f5b67;
+  --text-low: #686571;
+  --text-lowest: #bdb8c6;
 
   --accent: #e53e76;
   --accent-soft: rgba(229, 62, 118, 0.10);
@@ -89,6 +99,14 @@
   --red-soft: rgba(216, 59, 59, 0.10);
 
   --amber: #b58800;
+
+  --accent-text: #b8255a;
+  --accent-fill: #d6336c;
+  --green-text: #2b7311;
+  --amber-text: #856100;
+  --sky: #1d66b8;
+  --lavender: #8a3cb3;
+  --scrim: rgba(24, 12, 34, 0.4);
 
   --kbd-bg: rgba(36, 14, 50, 0.06);
 
@@ -168,6 +186,30 @@ input:focus-visible,
   font-size: 10px;
   line-height: 1;
 }
+
+/* Account pill: the explorer's own (explorer-ui/src/styles/global.css), so an account
+   looks the same on both sites. When space runs out the name gives way; the icon, the
+   ·xyz tail, the check mark and the copy button keep their width. */
+.addr-wrap { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; min-width: 0; max-width: 100%; }
+.addr-pill { display: inline-flex; align-items: center; gap: 7px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 12.5px; white-space: nowrap; min-width: 0; max-width: 100%; color: inherit; text-decoration: none; }
+.addr-pill .tag { color: var(--lavender); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.addr-pill .tag.profile-name { color: var(--amber-text); font-style: italic; }
+.addr-pill .a { color: var(--sky); }
+.addr-pill .last3 { color: var(--text-high); }
+.addr-pill:hover .a, .addr-pill:hover .tag { text-decoration: underline; text-underline-offset: 2px; }
+.addr-pill .tag-member-suffix { color: var(--text-low); font-size: 0.9em; }
+.addr-pill .id-verified { color: var(--green-text); font-weight: 700; font-size: 11px; }
+.addr-pill .contract-glyph { color: var(--text-medium); font-size: 11px; font-weight: 500; letter-spacing: -0.5px; }
+.addr-pill .emoji, .omniwatch-marker .emoji {
+  width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; overflow: hidden;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1;
+  background: var(--panel); border: 1px solid var(--border);
+}
+.emoji-img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+.copy { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 22px; height: 22px; border-radius: 6px; color: var(--text-low); transition: color var(--dur-fast), background var(--dur-fast); }
+.copy:hover { color: var(--text-high); background: var(--panel-hover); }
+.copy svg { width: 12px; height: 12px; }
+.copy.done, .copy.done:hover { color: var(--green-text); }
 
 /* Live pulse behind the indexer dot — sidebar footer and mobile drawer */
 @keyframes preis-pulse {
