@@ -24,7 +24,7 @@ test('names the account before the claim, and claims only on the tap', async ({ 
   })
   await page.goto(`/link-device#${CODE}`)
 
-  await expect(page.getByText('This signs this browser in as')).toBeVisible()
+  await expect(page.getByText('You will be signed in as')).toBeVisible()
   await expect(page.locator('.link-device-target-addr')).toHaveText(TARGET)
   await expect(page.getByText(/Continue only if this is your own account/)).toBeVisible()
   // the fragment is scrubbed, and nothing was claimed by opening the page (the

@@ -21,10 +21,10 @@ import { monthDayLabel as mdLabel } from '../utils/dashboardDates'
 function fmtAmt(v: number | null | undefined): string {
   return v == null ? '—' : compactAmount(v)
 }
-function fmtBps(v: number): string {
+// Basis points as a plain percentage, to the same tenth of a point: 13 → 0.13%, -7.4 → -0.074%.
+function bpsPct(v: number): string {
   const r = Math.round(v * 10) / 10
-  const s = r.toFixed(Number.isInteger(r) ? 0 : 1)
-  return (r > 0 ? '+' : '') + s + ' bps'
+  return (r / 100).toFixed(Number.isInteger(r) ? 2 : 3) + '%'
 }
 // Peg deviation color bands: tight (≤10bps) green, watch (≤50bps) amber, beyond red.
 function bpsColor(v: number | null | undefined): string {
@@ -62,10 +62,10 @@ function Ribbon({ d }: { d: HollarDashboard }) {
       k: 'Price',
       v: <>{F.priceUsd(d.price)}{chg != null && <span style={{ color: chg >= 0 ? 'var(--green)' : 'var(--red)', fontSize: 12, marginLeft: 6 }}>{F.pct(chg)}</span>}</>,
     },
-    { k: 'Peg deviation', v: d.pegDeviationBps != null ? <span style={{ color: bpsColor(d.pegDeviationBps) }}>{fmtBps(d.pegDeviationBps)}</span> : '—' },
+    { k: 'Distance from $1', v: d.pegDeviationBps != null ? <span style={{ color: bpsColor(d.pegDeviationBps) }}>{d.pegDeviationBps > 0 ? '+' : ''}{bpsPct(d.pegDeviationBps)}</span> : '—' },
     { k: 'Supply', v: <Num v={d.supply.total} suffix=" HOLLAR" /> },
     { k: 'Holders', v: F.int(d.supply.holders) },
-    { k: 'HSM reserves', v: <Usd v={d.hsm.totalHoldingsUsd} /> },
+    { k: 'Stability reserves', v: <Usd v={d.hsm.totalHoldingsUsd} /> },
     { k: 'Stablepool TVL', v: <Usd v={stablepoolTvl} /> },
   ]
   return (
@@ -81,7 +81,7 @@ function Ribbon({ d }: { d: HollarDashboard }) {
 }
 
 // 3. stability module (HSM)
-const HSM_EXPLAINER = "The HOLLAR Stability Module (HSM) is a GHO-style facilitator: it mints HOLLAR at a small premium over peg when users buy against an approved collateral, and burns HOLLAR bought back from the pool — rate-limited per block by each collateral's buy-back rate and the pool's imbalance. max_buy_price_coefficient sets a soft floor on what the HSM will pay per HOLLAR. An off-chain worker periodically executes flash-loan-funded arbitrage across these pools to keep them balanced, sending any profit to the Treasury."
+const HSM_EXPLAINER = 'When HOLLAR trades above $1 in the pools, the module sells new HOLLAR for stablecoins. Below $1, it buys HOLLAR back and burns it, up to a limit per block. Profits go to the Treasury. Anyone can also buy new HOLLAR from it.'
 
 function HsmCollateralTable({ collaterals, now }: { collaterals: HollarCollateral[]; now: number }) {
   return (
@@ -89,17 +89,18 @@ function HsmCollateralTable({ collaterals, now }: { collaterals: HollarCollatera
       <table className="tbl">
         <thead>
           <tr>
-            <th>Collateral</th><th>Pool</th><th className="r">HSM holdings</th>
+            <th>Collateral</th><th>Pool</th><th className="r">Reserves</th>
             <th className="r">Purchase fee</th><th className="r">Buy-back fee</th>
-            <th className="r">Max buy price</th><th className="r">Buy-back rate</th><th className="r">Last arbitrage</th>
+            <th className="r">Max buy-back price</th>
+            <th className="r" title="The share of a pool's imbalance the module may buy back in one block">Buy-back limit / block</th><th className="r">Last arbitrage</th>
           </tr>
         </thead>
         <tbody>
-          {!collaterals.length ? <EmptyRow cols={8}>No HSM collaterals</EmptyRow> : collaterals.map(c => (
+          {!collaterals.length ? <EmptyRow cols={8}>No collateral</EmptyRow> : collaterals.map(c => (
             <tr key={c.asset.assetId}>
               <td data-label="Collateral"><AssetChip asset={c.asset} /></td>
               <td data-label="Pool" className="mono muted">#{c.poolId}</td>
-              <td data-label="HSM holdings" className="r mono">
+              <td data-label="Reserves" className="r mono">
                 {/* one inline-flex line: keeps the USD tag vertically centered
                     with the icon+amount and stops it wrapping underneath */}
                 <span className="trade-leg">
@@ -109,8 +110,8 @@ function HsmCollateralTable({ collaterals, now }: { collaterals: HollarCollatera
               </td>
               <td data-label="Purchase fee" className="r mono">{fmtFeePct(c.purchaseFeePct)}</td>
               <td data-label="Buy-back fee" className="r mono">{fmtFeePct(c.buyBackFeePct)}</td>
-              <td data-label="Max buy price" className="r mono">${c.maxBuyPrice.toFixed(3)}</td>
-              <td data-label="Buy-back rate" className="r mono">{fmtFeePct(c.buybackRatePct)}</td>
+              <td data-label="Max buy-back price" className="r mono">${c.maxBuyPrice.toFixed(3)}</td>
+              <td data-label="Buy-back limit / block" className="r mono">{fmtFeePct(c.buybackRatePct)}</td>
               <td data-label="Last arbitrage" className="r mono muted">
                 {c.lastArbTs
                   ? <>{c.lastArbDirection && <i style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', marginRight: 6, background: c.lastArbDirection === 'in' ? 'var(--green)' : 'var(--amber)' }} />}<Ago ts={c.lastArbTs} now={now} /></>
@@ -131,23 +132,25 @@ function HsmCollateralTable({ collaterals, now }: { collaterals: HollarCollatera
 function ReservesChart({ d }: { d: HollarDashboard }) {
   const { days, series } = d.hsm.reserveHistory
   const colorFor = useAssetColors(series.map(s => s.asset))
+  // Two collaterals can share a symbol (aUSDT from Polkadot and from Wormhole): their name's source tells them apart.
+  const labelOf = (a: AssetRef) => {
+    const source = series.some(s => s.asset.assetId !== a.assetId && s.asset.symbol === a.symbol) ? /\([^)]+\)$/.exec(a.name ?? '')?.[0] : null
+    return source ? `${a.symbol} ${source}` : a.symbol
+  }
   const bands: AreaSeries[] = series.map(s => ({
-    key: String(s.asset.assetId), label: s.asset.symbol, color: colorFor(s.asset), values: s.values,
+    key: String(s.asset.assetId), label: labelOf(s.asset), color: colorFor(s.asset), values: s.values,
   }))
   if (!bands.length) return null
   const reservesNow = series.reduce((sum, s) => sum + (lastNum(s.values) ?? 0), 0)
   return (
     <>
-      <SecTitle title="Reserves" subtitle="collateral held by the module, since launch" />
+      <SecTitle title="Reserves" subtitle="stablecoins held by the module, since launch" />
       <div className="pf-card">
         <ChartLegend items={bands.map(b => ({ label: b.label, color: b.color }))} />
         <StackedAreaChart buckets={days} series={bands} h={200} yFmt={v => fmtAmt(v)} totalLabel="Total reserves" zoomKey="zhsmres"
           refine={gridRefine(hollarWindow('hsmReserves'), bands)} />
         <div className="hdx-note">
-          The module holds <Num v={reservesNow} /> tokens of collateral today, all of it dollar-pegged, so the stack top also
-          reads as its reserve value. It takes collateral IN when a user buys HOLLAR from it and spends it OUT when it buys
-          HOLLAR back, so the curve is the running record of those two flows — plus the money-market interest it earns in
-          between, since every approved collateral sits supplied as an aToken. Drag across the chart to zoom into a window.
+          The module holds <Num v={reservesNow} /> stablecoins now. Reserves grow when it sells HOLLAR and shrink when it buys HOLLAR back.
         </div>
       </div>
     </>
@@ -178,13 +181,13 @@ function ArbitrageChart({ d, now }: { d: HollarDashboard; now: number }) {
   const lastArb = d.hsm.lastArb
   return (
     <>
-      <SecTitle title="Arbitrage" subtitle="last 60 days" />
+      <SecTitle title="Arbitrage" subtitle="the module trading to bring the price back to $1, last 60 days" />
       <div className="pf-card">
         <ChartLegend items={[{ label: 'Bought back & burned', color: 'var(--green-text)' }, { label: 'Minted & sold', color: 'var(--amber-text)' }]} />
         <MirroredBarChart data={bars} xTicks={ticks} upColor="var(--green)" downColor="var(--amber)" zoomKey="zarb" refine={refineArbitrage} />
         <div className="hdx-note">
           {lastArb
-            ? <>Last intervention <Ago ts={lastArb.ts} now={now} /></>
+            ? <>Last trade <Ago ts={lastArb.ts} now={now} /></>
             : 'No arbitrage recorded in the last 60 days.'}
         </div>
       </div>
@@ -215,11 +218,10 @@ function TradesChart({ d }: { d: HollarDashboard }) {
   const ticks = daily.map((t, i) => ({ i, label: mdLabel(t.date) })).filter(x => x.i % 10 === 0)
   return (
     <>
-      <SecTitle title="HSM trades" subtitle="last 60 days" />
+      <SecTitle title="Trades with the module" subtitle="HOLLAR bought from it and sold to it in swaps, last 60 days" />
       <div className="pf-card">
         <ChartLegend items={[{ label: 'Bought (minted)', color: 'var(--green-text)' }, { label: 'Sold (burned)', color: 'var(--red-text)' }]} />
         <MirroredBarChart data={bars} xTicks={ticks} zoomKey="ztrades" refine={refineTrades} />
-        <div className="hdx-note">Drag across either chart to zoom into a window; a few days refine to hourly bars.</div>
       </div>
     </>
   )
@@ -232,7 +234,7 @@ function HsmSection({ d }: { d: HollarDashboard }) {
   const now = useNow()
   return (
     <>
-      <SecTitle title="Stability Module" subtitle="HSM" />
+      <SecTitle title="Stability Module" subtitle="keeps HOLLAR close to $1, also called the HSM" />
       <HsmCollateralTable collaterals={d.hsm.collaterals} now={now} />
       <div className="hdx-note" style={{ margin: '12px 0 24px' }}>{HSM_EXPLAINER}</div>
       <ReservesChart d={d} />
@@ -280,7 +282,7 @@ function LiquiditySection({ d }: { d: HollarDashboard }) {
   const segs: ShareSegment[] = [
     { key: 'stablepools', label: 'Stablepools', color: 'var(--sky)', value: d.supply.inStablepools, tip: <><span className="t-d">Stablepools</span><TipRow label="HOLLAR" value={fmtAmt(d.supply.inStablepools) + ' HOLLAR'} /></> },
     { key: 'omnipool', label: 'Omnipool', color: 'var(--sky-deep)', value: d.supply.inOmnipool, tip: <><span className="t-d">Omnipool</span><TipRow label="HOLLAR" value={fmtAmt(d.supply.inOmnipool) + ' HOLLAR'} /></> },
-    { key: 'other', label: 'Other (wallets & protocol)', color: 'var(--text-low)', value: d.supply.other, tip: <><span className="t-d">Other</span><TipRow label="HOLLAR" value={fmtAmt(d.supply.other) + ' HOLLAR'} /></> },
+    { key: 'other', label: 'Everywhere else', color: 'var(--text-low)', value: d.supply.other, tip: <><span className="t-d">Everywhere else</span><TipRow label="HOLLAR" value={fmtAmt(d.supply.other) + ' HOLLAR'} /></> },
   ]
   return (
     <>
@@ -326,7 +328,7 @@ function PegSection({ d }: { d: HollarDashboard }) {
   const has30d = p.min30d != null && p.max30d != null
   return (
     <>
-      <SecTitle title="Peg" subtitle="weekly close inside the intraweek range, since launch" />
+      <SecTitle title="Peg" subtitle="the closing price of each week, with its high and low, since launch" />
       <div className="pf-card">
         <ChartLegend items={[{ label: 'Close', color: PEG_CLOSE_COLOR }, { label: 'Weekly range', color: PEG_RANGE_COLOR }]} />
         <MultiLineChart buckets={t.weeks} series={lines} band={{ lo: 'low', hi: 'high', label: 'Range' }}
@@ -337,31 +339,31 @@ function PegSection({ d }: { d: HollarDashboard }) {
               <div className="hdx-card">
                 <div className="hk">Last 30 days</div>
                 <div className="hv">{`$${p.min30d!.toFixed(4)} – $${p.max30d!.toFixed(4)}`}</div>
-                <div className="hs">hourly closes{p.within25bpsPct != null ? ` · ${p.within25bpsPct.toFixed(1)}% within ±25 bps` : ''}</div>
+                <div className="hs">hourly prices{p.within25bpsPct != null ? ` · ${p.within25bpsPct.toFixed(1)}% within 0.25% of $1` : ''}</div>
               </div>
             )}
             {st && (
               <>
                 <div className="hdx-card">
-                  <div className="hk">Within ±25 bps</div>
+                  <div className="hk">Within 0.25% of $1</div>
                   <div className="hv">{st.uptime25Pct.toFixed(1)}%</div>
-                  <div className="hs">of daily closes, since launch</div>
+                  <div className="hs">of daily closing prices, since launch</div>
                 </div>
                 <div className="hdx-card">
-                  <div className="hk">Within ±50 bps</div>
+                  <div className="hk">Within 0.5% of $1</div>
                   <div className="hv">{st.uptime50Pct.toFixed(1)}%</div>
-                  <div className="hs">of daily closes, since launch</div>
+                  <div className="hs">of daily closing prices, since launch</div>
                 </div>
                 <div className="hdx-card">
-                  <div className="hk">Worst ever</div>
-                  <div className="hv">{Math.round(st.maxAbsDevBps)} bps</div>
-                  <div className="hs">deepest intraday wick — HOLLAR has never been a full cent off the peg</div>
+                  <div className="hk">Furthest from $1</div>
+                  <div className="hv">{bpsPct(Math.round(st.maxAbsDevBps))}</div>
+                  <div className="hs">the largest gap at any moment, since launch</div>
                 </div>
               </>
             )}
           </div>
         )}
-        <div className="hdx-note">Drag across the chart to zoom into a window: it refines to the finest candles the window allows — daily for a few months, hourly for a few days — each with its own low–high range.</div>
+        <div className="hdx-note">Drag across any chart on this page to zoom in.</div>
       </div>
     </>
   )
@@ -371,9 +373,9 @@ function PegSection({ d }: { d: HollarDashboard }) {
 const COMPOSITION_BANDS: { key: keyof HollarTrends['composition']; label: string; color: string }[] = [
   { key: 'stableswap', label: 'Stablepools', color: 'var(--sky)' },
   { key: 'omnipool', label: 'Omnipool', color: 'var(--sky-deep)' },
-  { key: 'protocol', label: 'Protocol pots', color: 'var(--neutral)' },
-  { key: 'bridged', label: 'Bridged out', color: '#9165D6' },
-  { key: 'wallets', label: 'Wallets', color: '#2FA89D' },
+  { key: 'protocol', label: 'Protocol accounts', color: 'var(--neutral)' },
+  { key: 'bridged', label: 'On other chains', color: '#9165D6' },
+  { key: 'wallets', label: 'User accounts', color: '#2FA89D' },
 ]
 function SupplyHoldersSection({ t }: { t: HollarTrends }) {
   const bands: AreaSeries[] = COMPOSITION_BANDS.map(b => ({
@@ -383,22 +385,19 @@ function SupplyHoldersSection({ t }: { t: HollarTrends }) {
   const holdersSeries: AreaSeries[] = [
     { key: 'holders', label: 'Holders', color: 'var(--cat-liquidity)', values: t.holders.map(positive) },
   ]
-  const supplyNow = COMPOSITION_BANDS.reduce((s2, b) => s2 + (lastNum(t.composition[b.key]) ?? 0), 0)
   const holdersNow = lastNum(t.holders) ?? 0
   const holdersFirst = t.holders.find(v => v != null && v > 0) ?? 0
   return (
     <>
-      <SecTitle title="Supply & holders" subtitle="where minted HOLLAR sits, and who holds it" />
+      <SecTitle title="Supply & holders" subtitle="where HOLLAR is held, and by how many accounts" />
       <div className="pf-card">
-        <div className="sec-title" style={{ marginBottom: 6 }}>Supply composition{trendSub('the stack top is total supply')}</div>
+        <div className="sec-title" style={{ marginBottom: 6 }}>Where HOLLAR is{trendSub('the top of the stack is total supply')}</div>
         <ChartLegend items={COMPOSITION_BANDS.map(b => ({ label: b.label, color: b.color }))} />
         <StackedAreaChart buckets={t.weeks} series={bands} h={200} zoomKey="zsup" refine={gridRefine(hollarWindow('supply'), bands, positive)} />
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Holders{trendSub(`accounts holding more than 0.01 HOLLAR — ${F.int(holdersFirst)} at launch, ${F.int(holdersNow)} now`)}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Holders{trendSub(`accounts with more than 0.01 HOLLAR, ${F.int(holdersFirst)} at launch, ${F.int(holdersNow)} now`)}</div>
         <StackedAreaChart buckets={t.weeks} series={holdersSeries} h={150} showShare={false} yFmt={v => F.int(Math.round(v))} zoomKey="zhold"
           refine={gridRefine(hollarWindow('holders'), holdersSeries, positive)} />
-        <div className="hdx-note">Total supply is <Num v={supplyNow} /> HOLLAR. "Bridged out" sits on sibling-chain sovereign accounts;
-          "Protocol pots" are pallet accounts (bonds, incentives). Balances come from the ERC-20 ledger — HOLLAR's substrate side holds under 0.3%.
-          Drag across either chart to zoom; a few days refine to hourly.</div>
+        <div className="hdx-note">Protocol accounts include the Treasury, bonds and incentives.</div>
       </div>
     </>
   )
@@ -448,7 +447,7 @@ function BorrowingSection({ t }: { t: HollarTrends }) {
   const revNow = lastNum(t.revenueCumUsd) ?? 0
   return (
     <>
-      <SecTitle title="Borrowing" subtitle="HOLLAR is minted by borrowing it against collateral" />
+      <SecTitle title="Borrowing" subtitle="HOLLAR is created when someone borrows it against collateral" />
       <div className="pf-card">
         <div className="sec-title" style={{ marginBottom: 6 }}>How HOLLAR was created{trendSub('borrowed, or created by the protocol; the top of the stack is total supply')}</div>
         {minted && <ChartLegend items={minterBands.map(b => ({ label: b.label, color: b.color }))} />}
@@ -458,7 +457,7 @@ function BorrowingSection({ t }: { t: HollarTrends }) {
           <div className="hdx-card">
             <div className="hk"><i style={{ background: hollarColor }} />Borrowed now</div>
             <div className="hv"><Num v={debtNow} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HOLLAR</span></div>
-            <div className="hs">{borrowedNow != null ? <>owed across all markets, interest included — <Num v={borrowedNow} /> of it minted as principal</> : 'an all-time high'}</div>
+            <div className="hs">{borrowedNow != null ? <>owed in all markets with interest, <Num v={borrowedNow} /> without it</> : 'owed in all markets, interest included'}</div>
           </div>
           {minters.map(({ id, card, note, color, values }) => card && (
             <div className="hdx-card" key={id}>
@@ -470,30 +469,27 @@ function BorrowingSection({ t }: { t: HollarTrends }) {
           <div className="hdx-card">
             <div className="hk"><i style={{ background: '#3f88dd' }} />Borrowers</div>
             <div className="hv">{F.int(borrowersNow)}</div>
-            <div className="hs">grew straight through the winter deleveraging</div>
+            <div className="hs">accounts with a HOLLAR loan</div>
           </div>
           <div className="hdx-card">
             <div className="hk"><i style={{ background: 'var(--green)' }} />Interest earned</div>
             <div className="hv"><Usd v={revNow} /></div>
-            <div className="hs">cumulative protocol revenue from HOLLAR borrows</div>
+            <div className="hs">by the protocol from HOLLAR loans, since launch</div>
           </div>
           {t.rates.map(r => (
             <div className="hdx-card" key={`${r.label}-${r.since}`}>
-              <div className="hk">{r.label} rate</div>
+              <div className="hk">{r.label} borrow rate</div>
               <div className="hv">{r.pct.toFixed(2)}%</div>
               <div className="hs">{r.prevPct != null ? `${r.prevPct > r.pct ? 'cut' : 'raised'} from ${r.prevPct.toFixed(2)}% on ${r.since}` : `since ${r.since}`}</div>
             </div>
           ))}
         </div>
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Borrowers{trendSub('accounts with open HOLLAR debt')}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Borrowers over time</div>
         <StackedAreaChart buckets={t.weeks} series={borrowersSeries} h={150} showShare={false} yFmt={v => F.int(Math.round(v))} zoomKey="zbor"
           refine={gridRefine(hollarWindow('borrowers'), borrowersSeries, positive)} />
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Protocol interest revenue{trendSub('cumulative USD booked from HOLLAR borrow interest')}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Interest earned by the protocol{trendSub('running total in dollars')}</div>
         <StackedAreaChart buckets={t.weeks} series={revenueSeries} h={150} showShare={false} yFmt={v => F.usd(v)} zoomKey="zrev"
           refine={gridRefine(hollarWindow('revenue'), revenueSeries, positive)} />
-        <div className="hdx-note">The borrowed band is principal the money markets minted and has not been repaid; debt adds the
-          interest accrued on it, which is owed but never minted. The March 2026 rate cut landed at the demand trough — borrowing
-          has grown roughly eightfold since.</div>
       </div>
     </>
   )
@@ -511,16 +507,15 @@ function MarketSection({ t }: { t: HollarTrends }) {
   const shareNow = lastNum(t.stableSharePct)
   return (
     <>
-      <SecTitle title="Market" subtitle="HOLLAR's place among Hydration's stablecoins" />
+      <SecTitle title="Market" subtitle="how much of Hydration's stablecoin trading uses HOLLAR" />
       <div className="pf-card">
-        <div className="sec-title" style={{ marginBottom: 6 }}>Share of stablecoin volume{trendSub(`now ${shareNow != null ? shareNow.toFixed(1) : '—'}% of stable-vs-stable trading`)}</div>
+        <div className="sec-title" style={{ marginBottom: 6 }}>Share of stablecoin volume{trendSub(`now ${shareNow != null ? shareNow.toFixed(1) : '—'}% of trading between stablecoins`)}</div>
         <MultiLineChart buckets={t.months} series={shareLine} h={170} yFmt={v => `${v.toFixed(1)}%`} floorZero zoomKey="zshare"
           refine={gridRefine(hollarWindow('share'), shareLine)} />
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>HOLLAR in pools{trendSub('liquidity depth — recovering for two months')}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>HOLLAR in pools</div>
         <ChartLegend items={depthBands.map(b => ({ label: b.label, color: b.color }))} />
         <StackedAreaChart buckets={t.weeks} series={depthBands} h={170} zoomKey="zdep" refine={gridRefine(hollarWindow('depth'), depthBands, positive)} />
-        <div className="hdx-note">Share counts each routed trade once across all pools. Part of the rise is other stables' volume
-          shrinking — HOLLAR is winning share of a smaller local stable market.</div>
+        <div className="hdx-note">A trade that passes through several pools counts once.</div>
       </div>
     </>
   )
@@ -531,15 +526,15 @@ function HollarSkeleton() {
   return (
     <>
       <ChartSkeleton h={78} />
-      <SecTitle title="Peg" subtitle="weekly close inside the intraweek range, since launch" /><ChartSkeleton h={340} />
-      <SecTitle title="Supply & holders" subtitle="where minted HOLLAR sits, and who holds it" /><ChartSkeleton h={430} />
-      <SecTitle title="Stability Module" subtitle="HSM" />
+      <SecTitle title="Peg" subtitle="the closing price of each week, with its high and low, since launch" /><ChartSkeleton h={340} />
+      <SecTitle title="Supply & holders" subtitle="where HOLLAR is held, and by how many accounts" /><ChartSkeleton h={430} />
+      <SecTitle title="Stability Module" subtitle="keeps HOLLAR close to $1, also called the HSM" />
       <div className="panel"><table className="tbl"><tbody><TableSkeleton cols={8} rows={4} /></tbody></table></div>
       <ChartSkeleton h={210} />
       <ChartSkeleton h={210} />
       <ChartSkeleton h={210} />
-      <SecTitle title="Borrowing" subtitle="HOLLAR is minted by borrowing it against collateral" /><ChartSkeleton h={600} />
-      <SecTitle title="Market" subtitle="HOLLAR's place among Hydration's stablecoins" /><ChartSkeleton h={420} />
+      <SecTitle title="Borrowing" subtitle="HOLLAR is created when someone borrows it against collateral" /><ChartSkeleton h={600} />
+      <SecTitle title="Market" subtitle="how much of Hydration's stablecoin trading uses HOLLAR" /><ChartSkeleton h={420} />
       <SecTitle title="Liquidity" /><ChartSkeleton h={230} />
     </>
   )
@@ -552,7 +547,7 @@ export function Hollar() {
     <div className="wrap">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'HOLLAR' }]} />
-        <h1 className="page-title">HOLLAR <span className="sub">GHO-fork stablecoin · peg, HSM & liquidity</span></h1>
+        <h1 className="page-title">HOLLAR <span className="sub">a stablecoin that aims to stay at $1, borrowed against collateral on Hydration</span></h1>
       </div>
       <AssetFamilyNav />
       {isError

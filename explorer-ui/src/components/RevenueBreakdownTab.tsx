@@ -6,6 +6,7 @@ import { ShareBar } from './HdxCharts'
 import type { ShareSegment } from './HdxCharts'
 import { ChartTooltipRow as TipRow } from './DashboardPrimitives'
 import { REVENUE_STREAM_COLOR, REVENUE_STREAM_LABEL } from './revenueColors'
+import { PROTOCOL_STREAM_HINT } from '../utils/revenueNames'
 import { useRevenueHollarColor } from '../hooks/useRevenueHollarColor'
 import type { RevenueBreakdown, RevenueBreakdownStream, RevenueStream } from '../types'
 
@@ -59,7 +60,7 @@ export function RevenueBreakdownTab({ scope }: { scope: RevenueScope }) {
     tip: <TipRow color={streamColor(s.stream)} label={streamLabel(s.stream)} value={`${F.usd(s.usd)} · ${data!.totalUsd > 0 ? ((s.usd / data!.totalUsd) * 100).toFixed(1) : '0.0'}%`} />,
   })), [data])
 
-  if (query.isError) return <div className="pf-card"><div className="rev-empty">Couldn’t load the protocol revenue breakdown.</div></div>
+  if (query.isError) return <div className="pf-card"><div className="rev-empty">Couldn’t load Protocol Revenue.</div></div>
   if (!data) return <div className="pf-card"><ChartSkeleton /></div>
   if (!data.streams.length) return <div className="pf-card"><div className="rev-empty">No protocol revenue recorded from this {scope.kind === 'account' ? 'account' : 'tag'} yet.</div></div>
 
@@ -83,9 +84,8 @@ export function RevenueBreakdownTab({ scope }: { scope: RevenueScope }) {
         </table>
       </div>
       <p className="rev-note">
-        What the protocol earned from this {scope.kind === 'account' ? 'account’s' : 'tag’s'} usage — trade fees,
-        liquidations, the reserve factor’s share of borrow interest (all of HOLLAR’s) and network fees — valued at event time, broken down by the asset each
-        fee was collected in. Same figures as the <a href="/revenue/protocol">Protocol Revenue</a> page, at the account grain.
+        What the protocol earned from this {scope.kind === 'account' ? 'account' : 'tag'}, in USD at the time. Open a stream to see
+        which assets it was paid in. For all accounts, see <a href="/revenue/protocol">Protocol Revenue</a>.
       </p>
     </>
   )
@@ -100,7 +100,7 @@ function StreamRows({ stream, totalUsd, open, onToggle }: { stream: RevenueBreak
   return (
     <>
       <tr className={`revbd-stream${expandable ? ' expandable' : ''}`} onClick={expandable ? onToggle : undefined} aria-expanded={expandable ? open : undefined}>
-        <td data-label="Stream">
+        <td data-label="Stream" title={PROTOCOL_STREAM_HINT[stream.stream as RevenueStream]}>
           <span className="rev-dot" style={{ background: color, marginRight: 8 }} />
           {streamLabel(stream.stream)}
           {expandable && <span className="revbd-chev" aria-hidden="true">{open ? '▾' : '▸'}</span>}

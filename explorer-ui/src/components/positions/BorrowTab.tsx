@@ -42,7 +42,7 @@ export function BorrowTab({ areas, showOwner }: { areas: BorrowArea[]; showOwner
   // The collapse rule counts every card, so it waits for the history-derived ones:
   // deciding early would open a card that a late area then outnumbers.
   if (derived.some((q, i) => historyOnly[i] && q.isLoading)) {
-    return <div className="bw-tab"><div className="bw-card bw-card-loading mm-card" aria-busy="true"><span className="muted">Loading money-market history…</span></div></div>
+    return <div className="bw-tab"><div className="bw-card bw-card-loading mm-card" aria-busy="true"><span className="muted">Loading history…</span></div></div>
   }
   const perArea = areas.map((a, i) => borrowCards(a.markets, historyOnly[i] ? derived[i].data : undefined))
   const single = perArea.reduce((n, c) => n + c.length, 0) === 1
@@ -118,29 +118,29 @@ const MARKET_ICON_ASSET: Record<string, number> = { gigahdx: 67, bil: 55 }
 // tab's and the header stat's own, sliced per market): what reached the account
 // through an aToken it supplied here, plus the market's direct interest — the
 // headline nets the borrow interest off, its hover keeps both sides.
-const EARNED_TITLE = 'Net earned = earned − interest paid. Earned is everything the positions supplied to this market earned, as User Revenue books it: the market\'s own lending interest, the yield of the supplied tokens themselves (the vDOT inside avDOT; the vDOT, aDOT interest and pool fees inside GDOT) and the fees of supplied pool shares; a rate\'s give-back, and the accrual a borrowed yield-bearing token owes, count against it. Interest paid is the borrow interest on this market\'s debt. Incentives are stated apart.'
-// The hover's plain-words footnote: how a token's yield lands in time and price.
-const NET_EARNED_NOTE = 'When a token\'s rate rises, the rise counts as earned evenly over the time leading up to it (since its previous rise), each hour valued at the price when it accrued. Interest paid accrues hour by hour on the debt. Incentives are not included.'
+const EARNED_TITLE = 'What the supplied tokens earned here (interest, their own yield and pool fees), minus the interest paid on debt. Incentives are not included.'
+// The hover's plain-words footnote.
+const NET_EARNED_NOTE = 'Each amount uses the price when it was earned. Incentives are not included.'
 
 function earnedBasis(e: MoneyMarketEarned | undefined, h: MoneyMarketHistory | undefined): string {
   if (!e) return ''
-  const from = h?.reserveHistoryFrom?.time ? ` (${h.reserveHistoryFrom.time.slice(0, 10)})` : ''
-  const asOf = e.asOf ? ` through ${e.asOf.slice(0, 16).replace('T', ' ')} UTC` : ''
+  const from = h?.reserveHistoryFrom?.time ? h.reserveHistoryFrom.time.slice(0, 10) : `block ${F.int(e.fromBlock)}`
+  const asOf = e.asOf ? ` to ${e.asOf.slice(0, 16).replace('T', ' ')} UTC` : ''
   // The header's holder-class rule (userRevenueHolders.ts): User Revenue counts USER accounts only, so a
   // protocol or custody account's card states its own class's facts and says which class and why.
   const cls = e.holderClass === 'protocol'
-    ? ' This is a protocol account (the protocol\'s own balance sheet: the Treasury, its pots, pallet accounts), so these figures are its own protocol-class facts — User Revenue counts only what user accounts earn.'
+    ? ' This is a protocol account, so User Revenue does not count it.'
     : e.holderClass === 'unattributed'
-      ? ' This is a custody account (a pool, contract, bridge or another chain\'s sovereign) whose income belongs to the users behind it, so these figures are unattributed-class facts — User Revenue counts them on those users where they can be resolved, never here.'
+      ? ' This account holds funds for others, so User Revenue counts this income for those users where they are known, not here.'
       : ''
-  const partial = e.complete ? '' : ' Partial: not every month is published yet.'
-  return ` All time since the money market's coverage start, block ${F.int(e.fromBlock)}${from},${asOf}; each hour at its own closing price.${cls}${partial}`
+  const partial = e.complete ? '' : ' Some months are still missing.'
+  return ` Counted from ${from}${asOf}, at the prices of that time.${cls}${partial}`
 }
 
-const UNCLAIMED_TITLE = 'Unclaimed: what claiming this market\'s lending incentives now would pay (the money market\'s own getAllUserRewards, and for the PRIME rewards programme what its distributor owes under its accepted root), at current prices. Already counted in the account value, never in Supplied.'
-const CLAIMED_TITLE = 'Claimed: every RewardsClaimed of this market\'s incentive programmes and every claim from the PRIME programme\'s rewards distributor, each valued at its own event-time price.'
+const UNCLAIMED_TITLE = 'Unclaimed: what claiming now would pay, at current prices. It is part of the account’s Value, not of Supplied.'
+const CLAIMED_TITLE = 'Claimed: each claim at its price at the time.'
 
-const PROGRAMME_STAGE_LABEL: Record<RewardsProgramStage, string> = { pending: 'in timelock', closed: 'epoch closed', accruing: 'accruing (est.)' }
+const PROGRAMME_STAGE_LABEL: Record<RewardsProgramStage, string> = { pending: 'claimable soon', closed: 'being processed', accruing: 'this round (est.)' }
 
 /**
  * The off-chain PRIME programme on the main market's card: whether the holder
@@ -151,13 +151,13 @@ function ProgrammeStat({ rp }: { rp: AccountRewardsProgram }) {
   const notEarning = rp.accounts.filter(a => a.status === 'not-earning')
   const stages = rp.accounts.flatMap(a => a.stages)
   const sym = rp.rewardAsset.symbol
-  const ends = rp.endsAt ? ` It ends ${rp.endsAt.slice(0, 10)}.` : ''
+  const ends = rp.endsAt ? ` Ends ${rp.endsAt.slice(0, 10)}.` : ''
   const assets = rp.assets?.length ? rp.assets.join(', ') : 'HUSDC, HUSDT'
-  const title = `${rp.name}: ${sym} for ${assets} suppliers, paid by the rewards distributor (${rp.distributor}) in daily epochs — an epoch's amounts become claimable once its root passes the distributor's timelock and is accepted. An account with HOLLAR debt above $${rp.maxHollarDebtUsd} earns nothing.${ends} Snapshot of ${rp.asOf.slice(0, 16).replace('T', ' ')} UTC.`
+  const title = `Extra ${sym} for supplying ${assets}, counted in daily rounds. A round can be claimed after a waiting period. An account with more than $${rp.maxHollarDebtUsd} of HOLLAR debt earns nothing.${ends} Updated ${rp.asOf.slice(0, 16).replace('T', ' ')} UTC.`
   return (
-    <Stat k={`${sym} programme`} title={title} className="bw-kpi-programme">
+    <Stat k={`${sym} rewards`} title={title} className="bw-kpi-programme">
       {notEarning.length
-        ? <span className="bw-unpriced" title={notEarning.map(a => `${a.holder}: ${a.reason === 'hollar_debt' ? `HOLLAR debt $${a.hollarDebtUsd ?? '?'} above $${rp.maxHollarDebtUsd}` : a.reason ?? 'not earning'}`).join('; ')}>not earning</span>
+        ? <span className="bw-unpriced" title={notEarning.map(a => `${a.holder}: ${a.reason === 'hollar_debt' ? `HOLLAR debt of $${a.hollarDebtUsd ?? '?'} is above the $${rp.maxHollarDebtUsd} limit` : a.reason ?? 'not earning'}`).join('; ')}>not earning</span>
         : rp.accounts.some(a => a.status === 'earning') ? <span>earning</span> : <span className="muted">not listed</span>}
       {stages.map((st, i) => (
         <span key={`${st.stage}-${i}`} className="bw-inc-part" title={st.claimableAt ? `Claimable from ${st.claimableAt.slice(0, 16).replace('T', ' ')} UTC` : undefined}>
@@ -183,14 +183,15 @@ function BorrowRiskBar({ mm }: { mm: MoneyMarketPosition }) {
   const liqPct = Number(mm.liquidationThreshold) / 100
   const fillPct = liqPct > 0 ? Math.min(100, ltvPct / liqPct * 100) : 0
   return (
-    <div className="bw-risk">
-      <div className="mm-bar-track" role="meter" aria-label={`${mm.market} current loan-to-value`}
+    // A phone puts the labels under the bar rather than squeezing it.
+    <div className="bw-risk" style={{ flexWrap: 'wrap' }}>
+      <div className="mm-bar-track" style={{ flexBasis: 160 }} role="meter" aria-label={`${mm.market} current loan-to-value`}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, ltvPct)}
         aria-valuetext={`${ltvPct.toFixed(1)}% current loan-to-value; liquidation threshold ${liqPct.toFixed(0)}%`}>
         <div className="mm-bar-fill" style={{ width: `${fillPct.toFixed(1)}%` }} />
         <div className="mm-bar-liq" />
       </div>
-      <span className="bw-risk-lab"><span>LTV {ltvPct.toFixed(1)}%</span><span className="muted">liq. @ {liqPct.toFixed(0)}%</span></span>
+      <span className="bw-risk-lab"><span>loan-to-value {ltvPct.toFixed(1)}%</span><span className="muted">liquidation at {liqPct.toFixed(0)}%</span></span>
     </div>
   )
 }
@@ -206,7 +207,7 @@ type EarnedState = { data: MoneyMarketEarned | undefined; market: MoneyMarketEar
 // or an ellipsis while it loads.
 function pending(h: HistState): ReactNode | null {
   if (h.loading) return <span className="muted">…</span>
-  if (!h.requested) return <span className="muted" title="No history for this holder">—</span>
+  if (!h.requested) return <span className="muted" title="No history">—</span>
   return null
 }
 
@@ -256,17 +257,17 @@ function BorrowCard({ spec, area, yields: marketYields, yieldsLoading, owner, de
         {owner && <AddrPill account={owner} />}
         <h3 id={headingId} className="mm-title bw-title">{isPrimary ? spec.label : 'Money Market'}</h3>
         <span className="mm-title-note">
-          {isPrimary ? 'primary' : <>{iconAsset != null && <AssetIcon assetId={iconAsset} symbol={spec.label} size={14} />} {spec.label}</>} · lend &amp; borrow
+          {isPrimary ? 'main market' : <>{iconAsset != null && <AssetIcon assetId={iconAsset} symbol={spec.label} size={14} />} {spec.label}</>} · lend &amp; borrow
         </span>
-        {spec.stakingBacked && <span className="mm-title-note bw-staking" title="Collateral is staked HDX — counted once, in the wallet balance">staked-HDX collateral</span>}
-        {!!mm?.unstatedCollateral?.length && <span className="mm-title-note bw-unstated" title="The explorer reconstructs supplied reserves from the money market's own logs. This collateral is not in that reconstruction yet (it reached the account before the explorer's anchor block, outside its log coverage) or has no price here, so Supplied and the Value take the market's own collateral figure for it.">{mm.unstatedCollateral.map(a => a.symbol).join(', ')} collateral not stated per reserve</span>}
+        {spec.stakingBacked && <span className="mm-title-note bw-staking" title="Its value is counted once, in the account’s balances">collateral is staked HDX</span>}
+        {!!mm?.unstatedCollateral?.length && <span className="mm-title-note bw-unstated" title="It came in before the explorer’s records begin, or has no price here. Supplied and Value still include it, using the market’s own figure.">{mm.unstatedCollateral.map(a => a.symbol).join(', ')} collateral not listed below</span>}
         <span className="bw-head-end">
           {mm && hf
-            ? <span className="bw-hf" title={(mm.memberCount ?? 0) > 1 ? 'Lowest member health factor' : 'Health factor (the chain\'s own figure)'}>
-                <span className="bw-hf-k">{(mm.memberCount ?? 0) > 1 ? 'Lowest HF' : 'HF'}</span><span className={`hf ${hf.cls}`}>{hf.label}</span>
+            ? <span className="bw-hf" title={(mm.memberCount ?? 0) > 1 ? 'The lowest of these accounts. Below 1, the loan can be liquidated.' : 'Below 1, the loan can be liquidated.'}>
+                <span className="bw-hf-k">{(mm.memberCount ?? 0) > 1 ? 'Lowest health factor' : 'Health factor'}</span><span className={`hf ${hf.cls}`}>{hf.label}</span>
               </span>
             : <span className="badge bw-closed-badge">closed</span>}
-          {defisimAddress && <a className="ext-link bw-defisim" href={defisimUrl(defisimAddress, spec.marketKey)} target="_blank" rel="noopener noreferrer" title={`Simulate this ${spec.label} position in DefiSim`}>Open in DefiSim ↗</a>}
+          {defisimAddress && <a className="ext-link bw-defisim" href={defisimUrl(defisimAddress, spec.marketKey)} target="_blank" rel="noopener noreferrer" title="See how price changes would affect this position">Open in DefiSim ↗</a>}
         </span>
       </header>
       <div className="mm-card bw-body">
@@ -274,7 +275,7 @@ function BorrowCard({ spec, area, yields: marketYields, yieldsLoading, owner, de
         {notice && <div className="bw-notice" role="note">{notice}</div>}
         <BorrowKpis mm={mm} yields={yields} yieldsLoading={yieldsLoading} hist={hist} earned={earned} programme={programme} />
         <DisclosureRule open={open} onToggle={() => setOpen(o => !o)} controls={detailsId} meta={open ? undefined : detailsMeta(spec, hist)}>
-          {open ? 'Hide' : 'Show'} {area.address ? 'details & history' : 'reserves'}
+          {open ? 'Hide' : 'Show'} {area.address ? 'details & history' : 'assets'}
         </DisclosureRule>
         {open && (
           <div id={detailsId} className="bw-details">
@@ -300,8 +301,8 @@ function detailsMeta(spec: BorrowCardSpec, hist: HistState): string {
   const held = (spec.current?.reserves ?? []).filter(r => rawHeld(r.supplied) || rawHeld(r.debt)).length
   const past = held ? 0 : (hist.market?.reserves.length ?? 0)
   const parts: string[] = []
-  if (held) parts.push(`${held} reserve${held === 1 ? '' : 's'}`)
-  else if (past) parts.push(`${past} past reserve${past === 1 ? '' : 's'}`)
+  if (held) parts.push(`${held} asset${held === 1 ? '' : 's'}`)
+  else if (past) parts.push(`${past} past asset${past === 1 ? '' : 's'}`)
   const first = hist.market?.points[0]
   const since = first != null ? hist.data?.dates[first.i]?.slice(0, 10) : undefined
   if (since) parts.push(`since ${since}`)
@@ -312,8 +313,8 @@ function detailsMeta(spec: BorrowCardSpec, hist: HistState): string {
 // that says why otherwise (no account behind the card, or a failed read).
 function earnedPending(e: EarnedState): ReactNode | null {
   if (e.loading) return <span className="muted">…</span>
-  if (!e.requested) return <span className="muted" title="No account to read">—</span>
-  if (e.error || !e.data) return <span className="muted" title="Could not be read">—</span>
+  if (!e.requested) return <span className="muted" title="No data">—</span>
+  if (e.error || !e.data) return <span className="muted" title="Could not be loaded">—</span>
   return null
 }
 
@@ -321,8 +322,8 @@ function earnedPending(e: EarnedState): ReactNode | null {
 function earnedMarks(e: EarnedState): ReactNode {
   const unpriced = e.market?.unpriced ?? 0
   return <>
-    {!e.data?.complete && <span className="bw-unpriced" title="Partial: not every month of the account facts is published yet">*</span>}
-    {unpriced > 0 && <span className="bw-unpriced" title={`${unpriced} hourly amount${unpriced === 1 ? '' : 's'} without a price left out, as on the User Revenue tab`}> +{unpriced}?</span>}
+    {!e.data?.complete && <span className="bw-unpriced" title="Some months are still missing">*</span>}
+    {unpriced > 0 && <span className="bw-unpriced" title="Some amounts had no known price at the time and are not included"> + unpriced</span>}
   </>
 }
 
@@ -339,7 +340,7 @@ function NetEarnedValue({ e }: { e: EarnedState }) {
   const rows = netEarnedRows(m, (label, usd) => `${label} · ${F.usd(usd)}`)
   return <>
     <YieldHover total={netEarnedUsd(m)} rows={rows} format={F.usd} title="Net earned in this market" totalLabel="Net earned"
-      note={<>{NET_EARNED_NOTE} Each earned line is what earned it, “in” the supplied aToken it reached the account through.</>} />
+      note={<>{NET_EARNED_NOTE} “in” names the supplied token it came through.</>} />
     {earnedMarks(e)}
   </>
 }
@@ -357,7 +358,7 @@ function BorrowKpis({ mm, yields, yieldsLoading, hist, earned, programme }: { mm
   const apy = mm ? netApy(mm.reserves ?? [], yields) : null
   const apyRows: YieldRow[] = apy && apy.netPct != null ? [
     { key: 'sb', label: 'Supply APY', pct: apy.supplyBasePct },
-    ...(apy.supplyAccrualPct ? [{ key: 'sa', label: 'Token yield', note: 'accruing collateral', pct: apy.supplyAccrualPct }] : []),
+    ...(apy.supplyAccrualPct ? [{ key: 'sa', label: 'Token yield', note: 'earned by the tokens themselves', pct: apy.supplyAccrualPct }] : []),
     ...(apy.supplyIncentivePct ? [{ key: 'si', label: 'Supply incentives', pct: apy.supplyIncentivePct }] : []),
     ...(apy.borrowBasePct ? [{ key: 'bb', label: 'Borrow APY', pct: apy.borrowBasePct }] : []),
     ...(apy.borrowIncentivePct ? [{ key: 'bi', label: 'Borrow incentives', pct: apy.borrowIncentivePct }] : []),
@@ -368,17 +369,17 @@ function BorrowKpis({ mm, yields, yieldsLoading, hist, earned, programme }: { mm
         <Stat k="Supplied"><Usd v={supplyUsd} /></Stat>
         <Stat k="Borrowed">{debtUsd ? <Usd v={debtUsd} /> : '—'}</Stat>
         <Stat k="Net"><Usd v={supplyUsd! - debtUsd!} /></Stat>
-        <Stat k="Net APY" title={`Current rates on current balances, as the Hydration UI states it: Σ supplied × (supply APY + the supplied token's own yield + incentives) − Σ borrowed × (borrow APY − incentives), over net. Unknown when any held reserve lacks a rate or price.${withoutProgramme ? ' The PRIME rewards programme\'s rate is left out: it pays nothing to an account with HOLLAR debt above its limit.' : ''}`}>
+        <Stat k="Net APY" title={`Yearly rate on Net: what the supply earns minus what the debt costs, at current rates.${withoutProgramme ? ' The PRIME rewards are left out, because this account does not earn them.' : ''}${!yieldsLoading && apy?.netPct == null ? ' Unknown: a rate or price is missing.' : ''}`}>
           {yieldsLoading ? <span className="muted">…</span>
-            : <YieldHover total={apy?.netPct ?? null} rows={apyRows} title="Net APY on equity"
-                note="Each part is weighted by the reserve's current USD and divided by net (supplied − borrowed)." />}
+            : <YieldHover total={apy?.netPct ?? null} rows={apyRows} title="Net APY"
+                note="Each part is its share of Net (supplied minus borrowed)." />}
         </Stat>
       </>}
       <Stat k="Net earned" title={EARNED_TITLE + basis} className="bw-kpi-earned"><NetEarnedValue e={earned} /></Stat>
       {programme && <ProgrammeStat rp={programme} />}
       <Stat k="Incentives" title={`${CLAIMED_TITLE} ${UNCLAIMED_TITLE}`} className="bw-kpi-inc">
         <span className="bw-inc">
-          <span className="bw-inc-part"><span className="bw-inc-k">claimed</span>{pending(hist) ?? (claimed ? <><Usd v={claimed.usd} />{claimed.unpriced > 0 && <span className="bw-unpriced" title={`${claimed.unpriced} claim${claimed.unpriced === 1 ? '' : 's'} without a price left out`}> +{claimed.unpriced}?</span>}</> : '—')}</span>
+          <span className="bw-inc-part"><span className="bw-inc-k">claimed</span>{pending(hist) ?? (claimed ? <><Usd v={claimed.usd} />{claimed.unpriced > 0 && <span className="bw-unpriced" title={`${claimed.unpriced} claim${claimed.unpriced === 1 ? ' has no known price and is' : 's have no known price and are'} not included`}> + {claimed.unpriced} unpriced</span>}</> : '—')}</span>
           <span className="bw-inc-sep">/</span>
           <span className="bw-inc-part"><span className="bw-inc-k">unclaimed</span>{!mm ? '—' : pricedRewards.length ? <Usd v={unclaimedUsd} />
             : rewards.length ? rewards.map((r, i) => <span key={`${r.asset.assetId}-${i}`}>{i > 0 ? ' · ' : ''}<Amt raw={r.claimable} dec={r.asset.decimals} /> {r.asset.symbol}</span>) : <Usd v={0} />}</span>
@@ -410,7 +411,7 @@ function BorrowReserves({ spec, yields, yieldsLoading, hist, earned }: { spec: B
               <th>Asset</th>
               {anySupply && <><th className="r">Supplied</th><th className="r">Supply APY</th><th>Collateral</th></>}
               {anyDebt && <><th className="r">Borrowed</th><th className="r">Borrow APY</th></>}
-              {anyInterest && <th className="r" title={`Per reserve: ${EARNED_TITLE}${earnedBasis(earned.data, hist.data)} Paid: borrow interest on the reserve's debt.`}>Earned / Paid</th>}
+              {anyInterest && <th className="r" title={`What each supplied token earned, and the interest paid on debt in it.${earnedBasis(earned.data, hist.data)}`}>Earned / Paid</th>}
             </tr>
           </thead>
           <tbody>
@@ -424,7 +425,7 @@ function BorrowReserves({ spec, yields, yieldsLoading, hist, earned }: { spec: B
                       <AssetIcon assetId={r.asset.assetId} iconAssetId={r.asset.iconAssetId} iconAssetIds={r.asset.iconAssetIds} symbol={r.asset.symbol} size={18} parachainId={r.asset.parachainId} origin={r.asset.origin} />
                       <span className="mono">{r.asset.symbol}</span>
                     </Link>
-                    {r.closed && <span className="muted bw-closed-note">closed</span>}
+                    {r.closed && <span className="muted bw-closed-note">past</span>}
                   </td>
                   {anySupply && <>
                     <td data-label="Supplied" className={`r mono${hasS ? '' : ' bw-nil'}`}>{hasS ? <><Amt raw={r.supplied} dec={r.asset.decimals} /> <span className="muted bw-usd"><Usd v={r.suppliedUsd} /></span></> : '—'}</td>
@@ -454,7 +455,7 @@ function BorrowReserves({ spec, yields, yieldsLoading, hist, earned }: { spec: B
       )}
       {closedCount > 0 && (
         <DisclosureRule sub open={showClosed} onToggle={() => setShowClosed(v => !v)} controls={closedId}>
-          {showClosed ? 'Hide closed reserves' : `Show ${closedCount} closed reserve${closedCount === 1 ? '' : 's'}`}
+          {showClosed ? 'Hide past assets' : `Show ${closedCount} past asset${closedCount === 1 ? '' : 's'}`}
         </DisclosureRule>
       )}
     </div>

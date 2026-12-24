@@ -180,7 +180,7 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
                 <div className="acct-avatar"><TagIcon icon={data.icon} title={data.name} className="acct-avatar-icon" /></div>
                 <div className="acct-meta">
                   <div className="tag">{data.name} <span className="em" style={{ color: data.color }}>· tag</span></div>
-                  <div className="full"><span className="muted">{members.length} accounts</span></div>
+                  <div className="full"><span className="muted">{members.length} account{members.length === 1 ? '' : 's'}</span></div>
                 </div>
                 <ProfileStats tradingVolumeUsd={data.tradingVolumeUsd} liquidationVolumeUsd={data.liquidationVolumeUsd} revenueUsd={data.revenueUsd} userRevenueUsd={data.userRevenueUsd} valueUsd={data.portfolioUsd - debtUsd} exHdxValueUsd={data.portfolioExHdxUsd == null ? null : data.portfolioExHdxUsd - debtUsd} moneyMarket={mmList} farmRewards={data.farmRewards ?? null} moneyMarketRewards={data.moneyMarketRewards ?? null} balances={balances} />
               </div>
@@ -216,7 +216,7 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
                   </table></div>}
               </SectionBoundary>
 
-              <SectionBoundary label="Close accounts" resetKey={tagId}>
+              <SectionBoundary label="Possibly linked accounts" resetKey={tagId}>
                 <CloseAccountsSection tagId={tagId} />
               </SectionBoundary>
 

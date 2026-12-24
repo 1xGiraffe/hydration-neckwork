@@ -55,7 +55,7 @@ export function SmolToggle({ hiding, onToggle }: { hiding: boolean; onToggle: ()
   return (
     <button
       className={`smol-toggle${hiding ? ' hiding' : ''}`} onClick={onToggle} aria-pressed={hiding}
-      title={hiding ? `Activity under $${SMOL_USD} is hidden — click to show` : `Showing activity under $${SMOL_USD} — click to hide`}
+      title={hiding ? `Activity under $${SMOL_USD} or without a known price is hidden. Click to show it.` : `Activity under $${SMOL_USD} is shown. Click to hide it.`}
     >
       {hiding
         ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" /><line x1="1" y1="1" x2="23" y2="23" /></svg>
@@ -141,7 +141,7 @@ export function Activity() {
     <div className="wrap">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Activity' }]} />
-        <h1 className="page-title">Activity <span className="sub">on-chain activity, interpreted</span></h1>
+        <h1 className="page-title">Activity <span className="sub">what accounts do on Hydration</span></h1>
       </div>
       {/* The histogram wears whatever category is filtered, so the chart and the
           rows under it agree on what you are looking at. */}

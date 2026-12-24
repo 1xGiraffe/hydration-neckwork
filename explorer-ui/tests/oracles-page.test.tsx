@@ -127,7 +127,7 @@ describe('/oracles page', () => {
   it('renders the head, the KPI cards, the market tabs and every section', () => {
     const html = render(<Oracles />, qc => qc.setQueryData(['oracles'], OVERVIEW))
     expect(html).toContain('19 feeds live · 0 stale in use · 434 updates in the last 24H')
-    for (const k of ['Live feeds', 'Stale feeds', 'Updates · 24H', 'Largest deviation']) expect(html).toContain(k)
+    for (const k of ['Live feeds', 'Stale feeds', 'Updates · 24H', 'Largest difference']) expect(html).toContain(k)
     expect(html).toContain('vDOT -2.84%')
     // Only markets with reserves get a tab; one market alone needs no seg-bar.
     expect(html).not.toContain('aria-label="Market"')
@@ -140,7 +140,7 @@ describe('/oracles page', () => {
     expect(html).toContain('2 retired, never-updated or unused feeds')
     expect(html).not.toContain('SIGIL/USD')
     // The rule is stated.
-    expect(html).toContain('heartbeat + grace')
+    expect(html).toContain('longest gap in 30 days, plus 10%')
   })
 })
 

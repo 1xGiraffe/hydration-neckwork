@@ -996,8 +996,8 @@ export function GigaLiquidationChart({ currentPrice, points, h = 190 }: { curren
       {hover != null && (
         <ChartTip className="hdx-tip" xPct={(padL + hover * bw + bw / 2) / W * 100} top={2}>
           <span className="t-d">if HDX falls to {fmtP(priceAt(hover))} ({dropPct(priceAt(hover))})</span>
-          <span className="t-row"><i style={{ background: 'var(--red)' }} />at this level<span className="tv">{fmt(sums[hover])} GIGAHDX</span></span>
-          <span className="t-row">cumulative<span className="tv">{fmt(cum[hover])} GIGAHDX ({totalAtRisk > 0 ? (cum[hover] / totalAtRisk * 100).toFixed(0) : 0}% of at-risk)</span></span>
+          <span className="t-row"><i style={{ background: 'var(--red)' }} />can be liquidated here<span className="tv">{fmt(sums[hover])} GIGAHDX</span></span>
+          <span className="t-row">in total by then<span className="tv">{fmt(cum[hover])} GIGAHDX ({totalAtRisk > 0 ? (cum[hover] / totalAtRisk * 100).toFixed(0) : 0}% of all)</span></span>
         </ChartTip>
       )}
     </div>

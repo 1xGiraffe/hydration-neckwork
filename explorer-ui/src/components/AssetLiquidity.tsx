@@ -59,7 +59,7 @@ function SourceCard({ s, asset }: { s: AssetLiquiditySource; asset: AssetRef }) 
       <div className="hk" style={{ flexWrap: 'wrap', rowGap: 2 }}>
         <span>{s.name}</span>
         <PoolBadge pool={KIND_LABEL[s.kind]} />
-        {s.hasPegs && <span className="badge" title="This pool trades around drifting price pegs" style={{ background: 'var(--lavender-soft)', color: 'var(--lavender-deep)' }}>pegs</span>}
+        {s.hasPegs && <span className="badge" title="This pool trades around a target exchange rate that moves over time" style={{ background: 'var(--lavender-soft)', color: 'var(--lavender-deep)' }}>pegs</span>}
         <span className="cap" style={{ marginLeft: 'auto' }}>{s.tvlUsd != null ? <><Usd v={s.tvlUsd} /> TVL</> : 'TVL —'}</span>
       </div>
       {segments.length > 0 && <ShareBar segments={segments} h={26} />}
@@ -107,9 +107,9 @@ function OmnipoolLpsSection({ asset }: { asset: AssetRef }) {
                       <td data-label="Provider">
                         {r.account ? <AddrPill account={r.account} noCopy />
                           : <span className="badge" style={{ background: 'var(--lavender-soft)', color: 'var(--lavender-deep)' }}
-                              title="Shares the Omnipool protocol owns itself (protocol_shares) — no position NFT exists for them">Omnipool protocol</span>}
+                              title="Liquidity the Omnipool owns itself. It belongs to no account.">Omnipool protocol</span>}
                         {r.farmedPositions > 0 && <span className="badge" style={{ marginLeft: 6, background: 'var(--lavender-soft)', color: 'var(--lavender-deep)' }}
-                          title={`${r.farmedPositions} of the ${r.positions} positions are deposited in a liquidity-mining farm`}>farm</span>}
+                          title={`${r.farmedPositions} of the ${r.positions} positions are in a farm, earning extra rewards`}>farm</span>}
                       </td>
                       <td data-label="Positions" className="r mono muted">{r.positions > 0 ? F.int(r.positions) : '—'}</td>
                       <td data-label="Amount" className="r">
@@ -172,7 +172,7 @@ export function AssetLiquidityTab({ asset }: { asset: AssetRef }) {
     <>
       {data.sources.length === 0 ? (
         <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>
-          {asset.symbol} is not in any liquidity pool right now{data.former.length ? ' — its former pools are listed below' : ''}.
+          {asset.symbol} is not in any liquidity pool right now{data.former.length ? '. Its former pools are below' : ''}.
         </div>
       ) : (
         <>
@@ -186,14 +186,14 @@ export function AssetLiquidityTab({ asset }: { asset: AssetRef }) {
           </div>
           {rest.length > 0 && (
             <div className="panel" style={{ marginTop: 14 }}><table className="tbl">
-              <thead><tr><th>Pool</th><th>Venue</th><th className="r">TVL</th><th className="r">{asset.symbol} pooled</th><th className="r">Value</th><th className="r">APR</th></tr></thead>
+              <thead><tr><th>Pool</th><th>Type</th><th className="r">TVL</th><th className="r">{asset.symbol} pooled</th><th className="r">Value</th><th className="r">APR</th></tr></thead>
               <tbody>
                 {rest.map((s, i) => {
                   const to = poolPath(s)
                   return (
                     <tr key={`${s.kind}:${s.poolId ?? i}`} {...(to ? rowNav(to) : {})}>
                       <td data-label="Pool">{to ? <Link to={to} className="hash">{s.name}</Link> : s.name}</td>
-                      <td data-label="Venue"><PoolBadge pool={KIND_LABEL[s.kind]} /></td>
+                      <td data-label="Type"><PoolBadge pool={KIND_LABEL[s.kind]} /></td>
                       <td data-label="TVL" className="r mono">{s.tvlUsd != null ? <Usd v={s.tvlUsd} /> : <Dash />}</td>
                       <td data-label={`${asset.symbol} pooled`} className="r"><AssetAmount asset={asset} raw={s.assetAmount} /></td>
                       <td data-label="Value" className="r mono">{s.assetUsd != null ? <Usd v={s.assetUsd} /> : <Dash />}</td>
@@ -233,18 +233,18 @@ export function AssetLiquidityTab({ asset }: { asset: AssetRef }) {
             <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · pools that no longer hold {asset.symbol}</span>
           </h2>
           <div className="panel"><table className="tbl">
-            <thead><tr><th>Pool</th><th>Venue</th><th className="r">Last active</th></tr></thead>
+            <thead><tr><th>Pool</th><th>Type</th><th className="r">Last active</th></tr></thead>
             <tbody>
               {data.former.map((f, i) => {
                 const to = f.kind === 'omnipool' ? paths.omnipool() : f.poolId != null ? paths.pool(f.poolId) : null
                 return (
                   <tr key={`${f.kind}:${f.poolId ?? i}`}>
                     <td data-label="Pool">{to ? <Link to={to} className="hash">{f.name}</Link> : f.name}</td>
-                    <td data-label="Venue"><PoolBadge pool={KIND_LABEL[f.kind]} /></td>
+                    <td data-label="Type"><PoolBadge pool={KIND_LABEL[f.kind]} /></td>
                     <td data-label="Last active" className="r mono">
                       {f.lastActiveAt && f.lastActiveBlock != null ? <Link to={paths.block(f.lastActiveBlock)} className="hash"><Ago ts={f.lastActiveAt} now={now} /></Link>
                         : f.lastActiveAt ? <Ago ts={f.lastActiveAt} now={now} />
-                        : <span className="muted" title="This pool predates the sampled pool history">before history</span>}
+                        : <span className="muted" title="Last used before our pool records begin">before our records</span>}
                     </td>
                   </tr>
                 )

@@ -285,7 +285,7 @@ function TagPanel({ listId, tag, isOwner }: { listId: string; tag: ListTagDetail
                 <TagIcon icon={tag.displayIcon} title={tag.name} className="emoji id tag-panel-icon" />
                 <span className="tag" style={{ color: tag.color }}>{tag.name}</span>
               </Link>
-              <span className="muted" style={{ fontWeight: 400 }}>· {tag.members.length} accounts</span>
+              <span className="muted" style={{ fontWeight: 400 }}>· {tag.members.length} account{tag.members.length === 1 ? '' : 's'}</span>
             </span>
             {isOwner && (
               <span className="row gap6">
@@ -349,7 +349,7 @@ function TagPanel({ listId, tag, isOwner }: { listId: string; tag: ListTagDetail
         open={deleting}
         onOpenChange={open => { setDeleting(open); if (!open) setDeleteError(null) }}
         title="Delete tag"
-        body={`Delete the "${tag.name}" tag? Its members stay in the list — only the tag is removed.`}
+        body={`Delete the "${tag.name}" tag? Its accounts are removed from this list too. This cannot be undone.`}
         pending={deleteTagMutation.isPending}
         error={deleteError}
         onConfirm={() => void removeTag()}
@@ -529,7 +529,7 @@ export function ListDetail({ listId }: { listId: string }) {
                   {visibilityChip(data)}
                 </div>
                 {data.note && <div className="muted" style={{ marginTop: 4 }}>{data.note}</div>}
-                <div className="muted" style={{ marginTop: 4, fontSize: 11 }}>{data.subscriberCount} subscriber{data.subscriberCount === 1 ? '' : 's'}</div>
+                {isOwner && <div className="muted" style={{ marginTop: 4, fontSize: 11 }}>{data.subscriberCount} subscriber{data.subscriberCount === 1 ? '' : 's'}</div>}
               </div>
               <div className="row gap6" style={{ marginLeft: 'auto' }}>
                 {isOwner ? (
@@ -576,8 +576,8 @@ export function ListDetail({ listId }: { listId: string }) {
                 )}
                 <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
                   {data.visibility === 'private'
-                    ? 'Adding an account invites it to this private list; × revokes a pending invite or an existing subscriber.'
-                    : 'Public lists are open-subscription — anyone can subscribe without an invite.'}
+                    ? 'Add an account to invite it. × removes an invite or a subscriber.'
+                    : 'Anyone can subscribe to a public list, no invite needed.'}
                 </div>
               </div>
             )}
@@ -622,7 +622,9 @@ export function ListDetail({ listId }: { listId: string }) {
                   <div><span className="list-stat-num">{data.subscriberCount}</span><span className="list-stat-label">Subscriber{data.subscriberCount === 1 ? '' : 's'}</span></div>
                 </div>
                 <div className="muted" style={{ fontSize: 11, marginTop: 10 }}>
-                  Tag names and members stay with the list's owner. {data.visibility === 'public' ? 'Subscribe to apply its labels across the explorer.' : ''}
+                  {data.visibility === 'public'
+                    ? 'Subscribe to see its tags on accounts across the explorer. Only the owner sees them listed here.'
+                    : 'Only the owner sees its tags listed here.'}
                 </div>
               </div>
             )}

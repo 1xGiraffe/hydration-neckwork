@@ -134,8 +134,8 @@ const SETUP_CLIENTS: SetupClient[] = [
     label: 'Claude Code',
     path: 'terminal',
     where: restricted => restricted
-      ? <>Run this in a terminal, from the project you want it in. Replace <code className="mono">{ACCESS_KEY}</code> with the key this deployment was configured with.</>
-      : <>Run this in a terminal, from the project you want it in. Add <code className="mono">--scope project</code> to write it into the project&rsquo;s <code className="mono">.mcp.json</code> instead of your own machine&rsquo;s config &mdash; that is the last tab, and the file is the same either way.</>,
+      ? <>Run this in a terminal, in the folder of your project. Replace <code className="mono">{ACCESS_KEY}</code> with your key.</>
+      : <>Run this in a terminal, in the folder of your project. To share it with everyone on the project, add <code className="mono">--scope project</code>; it then writes the file in the last tab.</>,
     code: restricted => restricted
       ? `claude mcp add --transport http hydration ${MCP_ENDPOINT} \\\n  --header "Authorization: Bearer ${ACCESS_KEY}"`
       : `claude mcp add --transport http hydration ${MCP_ENDPOINT}`,
@@ -146,8 +146,8 @@ const SETUP_CLIENTS: SetupClient[] = [
     label: 'Claude Desktop',
     path: 'claude_desktop_config.json',
     where: restricted => restricted
-      ? <>The Add custom connector dialog cannot set a header, so a gated endpoint has to go in the config file (Settings &rarr; Developer &rarr; Edit Config), bridged through stdio. The header is split across an argument and an environment variable deliberately: <code className="mono">mcp-remote</code> documents that Claude Desktop on Windows does not escape spaces inside <code className="mono">args</code>, so an inline <code className="mono">Authorization: Bearer &hellip;</code> arrives mangled. The argument therefore carries no space, and the space lives in the value. Replace <code className="mono">{ACCESS_KEY}</code>, then restart the app.</>
-      : <>Settings &rarr; Connectors &rarr; Add custom connector takes the endpoint URL on its own. To keep it in the config file instead (Settings &rarr; Developer &rarr; Edit Config), bridge it through stdio &mdash; that file starts local servers, so a remote one needs a bridge &mdash; then restart the app.</>,
+      ? <>Open Settings &rarr; Developer &rarr; Edit Config, paste this, replace <code className="mono">{ACCESS_KEY}</code>, then restart the app. Keep the key in <code className="mono">env</code> as shown: on Windows a space inside <code className="mono">args</code> breaks it.</>
+      : <>Easiest: Settings &rarr; Connectors &rarr; Add custom connector, then paste the endpoint address. Or use the config file (Settings &rarr; Developer &rarr; Edit Config) as below, then restart the app.</>,
     code: restricted => restricted
       ? `{\n  "mcpServers": {\n    "hydration": {\n      "command": "npx",\n      "args": [\n        "-y", "mcp-remote", "${MCP_ENDPOINT}",\n        "--header", "Authorization:\${HYDRATION_AUTH}"\n      ],\n      "env": {\n        "HYDRATION_AUTH": "Bearer ${ACCESS_KEY}"\n      }\n    }\n  }\n}`
       : `{\n  "mcpServers": {\n    "hydration": {\n      "command": "npx",\n      "args": ["-y", "mcp-remote", "${MCP_ENDPOINT}"]\n    }\n  }\n}`,
@@ -158,7 +158,7 @@ const SETUP_CLIENTS: SetupClient[] = [
     label: 'Cursor',
     path: '.cursor/mcp.json',
     where: restricted => restricted
-      ? <>Add it to <code className="mono">.cursor/mcp.json</code> in the project, or <code className="mono">~/.cursor/mcp.json</code> for every project, and replace <code className="mono">{ACCESS_KEY}</code>. Cursor expands <code className="mono">{'${env:NAME}'}</code> here, which keeps the key out of the file.</>
+      ? <>Add it to <code className="mono">.cursor/mcp.json</code> in the project, or <code className="mono">~/.cursor/mcp.json</code> for every project, and replace <code className="mono">{ACCESS_KEY}</code>. To keep the key out of the file, use <code className="mono">{'${env:NAME}'}</code>.</>
       : <>Add it to <code className="mono">.cursor/mcp.json</code> in the project, or <code className="mono">~/.cursor/mcp.json</code> for every project.</>,
     code: restricted => restricted
       ? `{\n  "mcpServers": {\n    "hydration": {\n      "url": "${MCP_ENDPOINT}",\n      "headers": {\n        "Authorization": "Bearer ${ACCESS_KEY}"\n      }\n    }\n  }\n}`
@@ -171,7 +171,7 @@ const SETUP_CLIENTS: SetupClient[] = [
     path: '~/.codeium/windsurf/mcp_config.json',
     where: restricted => restricted
       ? <>Add it to Windsurf&rsquo;s MCP config, replace <code className="mono">{ACCESS_KEY}</code>, then press Refresh in the Cascade MCP panel.</>
-      : <>Add it to Windsurf&rsquo;s MCP config, then press Refresh in the Cascade MCP panel. Windsurf keys a remote server under <code className="mono">serverUrl</code>, not <code className="mono">url</code>, and keeps this file globally rather than per project.</>,
+      : <>Add it to Windsurf&rsquo;s MCP config, then press Refresh in the Cascade MCP panel. It applies to all your projects.</>,
     code: restricted => restricted
       ? `{\n  "mcpServers": {\n    "hydration": {\n      "serverUrl": "${MCP_ENDPOINT}",\n      "headers": {\n        "Authorization": "Bearer ${ACCESS_KEY}"\n      }\n    }\n  }\n}`
       : `{\n  "mcpServers": {\n    "hydration": {\n      "serverUrl": "${MCP_ENDPOINT}"\n    }\n  }\n}`,
@@ -182,20 +182,20 @@ const SETUP_CLIENTS: SetupClient[] = [
     label: 'Codex',
     path: '~/.codex/config.toml',
     where: restricted => restricted
-      ? <>Codex will not take a literal token in <code className="mono">config.toml</code>: name the environment variable it should read, and <code className="mono">export HYDRATION_MCP_KEY={ACCESS_KEY}</code> in the shell that launches Codex. <code className="mono">codex mcp add hydration --url {MCP_ENDPOINT} --bearer-token-env-var HYDRATION_MCP_KEY</code> writes exactly this block.</>
-      : <>A <code className="mono">url</code> key is what makes it a remote Streamable HTTP server; no experimental flag is needed for one. <code className="mono">codex mcp add hydration --url {MCP_ENDPOINT}</code> writes exactly this block for you. Codex keeps MCP servers globally &mdash; there is no project-scoped Codex config &mdash; so this one server serves every repo.</>,
+      ? <>Codex reads the key from an environment variable. Run <code className="mono">export HYDRATION_MCP_KEY={ACCESS_KEY}</code> in the shell that starts Codex. <code className="mono">codex mcp add hydration --url {MCP_ENDPOINT} --bearer-token-env-var HYDRATION_MCP_KEY</code> writes this block for you.</>
+      : <>Add this to your Codex config, or run <code className="mono">codex mcp add hydration --url {MCP_ENDPOINT}</code>, which writes it for you. It applies to all your projects.</>,
     code: restricted => restricted
       ? `[mcp_servers.hydration]\nurl = "${MCP_ENDPOINT}"\nbearer_token_env_var = "HYDRATION_MCP_KEY"`
       : `[mcp_servers.hydration]\nurl = "${MCP_ENDPOINT}"`,
-    verify: () => <><code className="mono">codex mcp get hydration</code> reports <code className="mono">transport: streamable_http</code> with this URL &mdash; plain <code className="mono">codex mcp list</code> lists the server but not its transport.</>,
+    verify: () => <><code className="mono">codex mcp get hydration</code> reports <code className="mono">transport: streamable_http</code> with this address.</>,
   },
   {
     id: 'vscode',
     label: 'VS Code',
     path: '.vscode/mcp.json',
     where: restricted => restricted
-      ? <>Add it to <code className="mono">.vscode/mcp.json</code> by hand &mdash; the Add Server prompt cannot set an auth header. VS Code keys its servers under <code className="mono">servers</code>, not <code className="mono">mcpServers</code>.</>
-      : <>Add it to <code className="mono">.vscode/mcp.json</code>. VS Code keys its servers under <code className="mono">servers</code>, not <code className="mono">mcpServers</code>.</>,
+      ? <>Add it to <code className="mono">.vscode/mcp.json</code> by hand and replace <code className="mono">{ACCESS_KEY}</code>. The Add Server prompt cannot set a key.</>
+      : <>Add it to <code className="mono">.vscode/mcp.json</code>.</>,
     code: restricted => restricted
       ? `{\n  "servers": {\n    "hydration": {\n      "type": "http",\n      "url": "${MCP_ENDPOINT}",\n      "headers": {\n        "Authorization": "Bearer ${ACCESS_KEY}"\n      }\n    }\n  }\n}`
       : `{\n  "servers": {\n    "hydration": {\n      "type": "http",\n      "url": "${MCP_ENDPOINT}"\n    }\n  }\n}`,
@@ -206,15 +206,15 @@ const SETUP_CLIENTS: SetupClient[] = [
     label: '.mcp.json',
     path: '.mcp.json',
     where: restricted => restricted
-      ? <>Save this at the project root. Keep the key out of the commit &mdash; most clients expand <code className="mono">{'${VAR}'}</code> here, and an environment variable is the safer place for it.</>
-      : <>Save this at the project root and commit it, and every agent on the team connects to the same server. It is byte for byte what <code className="mono">claude mcp add --scope project --transport http hydration {MCP_ENDPOINT}</code> writes.</>,
+      ? <>Save this in the root folder of your project. Do not commit your key: most tools accept an environment variable here, written <code className="mono">{'${VAR}'}</code>.</>
+      : <>Save this in the root folder of your project and commit it, so everyone on the team is connected.</>,
     code: restricted => restricted
       ? `{\n  "mcpServers": {\n    "hydration": {\n      "type": "http",\n      "url": "${MCP_ENDPOINT}",\n      "headers": {\n        "Authorization": "Bearer ${ACCESS_KEY}"\n      }\n    }\n  }\n}`
       : `{\n  "mcpServers": {\n    "hydration": {\n      "type": "http",\n      "url": "${MCP_ENDPOINT}"\n    }\n  }\n}`,
     // The published config carries the connection and never a key, so in the
     // gated form the served object is the block above MINUS its `headers`.
     verify: restricted => restricted
-      ? <><code className="mono">curl {MCP_URL}/mcp.json</code> returns this object without the <code className="mono">headers</code> &mdash; the server publishes how to reach it, never how to authorize. That part is yours to add.</>
+      ? <><code className="mono">curl {MCP_URL}/mcp.json</code> returns this object without the <code className="mono">headers</code>. The key is yours to add.</>
       : <><code className="mono">curl {MCP_URL}/mcp.json</code> returns the same object.</>,
   },
 ]
@@ -409,16 +409,16 @@ export function Mcp() {
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'MCP' }]} />
         <h1 className="page-title">
           MCP server
-          <span className="sub">live Hydration data for AI agents</span>
+          <span className="sub">Hydration data for AI assistants</span>
         </h1>
       </div>
 
       <div className="mcp-intro">
         <div>
           <p className="mcp-lede">
-            Point your agent at one endpoint and it reads Hydration the way this Explorer does: amounts already
-            scaled and named, rows classified into the action someone actually took, accounts and assets resolved.
-            Every answer is a read, and every record carries the Explorer page behind it.
+            Connect an AI assistant such as Claude, Cursor or Codex, and it can look up accounts, assets, trades
+            and votes on Hydration. Answers link to the matching Explorer page. It can only read: it cannot sign or
+            send anything.
           </p>
           <div className="mcp-actions">
             <a className="btn primary" href="#mcp-setup">Set up your agent</a>
@@ -426,8 +426,8 @@ export function Mcp() {
           </div>
         </div>
 
-        {/* The product in one frame: a real swap as the index stores it, and as
-            a tool hands it to a model. Both halves are quoted from that row. */}
+        {/* The product in one frame: a real swap as stored, and as a tool hands it
+            to a model. Both halves are quoted from that row. */}
         <div className="detail-card mcp-spec">
           <div className="mcp-spec-k mono">one swap, block 14,708,933</div>
           <pre className="mcp-spec-raw mono">{'"assetIn":   1000752\n"amountIn":  "400000000000"\n"assetOut":  40\n"amountOut": "308100090107"'}</pre>
@@ -437,8 +437,7 @@ export function Mcp() {
             <div className="mcp-spec-usd mono">$38.5k</div>
           </div>
           <div className="mcp-spec-foot mono">
-            no decimals table, no price lookup, no second call &mdash; and rounded for reading, with the unrounded
-            row a <span className="mcp-spec-em">format: &quot;json&quot;</span> away
+            rounded for reading; exact values with <span className="mcp-spec-em">format: &quot;json&quot;</span>
           </div>
         </div>
       </div>
@@ -454,13 +453,13 @@ export function Mcp() {
             <Copy text={MCP_ENDPOINT} />
           </div>
           <div className="dt">Transport</div>
-          <div className="dd">Streamable HTTP<span className="muted mono mcp-dim">stateless, POST only &mdash; a GET answers 405</span></div>
-          <div className="dt">Auth</div>
+          <div className="dd">Streamable HTTP<span className="muted mono mcp-dim">POST only</span></div>
+          <div className="dt">Access</div>
           <div className="dd">
             {auth === 'key'
               ? <>Access key required<span className="muted mono mcp-dim">Authorization: Bearer</span></>
               : auth === 'open'
-                ? <>Open, no key<span className="muted mono mcp-dim">rate-limited per IP</span></>
+                ? <>Open, no key<span className="muted mono mcp-dim">limited requests per IP address</span></>
                 : probe.isPending
                   ? <span className="muted">Checking&hellip;</span>
                   // Never assert "no key" over a probe that did not answer: a
@@ -469,37 +468,34 @@ export function Mcp() {
                   // "no usable answer" rather than "no answer": a 404 or a 503
                   // answered, it just did not answer as this endpoint, so it
                   // settles nothing about whether a key is wanted.
-                  : <>Not established<span className="muted mono mcp-dim">no usable answer from the probe</span></>}
+                  : <>Unknown<span className="muted mono mcp-dim">the server did not answer our check</span></>}
           </div>
-          <div className="dt">Data</div>
-          <div className="dd">Interpreted chain state<span className="muted mono mcp-dim">the same reads these pages make</span></div>
           <div className="dt">Tools</div>
           <div className="dd">
             {toolCount != null
-              ? <>{F.int(toolCount)} tools<span className="muted mono mcp-dim">every one read-only</span></>
+              ? <>{F.int(toolCount)} tools<span className="muted mono mcp-dim">all read-only</span></>
               : tools.isError
                 // Never leave a spinner where a fact belongs: the count is not
                 // known and saying so is the honest answer.
-                ? <><span className="muted">Not reported</span><span className="muted mono mcp-dim">every one read-only</span></>
-                : <span className="muted">Reading the registry&hellip;</span>}
+                ? <><span className="muted">Unknown</span><span className="muted mono mcp-dim">all read-only</span></>
+                : <span className="muted">Loading&hellip;</span>}
           </div>
         </div>
       </div>
       {probe.data?.state === 'unexpected' && (
         <p className="mcp-note mcp-warn">
-          A JSON-RPC <code className="mono">ping</code> here answers <code className="mono">200</code> with an empty
-          result when the MCP endpoint is the thing on the other end. <code className="mono">HTTP {probe.data.status}</code> means something else is
-          answering at this address &mdash; check it before configuring a client, because a client will fail the same way.
+          Something other than the MCP server answered at this address (<code className="mono">HTTP {probe.data.status}</code>).
+          Clients will fail the same way, so check the address before you set one up.
         </p>
       )}
 
       <h2 className="sec-title mcp-anchor" id="mcp-setup">Set up your agent</h2>
       <p className="mcp-note">
         {auth === 'key'
-          ? <>This deployment is gated. Every snippet below already points at it and carries the <code className="mono">Authorization</code> header it requires &mdash; replace <code className="mono">{ACCESS_KEY}</code> with the key it was configured with.</>
+          ? <>This server needs an access key. Pick your tool, copy the config and replace <code className="mono">{ACCESS_KEY}</code> with your key.</>
           : auth === 'open'
-            ? <>Pick your tool and copy the config. Every snippet already points at this deployment, and none of them needs a key.</>
-            : <>Pick your tool and copy the config &mdash; every snippet already points at this deployment. Whether this one is gated could not be established from here, so if a client is refused with <code className="mono">401</code>, add an <code className="mono">Authorization: Bearer</code> header carrying the key it was configured with.</>}
+            ? <>Pick your tool and copy the config. You need no key.</>
+            : <>Pick your tool and copy the config. We could not check whether this server needs a key. If your tool is refused with <code className="mono">401</code>, add an <code className="mono">Authorization: Bearer</code> header with your access key.</>}
       </p>
       <ClientTabs value={active.id} onChange={(id, replace) => (replace ? redirect : navigate)(clientLocation(id))} />
       {/* Every panel is in the document and all but one carries `hidden`, which
@@ -524,9 +520,8 @@ export function Mcp() {
 
       <h2 className="sec-title">Tell the agent when to use it</h2>
       <p className="mcp-note">
-        A connected server is not an instructed one. Paste this into the instructions file your tool reads, so the
-        agent asks the chain instead of remembering it &mdash; and so it never walks into the places where a
-        plausible reading is the wrong one.
+        Paste this into the instructions file your tool reads. The agent then looks facts up instead of guessing,
+        and avoids common mistakes.
       </p>
       <div className="detail-card mcp-pad mcp-instructions">
         <div className="mcp-targets">
@@ -541,28 +536,24 @@ export function Mcp() {
         Tools{toolCount != null ? ` · ${F.int(toolCount)}` : ''}
       </h2>
       <p className="mcp-note">
-        Each description is written for the model rather than for you &mdash; it carries the parameters and the
-        traps, which is why they run long. Open one to read exactly what the agent reads.
+        Open a tool to read what the agent reads. The descriptions are long because they are written for the AI.
       </p>
       <div className="detail-card">
-        {tools.isPending && <div className="mcp-empty">Reading the tool registry&hellip;</div>}
+        {tools.isPending && <div className="mcp-empty">Loading the tools&hellip;</div>}
         {tools.isError && (
           <div className="mcp-empty">
-            The tool list could not be read from <span className="mono">{MCP_URL}</span> just now.{' '}
-            <a className="hash" href={`${MCP_URL}/llms.txt`} target="_blank" rel="noopener noreferrer">llms.txt</a> names every tool,
-            and any connected client lists them itself.
+            The tool list could not be loaded.{' '}
+            <a className="hash" href={`${MCP_URL}/llms.txt`} target="_blank" rel="noopener noreferrer">llms.txt</a> names every tool.
           </div>
         )}
-        {tools.data?.length === 0 && <div className="mcp-empty">The server reports no tools registered yet.</div>}
+        {tools.data?.length === 0 && <div className="mcp-empty">The server has no tools yet.</div>}
         {tools.data?.map(tool => <ToolRow key={tool.name} tool={tool} />)}
       </div>
 
-      <h2 className="sec-title">What it sounds like</h2>
+      <h2 className="sec-title">Example answers</h2>
       <p className="mcp-note">
-        Four questions, and the answers this endpoint actually returned on {REPLY_CAPTURED_AT}. Each frame holds the
-        reply as it was sent &mdash; the rounding, the links and the notes are the tool&rsquo;s own, not this
-        page&rsquo;s. Where a reply ran long it is cut at a <code className="mono">&hellip;</code>, never reworded, and
-        the figures have moved since.
+        Four questions and the real answers from {REPLY_CAPTURED_AT}. Long answers are cut
+        at <code className="mono">&hellip;</code>, and the figures have changed since.
       </p>
 
       <Example
@@ -572,9 +563,7 @@ export function Mcp() {
         trimmed
       >
         <p className="mcp-ex-note">
-          Ask this first when an extrinsic you just submitted is not showing up &mdash; the tools tell &ldquo;not yet
-          indexed&rdquo; apart from &ldquo;never existed&rdquo;. The trimmed part carries block pace, 24-hour
-          throughput, the indexed totals and the last five blocks.
+          Ask this when an extrinsic you just submitted is not showing up yet.
         </p>
       </Example>
 
@@ -585,10 +574,7 @@ export function Mcp() {
         trimmed
       >
         <p className="mcp-ex-note">
-          A price under a cent renders <code className="mono">$0.0₁7817</code> &mdash; one shown zero, then the
-          subscript counts the collapsed ones. A holder count is not money, so it is not compacted: 60,620 can be
-          compared with another asset&rsquo;s, <code className="mono">60.6k</code> could not &mdash; and the line says
-          on what basis it counts, because <code className="mono">list_assets</code> counts differently.
+          <code className="mono">$0.0₁7817</code> means $0.007817: the small number counts the zeros left out.
         </p>
       </Example>
 
@@ -598,9 +584,8 @@ export function Mcp() {
         reply={REPLY_ACTIVITY}
       >
         <p className="mcp-ex-note">
-          The actor, its Treasury tag and both symbols came resolved; nothing here needed a second lookup. Note that{' '}
-          <code className="mono">type: &quot;trade&quot;</code> is a family &mdash; the same filter also returns OTC, intent
-          and cross-chain-swap rows.
+          <code className="mono">type: &quot;trade&quot;</code> also returns OTC trades, intents such as limit orders,
+          and cross-chain swaps.
         </p>
       </Example>
 
@@ -611,90 +596,69 @@ export function Mcp() {
         trimmed
       >
         <p className="mcp-ex-note">
-          Support here counts aye plus abstain capital and excludes nay. The tool says so in the reply rather than
-          leaving you to assume the usual definition. The trimmed part carries #410&rsquo;s tally and the other two
-          live referenda.
+          Support counts aye and abstain votes, not nay.
         </p>
       </Example>
 
-      <h2 className="sec-title">Which surface do you want?</h2>
-      <p className="mcp-note">
-        Three doors onto the same index, one for each kind of reader: an agent, a program, a person. They differ by
-        how much interpretation is done before the data reaches you.
-      </p>
+      <h2 className="sec-title">Other ways to get the data</h2>
       <div className="detail-card">
         <div className="dl mcp-surfaces">
-          <div className="dt">MCP server</div>
-          <div className="dd">
-            <b>For agents.</b> Interpreted answers sized for a context window, over one open endpoint. You are on its
-            page.
-          </div>
           <div className="dt">Data API</div>
           <div className="dd">
-            <b>For programs.</b> Raw-shaped REST on a versioned <code className="mono">/v1</code> &mdash; integer
-            strings, asset ids, cursors, nothing rounded &mdash; authenticated with a token you mint on the{' '}
+            <b>For programs.</b> Exact, unrounded data over REST. You need a token from the{' '}
             <Link className="hash" to={paths.apiTokens()}>API tokens</Link> page.
             <a className="ext-link" href={`${DATA_API_URL}/docs`} target="_blank" rel="noopener noreferrer">Docs &#8599;</a>
           </div>
           <div className="dt">Preis</div>
           <div className="dd">
-            <b>For people.</b> Prices and charts to look at rather than to parse &mdash; every pair on the chain,
-            candle by candle.
+            <b>For people.</b> Price charts for every pair on the chain.
             <a className="ext-link" href={PREIS_URL} target="_blank" rel="noopener noreferrer">Open preis &#8599;</a>
           </div>
         </div>
       </div>
 
-      <h2 className="sec-title">What this server will and will not do</h2>
+      <h2 className="sec-title">Good to know</h2>
       <div className="detail-card">
         <div className="dl mcp-notes">
-          <div className="dt">Reads only</div>
+          <div className="dt">Read-only</div>
           <div className="dd">
-            Every tool is a read. The server holds no keys, signs nothing and submits nothing; there is no code path
-            from a tool call to a transaction.
+            The server holds no wallet keys, signs nothing and submits nothing.
           </div>
 
           <div className="dt">No account</div>
           <div className="dd">
             {auth === 'key'
-              ? <>This deployment requires a bearer access key on <code className="mono">/mcp</code>. Everything else &mdash; this page, <code className="mono">llms.txt</code>, the health probe &mdash; stays open, so a client can read the contract before it has a key. The edge applies a per-IP rate limit of its own on top.</>
+              ? <>You need an access key, but no account. There is also a limit on requests per IP address.</>
               : auth === 'open'
-                ? <>Open to anyone, with no key, no sign-up and no token. The edge applies a per-IP rate limit of its own: over it a request is refused with <code className="mono">429</code> rather than queued, and the allowance refills as the caller slows down &mdash; a burst costs the burst, never the address.</>
-                : <>There is no sign-up and no account here in any case. Whether this particular deployment also requires a bearer key could not be established from this page &mdash; it does when it was given access keys, and <code className="mono">/mcp</code> then answers <code className="mono">401</code>. Either way the edge applies a per-IP rate limit of its own: over it a request is refused with <code className="mono">429</code> rather than queued, and the allowance refills as the caller slows down &mdash; a burst costs the burst, never the address.</>}
+                ? <>Open to anyone: no key, no sign-up. Too many requests from one IP address are refused with <code className="mono">429</code>. Slow down and it works again.</>
+                : <>No sign-up. Too many requests from one IP address are refused with <code className="mono">429</code>. Slow down and it works again.</>}
           </div>
 
-          <div className="dt">No user data</div>
+          <div className="dt">No private data</div>
           <div className="dd">
-            The server can only reach this Explorer&rsquo;s public routes. Watchlists, notes, profiles, alerts and
-            anything else a signed-in reader creates live behind routes that process cannot address, and a test fails
-            the build if a tool ever tries.
+            It reads only what is public here. Your private lists, notes and alerts cannot be reached.
           </div>
 
-          <div className="dt">Rounded on purpose</div>
+          <div className="dt">Rounded figures</div>
           <div className="dd">
-            Displayed figures carry about three significant digits &mdash; the same rough scale these pages use, so a
-            number quoted from a reply matches the page it links to. When an exact value is what you need, every tool
-            takes <code className="mono">format: &quot;json&quot;</code> and returns the unrounded record.
+            Figures are rounded to about three digits, like on these pages. For exact values, every tool
+            takes <code className="mono">format: &quot;json&quot;</code>.
           </div>
 
-          <div className="dt">Freshness</div>
+          <div className="dt">Delay</div>
           <div className="dd">
-            Answers come from the index, which follows the <em>finalized</em> head and so trails the chain tip by
-            roughly 35&ndash;65 seconds. <code className="mono">get_network_status</code> reports the head, the
-            finalized height and the current lag, and a miss on a recent block is reported as <em>not yet
-            indexed</em> rather than as <em>never existed</em>.
+            Something that just happened on the chain takes about 35&ndash;65 seconds to appear.{' '}
+            <code className="mono">get_network_status</code> shows the current delay.
           </div>
 
           <div className="dt">Same numbers</div>
           <div className="dd">
-            Each answer comes from the same call the matching Explorer page makes, so a figure there and a figure here
-            are the same figure. When they disagree, the page is right and this is a bug worth reporting.
+            Answers use the same data as these pages. If a figure differs, trust the page.
           </div>
 
-          <div className="dt">Orientation</div>
+          <div className="dt">Tool list</div>
           <div className="dd">
-            An agent that reads <a className="hash" href={`${MCP_URL}/llms.txt`} target="_blank" rel="noopener noreferrer">llms.txt</a>{' '}
-            gets the tool map without loading this page.
+            <a className="hash" href={`${MCP_URL}/llms.txt`} target="_blank" rel="noopener noreferrer">llms.txt</a> lists the tools for agents.
           </div>
         </div>
       </div>

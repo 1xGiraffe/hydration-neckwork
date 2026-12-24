@@ -112,17 +112,16 @@ function Intro() {
   return (
     <>
       <p className="ice-lede">
-        An intent is an order that says what you want, not how to get it: a limit order to swap at a price you set, or a DCA that buys in slices over time.
-        ICE, Hydration’s intent engine, collects them and a solver settles them in batches every few seconds — filling opposite intents against each other first, and sending only the rest through the pools.
+        An intent is an order that waits to be filled: a limit order at the price you set, or a DCA that trades in small steps.
       </p>
       <details className="ice-gloss">
         <summary>Terms on this page</summary>
         <dl>
-          <dt>Intent</dt><dd>An order held on chain until it is filled, cancelled or expires: a limit order (swap at a set price or better, whole or in parts) or a DCA intent (one trade every period, from a budget).</dd>
-          <dt>ICE</dt><dd>The pallet that holds the intents and checks every settlement against them: no intent is filled below its limit.</dd>
-          <dt>Solver</dt><dd>The off-chain program that proposes a batch — a solution — of fills each block; the chain accepts it only if every fill meets its intent.</dd>
-          <dt>Matched</dt><dd>Volume filled intent against intent, one owner’s sell meeting another’s buy, without touching a pool. ICE’s fee is charged on this part only.</dd>
-          <dt>Routed</dt><dd>What the solver had to trade through the pools (Omnipool, stableswap, XYK, Uniswap v3) to fill what could not be matched; it pays the pools’ own fees.</dd>
+          <dt>Intent</dt><dd>An order held on chain until it is filled, cancelled or expired. A limit order swaps at your price or better. A DCA makes one trade every period.</dd>
+          <dt>ICE</dt><dd>Hydration’s intent engine. It holds the orders and never fills one below its limit.</dd>
+          <dt>Solver</dt><dd>An off-chain program that proposes which orders to fill, in batches. The chain rejects a batch that breaks any order’s limit.</dd>
+          <dt>Matched</dt><dd>One order filled directly by an opposite order, without a pool. Only this part pays ICE’s fee.</dd>
+          <dt>Routed</dt><dd>The rest, traded through the liquidity pools. It pays the pools’ own fees.</dd>
         </dl>
       </details>
     </>
@@ -181,24 +180,24 @@ function FillsSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
   }))
   return (
     <>
-      <SecTitle title="Fills" subtitle={`${WINDOW_LABEL} · matched intent against intent vs routed through the pools`} />
+      <SecTitle title="Fills" subtitle={`${WINDOW_LABEL} · matched with another order, or routed through the pools`} />
       <div className="pf-card">
         {any ? (
           <>
             <ChartLegend items={[{ label: 'Matched', color: MATCHED_COLOR }, { label: 'Routed', color: ROUTED_COLOR }]} />
             <StackedColumnChart columns={columns} h={narrow ? 420 : 200} yFmt={usdTick} />
             <div className="hdx-cards">
-              <Card k="Volume" v={<Usd v={totals.usd} />} s={`${F.int(totals.fills)} fills — limit orders and DCA trades, valued when they settled`} />
-              <Card k="Matched" v={<Usd v={totals.matched} />} dot={MATCHED_COLOR} s={totals.usd > 0 ? `${F.share(totals.matched / totals.usd)} filled intent against intent` : 'filled intent against intent'} />
-              <Card k="Routed" v={<Usd v={totals.routed} />} dot={ROUTED_COLOR} s="traded through the pools by the solver" />
-              <Card k="Batches" v={F.int(totals.solutions)} s={totals.solutions > 0 ? `${(totals.fills / totals.solutions).toFixed(1)} fills per batch` : 'solutions the chain accepted'} />
+              <Card k="Volume" v={<Usd v={totals.usd} />} s={`${F.int(totals.fills)} fills, valued when they happened`} />
+              <Card k="Matched" v={<Usd v={totals.matched} />} dot={MATCHED_COLOR} s={totals.usd > 0 ? `${F.share(totals.matched / totals.usd)} filled order against order` : 'filled order against order'} />
+              <Card k="Routed" v={<Usd v={totals.routed} />} dot={ROUTED_COLOR} s="traded through the pools" />
+              <Card k="Batches" v={F.int(totals.solutions)} s={totals.solutions > 0 ? `${(totals.fills / totals.solutions).toFixed(1)} fills per batch` : 'batches the chain accepted'} />
             </div>
             {concentrated && top && (
               <div className="hdx-note">
-                {F.usd(top.matchedUsd)} of the {F.usd(totals.matched)} matched came on {mdLabel(top.day)} alone; on a typical day with any match it was {F.usd(medianMatchedDay)}.
+                {F.usd(top.matchedUsd)} of the {F.usd(totals.matched)} matched came on {mdLabel(top.day)} alone. A typical day with a match had {F.usd(medianMatchedDay)}.
               </div>
             )}
-            {d.unpricedFills > 0 && <div className="hdx-note">{F.int(d.unpricedFills)} {d.unpricedFills === 1 ? 'fill has' : 'fills have'} no price at settlement and {d.unpricedFills === 1 ? 'is' : 'are'} left out of every dollar figure.</div>}
+            {d.unpricedFills > 0 && <div className="hdx-note">{F.int(d.unpricedFills)} {d.unpricedFills === 1 ? 'fill has' : 'fills have'} no known price and {d.unpricedFills === 1 ? 'is' : 'are'} not in the dollar figures.</div>}
           </>
         ) : <div className="hdx-note" style={{ marginTop: 0 }}>No fills in the last {WINDOW_LABEL}.</div>}
       </div>
@@ -208,7 +207,7 @@ function FillsSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
 
 // 3. execution quality — closed limit orders
 function bpSub(q: IceBp & { fills: number }): string {
-  return q.fills > 0 ? `p10 ${fmtBp(q.p10)} · p90 ${fmtBp(q.p90)} · ${F.int(q.fills)} fills` : 'no fills in the window'
+  return q.fills > 0 ? `median above the limit · 8 in 10 between ${fmtBp(q.p10)} and ${fmtBp(q.p90)} · ${F.int(q.fills)} fills` : `no fills in the last ${WINDOW_LABEL}`
 }
 function QualitySection({ d }: { d: IceDashboard }) {
   const q = d.quality
@@ -218,19 +217,18 @@ function QualitySection({ d }: { d: IceDashboard }) {
       <SecTitle title="Execution quality" subtitle={`limit orders closed in the last ${WINDOW_LABEL}`} />
       <div className="pf-card">
         <div className="hdx-cards" style={{ marginTop: 0 }}>
-          <Card k="Median time to fill" v={q.medianBlocksToFill != null ? blocksText(q.medianBlocksToFill) : '—'}
-            s={q.medianTimeToFillSec != null ? `~${q.medianTimeToFillSec < 10 ? q.medianTimeToFillSec.toFixed(1) : F.int(Math.round(q.medianTimeToFillSec))}s · placement to first fill` : 'placement to first fill'} />
-          <Card k="Market-style fills" v={fmtBp(q.priceVsLimitBpImmediate.p50)} s={<>median vs limit · {bpSub(q.priceVsLimitBpImmediate)}</>} />
-          <Card k="Resting orders" v={fmtBp(q.priceVsLimitBpResting.p50)} s={<>median vs limit · {bpSub(q.priceVsLimitBpResting)}</>} />
+          <Card k="Typical time to fill" v={q.medianBlocksToFill != null ? blocksText(q.medianBlocksToFill) : '—'}
+            s={q.medianTimeToFillSec != null ? `~${q.medianTimeToFillSec < 10 ? q.medianTimeToFillSec.toFixed(1) : F.int(Math.round(q.medianTimeToFillSec))}s from placing to first fill (median)` : 'from placing to first fill (median)'} />
+          <Card k="Filled right away" v={fmtBp(q.priceVsLimitBpImmediate.p50)} s={bpSub(q.priceVsLimitBpImmediate)} />
+          <Card k="Filled after waiting" v={fmtBp(q.priceVsLimitBpResting.p50)} s={bpSub(q.priceVsLimitBpResting)} />
           <Card k="Partial fills" v={F.share(q.partialShare)} s="of filled orders took more than one fill" />
           <Card k="Cancelled" v={F.share(q.cancelRate)} s="of closed orders, by their owner" />
-          <Card k="Expired" v={F.share(q.expiryRate)} s="of closed orders, unfilled at their deadline" />
+          <Card k="Expired" v={F.share(q.expiryRate)} s="of closed orders, not filled in time" />
         </div>
         <div className="hdx-note">
-          Price vs limit is how much more a fill paid than its order’s limit asked, in basis points (+100 bp = 1% better).
-          A swap in the app is placed as an intent whose limit is the quote less its slippage allowance and fills within two blocks, so its figure is that allowance rather than an improvement; an order that rested fills at or near its limit.
+          100 bp = 1%. A swap in the app fills right away (within two blocks) and its limit is the quote minus slippage, so its gap is mostly unused slippage, not a better price.
         </div>
-        {!any && <div className="hdx-note">No limit order has closed in the window — every figure fills in with the first fill, cancel or expiry.</div>}
+        {!any && <div className="hdx-note">No limit order has closed in the last {WINDOW_LABEL}.</div>}
       </div>
     </>
   )
@@ -242,7 +240,7 @@ function TradersPairsSection({ d }: { d: IceDashboard }) {
   return (
     <div className="rev-grid">
       <div>
-        <SecTitle title="Top traders" subtitle={`intent owners by fill volume, ${WINDOW_LABEL}`} />
+        <SecTitle title="Top traders" subtitle={`by filled volume, ${WINDOW_LABEL}`} />
         <div className="panel">
           <table className="tbl ice-rank">
             <thead><tr><th>Owner</th><th className="r">Fills</th><th className="r">Volume</th></tr></thead>
@@ -259,7 +257,7 @@ function TradersPairsSection({ d }: { d: IceDashboard }) {
         </div>
       </div>
       <div>
-        <SecTitle title="Top pairs" subtitle={`sold → bought, by fill volume, ${WINDOW_LABEL}`} />
+        <SecTitle title="Top pairs" subtitle={`sold → bought, ${WINDOW_LABEL}`} />
         <div className="panel">
           <table className="tbl ice-rank">
             <thead><tr><th>Pair</th><th className="r">Fills</th><th className="r">Volume</th></tr></thead>
@@ -344,18 +342,18 @@ function OpenBookSection({ summary, open, openError }: { summary: IceOpenOrders;
   const cut = (shown: number, total: number) => total > shown ? <div className="hdx-note">The {F.int(shown)} largest of {F.int(total)}, by value.</div> : null
   const tabs = [
     { id: 'limit', label: <>Limit orders <span className="cnt">{F.int(open?.limitOrdersTotal ?? summary.limit)}</span></> },
-    { id: 'dca', label: <>DCA intents <span className="cnt">{F.int(open?.dcaIntentsTotal ?? summary.dca)}</span></> },
+    { id: 'dca', label: <>DCA <span className="cnt">{F.int(open?.dcaIntentsTotal ?? summary.dca)}</span></> },
     { id: 'assets', label: <>By asset <span className="cnt">{F.int(summary.byAsset.length)}</span></> },
   ]
   return (
     <>
-      <SecTitle title="Open orders" subtitle="live · intents not yet filled, cancelled or expired, and the funds they hold" />
+      <SecTitle title="Open orders" subtitle="live · waiting to be filled, and the funds they hold" />
       <div className="pf-card">
         <div className="hdx-cards" style={{ marginTop: 0, marginBottom: segs.length ? 14 : 0 }}>
-          <Card k="Open" v={F.int(summary.total)} s="limit orders and DCA intents" />
+          <Card k="Open" v={F.int(summary.total)} s="limit orders and DCA" />
           <Card k="Limit orders" v={F.int(summary.limit)} s="waiting for their price" />
-          <Card k="DCA intents" v={F.int(summary.dca)} s="budgeted or rolling" />
-          <Card k="Reserved" v={<Usd v={reservedUsd(summary)} />} s="locked by open orders, at current prices" />
+          <Card k="DCA" v={F.int(summary.dca)} s="with a budget or open-ended" />
+          <Card k="Reserved" v={<Usd v={reservedUsd(summary)} />} s="held for open orders, at current prices" />
         </div>
         {segs.length > 0 && <>
           <ChartLegend items={segs.map(s => ({ label: s.label, color: s.color }))} />
@@ -369,13 +367,13 @@ function OpenBookSection({ summary, open, openError }: { summary: IceOpenOrders;
           : openError && !open ? <LoadError title="Couldn’t load the open orders" card="panel" />
           : !open ? <div className="panel"><table className="tbl"><tbody><TableSkeleton cols={6} rows={5} mobileCols={2} /></tbody></table></div>
           : tab === 'limit' ? <>
-            <LimitOrdersTable orders={slice(open.limitOrders)} now={now} showOwner title={<>Resting limit orders <span style={MUTED_SUB}>· largest first</span></>} emptyText="No resting limit orders" />
+            <LimitOrdersTable orders={slice(open.limitOrders)} now={now} showOwner title={<>Limit orders <span style={MUTED_SUB}>· largest first</span></>} emptyText="No open limit orders" />
             {pager(open.limitOrders.length)}
             {cut(open.limitOrders.length, open.limitOrdersTotal)}
           </>
           : <>
             <ActiveDcaTable dcas={slice(open.dcaIntents)} showOwner headBlock={stats?.headBlock ?? 0} headTime={stats?.headTime} now={now} blockSec={stats?.avgBlockSec}
-              title={<>Running DCA intents <span style={MUTED_SUB}>· largest budget first</span></>} emptyText="No running DCA intents" />
+              title={<>DCA orders <span style={MUTED_SUB}>· largest budget first</span></>} emptyText="No running DCA orders" />
             {pager(open.dcaIntents.length)}
             {cut(open.dcaIntents.length, open.dcaIntentsTotal)}
           </>}
@@ -395,19 +393,19 @@ function FeeSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
   const line: AreaSeries[] = [{ key: 'fee', label: 'Fee per day', color: FEE_COLOR, values: perDay.map(x => x.usd) }]
   return (
     <>
-      <SecTitle title="Protocol fee revenue" subtitle={`${fmtPermill(d.status.protocolFeePpm)} of matched volume, paid to the fee account with each batch`} />
+      <SecTitle title="Protocol fee revenue" subtitle={`${fmtPermill(d.status.protocolFeePpm)} of matched volume`} />
       <div className="pf-card">
         {total > 0 ? (
           <>
             <ChartLegend items={[{ label: 'Fee per day', color: FEE_COLOR }]} />
             <MultiLineChart buckets={days} series={line} h={narrow ? 360 : 170} yFmt={usdTick} floorZero />
           </>
-        ) : <div className="hdx-note" style={{ marginTop: 0 }}>No protocol fee revenue in the window — the fee is charged on matched volume only, never on the routed part.</div>}
+        ) : <div className="hdx-note" style={{ marginTop: 0 }}>No protocol fee revenue in the last {WINDOW_LABEL}. Only matched volume pays the fee.</div>}
         <div className="hdx-cards">
-          <Card k={WINDOW_LABEL} v={<Usd v={total} />} dot={FEE_COLOR} s={<>calendar days, UTC — the stream the <Link to={paths.revenueProtocol()}>Protocol Revenue</Link> page books as ICE matched fee, whose 30D is a rolling 720 hours</>} />
-          <Card k="In the fee account" v={<Usd v={holdingsUsd} />} s="held right now, at current prices" />
+          <Card k={WINDOW_LABEL} v={<Usd v={total} />} dot={FEE_COLOR} s={<>UTC calendar days. <Link to={paths.revenueProtocol()}>Protocol Revenue</Link> counts the last 720 hours, so it can differ</>} />
+          <Card k="In the fee account" v={<Usd v={holdingsUsd} />} s="held now, at current prices" />
         </div>
-        <div className="hdx-note">A batch’s fee in an asset is only paid out when it reaches that asset’s existential deposit; a smaller one stays with the solver and is not booked, so a little matched volume earns no fee.</div>
+        <div className="hdx-note">Very small fees are not paid out and not counted here, so a little matched volume earns no fee.</div>
         {holdings.length > 0 && (
           <div className="panel" style={{ marginTop: 12 }}>
             <table className="tbl">
@@ -487,24 +485,24 @@ function VenueSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
       <SecTitle title="Solver settings" subtitle={<>set by governance · as of {s.asOfBlock > 0 ? <Link to={paths.block(s.asOfBlock)} className="hash mono">block {F.int(s.asOfBlock)}</Link> : 'launch'}</>} />
       <div className="pf-card">
         <div className="hdx-cards" style={{ marginTop: 0 }}>
-          <Card k="Solver mode" v={<span style={{ color: MODE_TONE[s.solverMode] }}>{s.solverMode}</span>} s={s.solverMode === 'V4' ? 'batches checked in full: matching, prices, fee' : s.solverMode === 'Passthrough' ? 'emergency: each intent executed on its own, no matching or fee' : 'no batch is accepted'} />
-          <Card k="Matched fee" v={fmtPermill(s.protocolFeePpm)} s="of the intent-to-intent volume" />
-          <Card k="Uniswap v3" v={s.uniswapV3 ? <span className="mono" title={`factory ${s.uniswapV3.factory} · router ${s.uniswapV3.swapRouter} · quoter ${s.uniswapV3.quoter}`}>{F.shortHash(s.uniswapV3.factory)}</span> : <span className="muted">not set</span>} s="the factory whose pools the solver can route through" />
+          <Card k="Solver mode" v={<span style={{ color: MODE_TONE[s.solverMode] }}>{s.solverMode}</span>} s={s.solverMode === 'V4' ? 'normal: every batch is fully checked' : s.solverMode === 'Passthrough' ? 'emergency: orders filled one by one, no matching or fee' : 'no batch is accepted'} />
+          <Card k="Matched fee" v={fmtPermill(s.protocolFeePpm)} s="of matched volume" />
+          <Card k="Uniswap v3" v={s.uniswapV3 ? <span className="mono" title={`factory ${s.uniswapV3.factory} · router ${s.uniswapV3.swapRouter} · quoter ${s.uniswapV3.quoter}`}>{F.shortHash(s.uniswapV3.factory)}</span> : <span className="muted">not set</span>} s="the solver can use this factory’s pools" />
           {s.dcaRetiredAtBlock != null
-            ? <Card k="Old DCA" v={F.int(m.remainingSchedules)} s={<>runtime 459 removed the DCA pallet at <Link to={paths.block(s.dcaRetiredAtBlock)} className="hash mono">block {F.int(s.dcaRetiredAtBlock)}</Link></>} />
-            : <Card k="Old DCA" v={F.int(m.remainingSchedules)} s={<>schedules still running on the DCA pallet · migration to intents <Switch on={s.dcaMigrationEnabled} /></>} />}
+            ? <Card k="Old DCA" v={F.int(m.remainingSchedules)} s={<>old DCA system removed at <Link to={paths.block(s.dcaRetiredAtBlock)} className="hash mono">block {F.int(s.dcaRetiredAtBlock)}</Link></>} />
+            : <Card k="Old DCA" v={F.int(m.remainingSchedules)} s={<>old orders still running · move to intents <Switch on={s.dcaMigrationEnabled} /></>} />}
         </div>
         {s.routing.length > 0 && (
           <div className="panel" style={{ marginTop: 12 }}>
             <table className="tbl">
-              <thead><tr><th>Routing override</th><th>Covers</th><th>State</th><th className="r">Since</th></tr></thead>
+              <thead><tr><th>Route</th><th>Covers</th><th>For the solver</th><th className="r">Since block</th></tr></thead>
               <tbody>
                 {s.routing.map(r => (
                   <tr key={`${r.kind}-${r.block}-${r.contracts.join()}-${r.assets.map(t => t.map(a => a.assetId).join('.')).join()}`}>
-                    <td data-label="Override">{ROUTING_KIND[r.kind] ?? r.kind}{r.assets.length > 1 && <span className="muted mono"> · {F.int(r.assets.length)}</span>}{r.contracts.length > 1 && <span className="muted mono"> · {F.int(r.contracts.length)}</span>}</td>
+                    <td data-label="Route">{ROUTING_KIND[r.kind] ?? r.kind}{r.assets.length > 1 && <span className="muted mono"> · {F.int(r.assets.length)}</span>}{r.contracts.length > 1 && <span className="muted mono"> · {F.int(r.contracts.length)}</span>}</td>
                     <td data-label="Covers"><RoutingTarget r={r} shared={shared} /></td>
-                    <td data-label="State"><span style={{ color: r.state === 'Included' ? 'var(--green)' : 'var(--amber)' }}>{r.state === 'Included' ? 'included' : 'excluded'}</span></td>
-                    <td data-label="Since" className="r mono"><Link to={paths.block(r.block)} className="hash">{F.int(r.block)}</Link></td>
+                    <td data-label="For the solver"><span style={{ color: r.state === 'Included' ? 'var(--green)' : 'var(--amber)' }}>{r.state === 'Included' ? 'included' : 'excluded'}</span></td>
+                    <td data-label="Since block" className="r mono"><Link to={paths.block(r.block)} className="hash">{F.int(r.block)}</Link></td>
                   </tr>
                 ))}
               </tbody>
@@ -514,7 +512,7 @@ function VenueSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
         {migrations ? (
           <>
             <div className="hdx-cards">
-              <Card k="Migrated" v={F.int(m.migrated)} dot={MIGRATED_COLOR} s="schedules now running as DCA intents" />
+              <Card k="Migrated" v={F.int(m.migrated)} dot={MIGRATED_COLOR} s="old DCA orders turned into intents" />
               <Card k="Cancelled" v={F.int(m.cancelled)} dot={CANCELLED_COLOR} s="refunded to their owners" />
             </div>
             <ChartLegend items={[{ label: 'Migrated', color: MIGRATED_COLOR }, { label: 'Cancelled', color: CANCELLED_COLOR }]} />
@@ -522,12 +520,12 @@ function VenueSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
             {m.byReason.length > 0 && (
               <div className="panel" style={{ marginTop: 12 }}>
                 <table className="tbl">
-                  <thead><tr><th>Cancel reason</th><th className="r">Schedules</th></tr></thead>
+                  <thead><tr><th>Cancel reason</th><th className="r">Orders</th></tr></thead>
                   <tbody>
                     {m.byReason.map(r => (
                       <tr key={r.reason}>
                         <td data-label="Cancel reason" className="mono">{r.reason}</td>
-                        <td data-label="Schedules" className="r mono">{F.int(r.count)}</td>
+                        <td data-label="Orders" className="r mono">{F.int(r.count)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -538,10 +536,10 @@ function VenueSection({ d, narrow }: { d: IceDashboard; narrow: boolean }) {
         ) : (
           <div className="hdx-note">
             {s.dcaRetiredAtBlock != null
-              ? 'Runtime 459 removed the DCA pallet with no old schedule left to convert.'
+              ? 'The old DCA system was removed with no order left to move.'
               : s.dcaMigrationEnabled
-              ? 'Migration is on: each old DCA schedule turns into a DCA intent at its next trade, or is cancelled and refunded. None has yet.'
-              : 'Governance has not switched on the migration of old DCA schedules to DCA intents, so the two run side by side.'}
+              ? 'Each old DCA order becomes an intent at its next trade, or is cancelled and refunded. None has yet.'
+              : 'Governance has not switched on the migration of old DCA orders to intents, so both run side by side.'}
           </div>
         )}
       </div>
@@ -600,7 +598,7 @@ export function Intents() {
     <div className="wrap ice-page">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Intents' }]} />
-        <h1 className="page-title">Intents <span className="sub">limit orders & DCA, settled by ICE</span></h1>
+        <h1 className="page-title">Intents <span className="sub">limit orders and DCA</span></h1>
       </div>
       <Intro />
       {isError

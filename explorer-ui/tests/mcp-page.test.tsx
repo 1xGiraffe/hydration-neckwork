@@ -201,14 +201,14 @@ describe('the auth statement', () => {
   it('never promises "no key" before the probe has answered', () => {
     const html = render()
     expect(html).not.toContain('Open, no key')
-    expect(html).not.toContain('none of them needs a key')
+    expect(html).not.toContain('You need no key')
   })
 
   it('says plainly when the probe could not establish it', () => {
     const html = render({ probe: { state: 'down', status: 502, ms: 7 } })
     expect(html).not.toContain('Open, no key')
-    expect(html).toContain('Not established')
-    expect(html).toContain('could not be established')
+    expect(html).toContain('the server did not answer our check')
+    expect(html).toContain('could not check whether this server needs a key')
   })
 
   it('says "open" only once the endpoint answered as open', () => {
@@ -368,7 +368,7 @@ describe('the surface map', () => {
 
   it('says plainly that the server is read-only and holds no user data', () => {
     expect(html).toMatch(/signs nothing and submits nothing/)
-    expect(html).toMatch(/Watchlists, notes, profiles/)
+    expect(html).toMatch(/private lists, notes and alerts cannot be reached/)
   })
 })
 

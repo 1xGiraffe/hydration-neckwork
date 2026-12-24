@@ -66,7 +66,7 @@ describe('Contracts directory', () => {
 
   it('offers the sortable columns on desktop and the same sorts as a mobile select', () => {
     const html = render([createdRow()])
-    for (const label of ['Contract', 'Created', 'Txs', 'Logs', 'Last active', 'Value', 'Trading $', 'Activity']) expect(html).toContain(label)
+    for (const label of ['Contract', 'Created', 'Txs', 'Events', 'Last active', 'Value', 'Trading $', 'Activity']) expect(html).toContain(label)
     expect(html).toContain('th-sort')
     expect(html).toContain('mobile-sort')
     // One option per sort the API accepts — the select is the phone's only way in.
@@ -85,7 +85,7 @@ describe('Contracts directory', () => {
     expect(html).toContain('spark')           // 12M sparkline
     // Verification is one check, not a chip — the match kind is in its title.
     expect(html).toContain('ok-check')
-    expect(html).toContain('metadata hash matched exactly')
+    expect(html).toContain('source code matches exactly')
     expect(html).not.toContain('✓ exact')
     // The name comes from the PILL (AccountRef.contractName), not a span beside
     // it, so it reads identically here and on every other surface: once as the

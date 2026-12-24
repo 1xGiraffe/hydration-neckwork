@@ -63,7 +63,7 @@ export function LbpSaleChart({ lbp, maturityAt, faceSymbol, paySymbol, bondSymbo
   const curve = lbp.reconciled === false ? [] : lbp.curve
   const fills = lbp.fills.filter(f => f.face != null)
   const times = [...curve.map(c => c.t), ...fills.map(f => f.t)]
-  if (!times.length) return <div className="muted" style={{ padding: '24px 0', fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12 }}>No fill of this sale is priced.</div>
+  if (!times.length) return <div className="muted" style={{ padding: '24px 0', fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12 }}>No prices are known for this sale.</div>
   const from = lbp.startAt ? Math.min(Date.parse(lbp.startAt), ...times) : Math.min(...times)
   const to = lbp.endAt ? Math.max(Date.parse(lbp.endAt), ...times) : Math.max(...times)
   const values = [...curve.map(c => c.face), ...fills.map(f => f.face)].filter((v): v is number => v != null)
@@ -118,7 +118,7 @@ export function LbpSaleChart({ lbp, maturityAt, faceSymbol, paySymbol, bondSymbo
         })}
         {/* Face: what a bond redeems for at maturity. */}
         <line x1={PAD_L} x2={W - PAD_R} y1={faceY.toFixed(1)} y2={faceY.toFixed(1)} stroke="var(--text-low)" strokeWidth="1" strokeDasharray="5 4" />
-        <text className="hdx-ax" x={W - PAD_R - 4} y={(faceY - 5).toFixed(1)} textAnchor="end">face · 1 {faceSymbol}</text>
+        <text className="hdx-ax" x={W - PAD_R - 4} y={(faceY - 5).toFixed(1)} textAnchor="end">paid back · 1 {faceSymbol}</text>
         {d && <path d={d} fill="none" stroke={LBP_SPOT_COLOR} strokeWidth={narrow ? 1.8 : 1.6} strokeLinejoin="round" />}
         {order.map(i => {
           const fl = fills[i]
@@ -142,7 +142,7 @@ export function LbpSaleChart({ lbp, maturityAt, faceSymbol, paySymbol, bondSymbo
           <span className="t-row"><i style={{ background: f.side === 'sell' ? LBP_SELL_COLOR : LBP_BUY_COLOR }} />{bondSymbol}<span className="tv">{compactAmount(f.bonds)}</span></span>
           <span className="t-row">{faceSymbol} per bond<span className="tv">{f.face!.toFixed(4)}</span></span>
           {f.pay != null && <span className="t-row">{paySymbol} per bond<span className="tv">{f.pay < 0.01 ? f.pay.toPrecision(4) : f.pay.toFixed(4)}</span></span>}
-          {f.side !== 'sell' && ret != null && <span className="t-row">to maturity<span className="tv">{ret >= 0 ? '+' : ''}{ret.toFixed(2)}%{apr != null ? ` · ${apr.toFixed(1)}% APR` : ''}</span></span>}
+          {f.side !== 'sell' && ret != null && <span className="t-row">return at maturity<span className="tv">{ret >= 0 ? '+' : ''}{ret.toFixed(2)}%{apr != null ? ` · ${apr.toFixed(1)}% APR` : ''}</span></span>}
         </ChartTip>
       )}
     </div>

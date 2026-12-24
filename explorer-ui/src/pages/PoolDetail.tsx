@@ -32,8 +32,8 @@ const fmtPerbill = (v: number) => `${(v / 10_000_000).toLocaleString('en-US', { 
 const fmtPeg = (v: number) => v.toLocaleString('en-US', { minimumSignificantDigits: 4, maximumSignificantDigits: 6 })
 
 function pegSourceLabel(src: PegSourceInfo): string {
-  if (src.kind === 'value') return 'Constant'
-  if (src.kind === 'mmOracle') return `MM oracle ${src.address ? `${src.address.slice(0, 6)}…${src.address.slice(-4)}` : ''}`.trim()
+  if (src.kind === 'value') return 'Fixed'
+  if (src.kind === 'mmOracle') return `Money market oracle ${src.address ? `${src.address.slice(0, 6)}…${src.address.slice(-4)}` : ''}`.trim()
   return [src.source, src.oracleAsset?.symbol, src.period].filter(Boolean).join(' · ')
 }
 
@@ -62,6 +62,9 @@ function PoolBody({ d }: { d: PoolDetailData }) {
   const volume = usePoolVolume(d.poolId)
   const activityRows = activity.data ?? []
   const hasPegs = d.assets.some(a => a.peg != null && a.peg.price !== 1)
+  // Pegs are quoted against the one asset whose own peg is fixed at 1.
+  const pegBases = d.assets.filter(a => a.pegSource?.kind === 'value' && a.peg?.price === 1)
+  const pegBase = pegBases.length === 1 ? pegBases[0].asset.symbol : null
   const ramping = d.amplification != null && d.amplification.current !== d.amplification.final
   // The pool's rate, and where the pool's share (or its money-market wrapper:
   // GETH over the GETH pool) is itself an Omnipool asset, what providing it
@@ -126,30 +129,31 @@ function PoolBody({ d }: { d: PoolDetailData }) {
   return (
     <>
       <div className="detail-card"><div className="dl">
-        <div className="dt">Venue</div><div className="dd">{d.kind === 'stableswap' ? 'Stableswap' : 'XYK'}{d.destroyed && <span className="badge" style={{ marginLeft: 8, background: 'color-mix(in srgb, var(--red) 15%, transparent)', color: 'var(--red-text)' }}>Destroyed</span>}</div>
+        <div className="dt">Type</div><div className="dd">{d.kind === 'stableswap' ? 'Stableswap' : 'XYK'} <span className="muted">· {d.kind === 'stableswap' ? 'for tokens of similar value' : 'isolated pool of two tokens'}</span>{d.destroyed && <span className="badge" style={{ marginLeft: 8, background: 'color-mix(in srgb, var(--red) 15%, transparent)', color: 'var(--red-text)' }}>Destroyed</span>}</div>
         <div className="dt">Pool account</div><div className="dd"><AddrPill account={d.account} /></div>
         <div className="dt">TVL</div><div className="dd mono">{d.tvlUsd != null ? <Usd v={d.tvlUsd} /> : <Dash />}</div>
         <div className="dt">Trade fee</div><div className="dd mono">{d.feePermill != null ? fmtPermill(d.feePermill) : <Dash />}</div>
         <div className="dt">APR</div>
-        <div className="dd"><PoolApr family={d.kind} poolKey={String(d.poolId)} label={d.name} /> <span className="muted">· {wrapper ? `what ${wrapper.asset.symbol} earns · ` : ''}30D fees at current TVL{d.kind === 'xyk' ? ', farms at full loyalty' : ''}</span></div>
+        <div className="dd"><PoolApr family={d.kind} poolKey={String(d.poolId)} label={d.name} /> <span className="muted">· estimate{wrapper ? ` for holding ${wrapper.asset.symbol}` : ''}, from the last 30 days of fees {d.kind === 'xyk' ? 'and farm rewards at the full rate' : 'and the tokens’ own yield'}</span></div>
         {omniListing && <>
           <div className="dt">APR in Omnipool</div>
           <div className="dd"><PoolAprHover y={yields.data?.omnipool[String(omniListing.assetId)] ?? null} label={`${omniListing.symbol} in the Omnipool`} omnipoolAsset={omniListing} />{' '}
-            <span className="muted">· {omniListing.symbol} as an Omnipool asset, farms at full loyalty · <Link to={`${paths.asset(omniListing.assetId)}?tab=liquidity`} className="hash">Omnipool liquidity</Link></span></div>
+            <span className="muted">· for providing {omniListing.symbol} to the Omnipool, with farm rewards at the full rate · <Link to={`${paths.asset(omniListing.assetId)}?tab=liquidity`} className="hash">Omnipool liquidity</Link></span></div>
         </>}
         <PoolVolumeRows d={volume.data} />
         {d.amplification != null && <>
           <div className="dt">Amplification</div>
           <div className="dd mono">{F.int(d.amplification.current)}
-            {ramping && <span className="muted" style={{ marginLeft: 8 }}>ramping {F.int(d.amplification.initial)} → {F.int(d.amplification.final)} until block {F.int(d.amplification.finalBlock)}</span>}
+            {ramping && <span className="muted" style={{ marginLeft: 8 }}>changing from {F.int(d.amplification.initial)} to {F.int(d.amplification.final)} by block {F.int(d.amplification.finalBlock)}</span>}
+            <span className="muted" style={{ marginLeft: 8 }}>· higher means less slippage while the pool is balanced</span>
           </div>
         </>}
         {hasPegs && d.maxPegUpdatePerbill != null && <>
-          <div className="dt">Max peg drift</div>
+          <div className="dt">Max peg change</div>
           <div className="dd mono">{fmtPerbill(d.maxPegUpdatePerbill)} <span className="muted">per block</span></div>
         </>}
         <div className="dt">Share token</div><div className="dd"><AssetChip asset={d.shareToken} /> <span className="muted mono">#{d.poolId}</span>{d.shareToken.name && d.shareToken.name !== d.shareToken.symbol && <span className="muted"> · {d.shareToken.name}</span>}</div>
-        <div className="dt">LP supply</div><div className="dd mono"><Amt raw={d.totalIssuance} dec={d.shareToken.decimals} /> <Link to={paths.holders(d.poolId)} className="hash" style={{ marginLeft: 8 }}>holders</Link></div>
+        <div className="dt">Shares issued</div><div className="dd mono"><Amt raw={d.totalIssuance} dec={d.shareToken.decimals} /> <Link to={paths.holders(d.poolId)} className="hash" style={{ marginLeft: 8 }}>holders</Link></div>
         {d.createdAt && <>
           <div className="dt">Created</div>
           <div className="dd mono">{d.createdBlock != null ? <Link to={paths.block(d.createdBlock)} className="hash"><Ago ts={d.createdAt} now={now} /></Link> : <Ago ts={d.createdAt} now={now} />}</div>
@@ -160,7 +164,7 @@ function PoolBody({ d }: { d: PoolDetailData }) {
       <div className="pf-card">
         {shareSegments.length > 0 && <ShareBar segments={shareSegments} h={30} />}
         <div className="panel" style={{ marginTop: shareSegments.length ? 14 : 0 }}><table className="tbl">
-          <thead><tr><th>Asset</th><th className="r">Reserve</th><th className="r">Value</th><th className="r">Share</th>{hasPegs && <><th className="r">Peg</th><th>Peg source</th></>}</tr></thead>
+          <thead><tr><th>Asset</th><th className="r">Reserve</th><th className="r">Value</th><th className="r">Share</th>{hasPegs && <><th className="r" title="The exchange rate the pool aims for">Peg</th><th title="Where the pool reads that rate">Peg source</th></>}</tr></thead>
           <tbody>
             {d.assets.map((a, i) => (
               <tr key={`${a.asset.assetId}:${i}`} {...rowNav(paths.asset(a.asset.assetId))}>
@@ -202,8 +206,8 @@ function PoolBody({ d }: { d: PoolDetailData }) {
 
       {pegSeries.length > 0 && (
         <>
-          <div className="sec-title">Peg drift
-            <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · the on-chain rate the trading curve balances around, per unit of the pool's base asset</span>
+          <div className="sec-title">Peg over time
+            <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · the exchange rate the pool aims for{pegBase ? `, in ${pegBase}` : ''}</span>
           </div>
           <div className="pf-card">
             <ChartLegend items={pegSeries.map(s => ({ label: s.label, color: s.color }))} />
@@ -214,7 +218,7 @@ function PoolBody({ d }: { d: PoolDetailData }) {
 
       {issuancePoints.length > 1 && (
         <>
-          <div className="sec-title">LP supply</div>
+          <div className="sec-title">Shares issued</div>
           <div className="pf-card"><AreaChart data={issuancePoints.map(p => p.v!)} dates={issuancePoints.map(p => p.b)} color="var(--lavender-deep)" floor={0} valueFmt={v => `${compactAmount(v)} shares`} zoomKey="zlp"
             refine={windowRefine((f, t, n) => api.poolDetailWindow(d.poolId ?? 0, f, t, n),
               r => (r.history.issuance ?? []).map((v, i) => ({ b: r.history.buckets[i], v })))} /></div>
@@ -225,7 +229,7 @@ function PoolBody({ d }: { d: PoolDetailData }) {
 
       {d.paramEvents.length > 0 && (
         <>
-          <div className="sec-title">Parameter changes</div>
+          <div className="sec-title">Changes to the pool’s settings</div>
           <div className="panel"><table className="tbl">
             <thead><tr><th style={{ width: 130 }}>When</th><th style={{ width: 120 }}>What</th><th>Change</th></tr></thead>
             <tbody>
@@ -270,7 +274,7 @@ function PoolLpsSection({ d }: { d: PoolDetailData }) {
         {lps.data && <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · {F.int(total)} {total === 1 ? 'holder' : 'holders'} of {d.shareToken.symbol}</span>}
       </div>
       <div className="panel"><table className="tbl">
-        <thead><tr><th style={{ width: 50 }}>#</th><th>Provider</th><th className="r">Shares</th><th className="r">Share</th><th className="r">Value</th></tr></thead>
+        <thead><tr><th style={{ width: 50 }}>#</th><th>Provider</th><th className="r">Shares</th><th className="r">Part of pool</th><th className="r">Value</th></tr></thead>
         <tbody {...pendingRows(lps.isPlaceholderData)}>
           {lps.isLoading && !rows.length ? <TableSkeleton cols={5} rows={6} />
             : rows.length ? rows.map(r => (
@@ -278,10 +282,10 @@ function PoolLpsSection({ d }: { d: PoolDetailData }) {
                 <td data-label="Rank" className="mono muted">{r.rank}</td>
                 <td data-label="Provider"><AddrPill account={r.account} noCopy />
                   {r.farmedShares && <span className="badge" style={{ marginLeft: 6, background: 'var(--lavender-soft)', color: 'var(--lavender-deep)' }}
-                    title={`${F.amount(r.farmedShares, d.shareToken.decimals)} of these shares are deposited in a liquidity-mining farm`}>farm</span>}
+                    title={`${F.amount(r.farmedShares, d.shareToken.decimals)} of these shares are in a farm, earning extra rewards`}>farm</span>}
                 </td>
                 <td data-label="Shares" className="r mono"><Amt raw={r.shares} dec={d.shareToken.decimals} /></td>
-                <td data-label="Share" className="r mono muted">{F.sharePct(r.sharePct)}</td>
+                <td data-label="Part of pool" className="r mono muted">{F.sharePct(r.sharePct)}</td>
                 <td data-label="Value" className="r mono">{r.valueUsd != null ? <Usd v={r.valueUsd} /> : <Dash />}</td>
               </tr>
             )) : <EmptyRow cols={5}>No liquidity providers</EmptyRow>}

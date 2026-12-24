@@ -19,15 +19,15 @@ export function StrategyPositions({ juicer, bil, bonds }: { juicer: UseQueryResu
   const bilHeld = !!bil.data?.position
   const bondsHeld = !!bonds.data?.positions.length
   if (!juicerHeld && !bilHeld && !bondsHeld && !juicerUnknown && !bilUnknown && !bondsUnknown) {
-    return <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>No Juicer, Brazilian Invoice Loans or bond position, and no open withdrawal or redemption request, as of block {F.int(Math.max(juicer.data?.asOfBlock ?? 0, bil.data?.asOfBlock ?? 0, bonds.data?.asOfBlock ?? 0))}.</div>
+    return <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>No Juicer, Brazilian Invoice Loans or bonds, and no open withdrawals, as of block {F.int(Math.max(juicer.data?.asOfBlock ?? 0, bil.data?.asOfBlock ?? 0, bonds.data?.asOfBlock ?? 0))}.</div>
   }
   return (
     <>
       {(juicerHeld || juicerUnknown) && <JuicerPositions positions={juicer.data} failed={juicer.isError} />}
       {bilHeld && bil.data && <BilPositions positions={bil.data} />}
-      {bilUnknown && <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>{bil.isError ? 'Couldn’t load this account’s Brazilian Invoice Loans position. Try again in a moment.' : 'The BIL vault state is unavailable right now (no fresh read), so this account’s BIL position can’t be stated — it is unknown, not empty.'}</div>}
+      {bilUnknown && <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>{bil.isError ? 'Couldn’t load this account’s Brazilian Invoice Loans position. Try again in a moment.' : 'BIL data is unavailable right now, so this account’s BIL position is unknown, not empty.'}</div>}
       {bondsHeld && bonds.data && <BondPositions bonds={bonds.data} />}
-      {bondsUnknown && <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>{bonds.isError ? 'Couldn’t load this account’s bonds. Try again in a moment.' : 'The bond state is unavailable right now (no fresh read), so this account’s bonds can’t be stated here — they are unknown, not empty (its Balances still list them).'}</div>}
+      {bondsUnknown && <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>{bonds.isError ? 'Couldn’t load this account’s bonds. Try again in a moment.' : 'Bond data is unavailable right now. Balances still list this account’s bonds.'}</div>}
     </>
   )
 }

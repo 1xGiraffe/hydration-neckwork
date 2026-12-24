@@ -34,10 +34,10 @@ export function EventDetail({ id }: { id: string }) {
           <>
             <div className="detail-card"><div className="dl">
               <div className="dt">Event ID</div><div className="dd mono">{data.blockHeight}-{data.eventIndex}</div>
-              <div className="dt">Event</div><div className="dd"><CallPill name={data.name} />{data.decoded && <span className="badge" style={{ background: 'color-mix(in srgb, var(--neutral) 15%, transparent)', color: 'var(--neutral)', marginLeft: 6 }}>decoded</span>}</div>
+              <div className="dt">Event</div><div className="dd"><CallPill name={data.name} /></div>
               <div className="dt">Extrinsic</div><div className="dd">{extId ? <Link to={paths.extrinsic(extId)} className="hash mono">{extId}</Link> : <span className="muted mono">— system event</span>}</div>
               {/* A system event has no extrinsic, so its moment links to the block instead. */}
-              <div className="dt">When</div><div className="dd mono"><MomentLink at={data} now={now} /> <FinalizedBadge finalized={data.blockHeight <= (stats?.finalizedBlock ?? -1)} /></div>
+              <div className="dt">When</div><div className="dd mono"><MomentLink at={data} now={now} /> {stats && <FinalizedBadge finalized={data.blockHeight <= stats.finalizedBlock} />}</div>
               <div className="dt">Phase</div><div className="dd mono">{data.phase}</div>
               {data.extrinsic && (
                 <>

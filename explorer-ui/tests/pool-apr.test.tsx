@@ -113,7 +113,7 @@ describe('breakdown lines name what the Hydration app states differently', () =>
       ],
     }
     expect(poolAprRows(y).filter(r => r.group).map(r => [r.label, r.note])).toEqual([
-      ['HDX', 'ended · pot empty'], ['GDOT', 'past planned end · paid, 30D'], ['vDOT', 'full loyalty'],
+      ['HDX', 'ended · no rewards left'], ['GDOT', 'past its end date · last 30 days'], ['vDOT', 'full loyalty'],
     ])
   })
   it('names HDX\'s own Omnipool fee and a listed aToken\'s own supply APY', () => {
@@ -128,7 +128,7 @@ describe('breakdown lines name what the Hydration app states differently', () =>
   })
   it('says an on-chain token yield is not in the Hydration app', () => {
     const bil: PoolYield = { totalAprPct: 8.8, components: [{ kind: 'token-yield', aprPct: 8.6, asset: ref(1000, 'BIL'), weightPct: 50, source: 'on-chain' }], farms: [] }
-    expect(poolAprRows(bil)[0].note).toBe('50% of pool · on-chain, 180d · not in the Hydration app')
+    expect(poolAprRows(bil)[0].note).toBe('50% of pool · last 180 days · not in the Hydration app')
   })
 })
 

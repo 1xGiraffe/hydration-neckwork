@@ -67,7 +67,7 @@ describe('waiting for a block instead of settling on its 404', () => {
     const html = renderToStaticMarkup(<AwaitingBlockCard height={14_185_809} />)
     expect(html).toContain('Waiting for block')
     expect(html).toContain('14,185,809')
-    expect(html).toContain('finalized blocks')
+    expect(html).toContain('once they are final')
     expect(html).not.toContain('not found')
   })
 })

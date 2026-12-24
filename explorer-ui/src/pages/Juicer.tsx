@@ -6,7 +6,7 @@ import { PAGE_TITLES } from '../pageTitles'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useNow } from '../hooks/useNow'
 import { Link, paths, setQuery, useQueryValue, usePageParam } from '../router'
-import { AddrPill, Ago, AssetAmount, AssetChip, ChartSkeleton, Crumbs, EmptyRow, F, LoadError, Pager, TableSkeleton, Usd, compactAmount } from '../components/ui'
+import { AddrPill, Ago, AssetAmount, ChartSkeleton, Crumbs, EmptyRow, F, LoadError, Pager, TableSkeleton, Usd, compactAmount } from '../components/ui'
 import { ActivityTable } from '../components/ActivityTable'
 import { CAT, JUICER_LABELS } from '../components/activityColors'
 import { offeredPages } from '../utils/activityPaging'
@@ -69,10 +69,10 @@ const JUICER_FILTERS: { v: string; label: string }[] = [
 const VAULT_STATUS: Record<JuicerVault['status'], { label: string; tone: string }> = {
   open: { label: 'Open for deposits', tone: 'ok' },
   // A Main borrowing round still deploying: deposit() reverts OutstandingDebt until it completes.
-  deploying: { label: 'Deploying — deposits wait', tone: 'pending' },
+  deploying: { label: 'Investing, deposits wait', tone: 'pending' },
   full: { label: 'Vault is full', tone: 'pending' },
   paused: { label: 'Deposits paused', tone: 'fail' },
-  unavailable: { label: 'State unavailable', tone: '' },
+  unavailable: { label: 'Status unavailable', tone: '' },
 }
 
 function Card({ k, v, s, dot }: { k: string; v: ReactNode; s?: ReactNode; dot?: string }) {
@@ -90,38 +90,36 @@ function Intro({ narrow }: { narrow: boolean }) {
   const body = (
     <>
       <p className="ice-lede">
-        Put the borrowing power of the asset you hold to work. Your deposit is supplied to Hydration’s money market and you receive vault shares; HOLLAR borrowed against it goes into a separate PRIME looping strategy, and harvested yield is converted back into the asset you deposited and compounded into your balance — nothing to claim. You keep exposure to your deposited asset: you do not pair it with another asset in a liquidity pool, so there is no impermanent loss from pool rebalancing, though its dollar value still follows the asset’s price.
+        Juicer puts your deposit to work: it borrows HOLLAR against it and invests that HOLLAR in PRIME, a token that earns yield. The yield is changed back into the asset you deposited and added to your balance.
       </p>
       <ol className="juicer-steps" aria-label="How Juicer works">
         <li>
           <b>Deposit</b>
-          <span>Your asset is supplied to the money market and you receive vault shares. Synthetic backing protects this collateral position while borrowed HOLLAR goes to work in a separate PRIME loop. Keepers build the PRIME position gradually; paying with another asset swaps it into the deposit asset first.</span>
+          <span>Your asset goes into the money market as collateral and you receive vault shares, such as jETH.</span>
         </li>
         <li>
           <b>Earn</b>
-          <span>Juicer converts harvested yield into your deposited asset. After the protocol harvest share and the vault’s borrowing interest, the remainder compounds into your balance; deposited principal is excluded from the harvest fee. Keepers handle harvesting, rebalancing and automatic debt reduction at safety thresholds.</span>
+          <span>Your balance grows as yield comes in, after the protocol’s share and the interest on the loan. There is nothing to claim.</span>
         </li>
         <li>
           <b>Withdraw</b>
-          <span>Request a full or partial withdrawal. Your shares stay invested during the cooldown; when the unwind starts it fixes your collateral and your share of the debt, and the exit then bears its own borrowing interest. It settles in parts — claim payouts as they become available. Requests cannot be cancelled, and shared settlement and liquidity affect the final timing.</span>
+          <span>Request all or part of your deposit. It keeps earning during the cooldown. Then your part of the loan is repaid, you pay its interest until that is done, and you claim your asset, sometimes in parts. Requests cannot be cancelled.</span>
         </li>
       </ol>
       <p className="juicer-risk">
-        Returns vary. Strategy shortfalls or pauses can delay withdrawals; principal protection is denominated in the asset you deposited and depends on correct configuration, reliable oracles and timely maintenance — it is not an unconditional guarantee. The PRIME loop keeps its own liquidation risk. If strategy losses leave a shortfall, unpaid claims remain recorded while governance supplies recovery funding; withdrawals may take longer or be paused, and no fixed recovery deadline is promised.
+        Returns change and can be negative. Juicer aims to protect the amount of the asset you deposited, not its dollar value, and this is not guaranteed: it depends on correct settings, price feeds and upkeep. The PRIME investment uses borrowed money and can be liquidated. After a loss, withdrawals can be delayed or paused, with no fixed date for payment.
       </p>
       <details className="ice-gloss">
         <summary>Terms on this page</summary>
         <dl>
-          <dt>Est. APY · run-rate</dt><dd>The estimate is the official app’s: the loop at its TARGET leverage. The run-rate is the same arithmetic at the loop’s LIVE leverage and Main’s live LTV — what holders accrue now, negative while the loop is still being built and its carry does not yet cover Main’s interest.</dd>
-          <dt>Vault shares</dt><dd>What a deposit mints — each vault its own token (jETH for the GETH vault). Funded earnings are added to every holder’s balance, so a share’s exchange rate stays near 1 while balances grow.</dd>
-          <dt>Main</dt><dd>The vault’s own position on the money market: the deposited collateral and the HOLLAR borrowed against it, kept inside a band under the collateral’s max LTV.</dd>
-          <dt>Synthetic backing</dt><dd>Non-cash collateral the vault supplies beside the deposits to hold Main’s health factor. It adds no borrowing power and cannot repay debt.</dd>
-          <dt>PRIME loop</dt><dd>One shared position (the SubLoop) that supplies PRIME, borrows HOLLAR against it and buys more PRIME, up to a target health factor. Its leverage earns the yield, and it can be liquidated; deposits are not in it.</dd>
-          <dt>Harvest</dt><dd>Turning the loop’s surplus PRIME into each vault’s collateral, taking the protocol harvest share, paying Main’s HOLLAR interest and compounding the rest. Anyone can trigger it; keepers do.</dd>
-          <dt>Protocol harvest share</dt><dd>Discounted HOLLAR borrowing is paired with a governance-configured protocol harvest share: much of the loop’s yield would otherwise pay HOLLAR interest, and this pricing shifts protocol revenue into harvested collateral. Deposited principal is excluded from it.</dd>
-          <dt>Cooldown</dt><dd>The earliest a requested withdrawal can start to unwind. The escrowed shares keep earning until then.</dd>
-          <dt>Unwind · settle · claim</dt><dd>The unwind fixes the exit’s collateral and its share of Main’s debt; the loop frees HOLLAR to repay that debt and the exit settles in parts; the owner (or a keeper on their behalf) claims each settled part. A finished exit’s later loop proceeds are claimable in HOLLAR as surplus.</dd>
-          <dt>Lever · unlever</dt><dd>The loop’s own steps: borrowed HOLLAR sent out as an ICE intent to buy PRIME, or PRIME sold back to repay the loop’s debt.</dd>
+          <dt>Est. APY</dt><dd>The Hydration app’s estimate, with the PRIME loop at its target leverage. The second figure uses today’s leverage.</dd>
+          <dt>Vault loan (Main)</dt><dd>The HOLLAR borrowed against all deposits in a vault.</dd>
+          <dt>Extra backing</dt><dd>Synthetic tokens the vault adds to keep the loan’s health factor up. They are not money and cannot repay the loan.</dd>
+          <dt>PRIME loop</dt><dd>Buying PRIME, borrowing HOLLAR against it and buying more PRIME. All vaults share one loop.</dd>
+          <dt>Harvest</dt><dd>Changing the loop’s yield into the deposited asset. The protocol takes its share, the loan interest is paid, and the rest goes to holders.</dd>
+          <dt>Unwinding, settled</dt><dd>Unwinding: your part of the loan is being repaid. Settled: that part of your withdrawal is ready to claim.</dd>
+          <dt>Surplus</dt><dd>HOLLAR left over from the loop after a withdrawal is finished. You can claim it.</dd>
+          <dt>Keeper</dt><dd>An automated account that borrows, repays and harvests for the vaults.</dd>
         </dl>
       </details>
     </>
@@ -142,9 +140,9 @@ function Ribbon({ d }: { d: JuicerDashboard }) {
   const lo = apys.length ? Math.min(...apys) : null, hi = apys.length ? Math.max(...apys) : null
   const open = d.vaults.filter(x => x.status === 'open').length
   const cells: { k: string; v: ReactNode; s?: ReactNode }[] = v ? [
-    { k: 'TVL', v: <Usd v={d.totals.tvlUsd} />, s: v.tvl != null ? amt(v.tvl, v) : 'state unavailable' },
-    { k: 'Est. APY', v: pctOf(v.apyPct), s: <>at target leverage · {v.runRateApyPct != null ? <>earning <span style={{ color: v.runRateApyPct < 0 ? 'var(--red)' : 'var(--green)' }}>{pctOf(v.runRateApyPct)}</span> now</> : 'run-rate unknown'}</> },
-    { k: 'Capacity', v: v.status === 'full' ? 'Full' : v.status === 'deploying' ? 'Deploying' : v.remaining != null ? amt(v.remaining, v) : '—', s: v.cap != null ? <>of a {amt(v.cap, v)} cap</> : undefined },
+    { k: 'TVL', v: <Usd v={d.totals.tvlUsd} />, s: v.tvl != null ? amt(v.tvl, v) : 'unavailable right now' },
+    { k: 'Est. APY', v: pctOf(v.apyPct), s: <>at target leverage · {v.runRateApyPct != null ? <>earning <span style={{ color: v.runRateApyPct < 0 ? 'var(--red)' : 'var(--green)' }}>{pctOf(v.runRateApyPct)}</span> now</> : 'current rate unknown'}</> },
+    { k: 'Capacity', v: v.status === 'full' ? 'Full' : v.status === 'deploying' ? 'Deposits wait' : v.remaining != null ? amt(v.remaining, v) : '—', s: v.cap != null ? <>of a {amt(v.cap, v)} cap</> : undefined },
   ] : [
     { k: 'TVL', v: <Usd v={d.totals.tvlUsd} />, s: each(x => x.tvl != null ? amt(x.tvl, x) : <>{x.collateral.symbol} unavailable</>) },
     { k: 'Est. APY', v: lo == null || hi == null ? '—' : lo === hi ? pctOf(lo) : <>{pctOf(lo)} – {pctOf(hi)}</>, s: <>at target leverage · {each(x => <>{x.shareAsset.symbol} {pctOf(x.apyPct)}</>)}</> },
@@ -176,7 +174,7 @@ function VaultSection({ v }: { v: JuicerVault }) {
   const kept = v.staying ?? v.tvl
   const capSegs: ShareSegment[] = kept != null && v.cap != null ? [
     { key: 'tvl', label: leaving ? 'Staying' : 'Deposited', color: DEPOSIT_COLOR, value: Number(kept), tip: <><span className="t-d">{leaving ? 'Deposited, staying' : 'Deposited'}</span><TipRow label={v.collateral.symbol} value={F.exact(kept, v.collateral.decimals)} /></> },
-    ...(leaving ? [{ key: 'leaving', label: 'Leaving', color: LEAVING_COLOR, value: Number(leaving), tip: <><span className="t-d">Leaving: requested and unwinding withdrawals, outside the cap</span><TipRow label={v.collateral.symbol} value={F.exact(leaving, v.collateral.decimals)} /></> }] : []),
+    ...(leaving ? [{ key: 'leaving', label: 'Leaving', color: LEAVING_COLOR, value: Number(leaving), tip: <><span className="t-d">Leaving: withdrawals in progress, not counted in the cap</span><TipRow label={v.collateral.symbol} value={F.exact(leaving, v.collateral.decimals)} /></> }] : []),
     { key: 'room', label: 'Room left', color: 'var(--separator)', value: v.remaining != null ? Number(v.remaining) : Math.max(0, Number(v.cap) - Number(kept)), tip: <><span className="t-d">Room left</span><TipRow label={v.collateral.symbol} value={F.exact(v.remaining, v.collateral.decimals)} /></> },
   ] : []
   return (
@@ -192,14 +190,14 @@ function VaultSection({ v }: { v: JuicerVault }) {
           <ShareBar segments={capSegs} h={18} />
         </>}
         <div className="hdx-cards">
-          <Card k="TVL" v={<Usd v={v.tvlUsd} />} dot={DEPOSIT_COLOR} s={v.tvl != null ? <><AssetAmount asset={v.collateral} raw={v.tvl} /> supplied as Main’s collateral</> : 'state unavailable'} />
-          <Card k="Est. APY" v={pctOf(v.apyPct)} s={<>at the loop’s target leverage, the official estimate · run-rate now {v.runRateApyPct != null ? <span style={{ color: v.runRateApyPct < 0 ? 'var(--red)' : 'var(--text-high)' }}>{pctOf(v.runRateApyPct)}</span> : '—'} at its live leverage{v.deployedFraction != null ? <>; Main borrowing at {F.share(v.deployedFraction)} of target</> : null}</>} />
-          <Card k="Main" v={v.main ? <>HF {hf(v.main.healthFactor)}</> : '—'} s={v.main ? <>{F.usd(v.main.collateralUsd)} collateral · {F.usd(v.main.debtUsd)} HOLLAR debt · LTV {v.main.ltv != null ? F.share(v.main.ltv) : '—'}</> : undefined} />
-          <Card k="Target LTV" v={bps(v.targetLtvBps)} s={<>relevers under {bps(v.releverLtvBps)}, delevers over {bps(v.deleverLtvBps)} · max {bps(v.maxLtvBps)}, liquidation at {bps(v.liquidationThresholdBps)}{v.deleverLtvBps != null && v.liquidationThresholdBps != null && v.deleverLtvBps >= v.liquidationThresholdBps ? <>; the delever point is past liquidation, where the synthetic backing holds Main’s health factor</> : null}</>} />
-          <Card k="Protocol harvest share" v={bps(v.protocolFeeBps)} s={<>paired with discounted HOLLAR borrowing (Main {bps(v.mainDiscountBps)} off); deposited principal is excluded</>} />
-          <Card k="Withdrawal cooldown" v={days(v.withdrawalDelaySec)} s="the earliest an unwind starts; requests cannot be cancelled" />
+          <Card k="TVL" v={<Usd v={v.tvlUsd} />} dot={DEPOSIT_COLOR} s={v.tvl != null ? <><AssetAmount asset={v.collateral} raw={v.tvl} /> deposited</> : 'unavailable right now'} />
+          <Card k="Est. APY" v={pctOf(v.apyPct)} s={<>at target leverage · {v.runRateApyPct != null ? <span style={{ color: v.runRateApyPct < 0 ? 'var(--red)' : 'var(--text-high)' }}>{pctOf(v.runRateApyPct)}</span> : '—'} at today’s leverage</>} />
+          <Card k="Loan health factor" v={v.main ? hf(v.main.healthFactor) : '—'} s={v.main ? <>{F.usd(v.main.collateralUsd)} collateral · {F.usd(v.main.debtUsd)} HOLLAR borrowed ({v.main.ltv != null ? F.share(v.main.ltv) : '—'})</> : undefined} />
+          <Card k="Target loan size" v={bps(v.targetLtvBps)} s={<>of the collateral’s value · borrows more under {bps(v.releverLtvBps)}, repays over {bps(v.deleverLtvBps)} · max {bps(v.maxLtvBps)}, liquidation level {bps(v.liquidationThresholdBps)}</>} />
+          <Card k="Protocol’s share of yield" v={bps(v.protocolFeeBps)} s={<>never taken from your deposit; in return the vault borrows HOLLAR {bps(v.mainDiscountBps)} cheaper</>} />
+          <Card k="Withdrawal cooldown" v={days(v.withdrawalDelaySec)} s="the wait before a withdrawal starts; requests cannot be cancelled" />
         </div>
-        {v.main?.syntheticUsd != null && <div className="hdx-note">Main’s collateral above excludes the synthetic backing ({F.usd(v.main.syntheticUsd)}), which holds its health factor but adds no borrowing power. Shares outstanding: <span className="mono">{F.amount(v.sharesOutstanding, v.shareAsset.decimals)}</span> {v.shareAsset.symbol}{v.exchangeRate != null && <>, at {(Number(v.exchangeRate) / 1e18).toFixed(4)} {v.collateral.symbol} each</>}.</div>}
+        {v.main?.syntheticUsd != null && <div className="hdx-note">{v.deleverLtvBps != null && v.liquidationThresholdBps != null && v.deleverLtvBps >= v.liquidationThresholdBps ? 'The vault repays only above the liquidation level; until then extra backing' : 'Extra backing'} of {F.usd(v.main.syntheticUsd)} keeps the health factor up. It is not in the collateral above and cannot repay the loan. Vault shares: <span className="mono">{F.amount(v.sharesOutstanding, v.shareAsset.decimals)}</span> {v.shareAsset.symbol}{v.exchangeRate != null && <>, at {(Number(v.exchangeRate) / 1e18).toFixed(4)} {v.collateral.symbol} each</>}.</div>}
       </div>
     </>
   )
@@ -213,14 +211,14 @@ function LoopSection({ l }: { l: JuicerLoop }) {
       <div className="pf-card">
         <div className="hdx-cards" style={{ marginTop: 0 }}>
           <Card k="Collateral" v={<Usd v={l.collateralUsd} />} s="PRIME supplied to the money market" />
-          <Card k="Debt" v={<Usd v={l.debtUsd} />} s={l.borrowRatePct != null ? <>HOLLAR at {pctOf(l.borrowRatePct)}, less a {bps(l.loopDiscountBps)} loop discount</> : 'HOLLAR borrowed'} />
-          <Card k="Health factor" v={hf(l.healthFactor)} s={<>target {hf(l.targetHf)} · keepers de-lever at the safety threshold</>} />
-          <Card k="Leverage" v={l.leverage != null ? `${l.leverage.toFixed(2)}×` : '—'} s={l.targetLeverage != null ? `${l.targetLeverage.toFixed(2)}× at the target health factor` : undefined} />
-          <Card k="PRIME supply APY" v={pctOf(l.primeSupplyApyPct)} s="the money market’s rate plus PRIME’s own yield, the explorer’s yield model" />
-          <Card k="Emergency pause" v={l.emergencyPaused == null ? '—' : <span style={{ color: l.emergencyPaused ? 'var(--red)' : 'var(--green)' }}>{l.emergencyPaused ? 'on' : 'off'}</span>} s="freezes deposits, withdrawals and claims on every vault" />
+          <Card k="Debt" v={<Usd v={l.debtUsd} />} s={l.borrowRatePct != null ? <>HOLLAR, {bps(l.loopDiscountBps)} off the {pctOf(l.borrowRatePct)} rate</> : 'HOLLAR borrowed'} />
+          <Card k="Health factor" v={hf(l.healthFactor)} s={<>target {hf(l.targetHf)} · below 1 it can be liquidated</>} />
+          <Card k="Leverage" v={l.leverage != null ? `${l.leverage.toFixed(2)}×` : '—'} s={l.targetLeverage != null ? `${l.targetLeverage.toFixed(2)}× is the target` : undefined} />
+          <Card k="PRIME yield" v={pctOf(l.primeSupplyApyPct)} s="estimated APY: the money market’s rate plus PRIME’s own yield" />
+          <Card k="Emergency pause" v={l.emergencyPaused == null ? '—' : <span style={{ color: l.emergencyPaused ? 'var(--red)' : 'var(--green)' }}>{l.emergencyPaused ? 'on' : 'off'}</span>} s="when on, no deposits, withdrawals or claims" />
         </div>
         {l.leverage != null && l.targetLeverage != null && l.leverage < l.targetLeverage * 0.5 && (
-          <div className="hdx-note">The loop is well under its target leverage: keepers enter PRIME gradually, only while the PRIME/HOLLAR pool trades near the oracle price.</div>
+          <div className="hdx-note">The loop is still being built, so it earns less than the estimate. It buys PRIME step by step, only while the pool price is close to the reference price.</div>
         )}
       </div>
     </>
@@ -252,9 +250,9 @@ function FlowsSection({ d, narrow }: { d: JuicerDashboard; narrow: boolean }) {
   const t = d.totals
   return (
     <>
-      <SecTitle title="Flows" subtitle="per day since launch · valued when they happened" />
+      <SecTitle title="Money in and out" subtitle="per day since launch, in dollars at the time" />
       <div className="pf-card">
-        {!rows.length ? <div className="hdx-note" style={{ marginTop: 0 }}>No Juicer activity has been indexed yet.</div>
+        {!rows.length ? <div className="hdx-note" style={{ marginTop: 0 }}>No Juicer activity yet.</div>
           // A chart of a few days draws one launch-day bar and slivers — and its scale would
           // clamp the launch to make the rest visible. Until there are enough days to read a
           // trend from, the days are a table.
@@ -282,12 +280,12 @@ function FlowsSection({ d, narrow }: { d: JuicerDashboard; narrow: boolean }) {
           </>}
         <div className="hdx-cards">
           <Card k="Deposits" v={<Usd v={t.depositsUsd} />} dot={DEPOSIT_COLOR} s={`${F.int(t.deposits)} deposits by ${F.int(t.depositors)} accounts`} />
-          <Card k="Withdrawal requests" v={F.int(t.withdrawals)} s="shares put into escrow for the cooldown; they keep earning until the unwind starts" />
-          <Card k="Claimed" v={<Usd v={t.claimsUsd} />} dot={CLAIM_COLOR} s={`${F.int(t.claims)} payouts of settled collateral`} />
-          <Card k="Harvested" v={<Usd v={t.harvestsUsd} />} dot={HARVEST_COLOR} s={t.harvests ? `${F.int(t.harvests)} harvests compounded into balances` : 'no harvest yet — the loop is still being built'} />
-          <Card k="Rebalances" v={F.int(t.rebalances)} s="keeper borrowing rounds on Main" />
+          <Card k="Withdrawal requests" v={F.int(t.withdrawals)} />
+          <Card k="Claimed" v={<Usd v={t.claimsUsd} />} dot={CLAIM_COLOR} s={`${F.int(t.claims)} payouts`} />
+          <Card k="Harvested" v={<Usd v={t.harvestsUsd} />} dot={HARVEST_COLOR} s={t.harvests ? `${F.int(t.harvests)} times yield was collected` : 'no yield collected yet'} />
+          <Card k="Rebalances" v={F.int(t.rebalances)} s="times the vaults borrowed more HOLLAR" />
         </div>
-        {t.unpricedRows > 0 && <div className="hdx-note">{F.int(t.unpricedRows)} {t.unpricedRows === 1 ? 'act has' : 'acts have'} no price when they happened and {t.unpricedRows === 1 ? 'is' : 'are'} left out of every dollar figure.</div>}
+        {t.unpricedRows > 0 && <div className="hdx-note">{F.int(t.unpricedRows)} {t.unpricedRows === 1 ? 'transaction has' : 'transactions have'} no known price and {t.unpricedRows === 1 ? 'is' : 'are'} not in the dollar figures.</div>}
       </div>
     </>
   )
@@ -304,7 +302,7 @@ function PositionsSection({ v, index, several }: { v: JuicerVault; index: number
   return (
     <div className="rev-grid juicer-grid">
       <div>
-        <SecTitle title={several ? `${v.shareAsset.symbol} positions` : 'Positions'} subtitle={<>largest first · held plus on its way out, funded earnings included</>} />
+        <SecTitle title={several ? `${v.shareAsset.symbol} positions` : 'Positions'} subtitle={"largest first, earnings and withdrawals in progress included"} />
         <div className="panel">
           <table className="tbl ice-rank">
             <thead><tr><th>Holder</th><th className="r">Position</th><th className="r">Shares</th><th className="r">Share</th></tr></thead>
@@ -329,7 +327,7 @@ function PositionsSection({ v, index, several }: { v: JuicerVault; index: number
         {pages > 1 && <Pager page={page} totalPages={pages} onPage={p => setQuery({ [pageKey]: p > 0 ? String(p) : null })} />}
       </div>
       <div>
-        <SecTitle title={several ? `${v.shareAsset.symbol} withdrawals` : 'Withdrawals'} subtitle="every request, newest first · live" />
+        <SecTitle title={several ? `${v.shareAsset.symbol} withdrawals` : 'Withdrawals'} subtitle="newest first" />
         <div className="panel">
           <table className="tbl ice-rank">
             <thead><tr><th>Request</th><th>Owner</th><th className="r">Shares</th><th>State</th></tr></thead>
@@ -340,7 +338,7 @@ function PositionsSection({ v, index, several }: { v: JuicerVault; index: number
                   <td data-label="Owner"><AddrPill account={w.owner} noCopy /></td>
                   <td data-label="Shares" className="r mono">
                     <AssetAmount asset={v.shareAsset} raw={w.shares} />
-                    {w.valueUsd != null && <div className="muted" style={{ fontSize: 11 }}>{F.usd(w.valueUsd)}</div>}
+                    {w.valueUsd != null && w.status !== 'claimed' && <div className="muted" style={{ fontSize: 11 }}>{F.usd(w.valueUsd)}</div>}
                   </td>
                   <td data-label="State">
                     <span className={`badge ${JUICER_STATUS_TONE[w.status]}`}>{JUICER_STATUS_LABEL[w.status]}</span>
@@ -360,7 +358,7 @@ function PositionsSection({ v, index, several }: { v: JuicerVault; index: number
 function ContractsSection({ d }: { d: JuicerDashboard }) {
   return (
     <>
-      <SecTitle title="Contracts" subtitle={<>deployed and configured by governance{d.launchBlock ? <> · first act at <Link to={paths.block(d.launchBlock)} className="hash mono">block {F.int(d.launchBlock)}</Link></> : null}</>} />
+      <SecTitle title="Contracts" subtitle={<>the contracts and accounts behind Juicer{d.launchBlock ? <> · started at <Link to={paths.block(d.launchBlock)} className="hash mono">block {F.int(d.launchBlock)}</Link></> : null}</>} />
       <div className="panel">
         <table className="tbl">
           <thead><tr><th>Role</th><th>Account</th></tr></thead>
@@ -432,7 +430,7 @@ export function Juicer() {
       </div>
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Assets', to: paths.assets() }, { label: 'Juicer' }]} />
-        <h1 className="page-title">Juicer <span className="sub">earn in your deposited asset with automated PRIME looping</span></h1>
+        <h1 className="page-title">Juicer <span className="sub">earn more of the asset you deposit, through automated borrowing</span></h1>
       </div>
       <AssetFamilyNav />
       {!narrow && <Intro narrow={false} />}
@@ -444,9 +442,8 @@ export function Juicer() {
             {narrow && <Intro narrow />}
             <div className="ice-asof">
               {data.asOfBlock != null
-                ? <>Vault state at <Link to={paths.block(data.asOfBlock)} className="hash">block {F.int(data.asOfBlock)}</Link> · <Ago ts={data.generatedAt} now={now} /></>
-                : 'The vault’s current state is unavailable right now; its history below still holds.'}
-              {data.vaults.map(v => <Fragment key={v.vault.accountId}> · <AssetChip asset={v.shareAsset} /> over <AssetChip asset={v.collateral} /></Fragment>)}
+                ? <>As of <Link to={paths.block(data.asOfBlock)} className="hash">block {F.int(data.asOfBlock)}</Link> · <Ago ts={data.generatedAt} now={now} /></>
+                : 'The vault’s current data is unavailable right now. The history below is still correct.'}
             </div>
             {data.vaults.map(v => <VaultSection key={v.vault.accountId} v={v} />)}
             {data.loop && <LoopSection l={data.loop} />}

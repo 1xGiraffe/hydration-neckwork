@@ -67,7 +67,7 @@ test('close accounts loads only after keyboard disclosure and resets on address 
   await summary.focus()
   await summary.press('Enter')
   await expect(disclosure).toHaveAttribute('open', '')
-  await expect(page.getByText('Comparing activity signals…')).toBeVisible()
+  await expect(page.getByText('Comparing accounts…')).toBeVisible()
   await expect(page.getByText('7 direct transfers · $128k across 4 days · both directions')).toBeVisible()
   await expect(page.getByText('strong signal')).toBeVisible()
   await expect(page.getByText('Behavioral signals are not proof of common ownership.')).toBeVisible()
@@ -103,10 +103,10 @@ test('close accounts distinguishes errors from empty results and supports retry'
 
   await page.goto(`/account/${ACCOUNT}`)
   await page.locator('.close-accounts > summary').click()
-  await expect(page.getByRole('alert')).toContainText('Couldn’t load close accounts')
+  await expect(page.getByRole('alert')).toContainText('Couldn’t load linked accounts')
   await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(page.getByText('No sufficiently strong links found')).toBeVisible()
-  await expect(page.getByText('No account passed the false-positive safeguards across the indexed history.')).toBeVisible()
+  await expect(page.getByText('No linked accounts found')).toBeVisible()
+  await expect(page.getByText('Weak links are not shown.')).toBeVisible()
   expect(attempts).toBe(2)
 })
 

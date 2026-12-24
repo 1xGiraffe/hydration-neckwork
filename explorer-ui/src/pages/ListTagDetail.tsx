@@ -139,7 +139,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
                       word boundaries instead — otherwise "accounts" mangles mid-word
                       on a narrow viewport once both no longer fit on one line. */}
                   <div className="full" style={{ wordBreak: 'normal', flexWrap: 'wrap' }}>
-                    <span className="muted">{members.length} accounts</span>
+                    <span className="muted">{members.length} account{members.length === 1 ? '' : 's'}</span>
                     {listSummary && <span className="muted"> · <ListProvenanceLink listId={realListId} listName={listSummary.name} owner={listSummary.owner} /></span>}
                   </div>
                 </div>

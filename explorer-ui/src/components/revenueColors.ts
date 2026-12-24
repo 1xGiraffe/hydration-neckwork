@@ -63,7 +63,7 @@ export const REVENUE_STREAM_LABEL: Record<RevenueStream, string> = {
   liquidation_penalty: 'Liquidation penalty',
   pepl_liquidation_profit: 'Liquidator profit',
   // The reserve-factor cut of non-HOLLAR borrow interest (the rest pays suppliers).
-  asset_reserve: 'Borrow interest share',
+  asset_reserve: 'Protocol share of borrow interest',
   hollar_borrow: 'HOLLAR interest',
   hsm_revenue: 'HSM revenue',
   // The 200 ppm protocol fee on intent-to-intent matched volume, swept per solution.
@@ -148,10 +148,10 @@ export const USER_REVENUE_STREAM_LABEL: Record<string, string> = {
   mm_borrow_interest: 'Borrow interest',
   mm_borrow_interest_hollar: 'HOLLAR interest',
   mm_incentives: 'Lending incentives',
-  token_accrual: 'Token accrual',
-  token_accrual_catchup: 'Token accrual, dated back',
-  staking_legacy: 'HDX staking',
-  staking_forfeit: 'Staking forfeits',
+  token_accrual: 'Token yield',
+  token_accrual_catchup: 'Token yield, added later',
+  staking_legacy: 'Legacy staking',
+  staking_forfeit: 'Lost staking rewards',
   gigahdx_yield: 'GIGAHDX yield',
   gigahdx_voting: 'GIGAHDX voting',
   referral_commissions: 'Referrer commissions',

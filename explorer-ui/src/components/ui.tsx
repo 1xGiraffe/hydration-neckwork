@@ -425,7 +425,7 @@ export function Ago({ ts, now }: { ts: string; now: number }) {
 // How long a transaction has been sitting in the pool, for rows that have no
 // block time yet (see F.waiting for why this is not phrased as "ago").
 export function Waiting({ ts, now }: { ts: string; now: number }) {
-  return <span title={`Waiting in the transaction pool since ${F.datetime(ts)}`}>waiting {F.waiting(ts, now)}</span>
+  return <span title={`Waiting to enter a block since ${F.datetime(ts)}`}>waiting {F.waiting(ts, now)}</span>
 }
 
 // When something happened, on any surface that shows a single moment: the
@@ -883,7 +883,7 @@ export function TagGroupPill({ tag }: { tag: { tagId: string; name: string; colo
   // tight cell truncates its name span (see the .addr-pill ellipsis rules), and
   // the count — like the ·xyz member suffix — must outlive that truncation.
   return (
-    <Link to={paths.tag(tag.tagId)} className="addr-pill" title={`${tag.name} — tagged group, open combined view`}>
+    <Link to={paths.tag(tag.tagId)} className="addr-pill" title={`${tag.name}: all accounts with this tag`}>
       <TagIcon icon={tag.icon} title={tag.name} />
       <span className="tag" style={{ color: tag.color }}>{tag.name}</span>
       {tag.memberCount > 1 ? <span className="tag-member-suffix mono">·{tag.memberCount}</span> : null}
@@ -923,7 +923,7 @@ export function tagMemberSuffix(tag: Pick<ResolvedTag, 'memberCount'>, address: 
 export function UserTagPill({ tag, address, noCopy, noMemberSuffix, noFocus, to, isContract }: { tag: ResolvedTag; address: string; noCopy?: boolean; noMemberSuffix?: boolean; noFocus?: boolean; to?: string; isContract?: boolean }) {
   return (
     <span className="addr-wrap">
-      <Link to={to ?? paths.tag(tag.id)} tabIndex={noFocus ? -1 : undefined} className="addr-pill" title={to ? `${tag.name} — open account ${address}` : tag.kind === 'user' ? `${tag.name} — your list “${tag.listName}”` : `${tag.name} — tagged group, open combined view`}>
+      <Link to={to ?? paths.tag(tag.id)} tabIndex={noFocus ? -1 : undefined} className="addr-pill" title={to ? `${tag.name}: open account ${address}` : tag.kind === 'user' ? `${tag.name}, from your list “${tag.listName}”` : `${tag.name}: all accounts with this tag`}>
         <TagIcon icon={tag.icon} title={tag.name} />
         <span className="tag" style={tag.color ? { color: tag.color } : undefined}>{tag.name}</span>
         {!noMemberSuffix && tagMemberSuffix(tag, address)}
@@ -1094,12 +1094,12 @@ export function PoolBadge({ pool, poolId, to }: { pool: string; poolId?: number 
 // "would succeed."
 function unincludableText(reason: string | null | undefined): string {
   switch (reason) {
-    case 'Payment': return 'the signer cannot pay the transaction fee'
-    case 'Stale': return 'the nonce has already been used'
-    case 'BadProof': return 'the signature does not verify'
-    case 'ExhaustsResources': return 'it would exceed a block’s resource limits'
-    case 'AncientBirthBlock': return 'its mortal era has expired'
-    default: return 'the runtime will not include it in a block'
+    case 'Payment': return 'the account cannot pay the transaction fee'
+    case 'Stale': return 'another transaction already took its place (same nonce)'
+    case 'BadProof': return 'the signature is not valid'
+    case 'ExhaustsResources': return 'it is too large for a block'
+    case 'AncientBirthBlock': return 'it has expired'
+    default: return 'Hydration does not accept it'
   }
 }
 
@@ -1117,7 +1117,7 @@ export function MempoolResultBadge({ includability, reason, projected, compact }
 }) {
   if (includability === 'rejected') {
     return (
-      <span className={`badge projected fail${compact ? ' badge-icon' : ''}`} title={`Cannot be included — ${unincludableText(reason)}. It passes the node's checks and is kept in the pool, but no block can apply it.`}>
+      <span className={`badge projected fail${compact ? ' badge-icon' : ''}`} title={`This transaction cannot enter a block: ${unincludableText(reason)}.`}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
         {compact ? null : 'Cannot be included'}
       </span>
@@ -1125,9 +1125,9 @@ export function MempoolResultBadge({ includability, reason, projected, compact }
   }
   if (includability === 'queued') {
     return (
-      <span className={`badge pending${compact ? ' badge-icon' : ''}`} title="Waiting on an earlier transaction from this signer — a lower nonce must be included first">
+      <span className={`badge pending${compact ? ' badge-icon' : ''}`} title="An earlier transaction from this account must go through first">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
-        {compact ? null : 'Queued behind an earlier nonce'}
+        {compact ? null : 'Waiting for an earlier transaction'}
       </span>
     )
   }
@@ -1136,12 +1136,12 @@ export function MempoolResultBadge({ includability, reason, projected, compact }
 
 function ProjectedBadge({ verdict, compact }: { verdict: 'ok' | 'fail' | 'unknown'; compact?: boolean }) {
   if (verdict === 'unknown') {
-    return <span className="badge projected unknown" title="No dry-run projection available — the outcome is unknown until a block executes it">?</span>
+    return <span className="badge projected unknown" title="The result is unknown until the transaction is in a block">?</span>
   }
   const ok = verdict === 'ok'
   const title = ok
-    ? 'Projected to succeed — a dry run against current state, not yet executed'
-    : 'Projected to fail against current state — the chain may still execute it differently'
+    ? 'A test run succeeded, but it has not really run yet'
+    : 'A test run failed. The real result can still be different.'
   return (
     <span className={`badge projected ${ok ? 'ok' : 'fail'}`} title={title}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
@@ -1893,8 +1893,8 @@ export function AwaitingBlockCard({ height }: { height?: number | null }) {
     <div className="detail-card awaiting-block" role="status">
       <span className="ab-dot" aria-hidden="true" />
       <span className="ab-text">
-        <span className="ab-title">Waiting for {height != null ? <>block <span className="mono">{F.int(height)}</span></> : 'this block'} to be indexed</span>
-        <span className="ab-sub">The explorer indexes finalized blocks, which trail the chain head by about a minute. This page fills in by itself.</span>
+        <span className="ab-title">Waiting for {height != null ? <>block <span className="mono">{F.int(height)}</span></> : 'this block'}</span>
+        <span className="ab-sub">Blocks appear here once they are final, about a minute after they are made. This page updates by itself.</span>
       </span>
     </div>
   )
@@ -2083,7 +2083,7 @@ function ActivityPanelSkeleton({ rows = 6, noActor = false }: { rows?: number; n
   return (
     <div className="panel">
       <table className="tbl">
-        <thead><tr><th>Type</th>{!noActor && <th>Account</th>}<th>Activity</th><th className="r" title="Protocol Revenue — what this extrinsic paid to the protocol">P. Revenue</th><th className="r">Value</th><th className="r">Time</th></tr></thead>
+        <thead><tr><th>Type</th>{!noActor && <th>Account</th>}<th>Activity</th><th className="r" title="Protocol Revenue: what Hydration earned from this transaction">P. Revenue</th><th className="r">Value</th><th className="r">Time</th></tr></thead>
         <tbody><TableSkeleton cols={cols} rows={rows} /></tbody>
       </table>
     </div>

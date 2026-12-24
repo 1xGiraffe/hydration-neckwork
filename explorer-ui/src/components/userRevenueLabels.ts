@@ -3,32 +3,32 @@
 // joined by '>'; an unattributed amount's leaf names WHY no user holds it.
 
 const CAUSE_LABEL: Record<string, string> = {
-  'omnipool-hub-channel': 'Omnipool hub channel — the part of a sub-pool inflow no position captures',
+  'omnipool-hub-channel': 'Omnipool income no liquidity position can claim',
   'omnipool-protocol-shares': 'Omnipool protocol shares',
   omnipool: 'Positions held in the Omnipool',
-  sovereign: "Other chains' sovereign accounts (sibling, child, the relay's Parent) — custody for another chain, not a user",
-  'bridge-custody': 'Bridge custody accounts (Snowbridge, the Wormhole relay) — users’ bridged funds in transit, not a user',
-  'incentives-unclaimable': 'Lending rewards accrued to a custody contract (a pool, vault or aToken) that none of its claimants can claim',
+  sovereign: 'Accounts of other chains, held for their users',
+  'bridge-custody': 'Bridge accounts holding funds in transit',
+  'incentives-unclaimable': 'Lending rewards of pools and vaults that no user can claim',
   'catchup-spread': "Yield that accrued while the token's rate sat flat, spread over that stretch",
   'voting-unrecorded': 'GIGAHDX voting rewards not yet recorded per voter',
-  'mm-before-b0': 'Hydrated pool lending income before the money-market anchor (B0)',
-  'mm-index-unknown': 'Lending income on an aToken contract while its reserve’s index is not yet known (before its first indexed update)',
-  'v3-pool-surplus': 'Uniswap v3 pool contracts’ aToken interest (owned by no position)',
-  'owner-unknown': 'Positions whose owner no indexed record names',
-  rounding: 'Integer rounding remainders',
+  'mm-before-b0': 'Lending income of pools before 4 Jul 2025, when owners were not known',
+  'mm-index-unknown': 'Early lending income whose owners are not known',
+  'v3-pool-surplus': 'Lending interest kept by Uniswap v3 pools',
+  'owner-unknown': 'Positions with an unknown owner',
+  rounding: 'Rounding',
   'gamma-vault-fee': 'Gamma vault fee to the Treasury',
-  'juicer-fee': "Juicer protocol fee — the protocol's share of the loop's yield (its fee rate per vault)",
+  'juicer-fee': "The protocol's part of Juicer yield",
   direct: "Protocol accounts' own holdings",
 }
 
 // `custody:<id>` remainders: what a custody's resolver could not hand to any claimant.
 const CUSTODY_LABEL: Record<string, string> = {
-  'atoken-remainder': 'Lending interest no aToken holder’s share covers (no indexed holder claim, or rounding)',
-  omnipool: 'Omnipool custody remainder — what no position’s share covers',
-  'gamma-vault': 'Gamma vault custody remainder — what no vault share covers',
-  lbp: 'LBP custody remainder',
-  'juicer-remainder': 'Juicer vault income no share holder claims (the burn-address bootstrap shares, the yield fund, exits whose unwind has started)',
-  'juicer-loop-unsplit': 'Juicer loop income in hours its split between several vaults is not known',
+  'atoken-remainder': 'Lending interest with no known owner, or rounding',
+  omnipool: 'Omnipool income no position covers',
+  'gamma-vault': 'Gamma vault income no share covers',
+  lbp: 'LBP income no share covers',
+  'juicer-remainder': 'Juicer vault income that belongs to no holder',
+  'juicer-loop-unsplit': 'Juicer income that could not be split between vaults',
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -46,8 +46,8 @@ const PATH_SHORT: Record<string, string> = {
   omnipool: 'Omnipool',
   'omnipool-protocol-shares': 'Omnipool protocol shares',
   'omnipool-hub-channel': 'Omnipool hub channel',
-  'catchup-spread': 'rate catch-up spread over its flat stretch',
-  sovereign: "another chain's sovereign account",
+  'catchup-spread': 'yield spread back over a time without rate updates',
+  sovereign: "another chain's account",
   'bridge-custody': 'bridge custody',
   'incentives-unclaimable': 'unclaimable custody rewards',
   'custody:atoken-remainder': 'aToken interest remainder',
@@ -76,7 +76,7 @@ function segmentLabel(seg: string): string {
   if (seg.startsWith('unmeasured:')) return `Unmeasured: ${seg.slice(11).replace(/[-_]/g, ' ')}`
   const [kind, ...rest] = seg.split(':')
   const id = rest.join(':')
-  if (kind === 'custody') return CUSTODY_LABEL[id] ?? `${id.replace(/-/g, ' ')} custody remainder`
+  if (kind === 'custody') return CUSTODY_LABEL[id] ?? `${id.replace(/-/g, ' ')} with no known owner`
   const k = KIND_LABEL[kind] ?? kind
   if (!id) return k
   return /^0x[0-9a-f]{40}$/i.test(id) ? `${k} ${id.slice(0, 6)}…${id.slice(-4)}` : `${k} #${id}`
@@ -100,16 +100,17 @@ export function userRevenueLagNote(publishedThrough: string | null | undefined, 
   if (!publishedThrough) return ''
   const behindH = Math.floor((nowMs - Date.parse(publishedThrough)) / 3_600_000)
   if (behindH < 2) return ''
-  return behindH < 48 ? ` · ${behindH} h behind the chain` : ` · ${Math.floor(behindH / 24)} days behind the chain`
+  return behindH < 48 ? ` (${behindH} hours behind)` : ` (${Math.floor(behindH / 24)} days behind)`
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-/** "breakdowns: UTC days from 5 Sep through 18:00" — the sections' own window, stated once beside the range tabs. */
+/** "5 Sep to 4 Oct, 18:00 UTC" — the sections' own window, stated once beside the range tabs. */
 export function breakdownWindowNote(fromDay: string | null, accountThrough: string | null, accountComplete?: boolean): string | null {
   if (!fromDay || !accountThrough) return null
   const [y, m, d] = fromDay.split('-').map(Number)
   const thisYear = accountThrough.slice(0, 4) === String(y)
   const from = `${d} ${MONTHS[m - 1]}${thisYear ? '' : ` ${y}`}`
-  return `breakdowns: UTC days from ${from} through ${accountThrough.slice(11, 16)}${accountComplete === false ? ' · some months not published yet' : ''}`
+  const [, tm, td] = accountThrough.slice(0, 10).split('-').map(Number)
+  return `${from} to ${td} ${MONTHS[tm - 1]}, ${accountThrough.slice(11, 16)} UTC${accountComplete === false ? ' · some months are still missing' : ''}`
 }

@@ -44,8 +44,8 @@ const CHARTS: { key: string; path: string; note?: string; open?: string }[] = [
   { key: 'zshare', path: '/hollar' },
   { key: 'zpegw', path: '/hollar' },
   { key: 'zhsmres', path: '/hollar', note: 'HSM reserves' },
-  // A liquidated borrower in two markets, so its cards start collapsed: open the
-  // primary one, whose two history charts share this key.
+  // The primary market's card, opened when it starts collapsed: its two history
+  // charts share this key.
   { key: 'zmm-core', path: `/account/${BORROWER}?view=borrow`, note: 'borrow history', open: '.bw-card[data-market-key="core"] .bw-rule' },
 ]
 
@@ -74,7 +74,11 @@ async function settle(page: import('@playwright/test').Page, path: string) {
 for (const { key, path, note, open } of CHARTS) {
   test(`${key}${note ? ` (${note})` : ''} commits the window that was dragged`, async ({ page }) => {
     await settle(page, path)
-    if (open) await page.locator(open).first().click()
+    if (open) {
+      // A lone card is already open; clicking it would close it.
+      const rule = page.locator(open).first()
+      if (await rule.getAttribute('aria-expanded') === 'false') await rule.click()
+    }
     const chart = page.locator(`[data-zoom-key="${key}"]`).first()
     await expect(chart, `${key} should render on ${path}`).toBeVisible({ timeout: 20_000 })
     await chart.scrollIntoViewIfNeeded()

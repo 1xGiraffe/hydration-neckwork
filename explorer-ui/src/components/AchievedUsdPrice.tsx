@@ -13,7 +13,7 @@ export function AchievedUsdPrice({ a, assetIn, assetOut }: { a: AchievedUsd | nu
   const sold = a.perInUsd != null ? <><span className="mono"><PriceUsd v={a.perInUsd} /></span> per {assetIn.symbol} sold</> : null
   const [first, second] = achievedUsdOrder(a) === 'sold-first' ? [sold, bought] : [bought, sold]
   const partial = a.pricedShare < 0.995
-  const title = `Every trade valued at the hourly close when it happened.\n${F.usd(a.spentUsd)} of ${assetIn.symbol} spent for ${F.usd(a.receivedUsd)} of ${assetOut.symbol}`
+  const title = `Each trade valued at that hour’s closing price.\n${F.usd(a.spentUsd)} of ${assetIn.symbol} spent for ${F.usd(a.receivedUsd)} of ${assetOut.symbol}`
     + (partial ? `\nOnly ${(a.pricedShare * 100).toFixed(1)}% of the ${assetIn.symbol} traded was in hours with a price for both assets; the rest is left out.` : '')
   return (
     <>

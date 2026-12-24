@@ -27,10 +27,10 @@ type Pending =
 type Stage = 'wallets' | 'accounts' | 'signing' | 'scan'
 
 function describeStage(stage: Stage, busy: boolean, hasError: boolean): string {
-  if (stage === 'wallets') return 'Sign a message with your wallet to prove you own the address — no transaction, no fee.'
+  if (stage === 'wallets') return 'Sign a message with your wallet to prove the account is yours. No transaction, no fee.'
   if (stage === 'accounts') return 'Choose the account to sign in with.'
-  if (stage === 'scan') return busy ? 'Signing you in…' : 'Point the camera at the QR code shown on your signed-in device.'
-  if (hasError) return 'Couldn’t log you in.'
+  if (stage === 'scan') return busy ? 'Signing you in…' : 'On your signed-in device, open Devices, then Link a device. Point the camera at the QR code.'
+  if (hasError) return 'Couldn’t sign you in.'
   return busy ? 'Waiting for a signature in your wallet…' : 'Signing you in…'
 }
 
@@ -140,7 +140,7 @@ export function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenCha
     } catch (e) {
       if (stale()) return
       setBusy(false)
-      setError(e instanceof Error ? e.message : 'Couldn’t log you in')
+      setError(e instanceof Error ? e.message : 'Couldn’t sign you in')
     }
   }
 
@@ -210,7 +210,7 @@ export function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenCha
     if (claimingRef.current) return
     const code = extractDeviceLinkCode(text)
     if (!code) {
-      setError('That is not a device-link QR code — show the one from your signed-in device.')
+      setError('This is not a sign-in QR code. Show the one from your signed-in device.')
       return
     }
     claimingRef.current = true
@@ -251,7 +251,7 @@ export function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenCha
             {stage === 'wallets' && (
               <>
                 <div className="wallet-group">
-                  <div className="wallet-group-label">Substrate</div>
+                  <div className="wallet-group-label">Polkadot wallets</div>
                   <div className="wallet-grid">
                     {shortlistWallets.map(w => <SubstrateWalletTile key={w.id} wallet={w} busy={busy} onConnect={key => void connectWallet(key)} />)}
                   </div>
@@ -275,7 +275,7 @@ export function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenCha
                 </div>
                 {evmProviders.length > 0 && (
                   <div className="wallet-group">
-                    <div className="wallet-group-label">Ethereum</div>
+                    <div className="wallet-group-label">Ethereum wallets</div>
                     <div className="wallet-grid">
                       {evmProviders.map(p => <EvmProviderTile key={p.info.rdns} detail={p} busy={busy} onConnect={d => void connectProvider(d)} />)}
                     </div>
@@ -327,7 +327,7 @@ export function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenCha
                   <QrScanner
                     onCode={text => void claimScanned(text)}
                     onUnavailable={reason => setScanUnavailable(reason === 'unsupported'
-                      ? 'No camera is available here (it needs an HTTPS connection). Scan the QR code with your phone’s camera app instead — it opens the explorer already signed in.'
+                      ? 'No camera is available here. On a phone, scan the QR code with the camera app instead and open the link.'
                       : 'Camera access was denied. Allow it in the browser settings, or scan the QR code with your phone’s camera app instead.')}
                   />
                 )}

@@ -49,10 +49,10 @@ function GuardianStep({ journey }: { journey: JourneyDetail }) {
   const met = guardians.signed >= guardians.quorum
   const signers = [...(signing?.signers ?? [])].sort((a, b) => (a.at ?? '~').localeCompare(b.at ?? '~') || (a.index ?? 99) - (b.index ?? 99))
   return (
-    <Step state={met ? 'done' : guardians.signed ? 'now' : 'next'} title={<>Guardian signatures <span className="mono jl-count">{guardians.signed}/{guardians.quorum}</span></>}>
+    <Step state={met ? 'done' : guardians.signed ? 'now' : 'next'} title={<>Bridge signatures <span className="mono jl-count">{guardians.signed}/{guardians.quorum}</span></>}>
       <GuardianBar guardians={guardians} />
-      <span className="muted">{`${guardians.signed} of ${guardians.total} guardians signed, ${guardians.quorum} needed`}{signing?.signedAt && signing.signedAt !== journey.sentAt && <> · <span title={F.datetime(signing.signedAt)}>{fmtDuration(Math.max(0, (Date.parse(signing.signedAt) - Date.parse(journey.sentAt ?? signing.signedAt)) / 1000))} after the send</span></>}</span>
-      {signing && <a className="ext-link" href={signing.url} target="_blank" rel="noopener">{met || signing.signedAt ? 'VAA on Wormholescan' : 'Wormholescan'} ↗</a>}
+      <span className="muted">{`${guardians.signed} of ${guardians.total} Wormhole guardians signed, ${guardians.quorum} needed`}{signing?.signedAt && signing.signedAt !== journey.sentAt && <> · <span title={F.datetime(signing.signedAt)}>{fmtDuration(Math.max(0, (Date.parse(signing.signedAt) - Date.parse(journey.sentAt ?? signing.signedAt)) / 1000))} after the send</span></>}</span>
+      {signing && <a className="ext-link" href={signing.url} target="_blank" rel="noopener">{met || signing.signedAt ? 'Signed message on Wormholescan' : 'Wormholescan'} ↗</a>}
       {signers.length > 0 && <button type="button" className="jl-more" aria-expanded={open} onClick={() => setOpen(v => !v)}>{open ? 'Hide signers' : 'Show signers'}</button>}
       {open && <ul className="jl-signers">{signers.map(s => (
         <li key={s.address || s.index} title={s.address}><span>{s.name || `Guardian ${s.index ?? '?'}`}</span>{s.at && <span className="mono muted" title={F.datetime(s.at)}>{new Date(s.at).toISOString().slice(11, 19)} UTC</span>}</li>
@@ -62,7 +62,7 @@ function GuardianStep({ journey }: { journey: JourneyDetail }) {
 }
 
 const ONWARD_END: Partial<Record<NonNullable<OnwardLeg['status']>, ['done' | 'fail', string]>> = {
-  SUCCESS: ['done', 'Paid out on'], REFUNDED: ['fail', 'Refunded instead of paid out on'], FAILED: ['fail', 'Payout failed on'],
+  SUCCESS: ['done', 'Paid out on'], REFUNDED: ['fail', 'Refunded, not paid out on'], FAILED: ['fail', 'Payout failed on'],
 }
 
 /** A transfer's way from its origin to its destination. `after` adds what follows the arrival. */
@@ -79,7 +79,7 @@ export function JourneyTimeline({ journey, now, after }: { journey: JourneyDetai
       {(journey.status === 'unconfirmed' || journey.status === 'dropped') && <Step state={journey.status === 'dropped' ? 'fail' : 'next'} title={journeyWaitsFor(journey)} />}
       {after ?? (journey.onward?.chain && journey.status !== 'dropped' && journey.status !== 'failed' && (
         <Step state={onwardEnd?.[0] ?? 'next'}
-          title={<>{onwardEnd?.[1] ?? 'Headed for'} {chainBadge(journey.onward.chain)}{journey.onward.account && <ExternalAccountPill account={journey.onward.account} />}{journey.onward.status === undefined && <span className="muted">not tracked</span>}</>} />
+          title={<>{onwardEnd?.[1] ?? 'Headed for'} {chainBadge(journey.onward.chain)}{journey.onward.account && <ExternalAccountPill account={journey.onward.account} />}{journey.onward.status === undefined && <span className="muted">not followed further</span>}</>} />
       ))}
     </ol>
   )

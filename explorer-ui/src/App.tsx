@@ -99,7 +99,7 @@ function NotFound({ path }: { path: string }) {
     <div className="wrap"><div className="page-head"><h1 className="page-title">Page not found</h1></div>
       <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>
         There is no page at <span className="mono" style={{ color: 'var(--text-high)' }}>{path}</span>.
-        <div style={{ marginTop: 16 }}><Link className="hash" to={paths.dashboard()}>← Back to search</Link></div>
+        <div style={{ marginTop: 16 }}><Link className="hash" to={paths.dashboard()}>Go to the home page</Link></div>
       </div></div>
   )
 }

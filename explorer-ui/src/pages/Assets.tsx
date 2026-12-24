@@ -63,8 +63,7 @@ export function Assets() {
           chart app for the same pairs, on its own host — the arrow and the new
           window are what say so before the click. */}
       <div className="hdx-note" style={{ marginTop: 0, marginBottom: 16 }}>
-        The last column is a 7-day glance. For the chart behind it &mdash; every pair on the chain, candle by candle,
-        at any timeframe &mdash; read these prices on preis.{' '}
+        Full price charts for every pair, at any timeframe, are on preis.{' '}
         <a className="sec-inline-link" href={PREIS_URL} target="_blank" rel="noopener noreferrer">Open preis ↗</a>
       </div>
 
@@ -92,7 +91,7 @@ export function Assets() {
                 <td data-label="24H" className="r mono" style={{ color: chCol(a.change24h) }}>{a.change24h != null ? F.pct(a.change24h) : <Dash />}</td>
                 <td data-label="7D" className="r mono" style={{ color: chCol(a.change7d) }}>{a.change7d != null ? F.pct(a.change7d) : <Dash />}</td>
                 <td data-label="Holders" className="r mono">{a.holderCount != null ? F.int(a.holderCount) : <Dash />}</td>
-                <td data-label="24H volume" className="r mono" title={a.xcDestination ? undefined : 'The value of this asset bought and sold in the last 24 published hours, its aToken included'}>{a.volume24hUsd != null ? <Usd v={a.volume24hUsd} /> : <Dash />}</td>
+                <td data-label="24H volume" className="r mono" title={a.xcDestination ? undefined : 'Bought and sold in the last 24 full hours, its lending version (aToken) included'}>{a.volume24hUsd != null ? <Usd v={a.volume24hUsd} /> : <Dash />}</td>
                 <td data-label="TVL" className="r mono">{a.amountUsd != null ? <Usd v={a.amountUsd} /> : <Dash />}</td>
                 <td data-label="Last 7 days" className="r spark-cell">{a.sparkline && a.sparkline.length > 1 ? <Sparkline data={a.sparkline} w={110} h={30} change7d={a.change7d ?? null} /> : <Dash />}</td>
               </tr>

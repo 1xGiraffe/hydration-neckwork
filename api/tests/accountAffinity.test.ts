@@ -196,7 +196,7 @@ describe('getCloseAccounts', () => {
     await expect(getCloseAccounts('system')).resolves.toEqual({
       accounts: [],
       lookbackDays: null,
-      disclaimer: 'Behavioral signals, not proof of common ownership.',
+      disclaimer: 'A hint, not proof that the same person owns them.',
     })
     expect(client.query).toHaveBeenCalledTimes(4)
     await expect(getCloseAccounts('invalid')).resolves.toBeNull()
@@ -214,7 +214,7 @@ describe('/explorer/address/:address/close-accounts', () => {
     const getCloseAccounts = vi.fn(async (address: string) => {
       if (address === MODULE) throw Object.assign(new Error('busy'), { code: 'ACCOUNT_AFFINITY_BUSY' })
       return address === TARGET
-        ? { accounts: [], lookbackDays: null, disclaimer: 'Behavioral signals, not proof of common ownership.' }
+        ? { accounts: [], lookbackDays: null, disclaimer: 'A hint, not proof that the same person owns them.' }
         : null
     })
     vi.doMock('../src/services/accountAffinityService.ts', () => ({

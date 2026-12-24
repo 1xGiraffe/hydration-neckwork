@@ -19,18 +19,21 @@ export const ORDER_STATE_TONE = {
   terminated: 'var(--red)', 'migration-cancelled': 'var(--red)', expired: 'var(--red)',
   cancelled: 'var(--text-low)',
 } as const satisfies Record<string, string>
+/** A state as a reader sees it: the API's slug without its hyphens. */
+export const orderStateText = (state: keyof typeof ORDER_STATE_TONE): string =>
+  state === 'partially-filled' ? 'partly filled' : state.replace('-', ' ')
 export const ORDER_STATUS_TONE: Record<FinishedOrderStatus, string> = ORDER_STATE_TONE
 
 // What a reader calls each kind: a pallet DCA schedule, runtime 443's DCA intent,
 // and a swap intent, which the product calls a limit order.
 export const ORDER_KIND_LABEL: Record<OrderHistoryRow['kind'], string> = {
-  dca: 'DCA', 'dca-intent': 'DCA intent', limit: 'Limit',
+  dca: 'DCA', 'dca-intent': 'DCA intent', limit: 'Limit order',
 }
 
 // The kind filter's URL value (`okind`). Anything unknown is the unfiltered list,
 // so a hand-edited link still lands on rows rather than on an empty table.
 export const ORDER_KIND_FILTERS: { v: OrderHistoryKind; label: string }[] = [
-  { v: 'all', label: 'All' }, { v: 'dca', label: 'DCA' }, { v: 'limit', label: 'Limit' },
+  { v: 'all', label: 'All' }, { v: 'dca', label: 'DCA' }, { v: 'limit', label: 'Limit orders' },
 ]
 export function parseOrderKind(value: string | null): OrderHistoryKind {
   return value === 'dca' || value === 'limit' ? value : 'all'

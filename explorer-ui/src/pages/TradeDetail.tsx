@@ -161,13 +161,13 @@ export function TradeDetailPage({ id, slug = 'swap' }: { id: string; slug?: 'swa
                 {bondSale && <>
                   {bondSale.price != null && <>
                     <div className="dt">{bondSale.side === 'sell' ? 'Sold back at' : 'Locked in'}</div>
-                    <div className="dd mono">{bondSale.price.toFixed(4)} {bondSale.faceAsset?.symbol ?? ''} per bond{bondSale.paymentPrice != null && bondSale.paymentAsset ? <> ({bondSale.paymentPrice.toPrecision(4)} {bondSale.paymentAsset.symbol}{bondSale.side === 'sell' ? ' received' : ' paid, fee included'})</> : null}{bondSale.side !== 'sell' && <> · {bondSale.returnPct != null ? `${bondSale.returnPct.toFixed(2)}% in ${bondSale.faceAsset?.symbol ?? 'face'} to maturity` : '—'}{bondSale.aprPct != null && <> · {bondSale.aprPct.toFixed(2)}% APR</>}</>} <span className="muted" style={{ fontFamily: 'inherit' }}>at this trade’s own {bondSale.paymentAsset?.symbol ?? ''} and {bondSale.faceAsset?.symbol ?? ''} prices{bondSale.side !== 'sell' ? `, held to ${bondSale.maturityAt ? bondDate(bondSale.maturityAt) : 'maturity'}` : ''}</span></div>
+                    <div className="dd mono">{bondSale.price.toFixed(4)} {bondSale.faceAsset?.symbol ?? ''} per bond{bondSale.paymentPrice != null && bondSale.paymentAsset ? <> ({bondSale.paymentPrice.toPrecision(4)} {bondSale.paymentAsset.symbol}{bondSale.side === 'sell' ? ' received' : ' paid, fee included'})</> : null}{bondSale.side !== 'sell' && <> · {bondSale.returnPct != null ? `${bondSale.returnPct.toFixed(2)}% in ${bondSale.faceAsset?.symbol ?? 'face'} to maturity` : '—'}{bondSale.aprPct != null && <> · {bondSale.aprPct.toFixed(2)}% APR</>}</>} <span className="muted" style={{ fontFamily: 'inherit' }}>at prices when it traded{bondSale.side !== 'sell' ? `, if held to ${bondSale.maturityAt ? bondDate(bondSale.maturityAt) : 'maturity'}` : ''}</span></div>
                   </>}
                 </>}
                 {data.who && <><div className="dt">Trader</div><div className="dd"><AddrPill account={data.who} /></div></>}
                 {/* The ICE pot's trade inside a solution is how an order was filled: say whose. */}
                 {data.iceIntents && data.iceIntents.length > 0 && <>
-                  <div className="dt">ICE settlement for</div>
+                  <div className="dt">Order filled</div>
                   <div className="dd">
                     {data.iceIntents.map(i => (
                       <span key={i.intentId} className="asset-flow" data-testid="ice-intent">
@@ -217,9 +217,9 @@ export function TradeDetailPage({ id, slug = 'swap' }: { id: string; slug?: 'swa
               </>}
 
               {visibleLimit && <>
-                <div className="sec-title">Execution</div>
+                <div className="sec-title">Limit</div>
                 <div className="detail-card"><div className="dl">
-                  <div className="dt">{visibleLimit.kind === 'minReceived' ? 'Min received (limit)' : 'Max paid (limit)'}</div>
+                  <div className="dt">{visibleLimit.kind === 'minReceived' ? 'Minimum to receive' : 'Maximum to pay'}</div>
                   <div className="dd"><AssetAmount asset={visibleLimit.asset} amount={visibleLimit.amount} /></div>
                   <div className="dt">{visibleLimit.kind === 'minReceived' ? 'Received' : 'Paid'}</div>
                   <div className="dd">
@@ -227,7 +227,7 @@ export function TradeDetailPage({ id, slug = 'swap' }: { id: string; slug?: 'swa
                       ? <AssetAmount asset={data.assetOut} amount={data.amountOut} />
                       : <AssetAmount asset={data.assetIn} amount={data.amountIn} />}
                     {visibleLimit.marginPct != null && (
-                      <span className="badge" style={{ marginLeft: 8, background: 'var(--green-soft)', color: 'var(--green-text)' }} title={visibleLimit.kind === 'minReceived' ? 'Executed above the slippage floor by this margin' : 'Executed under the slippage ceiling by this margin'}>
+                      <span className="badge" style={{ marginLeft: 8, background: 'var(--green-soft)', color: 'var(--green-text)' }} title={visibleLimit.kind === 'minReceived' ? 'Received this much more than the minimum' : 'Paid this much less than the maximum'}>
                         {visibleLimit.kind === 'minReceived' ? '+' : '−'}{Math.abs(visibleLimit.marginPct).toFixed(2)}% vs limit
                       </span>
                     )}

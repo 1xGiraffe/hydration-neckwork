@@ -135,7 +135,7 @@ test.describe('desktop', () => {
 
     // Events: named where decodable, raw topic0 where not; expansion shows the
     // verified-abi decode with linked address params.
-    await page.locator('.tabs button', { hasText: 'Events' }).click()
+    await page.getByRole('button', { name: 'Events', exact: true }).click()
     await expect(page).toHaveURL(/contract=events/)
     await expect(page).not.toHaveURL(/cpage/)
     await expect(page.locator('.pill-badge', { hasText: 'Transfer' }).first()).toBeVisible()
@@ -173,16 +173,16 @@ test.describe('desktop', () => {
     await page.locator('.tabs button', { hasText: 'Write' }).click()
     await expect(page.locator('.fn-head', { hasText: 'transfer(address, uint256)' })).toBeVisible()
     await expect(page.locator('.fn-head', { hasText: 'deposit()' })).toBeVisible()
-    await expect(page.getByText('no state-changing functions')).toHaveCount(0)
+    await expect(page.getByText('no functions to write to')).toHaveCount(0)
     // Code names the proxy too — the implementation is where the source lives.
     await page.locator('.tabs button', { hasText: 'Code' }).click()
-    await expect(page.locator('.id-card').first()).toContainText('delegates calls to the implementation')
+    await expect(page.locator('.id-card').first()).toContainText('It runs the code of')
   })
 
   test('proxy: an unverified implementation is named rather than silently empty', async ({ page }) => {
     await mockEvmRpc(page, { proxyImplementation: UNVERIFIED_CONTRACT_ADDRESS })
     await page.goto(`/account/${PROXY_CONTRACT_ADDRESS}?view=contract&contract=read`)
-    await expect(page.locator('.id-card').first()).toContainText('The implementation is not verified')
+    await expect(page.locator('.id-card').first()).toContainText('That contract is not verified')
     await expect(page.locator(`a[href="/account/${UNVERIFIED_CONTRACT_ADDRESS}"]`).first()).toBeVisible()
     await expect(page.locator('.fn-row')).toHaveCount(0)
   })
@@ -196,7 +196,7 @@ test.describe('desktop', () => {
     await expect(page.getByPlaceholder('src/MyToken.sol:MyToken')).toBeVisible()
     // Read needs a verified ABI — the hint links back to the verify panel.
     await page.goto(`/account/${UNVERIFIED_CONTRACT_ADDRESS}?view=contract&contract=read`)
-    await expect(page.locator('.id-card', { hasText: 'Read' })).toContainText('verified ABI')
+    await expect(page.locator('.id-card', { hasText: 'Read' })).toContainText('source code is verified')
   })
 })
 

@@ -158,7 +158,7 @@ test.describe('balances treemap — desktop', () => {
     await expect(rows.nth(2)).toContainText('DCA')
     await expect(rows.nth(2)).toContainText('until cancelled')
     await expect(rows.nth(3)).toContainText('deposits')
-    await expect(rows.nth(3)).toContainText('until cleared')
+    await expect(rows.nth(3)).toContainText('until released')
     await expect(rows.nth(4)).toContainText('vote')
     await expect(rows.nth(4)).toContainText('while voting/delegating')
     await expect(rows.nth(5)).toContainText('GHDX unstake')
@@ -169,14 +169,14 @@ test.describe('balances treemap — desktop', () => {
     await expect(rows.nth(7)).toContainText('vote')
     await expect(rows.nth(7)).toContainText(/in \d+(h|d)/)
     await expect(rows.nth(8)).toContainText('vesting')
-    await expect(rows.nth(8)).toContainText('vests linearly')
+    await expect(rows.nth(8)).toContainText('vests bit by bit')
     // days, never dates
     await expect(bd).not.toContainText(/Aug|Sep|Nov|Mar/)
 
     // A non-native asset (DOT) shows its reserve-only schedule.
     await page.goto(`/account/${FOX}?view=balances&asset=5`)
     await expect(bd).toContainText('OTC')
-    await expect(bd).toContainText('until pulled')
+    await expect(bd).toContainText('until filled')
     await expect(bd).not.toContainText('unstake')
   })
 
@@ -211,7 +211,7 @@ test.describe('balances treemap — desktop', () => {
 
     const rows = page.locator('.tm-unpriced')
     await expect(rows).toContainText('without a market price')
-    await expect(rows).toContainText('historically held')
+    await expect(rows).toContainText('held in the past')
 
     // Selecting the historically-held asset focuses it: no live amount, but its
     // history graph still renders.
@@ -229,7 +229,7 @@ test.describe('balances treemap — desktop', () => {
     await expect(page.locator('.tm-detail-sym')).toHaveText('MYST')
     await expect(detail).toContainText('Amount')
     await expect(detail).not.toContainText('Value')
-    await expect(detail).toContainText('No balance history indexed')
+    await expect(detail).toContainText('No balance history yet')
   })
 
   // The owl folds a long dust tail into an aggregated "Other" tile.
@@ -259,7 +259,7 @@ test.describe('balances treemap — desktop', () => {
     // so the rows below don't jump.
     await detail.locator('.tm-chips-scroll .tm-chip').filter({ hasText: 'DUST' }).first().click()
     await expect(page.locator('.tm-detail-sym')).toHaveText(/^DUST\d+$/)
-    await expect(page.locator('.tm-hist')).toContainText('No balance history indexed')
+    await expect(page.locator('.tm-hist')).toContainText('No balance history yet')
     const histH = await page.locator('.tm-hist').evaluate(el => (el as HTMLElement).offsetHeight)
     expect(histH, 'the history slot holds a stable height').toBe(243)
   })

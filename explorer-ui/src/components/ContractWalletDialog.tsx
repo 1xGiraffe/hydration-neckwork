@@ -111,7 +111,7 @@ export function ContractWalletDialog({ open, onOpenChange }: { open: boolean; on
     setBusy(true)
     try {
       const addrs = await connectEvm(detail.provider)
-      if (!addrs.length) throw new Error('No accounts — check the wallet allows this site')
+      if (!addrs.length) throw new Error('No accounts found. Check that the wallet allows this site.')
       offerAccounts({ kind: 'evm', key: detail.info.rdns, walletName: detail.info.name, detail }, addrs.map(a => ({ address: a })))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t connect the wallet')
@@ -152,7 +152,7 @@ export function ContractWalletDialog({ open, onOpenChange }: { open: boolean; on
           <div className="dialog-body">
             <Dialog.Description className="dialog-hint">
               {stage === 'wallets'
-                ? 'This connection only signs contract transactions from this tab — it is separate from the explorer login and never signs you in.'
+                ? 'Used only to sign contract transactions from this tab. It does not sign you in to the explorer.'
                 : 'Choose the account to write with.'}
             </Dialog.Description>
             {error && <div className="dialog-error">{error}</div>}
@@ -160,7 +160,7 @@ export function ContractWalletDialog({ open, onOpenChange }: { open: boolean; on
             {stage === 'wallets' && (
               <>
                 <div className="wallet-group">
-                  <div className="wallet-group-label">Substrate</div>
+                  <div className="wallet-group-label">Polkadot wallets</div>
                   <div className="wallet-grid">
                     {shortlistWallets.map(w => <SubstrateWalletTile key={w.id} wallet={w} busy={busy} onConnect={key => void connectWallet(key, w.title)} />)}
                   </div>
@@ -184,7 +184,7 @@ export function ContractWalletDialog({ open, onOpenChange }: { open: boolean; on
                 </div>
                 {evmProviders.length > 0 && (
                   <div className="wallet-group">
-                    <div className="wallet-group-label">Ethereum</div>
+                    <div className="wallet-group-label">Ethereum wallets</div>
                     <div className="wallet-grid">
                       {evmProviders.map(p => <EvmProviderTile key={p.info.rdns} detail={p} busy={busy} onConnect={d => void connectProvider(d)} />)}
                     </div>

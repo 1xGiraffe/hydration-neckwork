@@ -525,8 +525,8 @@ async function buildBondDashboard(f: BondFamily, snap: BondSnapshot | null): Pro
     },
     pot: { ...pot, balance: snap.pot.get(f.underlyingId)?.toString() ?? null, outstanding: outstanding.toString(), reconciled: snap.potReconciled.get(f.underlyingId) ?? null },
     accounts: [
-      ...issuers.map(a => ({ role: 'Issuer — issued the bonds against its own underlying', account: accountRef(a) })),
-      ...sellers.map(a => ({ role: 'Sale account — the sales’ issuer side, holds what went unsold', account: accountRef(a) })),
+      ...issuers.map(a => ({ role: 'Issuer of the bonds', account: accountRef(a) })),
+      ...sellers.map(a => ({ role: 'Sale account, holds unsold bonds', account: accountRef(a) })),
       ...lbpPools.map(p => ({ role: `Round ${p.round} LBP pool — sold the bonds; held the unsold ones until the Treasury took them back`, account: accountRef(p.pool) })),
       { role: `Bonds pot — holds the ${underlying.symbol} owed to every outstanding bond`, account: accountRef(BONDS_POT_ACCOUNT) },
     ],

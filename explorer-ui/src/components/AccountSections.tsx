@@ -44,12 +44,12 @@ export function DcaNextExec({ nextBlock, headBlock, headTime, now, blockSec }: {
   const blockLink = <span className="dca-blocks muted mono"><Link to={paths.block(nextBlock)} className="hash">{F.int(nextBlock)}</Link></span>
   const blocksAway = nextBlock - headBlock
   if (blocksAway <= 0 || !headBlock) {
-    return <span title="Next execution is at or before the current head — awaiting its turn">due <span className="dca-sub">{blockLink}</span></span>
+    return <span title="Its time has come. It runs in one of the next blocks">due <span className="dca-sub">{blockLink}</span></span>
   }
   const timing = estimateBlockCountdown(nextBlock, headBlock, headTime, now, blockSeconds(blockSec))
   const secondsUntil = timing?.secondsUntil ?? blockSpanSeconds(blocksAway, blockSec)
   return (
-    <span title={timing ? `Est. ${F.datetime(new Date(timing.etaMs).toISOString())}` : `Approximately ${blocksAway} blocks away`}>
+    <span title={timing ? `Est. ${F.datetime(new Date(timing.etaMs).toISOString())}` : `About ${F.int(blocksAway)} blocks away`}>
       in {fmtDuration(secondsUntil, { seconds: true })}<span className="dca-sub">{blockLink}</span>
     </span>
   )
@@ -228,7 +228,7 @@ export function PortfolioChart({ title, netUsd, series, dates: datesProp, balanc
   // mismatched length means the two came from different reconstructions, and the
   // comparison a reader would draw from them would be wrong.
   const overlay = exHdxSeries && exHdxSeries.length === series.length
-    ? { data: exHdxSeries, label: 'Ex-HDX', color: 'var(--sky)' }
+    ? { data: exHdxSeries, label: 'Without HDX', color: 'var(--sky)' }
     : undefined
   // The total keeps its own green/red directional tint and its area fill — the
   // ex-HDX curve is an addition to that chart, not a restyling of it. The legend
@@ -247,7 +247,7 @@ export function PortfolioChart({ title, netUsd, series, dates: datesProp, balanc
         {overlay && (
           <div className="pf-legend">
             <span className="pf-key"><i className="pf-swatch" style={{ background: totalUp ? 'var(--green)' : 'var(--red)' }} />Total</span>
-            <span className="pf-key"><i className="pf-swatch" style={{ background: 'var(--sky)' }} />Ex-HDX{exHdxNetUsd != null && <span className="pf-key-val"><Usd v={exHdxNetUsd} /></span>}</span>
+            <span className="pf-key"><i className="pf-swatch" style={{ background: 'var(--sky)' }} />Without HDX{exHdxNetUsd != null && <span className="pf-key-val"><Usd v={exHdxNetUsd} /></span>}</span>
           </div>
         )}
         <AreaChart data={series} h={180} dates={dates} markers={markers} refine={refine} zoomKey="zv" label="Total" overlay={overlay} />
@@ -300,7 +300,7 @@ export function VolumeSection({ scope, tradingVolumeUsd }: {
   const perf = (label: string, v: number) => (
     <span key={label} className="perf"><span className="pk">{label}</span><span className="pv"><Usd v={v} /></span></span>
   )
-  const lag = h.asOfBlock != null ? `Trades through block ${F.int(h.asOfBlock)}; the newest can trail the chain head by up to one indexing cycle.` : undefined
+  const lag = h.asOfBlock != null ? `Trades up to block ${F.int(h.asOfBlock)}. The newest ones can take a few minutes to show.` : undefined
   return (
     <>
       <h2 className="sec-title">Volume</h2>
@@ -434,25 +434,23 @@ function moneyMarketValueBreakdown(markets: MoneyMarketPosition[]): ReactNode {
   if (primaryDebtUsd <= 0 && !supplementalDebts.length) return null
   return (
     <div className="hint">
-      {primaryDebtUsd > 0 && <>primary <Usd v={primarySupplyUsd} /> lent · −<Usd v={primaryDebtUsd} /> borrowed</>}
+      {primaryDebtUsd > 0 && <><Usd v={primarySupplyUsd} /> supplied · −<Usd v={primaryDebtUsd} /> borrowed</>}
       {supplementalDebts.map((m, i) => <span key={m.key}>{(primaryDebtUsd > 0 || i > 0) && <span aria-hidden="true"> · </span>}<span className="mm-secondary-debt">{m.label} debt −<Usd v={m.usd} /></span></span>)}
     </div>
   )
 }
 
-const MM_REWARDS_TITLE = 'What claiming every lending incentive now would pay (the money market\'s own getAllUserRewards), at current prices. Included in Value; rewards whose asset has no price are not.'
-const MM_BELOW_ED_TITLE = ' Some amounts are below the reward asset\'s existential deposit: a claim including them reverts until the account holds at least that much of the asset. Still owed.'
+const MM_REWARDS_TITLE = 'Lending rewards that can be claimed now, at current prices. Already part of Value.'
+const MM_BELOW_ED_TITLE = ' Some are too small to claim until the account holds more of that asset. They are not lost.'
 
-const FARM_REWARDS_TITLE = 'What claiming every farm entry now would pay (loyalty multiplier applied, already-claimed rewards subtracted), at current prices. Included in Value; rewards whose asset has no price are not.'
-const BELOW_ED_TITLE = ' Some amounts are below the reward asset\'s existential deposit while the account holds less than that of the asset: a claim now would pay them to the treasury (a withdraw forfeits them the same way), so they are not counted.'
+const FARM_REWARDS_TITLE = 'Farm rewards that can be claimed now, at current prices. Already part of Value.'
+const BELOW_ED_TITLE = ' Some are too small to pay out: claiming or withdrawing now would send them to the Treasury, so they are not counted.'
 // Non-zero rewards whose asset has no price: they are in no USD sum.
 const unpricedCount = (entries: { amount: string; valueUsd: number | null }[]): number =>
   entries.filter(e => e.amount !== '0' && e.valueUsd == null).length
 // Non-zero farm rewards a claim would not pay the account (below ED, owner holding less).
 const unpayableCount = (entries: { amount: string; payable?: boolean }[]): number =>
   entries.filter(e => e.amount !== '0' && e.payable === false).length
-
-const UNCOUNTED_TITLE = 'A balance the value leaves out on purpose. The Omnipool prices H2O off the assets it pools, so its own hub reserve valued at that price would restate the pooled assets Value already counts. Shown as a balance, counted in no value.'
 
 export function ProfileStats({ tradingVolumeUsd, liquidationVolumeUsd, revenueUsd, userRevenueUsd, valueUsd, exHdxValueUsd, moneyMarket, farmRewards, moneyMarketRewards, balances }: {
   tradingVolumeUsd?: number | null
@@ -496,11 +494,11 @@ export function ProfileStats({ tradingVolumeUsd, liquidationVolumeUsd, revenueUs
   return (
     <>
     <div className="acct-stats">
-      {trading > 0 && <div className="acct-bal subtle">
+      {trading > 0 && <div className="acct-bal subtle" title="Everything it traded, all time">
         <div className="lab">Trading</div>
         <div className="amt"><Usd v={trading} /></div>
       </div>}
-      {liquidation > 0 && <div className="acct-bal subtle">
+      {liquidation > 0 && <div className="acct-bal subtle" title="Collateral it lost in liquidations, all time">
         <div className="lab">Liquidation</div>
         <div className="amt"><Usd v={liquidation} /></div>
       </div>}
@@ -514,10 +512,10 @@ export function ProfileStats({ tradingVolumeUsd, liquidationVolumeUsd, revenueUs
         <div className="lab"><span className="lab-wide">{USER_REVENUE}</span><span className="lab-narrow" title={USER_REVENUE_HINT}>{USER_REVENUE_SHORT}</span></div>
         <div className={`amt${userRevenueUsd < 0 ? ' ur-neg' : ''}`}><Usd v={userRevenueUsd} /></div>
       </div>}
-      {exHdxValueUsd != null && <div className="acct-bal subtle">
-        {/* Same wide/narrow pair as Protocol Revenue — "Ex-HDX value" where the row
-            has room, "Ex-HDX" on phones, so the tiles stay on one line. */}
-        <div className="lab"><span className="lab-wide">Ex-HDX value</span><span className="lab-narrow">Ex-HDX</span></div>
+      {exHdxValueUsd != null && <div className="acct-bal subtle" title="Value without HDX and HDX in liquidity pools">
+        {/* Same wide/narrow pair as Protocol Revenue — "Value without HDX" where the row
+            has room, "Non-HDX" on phones, so the tiles stay on one line. */}
+        <div className="lab"><span className="lab-wide">Value without HDX</span><span className="lab-narrow">Non-HDX</span></div>
         <div className="amt"><Usd v={exHdxValueUsd} /></div>
       </div>}
       <div className="acct-bal">
@@ -530,13 +528,13 @@ export function ProfileStats({ tradingVolumeUsd, liquidationVolumeUsd, revenueUs
         wrapping inside the value's narrow column. */}
     {valueHint && <div className="acct-stats-hint">{valueHint}</div>}
     {uncounted.length > 0 && <div className="acct-stats-hint">
-      <div className="hint" title={UNCOUNTED_TITLE}>Excl. {uncounted.map((b, i) => <span key={b.asset.assetId}>{i > 0 && ', '}{F.amount(b.uncounted.amount, b.asset.decimals)} {b.asset.symbol}</span>)} — {UNCOUNTED_REASON[uncounted[0].uncounted.reason]}; shown as a balance, not counted</div>
+      <div className="hint">Not counted in Value: {uncounted.map((b, i) => <span key={b.asset.assetId}>{i > 0 && ', '}{F.amount(b.uncounted.amount, b.asset.decimals)} {b.asset.symbol}</span>)}, {UNCOUNTED_REASON[uncounted[0].uncounted.reason]}</div>
     </div>}
     {farmRewards && (farmRewards.totalUsd > 0 || rewardsUnpriced > 0 || rewardsUnpayable > 0) && <div className="acct-stats-hint">
-      <div className="hint" title={`${FARM_REWARDS_TITLE}${rewardsUnpayable > 0 ? BELOW_ED_TITLE : ''} As of block ${F.int(farmRewards.asOfBlock)}.`}>Incl. <Usd v={farmRewards.totalUsd} /> unclaimed farm rewards{rewardsUnpriced > 0 ? ` (+ ${rewardsUnpriced} unpriced, not included)` : ''}{rewardsUnpayable > 0 ? ` (+ ${rewardsUnpayable} unpayable, not included)` : ''}</div>
+      <div className="hint" title={`${FARM_REWARDS_TITLE}${rewardsUnpayable > 0 ? BELOW_ED_TITLE : ''} As of block ${F.int(farmRewards.asOfBlock)}.`}>Includes <Usd v={farmRewards.totalUsd} /> unclaimed farm rewards{rewardsUnpriced > 0 ? ` (+ ${rewardsUnpriced} without a price, not included)` : ''}{rewardsUnpayable > 0 ? ` (+ ${rewardsUnpayable} too small to claim, not included)` : ''}</div>
     </div>}
     {moneyMarketRewards && (moneyMarketRewards.totalUsd > 0 || incentivesUnpriced > 0) && <div className="acct-stats-hint">
-      <div className="hint" title={`${MM_REWARDS_TITLE}${incentivesBelowEd ? MM_BELOW_ED_TITLE : ''} As of block ${F.int(moneyMarketRewards.asOfBlock)}.`}>Incl. <Usd v={moneyMarketRewards.totalUsd} /> unclaimed lending incentives{incentivesUnpriced > 0 ? ` (+ ${incentivesUnpriced} unpriced, not included)` : ''}</div>
+      <div className="hint" title={`${MM_REWARDS_TITLE}${incentivesBelowEd ? MM_BELOW_ED_TITLE : ''} As of block ${F.int(moneyMarketRewards.asOfBlock)}.`}>Includes <Usd v={moneyMarketRewards.totalUsd} /> unclaimed lending incentives{incentivesUnpriced > 0 ? ` (+ ${incentivesUnpriced} without a price, not included)` : ''}</div>
     </div>}
   </>
   )
@@ -625,7 +623,7 @@ function DcaTotalsRow({ dcas, showOwner, headBlock, headTime, now, blockSec }: {
     <tr className="dca-total">
       <td data-label="Orders" colSpan={showOwner ? 2 : 1}>
         <span className="muted">All {F.int(agg.orders)} orders combined</span>
-        {unpriced > 0 && <span className="dca-sub mono muted" title="Orders in an asset with no price feed — in the counts and timing here, but not in the dollar figures">{F.int(unpriced)} unpriced</span>}
+        {unpriced > 0 && <span className="dca-sub mono muted" title="No known price for the asset, so these are not in the dollar amounts">{F.int(unpriced)} without a price</span>}
       </td>
       <td data-label="Rate" className="r">
         {agg.perDayUsd > 0 ? <><span className="mono">≈ <Usd v={agg.perDayUsd} /></span><span className="muted">/day</span></> : <Dash />}
@@ -644,7 +642,7 @@ function DcaTotalsRow({ dcas, showOwner, headBlock, headTime, now, blockSec }: {
         {spentShare != null && <span className="mono">~{Math.round(spentShare)}%</span>}
         <span className="dca-sub mono muted">{F.int(agg.trades)} {agg.trades === 1 ? 'trade' : 'trades'}</span>
       </td>
-      <td data-label="Every" className="r mono" title="One trade lands roughly this often across all these orders together">
+      <td data-label="Every" className="r mono" title="About how often one of these orders trades">
         {agg.tradesPerDay > 0 ? <>~{fmtDuration(86400 / agg.tradesPerDay)}<span className="dca-sub mono muted">between trades</span></> : <Dash />}
       </td>
       <td data-label="Next trade" className="r mono">
@@ -673,7 +671,7 @@ function DcaTotalsRow({ dcas, showOwner, headBlock, headTime, now, blockSec }: {
 function DcaLimitCell({ dca }: { dca: ActiveDca }) {
   const { limit, assetIn, assetOut } = dca
   if (!limit || !Number.isFinite(Number(limit.price))) {
-    return <span className="muted" title="No absolute limit — this order relies on its slippage tolerance against the oracle price">—</span>
+    return <span className="muted" title="No fixed price limit. Only its slippage limit applies">—</span>
   }
   // The order's own term, scaled — a tooltip that stated raw integer units would
   // be a number nobody can compare to the amounts in the row beside it.
@@ -682,7 +680,7 @@ function DcaLimitCell({ dca }: { dca: ActiveDca }) {
     ? `at least ${F.exact(limit.amount, assetOut.decimals)} ${assetOut.symbol} per trade`
     : `at most ${F.exact(limit.amount, assetIn.decimals)} ${assetIn.symbol} per trade`
   return (
-    <span title={`Pays at most ${limit.price} ${assetIn.symbol} per ${assetOut.symbol} — the order asks for ${bound}`}>
+    <span title={`Pays at most ${limit.price} ${assetIn.symbol} per ${assetOut.symbol} (${bound})`}>
       ≤ <Num v={Number(limit.price)} /> <span className="muted">{assetIn.symbol}</span>
       <span className="dca-sub mono muted">per {assetOut.symbol}
         {binding && <span className={`limit-flag limit-flag-${binding.kind}`} title={binding.title}>{binding.label}</span>}
@@ -709,12 +707,12 @@ export function ActiveDcaTable({ dcas, headBlock, headTime, now, blockSec, title
           {showOwner && <th>Owner</th>}
           <th title="Selling → Buying">Sell → Buy</th>
           <th className="r" title="Amount per trade, with today’s dollar value">Per trade</th>
-          <th className="r" title="Price limit — the most the order pays per unit of what it buys">Limit</th>
+          <th className="r" title="The highest price the order pays">Limit</th>
           <th className="r" title="Total budget, and what is left of it">Budget</th>
           <th className="r" title="Share of the budget spent, and trades so far">Filled</th>
           <th className="r" title="Time between trades">Every</th>
-          <th className="r" title="Next trade — countdown and block">Next</th>
-          <th className="r" title="Runs out — when the budget or funding balance is spent">Runs out</th>
+          <th className="r" title="Time and block of the next trade">Next</th>
+          <th className="r" title="When the budget or balance is used up">Runs out</th>
         </tr></thead>
         <tbody>
           {/* A sum of one order would just repeat the order. */}
@@ -766,7 +764,7 @@ export function ActiveDcaTable({ dcas, headBlock, headTime, now, blockSec, title
                     <span className="trade-leg"><AssetIcon assetId={d.assetIn.assetId} iconAssetId={d.assetIn.iconAssetId} iconAssetIds={d.assetIn.iconAssetIds} symbol={d.assetIn.symbol} size={20} parachainId={d.assetIn.parachainId} origin={d.assetIn.origin} /> <span className="mono">{d.assetIn.symbol}</span></span>
                     {' → '}
                     <span className="trade-leg"><AssetIcon assetId={d.assetOut.assetId} iconAssetId={d.assetOut.iconAssetId} iconAssetIds={d.assetOut.iconAssetIds} symbol={d.assetOut.symbol} size={20} parachainId={d.assetOut.parachainId} origin={d.assetOut.origin} /> <span className="mono">{d.assetOut.symbol}</span></span>
-                    {d.intentId && <span className="dca-kind" title={`ICE DCA intent #${d.id} — runtime 443’s DCA, filled by a solver rather than by the DCA pallet`}>intent</span>}
+                    {d.intentId && <span className="dca-kind" title={`Placed as intent #${d.id} and filled by a solver`}>intent</span>}
                   </span>
                 </td>
                 <td data-label="Per trade" className="r">
@@ -786,8 +784,8 @@ export function ActiveDcaTable({ dcas, headBlock, headTime, now, blockSec, title
                   {openEnded ? <>
                     <span className="mono muted">open-ended</span>
                     {left && <span className="dca-sub mono muted" title={sharedPool
-                      ? `This order’s share of the owner’s ${d.assetIn.symbol} balance, which ${sharedPool.orders} open-ended orders spend together — split by how fast each spends it`
-                      : 'Owner’s balance of the sold asset — what the order still has to spend'}>
+                      ? `Its share of the owner’s ${d.assetIn.symbol} balance. ${sharedPool.orders} open-ended orders spend that balance together`
+                      : `The owner’s ${d.assetIn.symbol} balance. The order has no set budget and spends from it`}>
                       {left} left
                     </span>}
                     {sharedPool && <span className="dca-sub mono muted dca-shared" title={`Shared with ${sharedPool.siblings.map(x => `${d.assetIn.symbol} → ${x.assetOut.symbol}`).join(', ')}`}>
@@ -802,22 +800,22 @@ export function ActiveDcaTable({ dcas, headBlock, headTime, now, blockSec, title
                     {(d.budgetUsd != null || left) && <span className="dca-sub mono muted">
                       {d.budgetUsd != null && <Usd v={d.budgetUsd} />}
                       {d.budgetUsd != null && left ? ' · ' : ''}
-                      {left && <span title="Left of the budget — what this order still has to spend">{left} left</span>}
+                      {left && <span>{left} left</span>}
                     </span>}
                   </>}
                 </td>
                 <td data-label="Filled" className="r">
                   <span className="dca-filled">
-                    <ProgressRing pct={pct} size={18} stroke={8} title={pct == null ? 'Open-ended order — no balance to project against'
-                      : projected ? `${pct.toFixed(1)}% of what it has spent plus what the owner’s balance still funds`
+                    <ProgressRing pct={pct} size={18} stroke={8} title={pct == null ? 'No set budget and no known balance'
+                      : projected ? `Estimate: ${pct.toFixed(1)}% spent, counting the owner’s current balance as the rest`
                         : `${pct.toFixed(1)}% of the budget spent`} />
                     <span className="mono">{pct != null ? `${projected ? '~' : ''}${Math.round(pct)}%` : '—'}</span>
                     <span className="dca-sub mono muted">{F.int(d.executionsDone)} {d.executionsDone === 1 ? 'trade' : 'trades'}</span>
                   </span>
                 </td>
                 <td data-label="Every" className="r mono" title={cadence.measured
-                  ? 'Measured from the gaps between this order\u2019s own trades'
-                  : 'Estimated from the chain\u2019s current block time'}>{cadence.measured ? '' : '~'}{fmtDuration(cadence.seconds)}
+                  ? 'Measured from this order\u2019s own trades'
+                  : 'Estimated from the current block time'}>{cadence.measured ? '' : '~'}{fmtDuration(cadence.seconds)}
                   <span className="dca-sub dca-blocks mono muted">{F.int(d.period)} blocks</span>
                 </td>
                 <td data-label="Next trade" className="r mono"><DcaNextExec nextBlock={d.nextExecutionBlock} headBlock={headBlock} headTime={headTime} now={now} blockSec={blockSec} /></td>
@@ -825,11 +823,11 @@ export function ActiveDcaTable({ dcas, headBlock, headTime, now, blockSec, title
                   {runway && runway.trades > 0
                     ? <span title={runway.funded
                       ? sharedPool
-                        ? `Projected: the ${F.int(sharedPool.orders)} open-ended orders selling ${d.assetIn.symbol} from this wallet spend its balance together and run out together — a top-up extends it`
-                        : 'Projected from the owner’s current balance of the sold asset — a top-up extends it'
+                        ? `Estimate: ${F.int(sharedPool.orders)} orders spend this ${d.assetIn.symbol} balance together. Adding more extends it`
+                        : `Estimated from the owner’s current ${d.assetIn.symbol} balance. Adding more extends it`
                       : runway.estimated
-                        ? 'Estimated from what this order has spent per trade so far — a Buy order fixes what it buys, not what it costs'
-                        : 'At this order’s per-trade amount and cadence'}>
+                        ? 'Estimated from the average cost per trade so far'
+                        : 'At the current amount and pace'}>
                       {runway.estimated ? '~' : ''}{fmtDuration(runway.seconds)}
                       <span className="dca-sub mono muted">{runway.estimated ? '~' : ''}{F.int(runway.trades)} to go</span>
                     </span>
@@ -872,9 +870,9 @@ export function LimitOrdersTable({ orders, now, title, showOwner, emptyText }: {
         <thead><tr>
           {showOwner && <th>Owner</th>}
           <th title="Selling → Buying">Sell → Buy</th>
-          <th className="r" title="Selling — what is still resting, with today’s dollar value">Selling</th>
-          <th className="r" title="For at least — the least it accepts for what is still resting">Min. out</th>
-          <th className="r" title="Limit price — what one unit sold must fetch">Limit</th>
+          <th className="r" title="What is left to sell, with today’s dollar value">Selling</th>
+          <th className="r" title="The least it accepts for what is left">Min. out</th>
+          <th className="r" title="The lowest price it accepts">Limit</th>
           <th className="r" title="Share of the order filled, and fills so far">Filled</th>
           <th className="r" title="When the order was placed">Placed</th>
         </tr></thead>
@@ -889,7 +887,7 @@ export function LimitOrdersTable({ orders, now, title, showOwner, emptyText }: {
                     <span className="trade-leg"><AssetIcon assetId={o.assetIn.assetId} iconAssetId={o.assetIn.iconAssetId} iconAssetIds={o.assetIn.iconAssetIds} symbol={o.assetIn.symbol} size={20} parachainId={o.assetIn.parachainId} origin={o.assetIn.origin} /> <span className="mono">{o.assetIn.symbol}</span></span>
                     {' → '}
                     <span className="trade-leg"><AssetIcon assetId={o.assetOut.assetId} iconAssetId={o.assetOut.iconAssetId} iconAssetIds={o.assetOut.iconAssetIds} symbol={o.assetOut.symbol} size={20} parachainId={o.assetOut.parachainId} origin={o.assetOut.origin} /> <span className="mono">{o.assetOut.symbol}</span></span>
-                    {!o.partial && <span className="dca-kind" title="All-or-nothing — the order only fills in full">all-or-none</span>}
+                    {!o.partial && <span className="dca-kind" title="Fills in full or not at all">all-or-none</span>}
                   </span>
                 </td>
                 {/* What is still resting, not what was placed: a partially filled
@@ -939,7 +937,7 @@ const PROXY_TYPE_COLORS: Record<string, string> = {
 }
 function ProxyTypeBadge({ type }: { type: string }) {
   const col = PROXY_TYPE_COLORS[type] ?? 'var(--text-medium)'
-  return <span className="pill-badge" title={`Proxy type: ${type}`} style={{ color: col, background: `color-mix(in srgb, ${col} 14%, transparent)` }}>{type}</span>
+  return <span className="pill-badge" title={type === 'Any' ? 'Can do anything for the account' : `Limited to actions of the type ${type}`} style={{ color: col, background: `color-mix(in srgb, ${col} 14%, transparent)` }}>{type}</span>
 }
 // Delay in blocks rendered with its rough wall-clock equivalent, converted at
 // the chain's measured pace (`blockSec`) — the pallet counts the announcement
@@ -956,7 +954,7 @@ function ProxyRelationRow({ rel, blockSec }: { rel: ProxyRelation; blockSec?: nu
     <span className="proxy-rel">
       <AddrPill account={rel.account} />
       <ProxyTypeBadge type={rel.proxyType} />
-      {delay && <span className="muted mono" style={{ fontSize: 11 }} title="Announcement delay before the proxy call executes">delay {delay}</span>}
+      {delay && <span className="muted mono" style={{ fontSize: 11 }} title="How long an action waits after it is announced">delay {delay}</span>}
     </span>
   )
 }
@@ -984,10 +982,10 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
           <>
             {c.deployer && (
               <>
-                <div className="dt" title="The account whose CREATE transaction deployed this contract">Creator</div>
+                <div className="dt" title="The account that deployed this contract">Creator</div>
                 <div className="dd proxy-dd">
                   <AddrPill account={c.deployer} />
-                  {c.deployerWhitelisted && <span className="pill-badge" style={neutralBadge} title="In the EVMAccounts.ContractDeployer whitelist — advisory provenance only, the whitelist does not gate execution">whitelisted deployer</span>}
+                  {c.deployerWhitelisted && <span className="pill-badge" style={neutralBadge} title="On the chain’s list of contract deployers. This does not mean the contract is safe">whitelisted deployer</span>}
                 </div>
               </>
             )}
@@ -1001,11 +999,11 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         )}
         {c.method === 'factory' && c.factory && c.attribution === 'new-account' && (
           <>
-            <div className="dt" title="Created inside a call to this contract — the call frame that stored this contract's code">Created by</div>
+            <div className="dt" title="The contract that created this one">Created by</div>
             <div className="dd proxy-dd"><AddrPill account={c.factory} /><span className="pill-badge" style={neutralBadge}>factory</span></div>
             {c.caller && (
               <>
-                <div className="dt" title="The account that signed the transaction calling the factory">Called by</div>
+                <div className="dt" title="The account that signed the transaction">Called by</div>
                 <div className="dd proxy-dd"><AddrPill account={c.caller} /></div>
               </>
             )}
@@ -1019,11 +1017,11 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         )}
         {c.method === 'factory' && c.factory && c.attribution !== 'new-account' && (
           <>
-            <div className="dt" title="Internal creations emit no event — attributed from the transaction behind this contract's first log">Deployed by</div>
+            <div className="dt" title="Its creation left no record. Worked out from the transaction of its first log">Deployed by</div>
             <div className="dd proxy-dd"><AddrPill account={c.factory} /><span className="pill-badge" style={neutralBadge}>factory</span></div>
             {c.timestamp && c.blockHeight != null && (
               <>
-                <div className="dt" title="Creation is not directly observable for factory children — this is the contract's first on-chain log">First seen</div>
+                <div className="dt" title="The contract's first log. It may have been created earlier">First seen</div>
                 <div className="dd proxy-dd"><span className="mono"><MomentLink at={{ blockHeight: c.blockHeight, extrinsicIndex: null, timestamp: c.timestamp }} now={now} /></span></div>
               </>
             )}
@@ -1032,14 +1030,14 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         {c.method === 'unknown' && (
           <>
             <div className="dt">Created</div>
-            <div className="dd"><span className="muted" title="Neither a top-level CREATE nor factory evidence exists for this address">Unknown</span></div>
+            <div className="dd"><span className="muted" title="There is no record of how this contract was created">Unknown</span></div>
           </>
         )}
         {contract.proxy && (
           <>
             <div className="dt" title={contract.proxy.kind === 'eip1167'
-              ? 'EIP-1167: a minimal clone — its code forwards every call to the implementation, and the link can never change'
-              : 'ERC-1967: this address is the one to call; it delegates its logic to the implementation'}>Proxy</div>
+              ? 'A small copy that forwards every call to another contract. That contract can never change'
+              : 'The address to call. The code it runs is in another contract, which an upgrade can replace'}>Proxy</div>
             <div className="dd proxy-dd">
               <span className="pill-badge" style={neutralBadge}>{contract.proxy.kind === 'eip1167' ? 'EIP-1167 clone' : 'ERC-1967 proxy'}</span>
               {contract.proxy.beacon && <><span className="muted">via beacon</span><AddrPill account={contract.proxy.beacon} /></>}
@@ -1049,7 +1047,7 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
             </div>
             {contract.proxy.history.length > 0 && (
               <>
-                <div className="dt" title="Every Upgraded / BeaconUpgraded event this proxy emitted, newest first">Upgrades</div>
+                <div className="dt" title="Each time the code behind this proxy was replaced, newest first">Upgrades</div>
                 <div className="dd">
                   {[...contract.proxy.history].reverse().map(u => (
                     <div key={`${u.blockHeight}:${u.target.accountId}`} className="proxy-dd">
@@ -1065,7 +1063,7 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         )}
         {(contract.implementationOf?.current.length ?? 0) > 0 && (
           <>
-            <div className="dt" title="Proxies and clones that delegate to this contract now — call them, not this address">Implementation of</div>
+            <div className="dt" title="Proxies that run this contract's code. Call them, not this address">Implementation of</div>
             <div className="dd proxy-dd">
               <span className="pill-badge" style={neutralBadge}>implementation</span>
               {contract.implementationOf!.current.slice(0, IMPLEMENTATION_OF_SHOWN).map(p => <AddrPill key={p.accountId} account={p} />)}
@@ -1075,7 +1073,7 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         )}
         {(contract.implementationOf?.former.length ?? 0) > 0 && (
           <>
-            <div className="dt" title="Proxies that delegated to this contract until an upgrade moved them to another implementation">Formerly behind</div>
+            <div className="dt" title="Proxies that ran this contract's code before an upgrade">Formerly behind</div>
             <div className="dd proxy-dd">
               {contract.implementationOf!.former.slice(0, IMPLEMENTATION_OF_SHOWN).map(p => <AddrPill key={p.accountId} account={p} />)}
               <MoreCount total={contract.implementationOf!.formerCount ?? contract.implementationOf!.former.length} />
@@ -1086,7 +1084,7 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         <div className="dd proxy-dd">{contract.verification?.status === 'verified'
           ? <>
               <span className="badge ok">✓ Verified{contract.verification.matchType === 'exact_match' ? ' (exact match)' : ' (match)'}</span>
-              {contract.verification.supersededBytecode && <span className="pill-badge" style={neutralBadge} title="The code at this address changed after verification (CREATE2 redeploy) — the verified source describes the previous bytecode">superseded bytecode</span>}
+              {contract.verification.supersededBytecode && <span className="pill-badge" style={neutralBadge} title="The code changed after it was verified. The source shown is for the old code, not the one running now">superseded bytecode</span>}
             </>
           : <>
               <span className="badge" style={neutralBadge}>Unverified</span>
@@ -1125,7 +1123,7 @@ export function ProxyMultisigSection({ proxy, multisig, memberships, now, blockS
               <>
                 <div className="dt">Pure proxy</div>
                 <div className="dd proxy-dd">
-                  <span className="muted">Keyless account created by</span>
+                  <span className="muted">Has no key of its own, created by</span>
                   <AddrPill account={proxy.isPure.creator} />
                   <span className="mono"><MomentLink at={proxy.isPure} now={now} /></span>
                 </div>
@@ -1133,13 +1131,13 @@ export function ProxyMultisigSection({ proxy, multisig, memberships, now, blockS
             )}
             {proxy.delegates.length > 0 && (
               <>
-                <div className="dt" title="Accounts allowed to submit calls on behalf of this account">Controlled by</div>
+                <div className="dt" title="Accounts that can act for this account, within the type shown">Its proxies</div>
                 <div className="dd proxy-dd">{proxy.delegates.map((r, i) => <ProxyRelationRow key={`${r.account.accountId}-${r.proxyType}-${i}`} rel={r} blockSec={blockSec} />)}</div>
               </>
             )}
             {proxy.delegatorOf.length > 0 && (
               <>
-                <div className="dt" title="Accounts this account may submit calls for">Proxy for</div>
+                <div className="dt" title="Accounts this account can act for, within the type shown">Can act for</div>
                 <div className="dd proxy-dd">{proxy.delegatorOf.map((r, i) => <ProxyRelationRow key={`${r.account.accountId}-${r.proxyType}-${i}`} rel={r} blockSec={blockSec} />)}</div>
               </>
             )}

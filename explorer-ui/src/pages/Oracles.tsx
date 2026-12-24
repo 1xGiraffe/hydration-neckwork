@@ -9,7 +9,7 @@ import { Age, AssetMini, ConsumerList, DeviationCell, Dur, FeedValue, MiniBars, 
 import { ageNow, isUsdPair, KIND_LABEL, sourceHref } from '../components/oracleFormat'
 import { useOraclesOverview, type EmaSourceRow, type OracleChange, type OracleFeedRow, type OraclesOverview } from '../api/oracles'
 import { fmtDuration } from '../utils/dca'
-import { splitFeeds } from './oraclesModel'
+import { sourceText, splitFeeds } from './oraclesModel'
 
 // /oracles — which prices Hydration takes from outside or from its own oracles,
 // who delivers them, whether they are fresh, and whether they agree with the
@@ -37,7 +37,7 @@ function MarketsSection({ d, now }: { d: OraclesOverview; now: number }) {
   const market = markets.find(m => m.key === picked) ?? markets[0]
   return (
     <>
-      <SecTitle title="Money market prices" subtitle="what each market's AaveOracle prices its reserves at, against the explorer's market price" />
+      <SecTitle title="Money market prices" subtitle="the prices loans and collateral are valued at, next to the market price" />
       {markets.length > 1 && (
         <div className="liq-filter">
           <div className="seg-bar" role="group" aria-label="Market">
@@ -50,14 +50,14 @@ function MarketsSection({ d, now }: { d: OraclesOverview; now: number }) {
       )}
       <div className="panel">
         <table className="tbl orc-tbl">
-          <thead><tr><th>Asset</th><th className="r">Oracle price</th><th className="r">Market price</th><th className="r">Deviation</th><th>Source</th><th className="r">Updated</th></tr></thead>
+          <thead><tr><th>Asset</th><th className="r">Oracle price</th><th className="r">Market price</th><th className="r">Difference</th><th>Source</th><th className="r">Updated</th></tr></thead>
           <tbody>
-            {!market ? <EmptyRow cols={6}>The live oracle read is not available yet</EmptyRow> : market.reserves.map(r => (
+            {!market ? <EmptyRow cols={6}>The oracle prices are not available yet</EmptyRow> : market.reserves.map(r => (
               <tr key={r.reserve}>
-                <td data-label="Asset"><Link to={paths.asset(r.asset.assetId)} className="orc-asset-link"><AssetMini asset={r.asset} size={20} /></Link></td>
+                <td data-label="Asset">{r.asset.assetId >= 0 ? <Link to={paths.asset(r.asset.assetId)} className="orc-asset-link"><AssetMini asset={r.asset} size={20} /></Link> : <AssetMini asset={r.asset} size={20} />}</td>
                 <td data-label="Oracle price" className="r mono"><FeedValue value={r.oraclePrice} usd /></td>
                 <td data-label="Market price" className="r mono" title={r.marketNote ?? undefined}>{r.marketPrice != null ? <FeedValue value={String(r.marketPrice)} usd /> : <span className="mono muted">{r.marketNote?.startsWith('No venue') ? 'oracle only' : '—'}</span>}</td>
-                <td data-label="Deviation" className="r mono"><DeviationCell pct={r.deviationPct} /></td>
+                <td data-label="Difference" className="r mono"><DeviationCell pct={r.deviationPct} /></td>
                 <td data-label="Source"><SourceCell s={r.source} /></td>
                 <td data-label="Updated" className="r mono orc-updated" title={r.source.note ?? undefined}>
                   <StatusDot status={r.source.status} />
@@ -72,9 +72,9 @@ function MarketsSection({ d, now }: { d: OraclesOverview; now: number }) {
       </div>
       {market && (
         <div className="orc-sub muted">
-          AaveOracle <Link to={paths.account(market.oracle ?? '')} className="hash">{F.shortAddr(market.oracle)}</Link>
-          {market.fallbackOracle ? <> · fallback <Link to={paths.account(market.fallbackOracle)} className="hash">{F.shortAddr(market.fallbackOracle)}</Link></> : ' · no fallback oracle'}
-          {d.asOf.liveBlock != null && <> · read at block <Link to={paths.block(d.asOf.liveBlock)} className="hash">{F.int(d.asOf.liveBlock)}</Link></>}
+          Price contract <Link to={paths.account(market.oracle ?? '')} className="hash">{F.shortAddr(market.oracle)}</Link>
+          {market.fallbackOracle ? <> · backup <Link to={paths.account(market.fallbackOracle)} className="hash">{F.shortAddr(market.fallbackOracle)}</Link></> : ' · no backup'}
+          {d.asOf.liveBlock != null && <> · as of block <Link to={paths.block(d.asOf.liveBlock)} className="hash">{F.int(d.asOf.liveBlock)}</Link></>}
         </div>
       )}
     </>
@@ -85,7 +85,7 @@ function PegsSection({ d, now }: { d: OraclesOverview; now: number }) {
   if (!d.pegs.length) return null
   return (
     <>
-      <SecTitle title="Stableswap pegs" subtitle="pools whose peg multiplier is read from an oracle" />
+      <SecTitle title="Stableswap pegs" subtitle="pools that take the exchange rate between their assets from an oracle" />
       <div className="panel">
         <table className="tbl orc-tbl">
           <thead><tr><th>Pool</th><th>Pegged asset</th><th className="r">Peg now</th><th>Source</th><th className="r">Source value</th><th className="r">Updated</th></tr></thead>
@@ -127,9 +127,9 @@ function FeedRowView({ f, builtAt, now }: { f: OracleFeedRow; builtAt: string; n
       <td data-label="Latest" className="r mono"><FeedValue value={f.latestValue} usd={usd} /></td>
       <td data-label="Updated" className="r mono">{f.status === 'static' ? <span className="muted">once, {f.updatedAt?.slice(0, 10)}</span> : <Age sec={ageNow(f.ageSec, builtAt, now)} at={f.updatedAt} />}</td>
       <td data-label="24H" className="r mono">{F.int(f.cadence.updates24h)}</td>
-      <td data-label="Median interval" className="r mono"><Dur sec={f.cadence.medianIntervalSec} /></td>
+      <td data-label="Usual gap" className="r mono"><Dur sec={f.cadence.medianIntervalSec} /></td>
       <td data-label="Longest gap" className="r mono"><Dur sec={f.cadence.longestGapSec} /></td>
-      <td data-label="Pusher">{f.pushers[0] ? <AddrPill account={f.pushers[0].account} noCopy /> : <span className="mono muted">{f.provider === 'XCM / scheduled call' ? 'runtime' : '—'}</span>}</td>
+      <td data-label="Sent by">{f.pushers[0] ? <AddrPill account={f.pushers[0].account} noCopy /> : <span className="mono muted">{f.provider === 'XCM / scheduled call' ? 'runtime' : '—'}</span>}</td>
       <td data-label="Used by"><ConsumerList consumers={f.consumers} /></td>
     </tr>
   )
@@ -141,14 +141,14 @@ function FeedsSection({ d, now }: { d: OraclesOverview; now: number }) {
   const rows = showFolded ? [...shown, ...folded] : shown
   return (
     <>
-      <SecTitle title="Push feeds" subtitle="every price delivered to Hydration by a transaction: DIA keys and Chainlink-style aggregators" />
+      <SecTitle title="Push feeds" subtitle="prices sent to Hydration from outside" />
       <div className="panel">
         <table className="tbl orc-tbl orc-feeds-tbl">
           <thead><tr>
             <th>Feed</th><th>Provider</th><th className="r">Latest</th><th className="r">Updated</th><th className="r">24H</th>
-            <th className="r" title="Median interval between updates over the feed's last 30 days of updates">Median interval</th>
-            <th className="r" title="Longest interval between two updates over the same 30 days">Longest gap</th>
-            <th>Pusher</th><th>Used by</th>
+            <th className="r" title="Typical time between two updates (median, last 30 days of updates)">Usual gap</th>
+            <th className="r" title="Longest time between two updates in the same 30 days">Longest gap</th>
+            <th>Sent by</th><th>Used by</th>
           </tr></thead>
           <tbody>
             {!rows.length ? <EmptyRow cols={9}>No feed has published yet</EmptyRow> : rows.map(f => <FeedRowView key={f.feedId} f={f} builtAt={d.asOf.now} now={now} />)}
@@ -179,12 +179,12 @@ function EmaSourceRows({ s, days, open, onToggle, builtAt, now }: { s: EmaSource
         <tr className="orc-pairs-row">
           <td colSpan={5}>
             <table className="tbl orc-pairs-tbl">
-              <thead><tr><th>Pair</th><th className="r">Price (Short)</th><th className="r">Updated</th><th className="r">Updates 24H</th><th>Used by</th></tr></thead>
+              <thead><tr><th>Pair</th><th className="r">Price</th><th className="r">Updated</th><th className="r">Updates 24H</th><th>Used by</th></tr></thead>
               <tbody>
                 {s.pairRows.map(p => (
                   <tr key={p.feedId} {...rowNav(paths.oracle(p.feedId))}>
                     <td data-label="Pair"><span className="orc-pool"><AssetMini asset={p.assetB} size={16} /><span className="muted">/</span><AssetMini asset={p.assetA} size={16} /></span></td>
-                    <td data-label="Price (Short)" className="r mono">{p.price != null ? <>1 {p.assetB.symbol} = <FeedValue value={p.price} usd={false} /> {p.assetA.symbol}</> : '—'}</td>
+                    <td data-label="Price" className="r mono">{p.price != null ? <>1 {p.assetB.symbol} = <FeedValue value={p.price} usd={false} /> {p.assetA.symbol}</> : '—'}</td>
                     <td data-label="Updated" className="r mono"><Age sec={ageNow(p.ageSec, builtAt, now)} at={p.updatedAt} /></td>
                     <td data-label="Updates 24H" className="r mono">{F.int(p.updates24h)}</td>
                     <td data-label="Used by"><ConsumerList consumers={p.consumers} empty="—" /></td>
@@ -206,7 +206,7 @@ function EmaSection({ d, now }: { d: OraclesOverview; now: number }) {
   return (
     <>
       <div className="sec-title-row">
-        <SecTitle title="On-chain EMA oracle" subtitle="EmaOracle updates per source — the venues' own prices, and Bifrost's vDOT rate pushed over XCM" />
+        <SecTitle title="On-chain EMA oracle" subtitle="moving averages of prices traded on Hydration, plus Bifrost's vDOT rate" />
         <div className="tabs" role="tablist" aria-label="Daily bars">
           {([7, 30] as const).map(n => <button key={n} role="tab" aria-selected={days === n} className={days === n ? 'tab active' : 'tab'} onClick={() => setDays(n)}>{n}D</button>)}
         </div>
@@ -237,7 +237,7 @@ function LinkLabel({ l }: { l: { address: string; label: string; feedId: string 
   const to = sourceHref(l)
   // Two feeds can share a label (a PRIME/USD replaced by another PRIME/USD), so the contract rides beside it.
   const addr = /^0x[0-9a-f]{40}$/.test(l.address) && !l.label.startsWith('0x') ? <span className="muted mono orc-feed-addr"> {F.shortAddr(l.address)}</span> : null
-  return <span>{to ? <Link to={to} className="hash">{l.label}</Link> : <span>{l.label}</span>}{addr}</span>
+  return <span>{to ? <Link to={to} className="hash">{sourceText(l.label)}</Link> : <span>{sourceText(l.label)}</span>}{addr}</span>
 }
 
 function ChangesSection({ d, now }: { d: OraclesOverview; now: number }) {
@@ -245,7 +245,7 @@ function ChangesSection({ d, now }: { d: OraclesOverview; now: number }) {
   const rows = d.changes.slice(page * CHANGES_PER_PAGE, (page + 1) * CHANGES_PER_PAGE)
   return (
     <>
-      <SecTitle title="Source changes" subtitle="every AaveOracle source set, stableswap peg source change and DIA updater change, newest first" />
+      <SecTitle title="Source changes" subtitle="when a market, pool or DIA feed switched its source" />
       <div className="panel">
         <table className="tbl orc-tbl">
           <thead><tr><th>When</th><th>What</th><th>From</th><th>To</th><th className="r">Block</th></tr></thead>
@@ -291,12 +291,12 @@ export function Oracles() {
 
       <div className="hdx-cards" style={{ marginTop: 0 }}>
         {d && k ? <>
-          <Card k="Live feeds" v={F.int(k.liveFeeds)} s="published inside their own cadence" />
+          <Card k="Live feeds" v={F.int(k.liveFeeds)} s="updating on time" />
           <Card k="Stale feeds" v={<span style={k.staleFeeds ? { color: 'var(--amber-text)' } : undefined}>{F.int(k.staleFeeds)}</span>}
-            s={<>{staleNames.length ? `read by a market or pool: ${staleNames.join(', ')}` : 'none that a market or pool reads'}{k.staleUnused ? ` · ${k.staleUnused} more nothing reads` : ''}</>} />
-          <Card k="Updates · 24H" v={F.int(k.updates24h)} s={`${F.int(diaUpdates)} DIA · ${F.int(k.updates24h - diaUpdates)} push feed`} />
-          <Card k="Largest deviation" v={dev ? <span style={Math.abs(dev.deviationPct) > 3 ? { color: 'var(--red-text)' } : Math.abs(dev.deviationPct) > 1 ? { color: 'var(--amber-text)' } : undefined}>{dev.asset.symbol} {(dev.deviationPct >= 0 ? '+' : '') + dev.deviationPct.toFixed(2)}%</span> : '—'}
-            s={dev ? `oracle vs market, ${d.markets.find(m => m.key === dev.market) ? MARKET_LABEL(dev.market, d.markets.find(m => m.key === dev.market)!.label) : dev.market} market` : 'no reserve has both prices'} />
+            s={<>{staleNames.length ? `used by a market or pool: ${staleNames.join(', ')}` : 'none used by a market or pool'}{k.staleUnused ? ` · ${k.staleUnused} unused` : ''}</>} />
+          <Card k="Updates · 24H" v={F.int(k.updates24h)} s={`${F.int(diaUpdates)} DIA · ${F.int(k.updates24h - diaUpdates)} other feeds`} />
+          <Card k="Largest difference" v={dev ? <span style={Math.abs(dev.deviationPct) > 3 ? { color: 'var(--red-text)' } : Math.abs(dev.deviationPct) > 1 ? { color: 'var(--amber-text)' } : undefined}>{dev.asset.symbol} {(dev.deviationPct >= 0 ? '+' : '') + dev.deviationPct.toFixed(2)}%</span> : '—'}
+            s={dev ? `oracle and market price, ${d.markets.find(m => m.key === dev.market) ? MARKET_LABEL(dev.market, d.markets.find(m => m.key === dev.market)!.label) : dev.market} market` : 'no asset has both prices'} />
         </> : [0, 1, 2, 3].map(i => <div key={i} className="hdx-card"><ChartSkeleton h={56} /></div>)}
       </div>
 
@@ -310,19 +310,17 @@ export function Oracles() {
 
       <div className="liq-foot muted orc-foot">
         <p>
-          <strong>Oracle price</strong> is what the market's AaveOracle returns now (getAssetPrice, read with every source at one pinned block every five minutes).
-          {' '}<strong>Market price</strong> is the explorer's own price from Hydration's venues; a reserve no venue prices (WBTC) has none, because the explorer values it at this oracle.
+          <strong>Oracle price</strong>: what the money market uses, checked every five minutes.
+          {' '}<strong>Market price</strong>: from trades on Hydration. An asset that is not traded here shows none.
         </p>
         <p>
-          <strong>DIA adapters</strong> read their key on every call, so their round is the current block and their updatedAt the key's last DIA update — freshness here is that update.
-          {' '}<strong>Composite</strong> adapters ({KIND_LABEL.composite.toLowerCase()}: vDOT, GDOT, GETH, 3-Pool, GSOL, HEURC, stHDX) have no rounds; they answer the product of a ratio source and a USD source, re-checked at the read block, and age with their older input.
-          {' '}<strong>Computed on call</strong> adapters (uBIL's BIL / USD) answer from inputs they do not name, with the current block as their round: always current, never with a history to judge.
-          {' '}The vDOT peg oracle answers Bifrost's EMA rate times a discount feed; its own updatedAt is frozen by design, so its freshness is the Bifrost EMA's XCM pushes.
+          <strong>{KIND_LABEL.composite}</strong>: two sources multiplied, as old as the older one.
+          {' '}<strong>{KIND_LABEL.computed}</strong>: calculated each time it is used, so it has no update history to check.
         </p>
         <p>
-          <strong>Stale</strong> means older than the feed's heartbeat + grace: the heartbeat is the longest gap it showed over its last 30 days of updates (24H for a heartbeat feed like USDC/USD), the grace 10 % of it, at least 15 min;
-          below three updates it is judged against a 24H heartbeat. <strong>Retired</strong>: no update for {d ? fmtDuration(d.rules.retiredAfterSec) : '30 days'}. <strong>Never updated</strong>: a feed that has published fewer than three values in its life — set by hand, not streamed.
-          {' '}EMA counts cover the last 30 days{d?.history.emaCoveredFrom ? ` (from ${d.history.emaCoveredFrom.slice(0, 10)})` : ''}.
+          <strong>Stale</strong>: no update for longer than the feed's longest gap in 30 days, plus 10% (at least 15 min).
+          {' '}<strong>Retired</strong>: no update for {d ? fmtDuration(d.rules.retiredAfterSec) : '30 days'}.
+          {' '}<strong>Never updated</strong>: fewer than three values ever, set by hand.
         </p>
       </div>
     </div>

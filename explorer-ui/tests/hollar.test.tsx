@@ -96,11 +96,11 @@ describe('Hollar dashboard page', () => {
     expect(html).toContain('Stability Module')
     expect(html).toContain('Liquidity')
     expect(html).toContain('Arbitrage')
-    expect(html).toContain('HSM trades')
+    expect(html).toContain('Trades with the module')
 
     // ribbon values
     expect(html).toContain('$1.00') // F.priceUsd rounds stablecoin prices to 2dp
-    expect(html).toContain('+13 bps') // peg deviation, amber band (>10, <=50)
+    expect(html).toContain('+0.13%') // distance from the peg, amber band (>10, <=50)
     expect(html.replace(/<[^>]+>/g, '')).toContain('10.3M HOLLAR') // total supply
     expect(html).toContain('4,215') // holders
     expect(html).toContain('$273k') // HSM reserves USD
@@ -140,9 +140,9 @@ describe('Hollar dashboard page', () => {
     const html = renderToStaticMarkup(<QueryClientProvider client={queryClient}><Hollar /></QueryClientProvider>)
 
     expect(html).toContain('Reserves')
-    expect(html).toContain('collateral held by the module, since launch')
+    expect(html).toContain('stablecoins held by the module, since launch')
     // The head of the stack is the module's reserves today: 193k + 0.
-    expect(html.replace(/<[^>]+>/g, '')).toContain('The module holds 193k tokens of collateral today')
+    expect(html.replace(/<[^>]+>/g, '')).toContain('The module holds 193k stablecoins now')
   })
 
   it('renders one peg section: the full-era chart with a filled intraweek range', () => {
@@ -156,10 +156,10 @@ describe('Hollar dashboard page', () => {
     expect(html).not.toContain('of hourly closes')
     expect(html).toContain('Last 30 days')
     expect(html).toContain('$0.9968 – $1.0021')
-    expect(html).toContain('96.4% within ±25 bps')
+    expect(html).toContain('96.4% within 0.25% of $1')
     // Since-launch stats stay.
     expect(html).toContain('81.4%')
-    expect(html).toContain('98 bps')
+    expect(html).toContain('0.98%')
 
     // The weekly low/high pair draws as one filled envelope, not two full lines.
     expect(html).toContain('Weekly range')
@@ -192,7 +192,7 @@ describe('Hollar borrowing section', () => {
     expect(text).not.toContain('Created by other contracts')
     // Debt (interest included) and the principal minted against it are both stated.
     expect(text).toContain('2.9M HOLLAR')
-    expect(text).toContain('2.8M of it minted as principal')
+    expect(text).toContain('2.8M without it')
     expect(html).toContain('data-zoom-key="zdebt"')
     // The HSM bar charts are zoomable too.
     expect(html).toContain('data-zoom-key="zarb"')

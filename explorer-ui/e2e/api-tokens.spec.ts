@@ -30,9 +30,9 @@ test('minting shows the secret exactly once; the list keeps only the prefix', as
   await expect(reveal).toBeVisible()
   const raw = (await reveal.textContent()) ?? ''
   expect(raw).toMatch(/^hdd_[0-9a-f]{64}$/)
-  await expect(page.locator('.dialog')).toContainText("You won't see this token again")
+  await expect(page.locator('.dialog')).toContainText("You won't see it again")
 
-  await page.getByRole('button', { name: 'Done — I stored it' }).click()
+  await page.getByRole('button', { name: 'I saved it' }).click()
 
   // The list row carries the label and the PREFIX — the secret is gone from
   // the page for good.

@@ -71,7 +71,7 @@ export function DcaExecution({ height, eventIndex }: { height: number; eventInde
           {data.who && <><div className="dt">Owner</div><div className="dd"><AddrPill account={data.who} /></div></>}
           {/* An execution the scheduler ran has no extrinsic of its own, so its
               moment links to the block it ran in. */}
-          <div className="dt">When</div><div className="dd mono"><MomentLink at={data} now={now} /> <FinalizedBadge finalized={data.blockHeight <= (stats?.finalizedBlock ?? -1)} /></div>
+          <div className="dt">When</div><div className="dd mono"><MomentLink at={data} now={now} /> {stats && <FinalizedBadge finalized={data.blockHeight <= stats.finalizedBlock} />}</div>
           <div className="dt">Event</div><div className="dd mono"><Link to={paths.event(`${data.blockHeight}-${data.eventIndex}`)} className="hash">{data.blockHeight}-{data.eventIndex}</Link></div>
           {data.extrinsicIndex != null && <><div className="dt">Extrinsic</div><div className="dd mono"><Link to={paths.extrinsic(`${data.blockHeight}-${data.extrinsicIndex}`)} className="hash">{data.blockHeight}-{data.extrinsicIndex}</Link></div></>}
         </div></div>

@@ -237,7 +237,8 @@ export function FilterZone({ fields, values, onChange, onClear, extra }: { field
       <div id={filtersId} className={`filters ${open ? '' : 'hidden'}`}>
         {fields.map(f => {
           const label = f.title ?? f.placeholder ?? f.key
-          if (f.kind === 'date') return <input {...noAutofill} key={f.key} type="date" value={values[f.key] || ''} onChange={e => onChange(f.key, e.target.value)} title={f.title} aria-label={label} />
+          // Two empty date boxes look the same, so each one says which end it is.
+          if (f.kind === 'date') return <label className="filter-date" key={f.key}>{f.key === 'to' ? 'To' : 'From'}<input {...noAutofill} type="date" value={values[f.key] || ''} onChange={e => onChange(f.key, e.target.value)} title={f.title} aria-label={label} /></label>
           if (f.kind === 'number' || f.kind === 'text') {
             const value = values[f.key] || ''
             return <DebouncedInput key={f.key} type={f.kind} placeholder={f.placeholder} value={value} onCommit={v => onChange(f.key, v)} title={f.title} label={label} width={f.width} />

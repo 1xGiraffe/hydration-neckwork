@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react'
-import { ORDER_STATE_TONE } from '../components/positions/ordersFormat'
+import { ORDER_STATE_TONE, orderStateText } from '../components/positions/ordersFormat'
 import { useIntentOrder, useStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
@@ -118,7 +118,7 @@ function OrderLine({ data, cadence }: { data: IntentOrderDetail; cadence: number
   }
   return (
     <div className="dca-order">
-      sells <AssetAmount asset={assetIn} raw={order.amountIn} /> for ≥ <AssetAmount asset={assetOut} raw={order.amountOut} />
+      sells <AssetAmount asset={assetIn} raw={order.amountIn} /> for at least <AssetAmount asset={assetOut} raw={order.amountOut} />
     </div>
   )
 }
@@ -158,7 +158,7 @@ export function Intent({ intentId }: { intentId: string }) {
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Intents', to: paths.intents() }, { label: title }]} />
         <h1 className="page-title">{title}
-          {data && <span className="sub">{data.status}</span>}
+          {data && <span className="sub">{orderStateText(data.status)}</span>}
         </h1>
       </div>
       {isError ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>Intent not found</div>
@@ -171,18 +171,18 @@ export function Intent({ intentId }: { intentId: string }) {
                   label={pct != null
                     ? <span className="pr-pct">{Math.round(pct)}<span className="pr-unit">%</span></span>
                     : <span className="pr-runs mono">{F.int(data.fillsTotal)}×</span>}
-                  title={pct == null ? 'No budget to measure against — the ring counts its trades'
+                  title={pct == null ? 'No fixed budget, so this counts trades'
                     : data.order.kind === 'dca' ? `${pct.toFixed(1)}% of the budget spent` : `${pct.toFixed(1)}% of the order filled`}
                 />
                 <div className="dca-hero-body">
                   <OrderLine data={data} cadence={cadence} />
                   <div className="dca-hero-facts">
-                    <span className="dca-state" style={{ color: STATUS_TONE[data.status] }}>● {data.status}</span>
-                    {data.order.partial && <span>partial fills</span>}
+                    <span className="dca-state" style={{ color: STATUS_TONE[data.status] }}>● {orderStateText(data.status)}</span>
+                    {data.order.partial && <span>can fill in parts</span>}
                     {data.order.deadlineMs != null && live && <span>expires <span className="mono">{deadlineText(data.order.deadlineMs, now)}</span></span>}
                     {countdown && <span>{countdown.secondsUntil > 0
                       ? <>next in <span className="mono">{fmtDuration(countdown.secondsUntil, { seconds: true })}</span></>
-                      : <span title="Its eligible block is at the head — the trade is awaiting a solution">next trade due</span>}</span>}
+                      : <span title="It is time for the next trade. It runs once it can fill within the order’s limits.">next trade due</span>}</span>}
                     <span className="muted"><span className="mono">{F.int(data.fillsTotal)}</span> {data.fillsTotal === 1 ? 'fill' : 'fills'}</span>
                   </div>
                 </div>
@@ -192,19 +192,19 @@ export function Intent({ intentId }: { intentId: string }) {
                 {/* The terms */}
                 {data.order.kind === 'swap' && <>
                   <div className="dt">Limit</div>
-                  <div className="dd">≥ <AssetAmount asset={data.assetOut} raw={data.order.amountOut} />
+                  <div className="dd"><span className="muted">at least</span> <AssetAmount asset={data.assetOut} raw={data.order.amountOut} />
                     <LimitPrice data={data} />
                   </div>
                   <div className="dt">Partial fills</div>
                   <div className="dd">{data.order.partial
                     ? <>allowed{data.order.partialMin != null && !isZero(data.order.partialMin) && <span className="muted"> · at least <span className="mono"><Amt raw={data.order.partialMin} dec={data.assetIn.decimals} /> {data.assetIn.symbol}</span> per fill</span>}</>
-                    : <span className="muted">not allowed · settles in one fill or not at all</span>}
+                    : <span className="muted">not allowed · fills all at once or not at all</span>}
                   </div>
                 </>}
                 {data.order.kind === 'dca' && <>
                   {data.order.period > 0 && <>
                     <div className="dt">Every</div>
-                    <div className="dd" title="Estimated from the chain’s current block time">
+                    <div className="dd" title="Estimated from today’s block time">
                       <span className="mono">~{fmtDuration(cadence)}</span>
                       <span className="muted mono dca-blocks">· {F.int(data.order.period)} blocks</span>
                     </div>
@@ -215,7 +215,7 @@ export function Intent({ intentId }: { intentId: string }) {
                   {data.order.budget != null && <>
                     <div className="dt">Budget</div>
                     <div className="dd"><AssetAmount asset={data.assetIn} raw={data.order.budget} />
-                      {data.dca?.remainingBudget != null && <span className="muted mono" title="Left of the budget — what this intent still has to spend">
+                      {data.dca?.remainingBudget != null && <span className="muted mono">
                         {' · '}<Amt raw={data.dca.remainingBudget} dec={data.assetIn.decimals} /> {data.assetIn.symbol} left
                       </span>}
                     </div>
@@ -232,7 +232,7 @@ export function Intent({ intentId }: { intentId: string }) {
                       rolling intent does not render. */}
                   {!isZero(data.order.amountIn) && !isZero(data.order.amountOut) && <>
                     <div className="dt">Limit</div>
-                    <div className="dd">≥ <AssetAmount asset={data.assetOut} raw={data.order.amountOut} />
+                    <div className="dd"><span className="muted">at least</span> <AssetAmount asset={data.assetOut} raw={data.order.amountOut} />
                       <span className="muted"> per trade</span>
                       <LimitPrice data={data} />
                     </div>
@@ -241,7 +241,7 @@ export function Intent({ intentId }: { intentId: string }) {
                 {data.order.slippagePpm > 0 && <>
                   <div className="dt">Slippage</div>
                   <div className="dd"><span className="mono">{fmtPermill(data.order.slippagePpm)}</span>
-                    <span className="muted"> · tolerated when a fill settles</span>
+                    <span className="muted"> · allowed per trade</span>
                   </div>
                 </>}
                 {/* A MatchFirstSwap waits this long for an opposite intent to trade
@@ -249,7 +249,7 @@ export function Intent({ intentId }: { intentId: string }) {
                 {data.order.matchUntilMs != null && <>
                   <div className="dt">Match first</div>
                   <div className="dd mono">{deadlineText(data.order.matchUntilMs, now)}
-                    <span className="muted"> · {deadlineDate(data.order.matchUntilMs)} · waits for an opposite intent until then, then fills from the pools</span>
+                    <span className="muted"> · {deadlineDate(data.order.matchUntilMs)} · looks for a matching order until then, then uses the pools</span>
                   </div>
                 </>}
                 {/* A term of the order, live or settled — so "Deadline", not "Expires",
@@ -276,7 +276,7 @@ export function Intent({ intentId }: { intentId: string }) {
                   <div className="dt">Next trade</div>
                   <div className="dd"><span className="mono">{countdown
                     ? countdown.secondsUntil > 0 ? `in ${fmtDuration(countdown.secondsUntil, { seconds: true })}` : 'due'
-                    : nextDue ? 'due' : 'eligible'}</span>
+                    : nextDue ? 'due' : 'planned'}</span>
                     <span className="muted mono dca-blocks"> · from block <Link to={paths.block(data.dca.nextEligibleBlock)} className="hash">{F.int(data.dca.nextEligibleBlock)}</Link></span>
                     {countdown && countdown.secondsUntil > 0 && <span className="muted"> · ~{new Date(countdown.etaMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>}
                   </div>
@@ -284,7 +284,7 @@ export function Intent({ intentId }: { intentId: string }) {
                 {data.order.forwardContract && <>
                   <div className="dt">Forwarded to</div>
                   <div className="dd mono wrap-anywhere"><Link to={paths.account(data.order.forwardContract)} className="hash">{F.shortAddr(data.order.forwardContract)}</Link>
-                    <span className="muted"> · the contract each fill is delivered to</span>
+                    <span className="muted"> · the contract that receives each fill</span>
                   </div>
                 </>}
 
@@ -297,7 +297,7 @@ export function Intent({ intentId }: { intentId: string }) {
                 {data.migratedFrom != null && <>
                   <div className="dt">Migrated from</div>
                   <div className="dd"><Link to={paths.dcaSchedule(data.migratedFrom)} className="hash">DCA schedule #{F.int(data.migratedFrom)}</Link>
-                    <span className="muted"> · runtime 443 moved live schedules onto ICE intents</span>
+                    <span className="muted"> · the old order this one continues</span>
                   </div>
                 </>}
                 <div className="dt">Submitted in</div>
@@ -313,8 +313,8 @@ export function Intent({ intentId }: { intentId: string }) {
                       const total = Math.max(data.links.solutions.length, data.fillsTotal)
                       const rest = total - Math.min(SOLUTION_LINKS_SHOWN, data.links.solutions.length)
                       return rest > 0
-                        ? <span className="muted"> · +{F.int(rest)} earlier · {F.int(total)} solutions filled it; each fill below links its own</span>
-                        : <span className="muted"> · {total === 1 ? 'the solution' : 'the solutions'} that filled it</span>
+                        ? <span className="muted"> · +{F.int(rest)} earlier, see the fills below</span>
+                        : null
                     })()}
                   </div>
                 </>}
@@ -335,13 +335,13 @@ export function Intent({ intentId }: { intentId: string }) {
             <Pager page={page} totalPages={Math.max(1, Math.ceil(data.fillsTotal / PAGE))} hasNext={(page + 1) * PAGE < data.fillsTotal} onPage={setPage} />
 
             {data.callbacks.length > 0 && <>
-              <div className="sec-title" style={{ marginTop: 22 }}>Callbacks</div>
+              <div className="sec-title" style={{ marginTop: 22 }}>Callbacks <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· calls that run after a fill</span></div>
               <div className="panel"><table className="tbl">
-                <thead><tr><th>Queue</th><th>Queued</th><th className="r">Fee</th><th>Result</th></tr></thead>
+                <thead><tr><th>ID</th><th>Queued</th><th className="r">Fee</th><th>Result</th></tr></thead>
                 <tbody>
                   {data.callbacks.map(c => (
                     <tr key={c.queueId}>
-                      <td className="mono" data-label="Queue" title={c.queueId}>{F.shortHash(c.queueId)}</td>
+                      <td className="mono" data-label="ID" title={c.queueId}>{F.shortHash(c.queueId)}</td>
                       <td className="mono" data-label="Queued"><MomentLink at={{ blockHeight: c.queuedAt.block, extrinsicIndex: c.queuedAt.extrinsicIndex, timestamp: c.queuedAt.timestamp }} now={now} /></td>
                       {/* `LazyExecutor.Queued.fees` is `pallet_transaction_payment::compute_fee`
                           output — the same quantity as `TransactionFeePaid.actualFee`, always
@@ -352,7 +352,7 @@ export function Intent({ intentId }: { intentId: string }) {
                           ? <span style={{ color: 'var(--green-text)' }}>executed</span>
                           : <span style={{ color: 'var(--red-text)' }}>failed{c.executed.error && <span className="muted"> · {c.executed.error}</span>}</span>}
                           <span className="muted mono"> · block <Link to={paths.block(c.executed.block)} className="hash">{F.int(c.executed.block)}</Link></span></>
-                        : <span className="muted">queued — not executed yet</span>}</td>
+                        : <span className="muted">queued, not run yet</span>}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -3,20 +3,20 @@ import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { xcDestinationTitle } from '../pageTitles'
 import { paths } from '../router'
-import { Crumbs, Usd, Amt, F, AssetIcon, AssetDetailSkeleton, Dash, rowNav, EmptyRow } from '../components/ui'
+import { ApiError } from '../api/explorer'
+import { Crumbs, Usd, Amt, F, AssetIcon, AssetDetailSkeleton, Dash, rowNav, EmptyRow, LoadError } from '../components/ui'
 import { ActivityTable } from '../components/ActivityTable'
 
 // A cross-chain swap's destination: an asset that lives on NEAR or Zcash and is
-// reachable from Hydration only by selling into it.
+// delivered there by swaps that leave Hydration.
 //
-// Deliberately NOT an asset page. Hydration has no holders of ZEC, no pool in it,
-// no supply of it and no price feed for it, so an asset page's panels would be
-// blank or borrowed. This page states what is actually knowable — what the thing
-// is, a reference price from a venue that lists it, and the swaps that delivered
-// it — and says outright that the asset is not held here.
+// Deliberately NOT an asset page, even where Hydration also lists a token of the
+// same name: it states what is known about the outgoing swaps (a reference price
+// from a venue that lists the asset, and what was sold and delivered) and nothing
+// about holders, pools or supply here.
 
 export function XcDestination({ slug }: { slug: string }) {
-  const { data, isLoading, isError } = useXcDestination(slug)
+  const { data, error, isLoading, isError, refetch } = useXcDestination(slug)
   const now = useNow()
   useDocumentTitle(data ? xcDestinationTitle(data.destination.symbol) : null)
 
@@ -37,56 +37,59 @@ export function XcDestination({ slug }: { slug: string }) {
         </div>
       </div>
 
-      {isError ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>Unknown cross-chain destination</div>
+      {isError && !data
+        ? error instanceof ApiError && error.status === 404
+          ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>No cross-chain swaps go to “{slug}”</div>
+          : <LoadError title="Couldn’t load this page" onRetry={() => { void refetch() }} />
         : isLoading || !data ? <AssetDetailSkeleton /> : (
           <>
-            {/* Said first and plainly, because the page sits in the asset list and
-                everything else here would otherwise read as an asset's figures. */}
+            {/* Said first, because everything below would otherwise read as the
+                figures of an asset on Hydration. */}
             <div className="xc-note">
-              <strong>{data.destination.symbol}</strong> lives on {data.destination.chainName}, not on Hydration.
-              You cannot hold it, trade it or provide liquidity in it here — there are no holders, no pools and no supply to show.
-              What Hydration can do is <em>swap out</em> into it: an order sells an asset here and a solver network delivers {data.destination.symbol} on its own chain.
+              Swaps that leave Hydration: you sell an asset here and receive <strong>{data.destination.symbol}</strong> on {data.destination.chainName}. All figures below count only these swaps.
             </div>
 
             {/* `.dl` is a two-column grid whose cells ARE the `.dt`/`.dd` elements —
                 wrapping each pair in a div leaves both unstyled and unpadded. */}
             <div className="detail-card"><div className="dl">
               <div className="dt">Chain</div>
-              <div className="dd">{data.destination.chainName} <span className="muted mono">{data.destination.oneClickId}</span></div>
+              <div className="dd">{data.destination.chainName}</div>
               <div className="dt">Reference price</div>
               <div className="dd mono">
                 {data.referencePrice != null
-                  ? <>{F.priceUsd(data.referencePrice)} <span className="muted">from {data.referenceSource}</span></>
+                  ? <>{F.priceUsd(data.referencePrice)} <span className="muted">from {data.referenceSource.replace(/^./, c => c.toUpperCase())}</span></>
                   : <Dash />}
               </div>
               <div className="dt">Cross-chain swaps</div>
               <div className="dd num">
                 {F.int(data.swapCount)}
-                {data.settledCount !== data.swapCount && <span className="muted">{F.int(data.settledCount)} settled</span>}
+                {data.settledCount !== data.swapCount && <span className="muted">{F.int(data.settledCount)} completed</span>}
               </div>
-              <div className="dt">Sold from Hydration</div>
+              <div className="dt">Sold on Hydration</div>
               <div className="dd mono">{data.soldUsd != null ? <Usd v={data.soldUsd} /> : <Dash />}</div>
-              {/* Two different dollar figures on purpose: what left Hydration, and
-                  what reached the recipient. The gap is both rails' fees plus the
-                  solver's spread, and it is the number a reader wants. */}
-              <div className="dt">Delivered</div>
+              {/* What left Hydration and what reached the recipient: the gap is the
+                  fees and spread on the way. Not shown when it comes out negative,
+                  as the two sides are valued from different prices. */}
+              <div className="dt">Received</div>
               <div className="dd mono">
                 {data.deliveredUsd != null
                   ? <><Usd v={data.deliveredUsd} />
-                    {data.soldUsd != null && data.soldUsd > 0 && (
-                      <span className="muted">{((1 - data.deliveredUsd / data.soldUsd) * 100).toFixed(1)}% to fees and spread</span>
+                    {data.soldUsd != null && data.deliveredUsd <= data.soldUsd && data.soldUsd > 0 && (
+                      <span className="muted">{((1 - data.deliveredUsd / data.soldUsd) * 100).toFixed(1)}% less, for fees and spread</span>
                     )}</>
                   : <Dash />}
               </div>
               <div className="dt">Recipients</div>
               <div className="dd num">{F.int(data.recipientCount)}</div>
+              <div className="dt">Asset ID</div>
+              <div className="dd mono" style={{ overflowWrap: 'anywhere' }}>{data.destination.oneClickId}</div>
               <div className="dt">Decimals</div>
               <div className="dd num">{data.destination.decimals}</div>
               <div className="dt">First swap</div>
               <div className="dd mono">{data.firstAt ? data.firstAt.slice(0, 10) : <Dash />}</div>
             </div></div>
 
-            <div className="sec-title">Sold into it · {data.soldAssets.length}</div>
+            <div className="sec-title">Assets sold for {data.destination.symbol} · {data.soldAssets.length}</div>
             <div className="panel"><table className="tbl">
               <thead><tr><th>Asset</th><th className="r">Swaps</th><th className="r">Amount</th><th className="r">Value</th></tr></thead>
               <tbody>

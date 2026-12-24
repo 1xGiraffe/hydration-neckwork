@@ -113,7 +113,7 @@ const PILL_THRESHOLD_USD = 0.05
 
 /** The river's full-screen control; the page owns what it opens. */
 export function RiverFullscreenButton({ fullscreen, onToggle }: { fullscreen: boolean; onToggle: () => void }) {
-  const label = fullscreen ? 'Exit full screen' : 'Watch both rivers full screen'
+  const label = fullscreen ? 'Exit full screen' : 'Watch full screen'
   return (
     <button type="button" className="rev-fs-btn" onClick={onToggle} aria-label={label} title={label} aria-pressed={fullscreen}>
       {fullscreen ? '✕' : '⛶'}

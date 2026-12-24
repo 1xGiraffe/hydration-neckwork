@@ -71,15 +71,15 @@ describe('the /bil route', () => {
 })
 
 describe('the BIL page', () => {
-  it('explains the strategy and its risks in the official app’s terms before any figure', () => {
+  it('explains the strategy and its risks before any figure', () => {
     const html = render(dashboard())
     expect(html).toContain('Brazilian Invoice Loans')
     expect(html).toContain('18% APY over 60-day terms')
     expect(html).toContain('about 62 days')
     expect(html).toContain('<h1 class="page-title">Brazilian Invoice Loans')
     expect(html).toContain('<h2 class="sec-title">Redemption queue')
-    expect(html).toContain('depend on their repayment')
-    expect(html.indexOf('Terms on this page')).toBeLessThan(html.indexOf('Pool vs NAV'))
+    expect(html).toContain('depend on the invoices being repaid')
+    expect(html.indexOf('Terms on this page')).toBeLessThan(html.indexOf('Pool price vs NAV'))
   })
   it('states NAV, the stated APY beside the realized one, a full vault and the measured processing delay', () => {
     const html = render(dashboard())
@@ -109,11 +109,11 @@ describe('the BIL page', () => {
     expect(html).toContain('26.00%')
     expect(html).toContain('liquidated')
     expect(html).toContain('Where payouts come from')
-    expect(html).toContain('partly out of new deposits and reinvestment')
+    expect(html).toContain('partly from new deposits and reinvested money')
   })
   it('says when the current state is unavailable instead of showing zeros', () => {
     const html = render(dashboard({ asOfBlock: null, ladder: null, queue: null }))
-    expect(html).toContain('current state is unavailable')
+    expect(html).toContain('current data is unavailable')
   })
 })
 
@@ -150,7 +150,7 @@ describe('the Strategies tab’s BIL card', () => {
     expect(html).toContain('In queue')
     expect(html).toContain('Queued for redemption')
     expect(html).toContain('60-day')
-    expect(html).toContain('does not add to it')
+    expect(html).toContain('Already included in the account’s Value')
     expect(html).toContain('href="/bil#bil-request-26"')
   })
   // Request #25 of 1nVmc4…1Mwm: settled in full, unclaimed. Fixed HOLLAR, not in the queue,
@@ -163,7 +163,7 @@ describe('the Strategies tab’s BIL card', () => {
         requests: [{ requestId: 25, owner: HOLDER, controller: HOLDER, shares: '50' + E18, status: 'claimable', requestedAt: '2026-11-03T13:51:06Z', settledShares: '50' + E18, hollarOwed: '53' + E18, cancelledShares: '0', pendingShares: '0', claimableHollar: '53' + E18, worthHollar: '53' + E18, worthUsd: 53, wait: null, paidFromIdle: false, lastSettledAt: '2026-11-04T11:27:30Z' }] },
     }
     const html = renderToStaticMarkup(<BilPositions positions={settled} />)
-    expect(html).toContain('Settled, claimable')
+    expect(html).toContain('Ready to claim')
     expect(html).not.toContain('Queued for redemption')
     expect(html).not.toContain('Vault share')
     expect(html).not.toContain('>APY<')

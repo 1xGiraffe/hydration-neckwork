@@ -25,7 +25,6 @@ function FutureBlock({ height, head, headTime, now, blockSec }: { height: number
   const eta = timing ? new Date(timing.etaMs) : null
   // F.datetime formats a UTC indexer-style timestamp string ("YYYY-MM-DD HH:MM:SS").
   const etaIso = eta?.toISOString().slice(0, 19).replace('T', ' ')
-  const etaFull = eta?.toUTCString()
   const fmt = (s: number) => {
     if (s <= 0) return 'due now'
     const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60
@@ -40,20 +39,19 @@ function FutureBlock({ height, head, headTime, now, blockSec }: { height: number
           bell has. A one-shot alert: it fires once and then deletes itself. */}
       <div className="ext-link-row">
         <NotifyButton variant="link" label="Get notified" rule={{ kind: 'block', params: { block: height } }}
-          title="Get one notification when this block is reached; the alert then deletes itself" />
+          title="Get one alert when this block is reached" />
       </div>
       <div className="detail-card">
         <div className="dl">
           <div className="dt">Status</div>
           <div className="dd"><span className="badge pending"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>Future block</span></div>
-          <div className="dt">Target height</div><div className="dd"><span className="num">{F.int(height)}</span></div>
-          <div className="dt">Current head</div><div className="dd"><Link to={paths.block(head)} className="num">{F.int(head)}</Link></div>
-          <div className="dt">Blocks remaining</div><div className="dd num">{F.int(remaining)}</div>
-          <div className="dt">Countdown</div><div className="dd mono" title={`~${secondsUntil}s at ~${paceLabel}/block`}>{fmt(secondsUntil)}</div>
-          <div className="dt">Estimated time</div><div className="dd mono" title={etaFull}>{etaIso ? <>{etaIso} UTC <span className="muted">(est.)</span></> : <Dash />}</div>
+          <div className="dt">Latest block</div><div className="dd"><Link to={paths.block(head)} className="num">{F.int(head)}</Link></div>
+          <div className="dt">Blocks to go</div><div className="dd num">{F.int(remaining)}</div>
+          <div className="dt">Countdown</div><div className="dd mono">{fmt(secondsUntil)}</div>
+          <div className="dt">Estimated time</div><div className="dd mono">{etaIso ? F.datetime(etaIso) : <Dash />}</div>
         </div>
         <div style={{ padding: '14px 16px 4px', color: 'var(--text-medium)', fontSize: 13 }}>
-          This block has not been produced yet. The estimate runs at the chain's recent pace of ~{paceLabel} per block and updates live.
+          This block does not exist yet. The estimate uses the recent pace of about {paceLabel} per block.
         </div>
       </div>
     </>
@@ -97,14 +95,14 @@ export function BlockDetail({ height }: { height: number }) {
           <>
             <div className="detail-card"><div className="dl">
               <div className="dt">Block height</div><div className="dd"><span className="num">{F.int(data.height)}</span></div>
-              <div className="dt">Status</div><div className="dd"><FinalizedBadge finalized={data.finalized !== false && data.height <= (stats?.finalizedBlock ?? -1)} /></div>
+              <div className="dt">Status</div><div className="dd">{stats || data.finalized === false ? <FinalizedBadge finalized={data.finalized !== false && data.height <= (stats?.finalizedBlock ?? -1)} /> : <Dash />}</div>
               <div className="dt">Timestamp</div><div className="dd"><span className="mono">{F.datetime(data.timestamp)}</span></div>
               <div className="dt">Block hash</div><div className="dd"><span className="mono wrap-anywhere">{data.hash}</span></div>
               <div className="dt">Parent hash</div><div className="dd"><Link to={paths.block(data.height - 1)} className="hash wrap-anywhere">{data.parentHash}</Link></div>
               <div className="dt">State root</div><div className="dd mono wrap-anywhere muted">{data.stateRoot ?? '—'}</div>
               <div className="dt">Extrinsics root</div><div className="dd mono wrap-anywhere muted">{data.extrinsicsRoot ?? '—'}</div>
-              <div className="dt">Author</div><div className="dd">{data.author ? <AddrPill account={data.author} noCopy /> : <Dash />}</div>
-              <div className="dt">Spec version</div><div className="dd mono">hydration/{data.specVersion}</div>
+              <div className="dt">Collator</div><div className="dd">{data.author ? <AddrPill account={data.author} noCopy /> : <Dash />}</div>
+              <div className="dt">Runtime version</div><div className="dd mono">hydration/{data.specVersion}</div>
               <div className="dt">Extrinsics</div><div className="dd num">{data.extrinsicCount}</div>
               <div className="dt">Events</div><div className="dd num">{data.eventCount}</div>
             </div></div>
@@ -126,7 +124,7 @@ export function BlockDetail({ height }: { height: number }) {
                       <td data-label="ID" className="mono"><Link to={paths.extrinsic(`${data.height}-${x.index}`)} className="hash">{data.height}-{x.index}</Link></td>
                       <td data-label="Hash" className="mono"><Link to={paths.extrinsic(`${data.height}-${x.index}`)} className="hash">{F.shortHash(x.hash)}</Link></td>
                       <td data-label="Call"><CallPill name={x.callName} /></td>
-                      <td data-label="Signer">{x.signer ? <AddrPill account={x.signer} noCopy /> : <span className="muted mono">— inherent</span>}</td>
+                      <td data-label="Signer">{x.signer ? <AddrPill account={x.signer} noCopy /> : <span className="muted mono">unsigned</span>}</td>
                       <td data-label="Result" className="r"><StatusBadge ok={x.success} /></td>
                     </tr>
                   )) : <EmptyRow cols={5}>No extrinsics</EmptyRow>}

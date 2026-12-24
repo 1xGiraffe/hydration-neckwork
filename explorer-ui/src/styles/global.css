@@ -1622,6 +1622,7 @@ select option:disabled { color: var(--text-low); }
 .filters input { cursor: text; }
 .filters input[type="number"] { width: 92px; }
 .filters input[type="date"] { color: var(--text-medium); }
+.filter-date { display: inline-flex; align-items: center; gap: 6px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 12px; color: var(--text-medium); }
 .filters input::placeholder { color: var(--text-low); }
 .filters select:hover, .filters input:hover { border-color: var(--sky); }
 .filters select:focus, .filters input:focus { border-color: var(--sky); background: var(--panel-hover); }
@@ -1964,9 +1965,7 @@ a.apx-mark-go:hover, a.apx-mark-go:active { text-decoration: underline; }
   background: color-mix(in srgb, var(--cat-xcm) 14%, transparent);
 }
 
-/* Says outright, above the figures, that the asset is not held on Hydration —
-   the page sits in the asset list, so everything below would otherwise read as
-   an asset's own numbers. */
+/* Says, above the figures, that they count only swaps that leave Hydration. */
 .xc-note {
   border: 1px solid color-mix(in srgb, var(--cat-xcm) 32%, transparent);
   background: color-mix(in srgb, var(--cat-xcm) 8%, transparent);
@@ -3193,6 +3192,7 @@ a.orc-consumer:hover .orc-asset span:last-child { text-decoration: underline; }
 .ur-neg-cell { color: var(--text-medium); }
 .ur-total-row td { font-weight: 600; border-top: 1px solid var(--separator); }
 .ur-class-row td { font-weight: 600; }
+.ur-not-user-parts { margin: 14px 0 0; }
 .ur-unmeasured { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-medium); line-height: 1.5; }
 .ur-unmeasured strong { color: var(--text-high); font-weight: 600; }
 .ur-table-card .tbl { min-width: 0; }
@@ -3246,6 +3246,8 @@ a.orc-consumer:hover .orc-asset span:last-child { text-decoration: underline; }
 .juicer-steps li b { color: var(--text-high); font-weight: 600; font-size: 14px; }
 .juicer-steps li b::before { content: counter(jstep) '  '; font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; color: var(--cat-juicer); margin-right: 4px; }
 .juicer-risk { font-size: 12px; color: var(--text-low); line-height: 1.55; max-width: 100ch; margin: 0 0 10px; }
+/* Folded under its own summary (phones), the lede must not pull up into it. */
+.juicer-intro .ice-lede { margin-top: 8px; }
 .juicer-page .badge { vertical-align: 1px; }
 @media (max-width: 860px) {
   .juicer-steps { grid-template-columns: minmax(0, 1fr); }

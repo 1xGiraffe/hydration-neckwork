@@ -205,7 +205,7 @@ function YourLists({ me }: { me: MeResponse }) {
         </tbody>
       </table></div>
       {orderError && <div className="dialog-error" style={{ marginBottom: 16 }}>{orderError}</div>}
-      <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 11, marginBottom: 16 }}>Higher lists win when an account is tagged in several. Drag a row's handle, or focus it and press ArrowUp/ArrowDown, to reorder.</div>
+      <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 11, marginBottom: 16 }}>If several lists tag the same account, the highest list wins. Drag the handle or use the arrow keys to reorder.</div>
     </>
   )
 }
@@ -232,8 +232,7 @@ export function Lists() {
       </div>
 
       <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12, marginBottom: 16 }}>
-        Manage the tag lists you own or follow — reorder them, control who can see them, and create new ones. Browse and
-        subscribe to public lists below, or answer invites from the <Link to={paths.tags()}>Tags</Link> hub.
+        A list is your own set of account tags. Keep it private or share it. Invites are on the <Link to={paths.tags()}>Tags</Link> page.
       </div>
 
       {me.data ? <YourLists me={me.data} /> : !me.isLoading && (
@@ -252,7 +251,7 @@ export function Lists() {
           open={newLibOpen}
           onOpenChange={setNewLibOpen}
           title="New list"
-          hint="A named collection of tags for organizing accounts you follow."
+          hint="Your own set of tags for accounts you follow."
           submitLabel="Create"
           pending={createMutation.isPending}
           onSubmit={async values => {

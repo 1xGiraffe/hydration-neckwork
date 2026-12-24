@@ -34,13 +34,13 @@ export function ContractWriteView({ address, contract }: { address: string; cont
   // only) — a no-op when nothing is remembered or something is connected.
   useEffect(() => { void restoreContractWallet() }, [])
 
-  if (resolving || (verified && !abi.data)) return <div className="id-card"><div className="id-card-note">Loading ABI…</div></div>
+  if (resolving || (verified && !abi.data)) return <div className="id-card"><div className="id-card-note">Loading…</div></div>
   if (!verified && !proxy) {
     return (
       <div className="id-card">
         <div className="id-card-head">Write</div>
         <div className="id-card-note">
-          Writing needs a verified ABI — <button type="button" className="hint-link" onClick={() => setQuery({ contract: null })}>verify this contract</button> first.
+          Writing works once the source code is verified. <button type="button" className="hint-link" onClick={() => setQuery({ contract: null })}>Verify this contract</button>
         </div>
       </div>
     )
@@ -53,7 +53,7 @@ export function ContractWriteView({ address, contract }: { address: string; cont
     <>
       <WalletBar wallet={wallet} contract={contract} onConnect={() => setDialogOpen(true)} />
       {proxy && <ProxyNoteCard proxy={proxy} implUnverified={implUnverified} />}
-      {!fns.length && !implUnverified && <div className="id-card"><div className="id-card-note">The verified ABI has no state-changing functions.</div></div>}
+      {!fns.length && !implUnverified && <div className="id-card"><div className="id-card-note">This contract has no functions to write to.</div></div>}
       {fns.map((fn, i) => <WriteFnRow key={`${fn.name}-${i}`} index={i + 1} fn={fn} address={address} wallet={wallet} />)}
       <ContractWalletDialog open={dialogOpen} onOpenChange={setDialogOpen} />
     </>
@@ -87,7 +87,7 @@ function WalletBar({ wallet, contract, onConnect }: { wallet: ContractWalletConn
         </div>
       ) : (
         <div className="write-bar">
-          <span className="muted">Writing uses a wallet connection of its own — separate from the explorer login, only for this tab.</span>
+          <span className="muted">Connect a wallet to use these functions. This is separate from your explorer login and only for this tab.</span>
           <button type="button" className="btn primary sm" onClick={onConnect}>Connect wallet</button>
         </div>
       )}
@@ -223,7 +223,7 @@ function WriteFnRow({ index, fn, address, wallet }: { index: number; fn: AbiFunc
             </div>
           )}
           {!wallet && <div className="fn-hint">Connect a wallet above to write.</div>}
-          {wallet && argsComplete && !estimate && <div className="fn-hint">Checking the write…</div>}
+          {wallet && argsComplete && !estimate && <div className="fn-hint">Checking…</div>}
           {/* No cost figure, ever: the only number available before signing is
               gas units, which is not a cost, and the fee cannot be quoted — it is
               charged in the account's own fee currency by a conversion only the
@@ -269,7 +269,7 @@ function WriteStageLine({ stage }: { stage: WriteStage }) {
   if (stage.phase === 'submitted' || stage.phase === 'in-block') {
     return (
       <div className="fn-hint">
-        Submitted — waiting for the block · <span className="mono wrap-anywhere" style={{ fontSize: 11 }}>{stage.txHash}</span>
+        Sent, waiting for a block · <span className="mono wrap-anywhere" style={{ fontSize: 11 }}>{stage.txHash}</span>
       </div>
     )
   }
@@ -284,7 +284,7 @@ function WriteStageLine({ stage }: { stage: WriteStage }) {
   if (stage.phase === 'reverted') {
     return (
       <div className="dialog-error">
-        Reverted{stage.reason ? `: ${stage.reason}` : ''} — in block <BlockRef blockHeight={stage.blockHeight} txIndex={stage.txIndex} />
+        Reverted{stage.reason ? `: ${stage.reason}` : ''}, in block <BlockRef blockHeight={stage.blockHeight} txIndex={stage.txIndex} />
       </div>
     )
   }

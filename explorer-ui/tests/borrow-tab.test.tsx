@@ -104,7 +104,7 @@ describe('the PRIME rewards programme for an account it does not pay', () => {
   const husdc = reserve({ assetId: 1110, symbol: 'HUSDC', decimals: 6, supplied: '1000000', suppliedUsd: 1 })
   const yields = { 1110: paid, 5: ry({ supplyApyPct: 3 }) }
   it('states the Hydration app\'s notice to a supplier of the programme\'s assets, and nothing for an earning account', () => {
-    expect(programmeNotice(rp('not-earning', 'hollar_debt'), [husdc], yields)).toBe('This account is not earning PRIME rewards on HUSDC, HUSDT. An account with more than $5.00 of HOLLAR debt earns nothing while it has that debt.')
+    expect(programmeNotice(rp('not-earning', 'hollar_debt'), [husdc], yields)).toBe('No PRIME rewards on HUSDC, HUSDT while this account has more than $5.00 of HOLLAR debt.')
     expect(programmeNotice(rp('not-earning', 'other'), [husdc], yields)).toBe('This account is excluded from PRIME rewards on HUSDC, HUSDT.')
     expect(programmeNotice(rp('earning', null), [husdc], yields)).toBeNull()
     expect(programmeNotice(undefined, [husdc], yields)).toBeNull()
@@ -297,7 +297,7 @@ describe('<BorrowTab>', () => {
     expect(html).not.toContain('<span class="k">Interest paid</span>')
     expect(html).toContain('Show details &amp; history')
     // The collapsed rule names what is inside: reserve count and the history span.
-    expect(html).toContain('2 reserves · since ' + mockMoneyMarketHistory(FOX).dates[4].slice(0, 10))
+    expect(html).toContain('2 assets · since ' + mockMoneyMarketHistory(FOX).dates[4].slice(0, 10))
     expect(html).toContain('/67/icon')
   })
 
@@ -312,12 +312,12 @@ describe('<BorrowTab>', () => {
     expect(html).not.toContain('>USDT<')
     expect(html).not.toContain('>DOT<')
     expect(html).toMatch(/class="bw-rule bw-rule-sub"[^>]*aria-expanded="false"/)
-    expect(html).toContain('Show 2 closed reserves<')
+    expect(html).toContain('Show 2 past assets<')
     // One chart: USD on the axis, the lowest HF per bucket on its own unlabelled
     // scale, the pre-floor chain series — every sub-note on one line; no HF
     // bands, no date labels (the tooltip names the date).
     expect(html).toContain('Supplied, borrowed &amp; health factor')
-    expect(html).toContain('lowest in each bucket')
+    expect(html).toContain('lowest value of each period')
     expect(html.match(/class="bw-chart-note"/g)).toHaveLength(1)
     expect(html).toContain('data-series="hf"')
     // The liquidation zone under $0, where HF 1 meets the floor line.
@@ -327,7 +327,7 @@ describe('<BorrowTab>', () => {
     expect(html).toContain('data-series="colChain"')
     expect(html).toContain('data-series="debtChain"')
     expect(html).toContain('stroke-dasharray="5 4"')
-    expect(html).toContain('getUserAccountData')
+    expect(html).toContain('show only collateral and debt')
     // The chart carries the card's zoom window.
     expect(html.match(/data-zoom-key="zmm-core"/g)).toHaveLength(1)
   })
@@ -347,7 +347,7 @@ describe('<BorrowTab>', () => {
     expect(html.match(/bw-closed-badge/g)).toHaveLength(2)
     expect(html).not.toContain('Open in DefiSim')
     expect(html.match(/class="bw-rule"[^>]*aria-expanded="false"/g)).toHaveLength(2)
-    expect(html).toContain('4 past reserves')
+    expect(html).toContain('4 past assets')
   })
 
   it('opens a lone history-only card, with every (closed) reserve behind the toggle', () => {
@@ -355,7 +355,7 @@ describe('<BorrowTab>', () => {
     expect(html.match(/bw-closed-badge/g)).toHaveLength(1)
     expect(html.match(/data-chart="/g)).toHaveLength(1)
     expect(html).not.toContain('bw-tbl')
-    expect(html).toContain('Show 4 closed reserves')
+    expect(html).toContain('Show 4 past assets')
   })
 
   it('names each member on a tag, draws no chart while every card is collapsed, and loads the KPI summary', () => {

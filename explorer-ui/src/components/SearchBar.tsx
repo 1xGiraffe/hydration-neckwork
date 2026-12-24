@@ -183,6 +183,7 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const [searched, setSearched] = useState(false)
+  const [failed, setFailed] = useState(false)
   // The query `results` describes. While it differs from the input, the hits belong
   // to text the user has already replaced: they must not render, be clickable, or be
   // what Enter opens.
@@ -206,10 +207,10 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
       const r = await api.search(q, controller.signal)
       if (controller.signal.aborted || sequence !== searchSequence.current) return
       if (options.openFirst && r[0]) { go(r[0]); return }
-      setResults(r); setResultsQuery(q); setActive(0); setOpen(true); setSearched(true)
+      setResults(r); setResultsQuery(q); setActive(0); setOpen(true); setSearched(true); setFailed(false)
     } catch {
       if (controller.signal.aborted || sequence !== searchSequence.current) return
-      setResults([]); setResultsQuery(q); setOpen(true); setSearched(true)
+      setResults([]); setResultsQuery(q); setOpen(true); setSearched(true); setFailed(true)
     } finally {
       if (searchAbort.current === controller) searchAbort.current = null
     }
@@ -269,7 +270,7 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
         onKeyDown={onKey}
         onFocus={() => { window.clearTimeout(blurTimeout.current); if (currentResults.length) setOpen(true) }}
         onBlur={() => { blurTimeout.current = window.setTimeout(() => setOpen(false), 160) }}
-        placeholder={variant === 'hero' ? 'Search by account, asset, block, hash or tag' : 'Account, asset, block, hash, tag'}
+        placeholder={variant === 'hero' ? 'Search by account, asset, block, hash or tag' : 'Search'}
         aria-label="Search explorer"
         role="combobox"
         aria-autocomplete="list"
@@ -287,7 +288,7 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
             <span className="sr-type">{TYPE_LABEL[r.type]}</span>
             <SearchResultBody r={r} />
           </a>
-        )) : <div className="sr-empty" role="status">{searched ? `No match for “${value.trim()}”. Try an address, symbol, block number or hash.` : 'Searching…'}</div>}
+        )) : <div className="sr-empty" role="status">{!searched ? 'Searching…' : failed ? 'The search did not work. Try again in a moment.' : `Nothing found for “${value.trim()}”. Try an address, asset name, block number or hash.`}</div>}
       </div>
     </div>
   )

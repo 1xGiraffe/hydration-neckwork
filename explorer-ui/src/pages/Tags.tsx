@@ -20,7 +20,7 @@ function HydrationTagsHero({ tagCount }: { tagCount: number }) {
     <Link to={paths.tagsHydration()} className="acct-head" style={{ textDecoration: 'none', color: 'inherit' }}>
       <div className="acct-meta">
         <div className="tag">Hydration tags</div>
-        <div className="full"><span className="muted">{tagCount} tag{tagCount === 1 ? '' : 's'} · the built-in directory</span></div>
+        <div className="full"><span className="muted">{tagCount} tag{tagCount === 1 ? '' : 's'} for known accounts</span></div>
       </div>
       <span className="muted" aria-hidden="true" style={{ marginLeft: 'auto', fontSize: 22 }}>→</span>
     </Link>
@@ -119,8 +119,7 @@ export function TagsHydration() {
       </div>
 
       <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12, marginBottom: 16 }}>
-        Tags pool several addresses under one identity (e.g. an exchange's wallets). They are combined into a single row across
-        Accounts and Holders, while each member keeps its own account page.
+        A tag names one account, or a group that belongs together, such as an exchange's. Accounts and Holders show a group as one row.
       </div>
 
       <div className="panel">

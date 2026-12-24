@@ -40,7 +40,7 @@ export function HealthSimBadge({ hf, addr }: { hf: { label: string; cls: string 
       // The directory's health factor is the primary market's, so the link
       // opens that market rather than whichever DefiSim would auto-pick.
       className="hf-badge" href={defisimUrl(addr, 'core')} target="_blank" rel="noopener"
-      title="Money-market health factor · opens DefiSim" onClick={e => e.stopPropagation()}
+      title="Below 1, the loan can be liquidated. Opens DefiSim" onClick={e => e.stopPropagation()}
     >
       <span className={`hfv ${hf.cls}`}>{hf.label}</span>
       <span className="sim" title="Open in DefiSim">DS ↗</span>
@@ -61,8 +61,8 @@ function UserRevenueCell({ r }: { r: TopAccountRow }) {
   return (
     <td data-label={USER_REVENUE} className={`r mono ur-cell${emptyIf(empty)}${!notUser && (v ?? 0) < 0 ? ' ur-neg' : ''}`}>
       {notUser
-        ? <span className="mono muted" title={`Not a user account — ${r.holderClass === 'protocol' ? "the protocol's own" : "a pool, contract or another chain's account, whose income belongs to others"}; User Revenue counts what users earn`}>—</span>
-        : v == null ? <span className="mono muted" title="User Revenue not yet published for this account">—</span>
+        ? <span className="mono muted" title={`Not counted: ${r.holderClass === 'protocol' ? 'this account belongs to the protocol' : "this is a pool, a contract or another chain's account"}, not to a user`}>—</span>
+        : v == null ? <span className="mono muted" title="User Revenue is not available for this account yet">—</span>
           : v === 0 ? <span className="muted">$0</span> : <Usd v={v} />}
     </td>
   )
@@ -126,7 +126,7 @@ export function AccountRow({ r, memberView, lazyActivity, activityPending, activ
         {activityCount == null && activityPending
           ? <span className="mono muted activity-counting" title="Counting this row's activity…">…</span>
           : activityCount == null && activityUnavailable
-            ? <button type="button" className="mono muted activity-retry" title="Count unavailable — retry" aria-label="Activity count unavailable — retry"
+            ? <button type="button" className="mono muted activity-retry" title="Couldn’t count. Try again" aria-label="Couldn’t count activity. Try again"
               onClick={e => { e.stopPropagation(); onActivityRetry?.() }}>retry</button>
             : count(activityCount)}{activityCount != null && activityComplete === false ? '+' : ''}
       </td>
@@ -172,13 +172,13 @@ export function AccountsTable({ rows, loading, pending, sort, onSort, emptyLabel
           <th className="r">{th('value', 'Value')}</th>
           <th className="r" title={USER_REVENUE_HINT}>{th('user-revenue', USER_REVENUE_SHORT)}</th>
           <th>Holdings</th>
-          <th className="r" title="Portfolio value over the last 12 months">12M</th>
+          <th className="r" title="Value over the last 12 months">12M</th>
           <th className="r">{th('supplied', 'Supplied')}</th><th className="r">{th('borrowed', 'Borrowed')}</th>
-          <th className="r" title="Money-market health factor · opens DefiSim">{th('health', 'Health')}</th>
+          <th className="r" title="Health factor of its loans in the main market. Below 1, they can be liquidated">{th('health', 'Health')}</th>
           <th className="r" title={PROTOCOL_REVENUE_HINT}>{th('revenue', PROTOCOL_REVENUE_SHORT)}</th>
-          <th className="r" title="Liquidation $ — USD volume liquidated">{th('liquidation', 'Liq. $')}</th>
-          <th className="r" title="Trading $ — lifetime trading volume in USD">{th('volume', 'Trading $')}</th>
-          <th className="r" title="Activity — the account's activity feed total, as its own page counts it">{th('activity', 'Activity')}</th>
+          <th className="r" title="Collateral it lost in liquidations, all time">{th('liquidation', 'Liq. $')}</th>
+          <th className="r" title="Trading volume, all time">{th('volume', 'Trading $')}</th>
+          <th className="r" title="Actions on its Activity tab">{th('activity', 'Activity')}</th>
         </tr></thead>
         <tbody {...pendingRows(pending)}>
           {/* A phone card here drops the columns this account has nothing in and

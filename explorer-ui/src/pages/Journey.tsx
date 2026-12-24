@@ -37,7 +37,7 @@ export function Journey({ id }: { id: string }) {
       </div>
       {error && !data
         ? error instanceof ApiError && error.status === 404
-          ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>No cross-chain transfer with this id has been seen</div>
+          ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>No cross-chain transfer found with this ID</div>
           : <LoadError title="Couldn’t load this transfer" onRetry={() => { void refetch() }} />
         : isLoading || !data || home ? <div className="detail-card"><SkeletonRows /></div> : <>
           <div className="detail-card"><JourneyTimeline journey={data} now={now} /></div>
@@ -45,7 +45,7 @@ export function Journey({ id }: { id: string }) {
           <div className="detail-card"><div className="dl">
             {data.assets.map((a, i) => <Fragment key={i}>
               <div className="dt">{i ? '' : 'Amount'}</div>
-              <div className="dd">{a.asset ? <><AssetChip asset={a.asset} /> <span className="mono"><ExactAmt raw={a.amount} dec={a.asset.decimals} /></span></> : <span className="muted">an asset Hydration does not list</span>}{a.valueUsd != null && <span className="muted mono"><Usd v={a.valueUsd} /></span>}</div>
+              <div className="dd">{a.asset ? <><AssetChip asset={a.asset} /> <span className="mono"><ExactAmt raw={a.amount} dec={a.asset.decimals} /></span></> : <span className="muted">an asset not listed on Hydration</span>}{a.valueUsd != null && <span className="muted mono"><Usd v={a.valueUsd} /></span>}</div>
             </Fragment>)}
             <div className="dt">From</div><div className="dd"><End end={data.from} /></div>
             {data.onward?.chain && <><div className="dt">To</div><div className="dd"><ChainBadge chain={data.onward.chain} />{data.onward.account && <ExternalAccountPill account={data.onward.account} />}</div></>}

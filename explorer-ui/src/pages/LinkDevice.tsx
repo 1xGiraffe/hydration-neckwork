@@ -70,15 +70,15 @@ export function LinkDevice() {
       <div className="detail-card link-device-card">
         {!code ? (
           <>
-            <p>This link is missing its login code. Codes are single-use and short-lived — open the QR code on your logged-in device and scan it again.</p>
+            <p>This link has no sign-in code. Show a new QR code on your signed-in device and scan it.</p>
             <Link className="hash" to={paths.dashboard()}>← Back to search</Link>
           </>
         ) : (
           <>
-            <p>A QR code from a logged-in device can log this browser in as the same account — no wallet needed here.</p>
+            <p>Sign in with the account from your other device. You need no wallet here.</p>
             {target.state === 'loading' && <p className="muted" role="status">Checking which account this code signs into…</p>}
             {target.state === 'gone' && (
-              <div className="dialog-error" role="alert">This code has expired or was already used — generate a fresh QR code on your logged-in device and scan it again.</div>
+              <div className="dialog-error" role="alert">This code has expired or was already used. Show a new QR code on your signed-in device and scan it.</div>
             )}
             {target.state === 'failed' && (
               <div className="dialog-error" role="alert">
@@ -88,21 +88,21 @@ export function LinkDevice() {
             {target.state === 'ready' && (
               <>
                 <div className="link-device-target">
-                  <div className="link-device-target-label">This signs this browser in as</div>
+                  <div className="link-device-target-label">You will be signed in as</div>
                   <div className="link-device-target-name"><AddrPill account={target.account} noCopy /></div>
                   <div className="link-device-target-addr mono wrap-anywhere">{target.account.address}</div>
                 </div>
                 <p className="link-device-warn">
-                  Continue only if this is <strong>your own</strong> account and you just opened this code on your own device. A link like this one can come from anyone: it would sign this browser into <em>their</em> account, and whatever you do here next would be done as them.
+                  Continue only if this is <strong>your own</strong> account and you just opened this code on your own device. Anyone can send you a link like this. It would sign you in to <em>their</em> account, and everything you do here would be done as them.
                 </p>
               </>
             )}
             {previous && !sameAccount && (
               <p className="link-device-warn">
-                This browser is already logged in as <span className="mono"><ShortAddr addr={previous.address} /></span>. Continuing replaces that login.
+                This browser is already signed in as <span className="mono"><ShortAddr addr={previous.address} /></span>. Continuing replaces that account.
               </p>
             )}
-            {error && <div className="dialog-error">{error} — generate a fresh QR code on your logged-in device and scan it again.</div>}
+            {error && <div className="dialog-error">{error}. Show a new QR code on your signed-in device and scan it.</div>}
             <button type="button" className="btn primary" onClick={() => void claim()} disabled={busy || target.state !== 'ready'}>
               {busy ? 'Signing in…' : 'Sign in on this device'}
             </button>

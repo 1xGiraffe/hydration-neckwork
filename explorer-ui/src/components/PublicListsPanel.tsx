@@ -26,7 +26,7 @@ export function PublicListsPanel({ lists, isLoading, me, session }: {
   const unsubscribeMutation = useUserMutation(userApi.unsubscribe)
   return (
     <>
-      <div className="sec-title">Public lists · {lists.length}</div>
+      <div className="sec-title">Public lists · {lists.length}<span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · subscribe to see their tags across the explorer</span></div>
       <div className="panel"><table className="tbl">
         <thead><tr><th>List</th><th>Owner</th><th className="r">Tags</th><th className="r">Accounts</th><th className="r">Subscribers</th><th className="r"></th></tr></thead>
         <tbody>

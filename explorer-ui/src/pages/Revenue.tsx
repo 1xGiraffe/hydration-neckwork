@@ -81,7 +81,7 @@ export function RevenueRivers({ user, protocol, mode, onToggleFullscreen, compac
 }) {
   const fullscreen = mode !== 'off'
   const budget = !fullscreen ? BUDGET : compact ? FULLSCREEN_COMPACT_BUDGET : FULLSCREEN_BUDGET
-  const incomplete = 'Not every hour of this window is published yet'
+  const incomplete = (v: number | null | undefined) => (user && v == null ? 'Some hours are still being calculated' : undefined)
 
   return (
     <div
@@ -90,15 +90,15 @@ export function RevenueRivers({ user, protocol, mode, onToggleFullscreen, compac
       aria-label={fullscreen ? 'User Revenue and Protocol Revenue, full screen' : undefined}
     >
       <section className="rev-duo-cell">
-        <RiverHead title="User Revenue" subtitle="what users earn on Hydration, net" to={paths.revenueUsers()} linkLabel="User Revenue breakdown" />
+        <RiverHead title="User Revenue" subtitle="what users earn on Hydration, after costs" to={paths.revenueUsers()} linkLabel="User Revenue breakdown" />
         <div className="panel rev-hero">
           <span className="rev-band-label" aria-hidden={!fullscreen}>User Revenue</span>
           <UserRevenueFlow maxActive={budget} fullscreen={fullscreen} onToggleFullscreen={onToggleFullscreen} />
           <Ribbon cells={[
-            { k: '24H', v: user?.totals.day, title: user?.totals.day == null ? incomplete : 'The last 24 closed hours' },
-            { k: '7D', v: user?.totals.week, title: user?.totals.week == null ? incomplete : 'The last 168 closed hours' },
-            { k: '30D', v: user?.totals.month, title: user?.totals.month == null ? incomplete : 'The last 720 closed hours' },
-            { k: 'All time', v: user?.totals.allTime, title: user?.totals.allTime == null ? incomplete : undefined },
+            { k: '24H', v: user?.totals.day, title: incomplete(user?.totals.day) },
+            { k: '7D', v: user?.totals.week, title: incomplete(user?.totals.week) },
+            { k: '30D', v: user?.totals.month, title: incomplete(user?.totals.month) },
+            { k: 'All time', v: user?.totals.allTime, title: incomplete(user?.totals.allTime) },
           ]} />
         </div>
       </section>
@@ -129,8 +129,8 @@ function FreshnessNote({ user, protocol }: { user: UserRevenueSummary | undefine
   if (!user?.publishedThrough && !protocol) return null
   return (
     <p className="rev-note">
-      {user?.publishedThrough && <>User Revenue covers completed hours through {fmtThrough(user.publishedThrough)}{userRevenueLagNote(user.publishedThrough)}; the newest can still change. </>}
-      {protocol && <>Protocol Revenue is current as of {fmtThrough(protocol.asOf)}, with HOLLAR interest up to two hours behind.</>}
+      {user?.publishedThrough && <>User Revenue is counted up to {fmtThrough(user.publishedThrough)}{userRevenueLagNote(user.publishedThrough)}; the newest hours can still change. </>}
+      {protocol && <>Protocol Revenue is counted up to {fmtThrough(protocol.asOf)}; HOLLAR interest can be two hours behind.</>}
     </p>
   )
 }
@@ -152,12 +152,9 @@ export function Revenue() {
       <RevenueRivers user={user} protocol={protocol} mode={mode} onToggleFullscreen={toggle} compact={compact} viewRef={viewRef} />
 
       <p className="rev-note">
-        User Revenue is what accounts earn — liquidity-provider fees, lending interest and incentives, farm
-        and staking rewards, yield-bearing token accrual and referrer commissions — net of what they pay
-        (borrow interest, exit fees, forfeited staking rewards), booked as it accrues. Protocol Revenue is
-        what the protocol earns from that same usage. The two are not additive: part of one trade fee is
-        user revenue and part protocol revenue, and protocol-owned liquidity counts on both sides, so they
-        are never summed here.
+        User Revenue is what accounts earn (liquidity provider fees, lending interest, token yield, rewards and referrals)
+        minus what they pay (borrow interest, exit fees and lost staking rewards). Protocol Revenue is what the protocol
+        earns from the same activity. Do not add the two together: some income counts in both.
       </p>
       <FreshnessNote user={user} protocol={protocol} />
     </div>

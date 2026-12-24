@@ -33,24 +33,24 @@ describe('BalancesTreemap', () => {
     // The only holding: it is the default focus, and its detail names the reason.
     const html = renderToStaticMarkup(<BalancesTreemap balances={[h2oReserve]} />)
     expect(html).toContain('Not counted in value:')
-    expect(html).toContain('own hub reserve')
+    expect(html).toContain('internal token')
     expect(html).toContain('not counted')
-    expect(html).not.toContain('No balances observed')
+    expect(html).not.toContain('No balances<')
   })
 })
 
 describe('ProfileStats', () => {
   it('names the uncounted balance beside the Value it leaves out', () => {
     const html = renderToStaticMarkup(<ProfileStats valueUsd={12_650_000} balances={[dot, h2oReserve]} />)
-    expect(html).toContain('Excl.')
+    expect(html).toContain('Not counted in Value:')
     expect(html).toContain('2.1M')
     expect(html).toContain('H2O')
-    expect(html).toContain('own hub reserve')
+    expect(html).toContain('internal token')
   })
 
   it('says nothing when every balance is counted', () => {
     const html = renderToStaticMarkup(<ProfileStats valueUsd={225} balances={[dot]} />)
-    expect(html).not.toContain('Excl.')
-    expect(html).not.toContain('hub reserve')
+    expect(html).not.toContain('Not counted in Value')
+    expect(html).not.toContain('internal token')
   })
 })

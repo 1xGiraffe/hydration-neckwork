@@ -186,7 +186,7 @@ describe('ContractReadView', () => {
     expect(out).toContain('balanceOf')               // implementation view functions
     expect(out).toContain('symbol')
     expect(out).not.toContain('transfer')            // nonpayable stays off the Read tab
-    expect(out).not.toMatch(/no view or pure functions/)
+    expect(out).not.toMatch(/no functions to read/)
   })
 
 })
@@ -240,7 +240,7 @@ describe('ContractWriteView', () => {
     expect(out).toContain('transfer')
     expect(out).toContain('deposit')
     expect(out).not.toContain('balanceOf')
-    expect(out).not.toMatch(/no state-changing functions/)
+    expect(out).not.toMatch(/no functions to write to/)
   })
 })
 

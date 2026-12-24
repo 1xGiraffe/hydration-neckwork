@@ -34,7 +34,7 @@ export function AssetBalanceChart({ selected, all, refineWindow }: {
     <div className="tm-hist">
       <div className="tm-hist-head">
         <span className="tm-metric-label">Balance history</span>
-        {cur.availableFrom && <span className="muted mono" style={{ fontSize: 11, marginLeft: 'auto' }}>Indexed from {cur.availableFrom.slice(0, 10)}</span>}
+        {cur.availableFrom && <span className="muted mono" style={{ fontSize: 11, marginLeft: 'auto' }}>Since {cur.availableFrom.slice(0, 10)}</span>}
       </div>
       {/* Key by asset so switching assets remounts the chart — clearing any
           crosshair/tooltip left over from hovering the previous asset's chart. */}

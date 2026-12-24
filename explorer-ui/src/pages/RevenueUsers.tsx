@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { Fragment, useMemo } from 'react'
 import { earnedColumns } from '../components/userRevenueColumns'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
@@ -7,8 +7,9 @@ import { useUserRevenueDashboard } from '../hooks/useExplorerData'
 import { AddrPill, ChartSkeleton, Crumbs, F, Usd } from '../components/ui'
 import { ChartLegend, StackedColumnChart } from '../components/HdxCharts'
 import { DashboardSectionTitle as SecTitle } from '../components/DashboardPrimitives'
-import { userRevenueColor, userRevenueStreamRank } from '../components/revenueColors'
+import { USER_REVENUE_STREAM_LABEL, userRevenueColor, userRevenueStreamRank } from '../components/revenueColors'
 import { breakdownWindowNote, userRevenueCauseLabel, userRevenueLagNote } from '../components/userRevenueLabels'
+import { USER_STREAM_HINT, unmeasuredLines } from '../utils/revenueNames'
 import type { RevenueRange, UserRevenueStreamSummary } from '../types'
 import { paths, setQuery, useQueryValue } from '../router'
 
@@ -27,13 +28,15 @@ const RANGES: { key: RevenueRange; label: string; caption: string; param: string
 const rangeOfParam = (raw: string): RevenueRange => (raw === '12m' || raw === '1y' ? '1y' : raw === 'all' ? 'all' : '30d')
 const fmtThrough = (iso: string): string => `${iso.slice(11, 16)} UTC ${iso.slice(0, 10)}`
 
+const NOT_USER_LABEL: Record<string, string> = { protocol: 'Protocol accounts (Treasury and pots)' }
+
 function StreamCell({ b }: { b: UserRevenueStreamSummary }) {
   return (
-    <td data-label="Stream" title={`Coverage: ${b.coverage}`}>
+    <td data-label="Stream" title={USER_STREAM_HINT[b.stream]}>
       <span className="rev-dot" style={{ background: userRevenueColor(b.stream), marginRight: 8 }} />
       {b.label}
-      {b.revisable && <span className="ur-tag" title="A later chain event can still move this figure (a farm sync, a voting record)">revisable</span>}
-      {b.unpriced > 0 && <span className="ur-tag ur-tag-muted" title="Facts booked but not valued (no price for the asset at the time): counted, never valued at $0">{F.count(b.unpriced)} unpriced</span>}
+      {b.revisable && <span className="ur-tag" title="Recent figures can still be corrected later">may change</span>}
+      {b.unpriced > 0 && <span className="ur-tag ur-tag-muted" title="Entries with no known price at the time. They are not included in the USD figures.">{F.count(b.unpriced)} unpriced</span>}
     </td>
   )
 }
@@ -46,11 +49,11 @@ export function RevenueUsers() {
   const { data, isError } = useUserRevenueDashboard(range)
   // Referrer commissions are a stream like any other here (booked at claim time,
   // not per trade), always counted.
-  const shown = useMemo(() => data?.breakdown ?? [], [data])
+  const shown = useMemo(() => (data?.breakdown ?? []).map(b => ({ ...b, label: USER_REVENUE_STREAM_LABEL[b.stream] ?? b.label })), [data])
   // Every shown stream feeds the chart with what it earned (a signed stream's
   // costs are the breakdown's Paid column, never netted into its columns).
   const shownStreams = useMemo(() => new Set(shown.map(b => b.stream)), [shown])
-  const incomeCols = useMemo(() => (data ? earnedColumns(data, range, shownStreams) : []), [data, range, shownStreams])
+  const incomeCols = useMemo(() => (data ? earnedColumns({ ...data, breakdown: shown }, range, shownStreams) : []), [data, shown, range, shownStreams])
   // The legend in the chart's stack order (the palette's validated order).
   const ranked = useMemo(() => [...shown].sort((a, b) => userRevenueStreamRank(a.stream) - userRevenueStreamRank(b.stream)), [shown])
   const legend = useMemo(() => ranked.filter(b => b.earned > 0).map(b => ({ label: b.label, color: userRevenueColor(b.stream) })), [ranked])
@@ -60,6 +63,7 @@ export function RevenueUsers() {
   const total = useMemo(() => data?.breakdownTotal ?? {
     earned: shown.reduce((a, b) => a + b.earned, 0), paid: shown.reduce((a, b) => a + b.paid, 0), net: shown.reduce((a, b) => a + b.net, 0),
   }, [data, shown])
+  const unmeasured = useMemo(() => unmeasuredLines(data?.unmeasured ?? []), [data])
   const through = data?.publishedThrough ? fmtThrough(data.publishedThrough) : null
   const breakdownWindow = data ? breakdownWindowNote(data.fromDay, data.accountPublishedThrough, data.accountComplete) : null
 
@@ -78,15 +82,15 @@ export function RevenueUsers() {
             ['30D', data?.totals.month],
             ['All time', data?.totals.allTime],
           ] as const).map(([k, v]) => (
-            <div className="cell" key={k} title={data && v == null ? 'Not every hour of this window is published yet' : undefined}>
+            <div className="cell" key={k} title={data && v == null ? 'Some hours are still being calculated' : undefined}>
               <div className="k">{k}</div>
               <div className="v">{v != null ? <Usd v={v} /> : '—'}</div>
             </div>
           ))}
         </div>
         <div className="rev-asof">
-          {through ? `closed hours through ${through}${userRevenueLagNote(data?.publishedThrough)} · recent hours may be restated` : data ? 'not published yet' : 'loading'}
-          {data && !data.complete && ' · some hours are not published yet'}
+          {through ? `up to ${through}${userRevenueLagNote(data?.publishedThrough)} · recent hours can still change` : data ? 'not available yet' : 'loading'}
+          {data && !data.complete && ' · some hours are still missing'}
         </div>
       </div>
 
@@ -106,7 +110,7 @@ export function RevenueUsers() {
       <div className="pf-card">
         {isError && <div className="rev-empty">Couldn’t load User Revenue.</div>}
         {!data && !isError && <ChartSkeleton />}
-        {data && incomeCols.length === 0 && <div className="rev-empty">No User Revenue published in this range yet.</div>}
+        {data && incomeCols.length === 0 && <div className="rev-empty">No User Revenue in this range yet.</div>}
         {data && incomeCols.length > 0 && (
           <>
             <StackedColumnChart columns={incomeCols} h={230} yFmt={v => F.usd(v)} />
@@ -123,7 +127,7 @@ export function RevenueUsers() {
           </div>
           <div className="pf-card ur-table-card">
             {!data && !isError && <ChartSkeleton />}
-            {data && shown.length === 0 && <div className="rev-empty">No User Revenue published in this range yet.</div>}
+            {data && shown.length === 0 && <div className="rev-empty">No User Revenue in this range yet.</div>}
             {data && shown.length > 0 && (
               <table className="tbl rev-breakdown-tbl ur-breakdown-tbl">
                 <thead>
@@ -150,7 +154,7 @@ export function RevenueUsers() {
           </div>
         </div>
         <div>
-          <SecTitle title="Top earners" subtitle="net" />
+          <SecTitle title="Top earners" subtitle="after costs" />
           <div className="panel">
             {!data && <ChartSkeleton />}
             {data && data.topEarners.length === 0 && <div className="rev-empty">No earners in this range yet.</div>}
@@ -173,49 +177,63 @@ export function RevenueUsers() {
 
       {data && data.notUser.length > 0 && (
         <>
-          <SecTitle title="Not User Revenue" subtitle="booked by the same fold, held by no user" />
+          <SecTitle title="Not User Revenue" subtitle="earned by the protocol, or by no known user" />
           <div className="pf-card ur-table-card">
             <table className="tbl rev-breakdown-tbl">
               <thead><tr><th>Held by</th><th className="num">Net</th></tr></thead>
               <tbody>
-                {data.notUser.flatMap(c => [
+                {data.notUser.map(c => (
                   <tr key={c.holderClass} className="ur-class-row">
-                    <td data-label="Held by">{c.holderClass === 'protocol' ? 'Protocol accounts (treasury, pots, pallet accounts)' : 'Unattributed'}</td>
+                    <td data-label="Held by">{NOT_USER_LABEL[c.holderClass] ?? 'No known user'}</td>
                     <td className="num mono" data-label="Net"><Usd v={c.net} /></td>
-                  </tr>,
-                  ...c.causes.filter(v => Math.abs(v.net) >= 0.005).slice(0, 8).map(v => (
-                    <tr key={`${c.holderClass}:${v.via}`} className="revbd-asset">
-                      <td data-label="Cause">{userRevenueCauseLabel(v.via)}</td>
-                      <td className="num mono muted" data-label="Net"><Usd v={v.net} /></td>
-                    </tr>
-                  )),
-                ])}
+                  </tr>
+                ))}
               </tbody>
             </table>
+            <details className="ice-gloss ur-not-user-parts">
+              <summary>Largest parts</summary>
+              <table className="tbl rev-breakdown-tbl">
+                <tbody>
+                  {data.notUser.flatMap(c => [
+                    <tr key={c.holderClass} className="ur-class-row"><td colSpan={2}>{NOT_USER_LABEL[c.holderClass] ?? 'No known user'}</td></tr>,
+                    ...c.causes.filter(v => Math.abs(v.net) >= 0.005).slice(0, 8).map(v => (
+                      <tr key={`${c.holderClass}:${v.via}`} className="revbd-asset">
+                        <td data-label="Part">{userRevenueCauseLabel(v.via)}</td>
+                        <td className="num mono muted" data-label="Net"><Usd v={v.net} /></td>
+                      </tr>
+                    )),
+                  ])}
+                </tbody>
+              </table>
+            </details>
           </div>
         </>
       )}
 
-      {data && data.unmeasured.length > 0 && (
+      {unmeasured.length > 0 && (
         <>
-          <SecTitle title="Unmeasured" subtitle="income that exists on chain but has no measurable rate or amount — not counted, not zero" />
+          <SecTitle title="Not measured" subtitle="real income that is missing from the figures above" />
           <div className="pf-card">
             <ul className="ur-unmeasured">
-              {data.unmeasured.map(u => <li key={u.id}><strong>{u.label}</strong> — {u.reason}</li>)}
+              {unmeasured.map(u => <li key={u.key}><strong>{u.label}</strong>: {u.reason}</li>)}
             </ul>
           </div>
         </>
       )}
 
       <p className="rev-note">
-        User Revenue is what accounts earn on Hydration, net, booked when the chain says it is owed rather than
-        when it is claimed: liquidity-provider fees (an Omnipool position captures its payoff’s share of an inflow,
-        the rest stays in the hub channel), farm rewards, lending interest and incentives, GIGAHDX and legacy staking
-        rewards, yield-bearing token accrual and referrer commissions (booked at claim). Borrow interest (HOLLAR interest
-        shown apart from every other borrowed asset’s), exit fees and forfeited staking rewards are paid and count negative. Price moves, swap P&amp;L and impermanent loss are not
-        revenue. Values are in USD at the hour’s closed candle. Farm and voting figures can still be revised by a later
-        sync or voting record. It is not additive with <a href={paths.revenueProtocol()}>Protocol Revenue</a>.
+        User Revenue is what accounts earn on Hydration minus what they pay, counted as it builds up rather than when it is
+        claimed. Price changes, trading profit or loss and impermanent loss are not included. USD values use the price at the
+        time. Do not add it to <a href={paths.revenueProtocol()}>Protocol Revenue</a>: some income counts in both.
       </p>
+      {ranked.length > 0 && (
+        <details className="ice-gloss">
+          <summary>What each stream is</summary>
+          <dl>
+            {ranked.filter(b => USER_STREAM_HINT[b.stream]).map(b => <Fragment key={b.stream}><dt>{b.label}</dt><dd>{USER_STREAM_HINT[b.stream]}</dd></Fragment>)}
+          </dl>
+        </details>
+      )}
     </div>
   )
 }

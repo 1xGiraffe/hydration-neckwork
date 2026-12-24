@@ -121,7 +121,7 @@ describe('the Intent page — a resting order settled block after block', () => 
     expect(html).toContain('href="/extrinsic/15151663-2"')
     expect(html).toContain('href="/extrinsic/15151661-2"')
     expect(html).not.toContain('href="/extrinsic/15151660-2"')
-    expect(html).toContain('+282 earlier · 285 solutions filled it')
+    expect(html).toContain('+282 earlier, see the fills below')
   })
 })
 
@@ -166,7 +166,7 @@ describe('the DCA schedule page — runtime 443 migration states', () => {
   })
   it('states why a migration was cancelled and what was refunded', () => {
     const html = renderDca({ status: 'migration-cancelled', statusAt: '2026-09-08 09:00:00', migrationReason: 'token frozen', migrationRefunded: '32500000000000' })
-    expect(html).toMatch(/●\s*migration-cancelled</)
+    expect(html).toMatch(/●\s*migration cancelled</)
     expect(html).toContain('token frozen')
     expect(html).toContain('refunded')
     expect(html.replace(/<[^>]+>/g, '')).toContain('3.25k DOT')
@@ -194,7 +194,7 @@ describe('the extrinsic page — ICE solution panel', () => {
     const html = renderExtrinsic({ callName: 'ICE.submit_solution', iceSolution: mockIceSolution() })
     expect(html).toContain('ICE solution')
     expect(html).toContain('Routed through the pools')
-    expect(html).toContain('Fees swept')
+    expect(html).toContain('Fees collected')
     expect(html).toContain('Matched')
     expect(html).toContain('Routed')
   })

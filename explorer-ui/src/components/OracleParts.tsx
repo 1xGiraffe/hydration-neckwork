@@ -5,6 +5,7 @@ import { fmtDuration } from '../utils/dca'
 import type { AssetRef } from '../types'
 import type { OracleConsumer, OracleSourceRef, SourceKind, SourceStatus } from '../api/oracles'
 import { fmtRatio, KIND_LABEL, sourceHref, STATUS_LABEL } from './oracleFormat'
+import { sourceText } from '../pages/oraclesModel'
 
 // The oracle pages' shared pieces: how a source's kind, status, age and value
 // read, everywhere they appear (/oracles and /oracle/:feed).
@@ -47,7 +48,7 @@ export function DeviationCell({ pct }: { pct: number | null }) {
   if (pct == null) return <span className="mono muted">—</span>
   const a = Math.abs(pct)
   const color = a > 3 ? 'var(--red)' : a > 1 ? 'var(--amber)' : undefined
-  return <span style={color ? { color } : undefined} title="Oracle price over the market price, minus one">{(pct >= 0 ? '+' : '') + pct.toFixed(2)}%</span>
+  return <span style={color ? { color } : undefined} title="How far the oracle price is above or below the market price">{(pct >= 0 ? '+' : '') + pct.toFixed(2)}%</span>
 }
 
 export function AssetMini({ asset, size = 18 }: { asset: AssetRef; size?: number }) {
@@ -61,7 +62,7 @@ export function AssetMini({ asset, size = 18 }: { asset: AssetRef; size?: number
 
 function SourceLabel({ s }: { s: OracleSourceRef }) {
   const to = sourceHref(s)
-  return to ? <Link to={to} className="hash orc-src-label">{s.label}</Link> : <span className="orc-src-label">{s.label}</span>
+  return to ? <Link to={to} className="hash orc-src-label">{sourceText(s.label)}</Link> : <span className="orc-src-label">{sourceText(s.label)}</span>
 }
 
 /** A source: its kind, what it is, and for a composite the inputs it is the product of. */
@@ -72,11 +73,11 @@ export function SourceCell({ s }: { s: OracleSourceRef }) {
       <span className="orc-src-head"><KindBadge kind={s.kind} />{comps.length ? null : <SourceLabel s={s} />}</span>
       {comps.length > 0 && (
         <span className="orc-src-comps" title={s.note ?? undefined}>
-          {s.kind === 'composite' && /^0x[0-9a-f]{40}$/.test(s.address) && <Link to={paths.oracle(s.address)} className="hash muted">adapter</Link>}
+          {s.kind === 'composite' && /^0x[0-9a-f]{40}$/.test(s.address) && <Link to={paths.oracle(s.address)} className="hash muted">contract</Link>}
           {comps.map((c, i) => (
             <span key={`${c.address}:${i}`} className="orc-src-comp">
               {i > 0 && <span className="muted">×</span>}
-              <StatusDot status={c.status} title={`${c.label}: ${STATUS_LABEL[c.status]}`} />
+              <StatusDot status={c.status} title={`${sourceText(c.label)}: ${STATUS_LABEL[c.status]}`} />
               <SourceLabel s={c} />
             </span>
           ))}
@@ -94,9 +95,9 @@ export function ConsumerList({ consumers, empty = 'unused' }: { consumers: Oracl
         <Link key={`${c.kind}:${c.kind === 'reserve' ? c.market : c.poolId}:${c.asset.assetId}:${i}`}
           to={c.kind === 'reserve' ? paths.asset(c.asset.assetId) : paths.pool(c.poolId)}
           className="orc-consumer"
-          title={c.kind === 'reserve' ? `${c.marketLabel} reserve${c.via ? ', through an adapter' : ''}` : `${c.pool.symbol} peg for ${c.asset.symbol}${c.via ? ', through an adapter' : ''}`}>
+          title={c.kind === 'reserve' ? `Sets the ${c.asset.symbol} price in the ${c.marketLabel} market` : `Sets the ${c.asset.symbol} rate in the ${c.pool.symbol} pool`}>
           <AssetMini asset={c.kind === 'reserve' ? c.asset : c.pool} size={14} />
-          <span className="muted">{c.kind === 'reserve' ? (c.market === 'core' ? 'MM' : c.marketLabel) : 'peg'}</span>
+          <span className="muted">{c.kind === 'reserve' ? (c.market === 'core' ? 'lending' : c.marketLabel) : 'peg'}</span>
         </Link>
       ))}
     </span>

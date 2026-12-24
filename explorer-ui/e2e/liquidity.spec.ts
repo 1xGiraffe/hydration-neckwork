@@ -35,14 +35,14 @@ test('pool detail shows composition, pegs and parameter history', async ({ page 
   // Detail card facts: fee, amplification, drift limit, LP supply.
   await expect(page.locator('.detail-card')).toContainText('Trade fee')
   await expect(page.locator('.detail-card')).toContainText('Amplification')
-  await expect(page.locator('.detail-card')).toContainText('Max peg drift')
+  await expect(page.locator('.detail-card')).toContainText('Max peg change')
 
   // Pegged pool: composition table carries the Peg and Peg source columns and
   // the drift chart section exists.
   await expect(page.locator('th', { hasText: 'Peg source' })).toBeVisible()
   await expect(page.getByText('Bifrost · DOT · LastBlock')).toBeVisible()
-  await expect(page.locator('.sec-title', { hasText: 'Peg drift' })).toBeVisible()
-  await expect(page.locator('.sec-title', { hasText: 'Parameter changes' })).toBeVisible()
+  await expect(page.locator('.sec-title', { hasText: 'Peg over time' })).toBeVisible()
+  await expect(page.locator('.sec-title', { hasText: 'Changes to the pool’s settings' })).toBeVisible()
 
   // Composition rows navigate to the asset pages.
   await expect(page.locator('table.tbl tr', { hasText: 'vDOT' }).first()).toBeVisible()
@@ -52,7 +52,7 @@ test('an XYK pool renders without peg sections and an unknown pool 404s', async 
   await page.goto('/pool/1000194')
   await expect(page.locator('.page-title')).toContainText('HDX / DOT')
   await expect(page.locator('.detail-card')).toContainText('Trade fee')
-  await expect(page.locator('.sec-title', { hasText: 'Peg drift' })).toHaveCount(0)
+  await expect(page.locator('.sec-title', { hasText: 'Peg over time' })).toHaveCount(0)
 
   await page.goto('/pool/424242')
   await expect(page.getByText('Pool not found')).toBeVisible()
@@ -60,7 +60,7 @@ test('an XYK pool renders without peg sections and an unknown pool 404s', async 
 
 test('the Omnipool page lists assets and lands on an asset\'s Liquidity tab', async ({ page }) => {
   await page.goto('/omnipool')
-  await expect(page.locator('.detail-card')).toContainText('Hub reserve')
+  await expect(page.locator('.detail-card')).toContainText('H2O in the pool')
   const rows = page.locator('table.tbl tbody tr')
   await expect(rows).toHaveCount(5)
   // Ordered by reserve value: the fixture's DOT position is the largest.

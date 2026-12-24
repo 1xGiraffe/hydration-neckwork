@@ -36,8 +36,8 @@ describe('the catch-up stream reads as token accrual in the UI (one rule)', () =
 
 describe('the breakdowns\' window note', () => {
   it('states the UTC-day window and the account cut, compactly', () => {
-    expect(breakdownWindowNote('2026-09-05', '2026-10-04T18:00:00.000Z', true)).toBe('breakdowns: UTC days from 5 Sep through 18:00')
-    expect(breakdownWindowNote('2025-10-05', '2026-10-04T18:00:00.000Z', false)).toBe('breakdowns: UTC days from 5 Oct 2025 through 18:00 · some months not published yet')
+    expect(breakdownWindowNote('2026-09-05', '2026-10-04T18:00:00.000Z', true)).toBe('5 Sep to 4 Oct, 18:00 UTC')
+    expect(breakdownWindowNote('2025-10-05', '2026-10-04T18:00:00.000Z', false)).toBe('5 Oct 2025 to 4 Oct, 18:00 UTC · some months are still missing')
     expect(breakdownWindowNote(null, null)).toBeNull()
   })
 })

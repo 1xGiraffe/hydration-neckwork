@@ -47,12 +47,12 @@ function DeviceRow({ s, now, onRevoked, onClose }: { s: DeviceSession; now: numb
         <div className="device-name">
           {s.label || 'Unknown device'}
           {s.current && <span className="tag device-tag">This device</span>}
-          {s.createdVia === 'qr' && <span className="tag device-tag">via QR</span>}
+          {s.createdVia === 'qr' && <span className="tag device-tag">by QR code</span>}
         </div>
-        <div className="device-meta">Added {F.ago(s.createdAt, now)} · last seen {F.ago(s.lastSeen, now)}{error ? ' · could not revoke' : ''}</div>
+        <div className="device-meta">Added {F.ago(s.createdAt, now)} · last seen {F.ago(s.lastSeen, now)}{error ? ' · could not sign out' : ''}</div>
       </div>
       <button type="button" className="btn sm" onClick={() => void revoke()} disabled={busy}>
-        {s.current ? 'Log out' : 'Revoke'}
+        Sign out
       </button>
     </div>
   )
@@ -98,11 +98,11 @@ function LinkView({ onBack, onLinked, onNewCode }: { onBack: () => void; onLinke
       {error ? (
         <div className="dialog-error">{error}</div>
       ) : claimed ? (
-        <div className="qr-linked">✓ Device linked — it is now logged in as you.</div>
+        <div className="qr-linked">✓ Device linked. It is now signed in as you.</div>
       ) : !link ? (
         <div className="qr-box qr-box-loading" aria-hidden="true" />
       ) : expired ? (
-        <div className="qr-scan-fallback">This code has expired. Codes only live a few minutes.</div>
+        <div className="qr-scan-fallback">This code has expired.</div>
       ) : (
         <>
           {/* uqr emits a self-contained static SVG (rects and paths only). */}
@@ -111,8 +111,8 @@ function LinkView({ onBack, onLinked, onNewCode }: { onBack: () => void; onLinke
             {secondsLeft != null && `Expires in ${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`}
           </div>
           <div className="dialog-hint">
-            Scan it with the other device's camera app, or from "Scan QR code" in its login dialog.
-            One use only — and anyone who scans it gets logged in as you, so show it to your own device only.
+            Scan it with your other device: with the camera app, or with “Scan QR code” when you sign in there.
+            Do not show it to anyone else. Whoever scans it is signed in as you. It works once.
           </div>
         </>
       )}
@@ -166,7 +166,7 @@ export function DevicesDialog({ open, onOpenChange }: { open: boolean; onOpenCha
               <LinkView key={linkAttempt} onBack={() => setView('list')} onLinked={invalidate} onNewCode={() => setLinkAttempt(n => n + 1)} />
             ) : (
               <>
-                <Dialog.Description className="dialog-hint">Every login of this account. Revoking one logs that device out immediately.</Dialog.Description>
+                <Dialog.Description className="dialog-hint">Every device signed in to this account. Signing out another device works at once and also removes the API tokens and alert channels added on it.</Dialog.Description>
                 {sessions.isError && <div className="dialog-error">Couldn’t load the device list <button type="button" className="btn sm" onClick={() => { void sessions.refetch() }}>Try again</button></div>}
                 <div className="device-list">
                   {(sessions.data?.sessions ?? []).map(s => (

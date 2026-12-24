@@ -52,7 +52,7 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
   const PLOT_W = W - PAD_L - PAD_R, PLOT_H = H - PAD_T - PAD_B
   const binding = limitBinding(data.limitMarketRatio)
 
-  const candles = chart.data?.candles ?? []
+  const candles = useMemo(() => chart.data?.candles ?? [], [chart.data])
   const fills = useMemo(() => fillPoints(data.fills, o), [data.fills, o])
   // The candles are the price before fees; the limit and the fills are after them. So
   // the line is drawn where the MARKET must be for the order to fill — the limit less
@@ -63,7 +63,7 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
   const fillFee = useMemo(() => measuredFee(o, fills, candles, INTERVAL_SECONDS[interval]), [o, fills, candles, interval])
   const pairFee = chart.data?.tradeFee ?? null
   const fee = fillFee ?? pairFee?.fee ?? null
-  const feeSource = fillFee != null ? 'its fills paid' : pairFee ? `recent ${o.base.symbol}/${o.quote.symbol} trades paid` : ''
+  const feeSource = fillFee != null ? 'The fee this order’s fills paid' : pairFee ? `The fee recent ${o.base.symbol}/${o.quote.symbol} trades paid` : undefined
   // A limit the market already met when the order was placed is a minimum received
   // (the app's slippage guard), not a price waiting to be reached. The first fill is
   // only known when every fill is on the page.
@@ -78,6 +78,7 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
   // and a market fill still pays the fee — so its line is drawn net of it as well: the
   // strong line is where the candles must be for a fill, the stated guard the faint one.
   const lineFee = fee
+  const feeText = lineFee == null ? null : <><span className="mono">{(lineFee * 100).toFixed(lineFee < 0.001 ? 3 : 2)}%</span> fee</>
   const ol = useMemo(() => ({ ...o, limit: feeAdjustedLimit(o, lineFee) }), [o, lineFee])
   const geo = useMemo(() => {
     if (!candles.length) return null
@@ -124,7 +125,7 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
         <div className="seg-bar ipc-seg" role="group" aria-label="Candle size">
           {CHART_INTERVALS.map(iv => (
             <button key={iv} type="button" aria-pressed={interval === iv} className={`seg-btn${interval === iv ? ' active' : ''}`}
-              onClick={() => setPicked(iv === auto.interval ? null : iv)} title={iv === auto.interval ? 'Picked for how far the limit is from the price' : undefined}>
+              onClick={() => setPicked(iv === auto.interval ? null : iv)} title={iv === auto.interval ? 'Chosen to fit the limit and the price' : undefined}>
               {INTERVAL_LABEL[iv]}{iv === auto.interval && <span className="ipc-auto" aria-hidden="true">•</span>}
             </button>
           ))}
@@ -133,22 +134,21 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
       <div className="ipc-sub muted">
         {ol.limit != null && placement.marketable
           ? <>{o.fillsWhen === 'above' ? 'Minimum received' : 'Maximum paid'} <span className="mono ipc-limit-v">{fmtPrice(o.limit ?? ol.limit)}</span> {pair}
-            {lineFee != null && o.limit != null && <span> (fills at <span className="mono">{fmtPrice(ol.limit)}</span> net of the <span className="mono">{(lineFee * 100).toFixed(lineFee < 0.001 ? 3 : 2)}%</span> fee {feeSource})</span>}
+            {lineFee != null && o.limit != null && <span title={feeSource}> (needs a price of <span className="mono">{fmtPrice(ol.limit)}</span> to cover the {feeText})</span>}
             {placement.distancePct != null && <> · <span className="mono">{Math.abs(placement.distancePct).toFixed(2)}%</span> {placement.distancePct < 0 ? 'under' : 'over'} the price when placed</>}
-            {' · '}{data.fillsTotal > 0 ? 'filled at market' : lineFee != null ? 'fills at market' : 'within limit (before fees)'}
-</>
+            {' · '}{data.fillsTotal > 0 ? 'filled at market' : lineFee != null ? 'fills at market' : 'within the limit, before fees'}</>
           : ol.limit != null
-          ? <>Fills {fillSide} <span className="mono ipc-limit-v">{fmtPrice(ol.limit)}</span> {pair}
-            {lineFee != null && o.limit != null && <span> (limit {fmtPrice(o.limit)}, less the <span className="mono">{(lineFee * 100).toFixed(lineFee < 0.001 ? 3 : 2)}%</span> fee {feeSource})</span>}
-            {distance != null && <> · <span className="mono">{distance >= 0 ? '+' : ''}{distance.toFixed(Math.abs(distance) < 10 ? 2 : 0)}%</span> from the price</>}
+          ? <>Fills when the price is {fillSide} <span className="mono ipc-limit-v">{fmtPrice(ol.limit)}</span> {pair}
+            {lineFee != null && o.limit != null && <span title={feeSource}> (<span className="mono">{fmtPrice(o.limit)}</span> after a {feeText})</span>}
+            {distance != null && <> · <span className="mono">{Math.abs(distance).toFixed(Math.abs(distance) < 10 ? 2 : 0)}%</span> {distance >= 0 ? 'above' : 'below'} the price now</>}
             {binding && <> · <span className={`limit-flag limit-flag-${binding.kind}`} title={binding.title}>{binding.label}</span></>}
-            {data.order.kind === 'dca' && !binding && <> · the limit binds each period’s trade</>}</>
-          : <>This order states no price limit.</>}
+            {data.order.kind === 'dca' && !binding && <> · applies to each trade</>}</>
+          : <>No price limit.</>}
       </div>
       <div className="ipc-plot">
-        {chart.isLoading ? <div className="ipc-empty muted">Loading candles…</div>
-          : chart.isError ? <div className="ipc-empty muted">Couldn’t load the candles</div>
-            : !geo ? <div className="ipc-empty muted">No price history for {o.base.symbol} in {o.quote.symbol} over this span.</div>
+        {chart.isLoading ? <div className="ipc-empty muted">Loading chart…</div>
+          : chart.isError ? <div className="ipc-empty muted">Couldn’t load the chart</div>
+            : !geo ? <div className="ipc-empty muted">No price history for {o.base.symbol} in {o.quote.symbol} in this period.</div>
               : (
                 <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} className="ipc-svg" role="img"
                   aria-label={`${o.base.symbol} in ${o.quote.symbol}, ${INTERVAL_LABEL[interval]} candles, with the order's limit`}
@@ -202,7 +202,7 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
                   {lineFee != null && o.limit != null && o.limit >= geo.range.lo && o.limit <= geo.range.hi && (
                     <g className="ipc-limit-stated">
                       <line x1={PAD_L} x2={PAD_L + PLOT_W} y1={geo.y(o.limit)} y2={geo.y(o.limit)}>
-                        <title>Stated limit {fmtPrice(o.limit)} {pair} (fee included)</title>
+                        <title>Limit {fmtPrice(o.limit)} {pair}, fees included</title>
                       </line>
                       {/* Labelled on the side away from the fill zone, so the two labels never meet. */}
                       <text x={PAD_L + 4} y={o.fillsWhen === 'below' ? geo.y(o.limit) - 5 : geo.y(o.limit) + 12}>incl. fees</text>
@@ -226,7 +226,7 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
                         <rect x={W - PAD_R + 2} y={edgeY - 9} width={PAD_R - 4} height={18} rx={4} />
                         <text x={W - PAD_R + 6} y={edgeY + 3.5}>{arrow} {fmtPrice(ol.limit!)}</text>
                         <text className="ipc-edge-note" x={PAD_L + PLOT_W - 4} y={geo.range.limitOffscale === 'above' ? edgeY + 13 : edgeY - 6} textAnchor="end">
-                          {lineFee != null ? 'fills at' : o.fillsWhen === 'above' ? 'minimum received' : 'maximum paid'} {arrow} {geo.range.limitOffscale} this scale
+                          {lineFee != null ? 'price needed to fill' : o.fillsWhen === 'above' ? 'minimum received' : 'maximum paid'} {arrow} {geo.range.limitOffscale} this scale
                         </text>
                       </g>
                     )
@@ -234,7 +234,7 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
                   {ol.limit != null && geo.range.limitOffscale && !placement.marketable && (
                     <g className="ipc-limit ipc-limit-off">
                       <text x={PAD_L + PLOT_W - 4} y={geo.range.limitOffscale === 'above' ? PAD_T + 12 : PAD_T + PLOT_H - 6} textAnchor="end">
-                        {geo.range.limitOffscale === 'above' ? '↑' : '↓'} limit {fmtPrice(ol.limit)} — off this scale
+                        {geo.range.limitOffscale === 'above' ? '↑' : '↓'} limit {fmtPrice(ol.limit)}, off this scale
                       </text>
                     </g>
                   )}
@@ -269,13 +269,13 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
         )}
       </div>
       <div className="ipc-legend muted">
-        <span><i className="ipc-key ipc-key-limit" />{lineFee != null ? 'Fills at (net of fees)' : placement.marketable ? (o.fillsWhen === 'above' ? 'Minimum received' : 'Maximum paid') : 'Limit'}</span>
-        {ol.limit != null && <span><i className="ipc-key ipc-key-zone" />{lineFee != null ? `Fills ${o.fillsWhen === 'above' ? 'above' : 'below'} the line` : 'Within limit (before fees)'}</span>}
-        {lineFee != null && <span><i className="ipc-key ipc-key-stated" />Stated limit (fees included)</span>}
+        <span><i className="ipc-key ipc-key-limit" />{lineFee != null ? 'Price needed to fill' : placement.marketable ? (o.fillsWhen === 'above' ? 'Minimum received' : 'Maximum paid') : 'Limit'}</span>
+        {ol.limit != null && <span><i className="ipc-key ipc-key-zone" />{lineFee != null ? `Fills ${o.fillsWhen === 'above' ? 'above' : 'below'} the line` : 'Within the limit, before fees'}</span>}
+        {lineFee != null && <span><i className="ipc-key ipc-key-stated" />Limit, fees included</span>}
         <span><i className="ipc-key ipc-key-now" />Price now</span>
         {fills.length > 0 && <span><i className="ipc-key ipc-key-fill" />Fills</span>}
         {(chart.data?.baseSeries !== o.base.assetId || chart.data?.quoteSeries !== o.quote.assetId) && chart.data && (
-          <span title="An aToken or pool share is priced through the asset it is 1:1 with">priced through its underlying</span>
+          <span title="An aToken or pool share is worth 1:1 the token behind it, so that token’s price is shown">price of the token behind it</span>
         )}
       </div>
     </div>

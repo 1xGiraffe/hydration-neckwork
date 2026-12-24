@@ -7,7 +7,7 @@ import { Link, paths, redirect, ACTIVITY_SLUG_TAB, type ActivitySlug } from '../
 import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, bilPositionsLabel, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName, ForeignAddr } from '../components/ActivityTable'
 import { JourneyCard, JourneyStepItem } from '../components/JourneyTimeline'
 import { onwardNote, vaaUrl } from '../utils/journey'
-import { BIL_LABELS, BOND_LABELS, JUICER_LABELS, LIQ_LABELS, MM_LABELS, bondSaleLabel, intentLabel } from '../components/activityColors'
+import { activityBadge, bondSaleLabel } from '../components/activityColors'
 import { bondFamilyUi } from '../bondFamilies'
 import { bondDate } from '../components/positions/bondStatus'
 import { RevenueRow } from '../components/RevenueRow'
@@ -16,6 +16,8 @@ import { PoolBadge, Usd, Amt, ExactAmt, Crumbs, F, AddrPill, AssetChip, FeeAmoun
 import { useAwaitingBlock } from '../hooks/useAwaitingBlock'
 import { convictionLabel, voteSideLabel, voteSubjectLabel } from '../utils/voteRows'
 import type { ActivityRow } from '../types'
+
+const BADGE_HEADED = new Set<ActivityRow['type']>(['mm', 'liquidity', 'staking', 'bond', 'juicer', 'bil', 'intent'])
 
 export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: string }) {
   const label = activityLabel(slug)
@@ -77,6 +79,9 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
   // OTC venue's (the slug, and so the URL, stays the venue's).
   const bondSale = row?.bondSale ?? null
   const title = (row && bondSaleLabel(row)) ?? label
+  // These families say exactly what happened in the row's own badge, so the heading
+  // reads like the row that led here and needs no Action row to repeat it.
+  const heading = row && BADGE_HEADED.has(row.type) ? activityBadge(row).label : title === 'Cross-chain' ? 'Cross-chain transfer' : title
   const bondPage = bondSale?.family ? `${paths.bonds(bondSale.family)}${bondSale.round != null ? `#round-${bondSale.round}` : ''}` : null
   useDocumentTitle(rowTitle(title === 'Cross-chain' ? 'Cross-chain transfer' : title, id))
   const voteSub = row?.type === 'vote'
@@ -87,12 +92,9 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
     <div className="wrap">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, slug.startsWith('juicer-') ? { label: 'Juicer', to: paths.juicer() } : slug.startsWith('bil-') ? { label: 'Brazilian Invoice Loans', to: paths.bil() } : bondSale?.family ? { label: bondFamilyUi(bondSale.family)?.title ?? 'Bonds', to: paths.bonds(bondSale.family) } : { label: 'Activity', to: `/activity?tab=${ACTIVITY_SLUG_TAB[slug]}` }, { label: id }]} />
-        <h1 className="page-title">{title} <span className="num">{id}</span>
+        <h1 className="page-title">{heading} <span className="num">{id}</span>
           {row?.type === 'xcm' && <span className="sub">{row.xcmDir === 'in' ? `in from ${row.fromChain ?? '?'}` : row.onward?.chain ? `out to ${row.onward.chain} via ${row.destChain ?? '?'}` : `out to ${row.destChain ?? '?'}`}</span>}
           {row?.type === 'mm' && row.mmMarket && <span className="sub">{row.mmMarket}</span>}
-          {row?.type === 'staking' && row.stakingAction && <span className="sub">{row.stakingAction}</span>}
-          {row?.type === 'bond' && row.bondAction && <span className="sub">{BOND_LABELS[row.bondAction]}</span>}
-          {row?.type === 'intent' && <span className="sub">{intentLabel(row.intentKind, row.intentAction)}</span>}
           {row?.type === 'juicer' && <span className="sub"><Link to={paths.juicer()}>Juicer</Link>{row.juicerRequestId != null && <> · request #{row.juicerRequestId}</>}</span>}
           {row?.type === 'bil' && <span className="sub"><Link to={paths.bil()}>Brazilian Invoice Loans</Link>{row.bilRequestId != null && <> · request #{row.bilRequestId}</>}</span>}
           {row?.type === 'vote' && voteSub && <span className="sub">{voteSub}</span>}
@@ -108,11 +110,11 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
         : rows && !row && reclassified ? <div className="detail-card"><SkeletonRows /></div>
         : rows && !row ? (
           <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>
-            {/* The event may exist and simply not be an activity of its own (a fee leg,
+            {/* The event may exist and simply not be an activity itself (a fee leg,
                 a reserve, an internal hop). Naming the requested family here would
                 claim it was one, so the copy points at what does exist instead. */}
             {missedEvent
-              ? <>Event <span className="mono">{id}</span> is not an activity of its own{missedEvent.extrinsicIndex != null ? <> — see <Link to={paths.extrinsic(`${ref!.height}-${missedEvent.extrinsicIndex}`)} className="hash">its extrinsic</Link></> : null}</>
+              ? <>Event <span className="mono">{id}</span> is a technical step, not an activity.{missedEvent.extrinsicIndex != null ? <> See <Link to={paths.extrinsic(`${ref!.height}-${missedEvent.extrinsicIndex}`)} className="hash">its extrinsic</Link></> : null}</>
               : <>No {label.toLowerCase()} activity found at {id}</>}
           </div>
         )
@@ -156,15 +158,15 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
                 Moonbeam-era fills) names no NTT transfer, so its settlement is not
                 identified rather than pending. */}
             {row.type === 'xcm' && row.fastRelay?.role === 'delivery' && <>
-              {row.fastRelay.pool && <><div className="dt">Paid by</div><div className="dd"><AddrPill account={row.fastRelay.pool} /> <span className="muted">fast delivery from the relay's pool</span></div></>}
-              <div className="dt">Settlement</div>
+              {row.fastRelay.pool && <><div className="dt">Paid by</div><div className="dd"><AddrPill account={row.fastRelay.pool} /> <span className="muted">from its own pool, for a faster arrival</span></div></>}
+              <div className="dt">Pool refill</div>
               <div className="dd">{row.fastRelay.pair
-                ? <><Link to={paths.activityDetail('cross-chain', `${row.fastRelay.pair.blockHeight}-e${row.fastRelay.pair.eventIndex}`)} className="hash mono">{row.fastRelay.pair.blockHeight}-e{row.fastRelay.pair.eventIndex}</Link> <span className="muted">the NTT transfer that settles this delivery with the pool</span></>
-                : <span className="muted">{row.messageId ? 'not yet indexed' : 'not identified'}</span>}</div>
+                ? <><Link to={paths.activityDetail('cross-chain', `${row.fastRelay.pair.blockHeight}-e${row.fastRelay.pair.eventIndex}`)} className="hash mono">{row.fastRelay.pair.blockHeight}-e{row.fastRelay.pair.eventIndex}</Link> <span className="muted">the bridge transfer that pays the pool back</span></>
+                : <span className="muted">{row.messageId ? 'not arrived yet' : 'unknown'}</span>}</div>
             </>}
             {row.type === 'xcm' && row.fastRelay?.role === 'settlement' && row.fastRelay.pair && <>
-              <div className="dt">Settles</div>
-              <div className="dd"><Link to={paths.activityDetail('cross-chain', `${row.fastRelay.pair.blockHeight}-e${row.fastRelay.pair.eventIndex}`)} className="hash mono">{row.fastRelay.pair.blockHeight}-e{row.fastRelay.pair.eventIndex}</Link> <span className="muted">the fast delivery this settles — the pool paid the recipient there</span></div>
+              <div className="dt">Fast delivery</div>
+              <div className="dd"><Link to={paths.activityDetail('cross-chain', `${row.fastRelay.pair.blockHeight}-e${row.fastRelay.pair.eventIndex}`)} className="hash mono">{row.fastRelay.pair.blockHeight}-e{row.fastRelay.pair.eventIndex}</Link> <span className="muted">where the pool paid the recipient</span></div>
             </>}
             {row.type === 'xcswap' && <SwapRows row={row} />}
             {/* What the send cost beyond its payload. A swap batched in to buy the fee
@@ -174,48 +176,40 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
               <div className="dt">{fee.kind === 'relayer' ? 'Relayer fee' : fee.kind === 'gateway' ? 'Gateway fee' : 'Delivery fee'}</div>
               <div className="dd mono xcm-fee">
                 <span><ExactAmt raw={fee.amount} dec={fee.asset.decimals} /> <AssetChip asset={fee.asset} />{fee.valueUsd != null && <span className="muted"> · <Usd v={fee.valueUsd} /></span>}</span>
-                {fee.kind === 'gateway' && <span className="muted">kept by the contract, on top of the amount sent</span>}
-                {fee.settlement === 'destination' && <span className="muted">deducted from the bridged amount at the destination</span>}
+                {fee.kind === 'gateway' && <span className="muted">paid on top of the amount sent</span>}
+                {fee.settlement === 'destination' && <span className="muted">taken from the amount on arrival</span>}
                 {fee.purchase && <span className="muted">bought with <Amt raw={fee.purchase.amount} dec={fee.purchase.asset.decimals} /> <AssetChip asset={fee.purchase.asset} />{fee.purchase.valueUsd != null && <> · <Usd v={fee.purchase.valueUsd} /></>}</span>}
               </div>
             </Fragment>)}
-            {/* Both read the badge's own label maps, so this page cannot name an
-                action differently from the row that led here. */}
-            {row.type === 'mm' && <><div className="dt">Action</div><div className="dd">{MM_LABELS[row.mmAction ?? ''] ?? row.mmAction ?? '—'}</div></>}
             {row.type === 'mm' && row.mmAction === 'LiquidationCall' && <LiquidationRows row={row} />}
-            {row.type === 'liquidity' && <><div className="dt">Action</div><div className="dd">{LIQ_LABELS[row.liqAction ?? ''] ?? LIQ_LABELS.Add}</div></>}
             {/* A concentrated-liquidity act names its pool (a named one leads the Activity
                 phrase above, so only an unnamed one gets a row), and the position NFT or
                 the vault it went through. */}
             {row.poolAddress && !row.poolName && <><div className="dt">Pool</div><div className="dd"><Link to={paths.v3Pool(row.poolAddress)} className="hash mono">{row.poolAddress.slice(0, 10)}…{row.poolAddress.slice(-6)}</Link> <PoolBadge pool="Uniswap v3" /></div></>}
             {row.v3TokenId && <><div className="dt">Position</div><div className="dd mono">#{row.v3TokenId}</div></>}
             {row.v3Vault && <><div className="dt">Vault</div><div className="dd mono">{row.v3Vault.slice(0, 10)}…{row.v3Vault.slice(-6)} <span className="muted">Gamma vault</span></div></>}
-            {row.type === 'staking' && <><div className="dt">Action</div><div className="dd">{row.stakingAction ?? '—'}</div></>}
             {row.type === 'bond' && <>
-              <div className="dt">Action</div><div className="dd">{BOND_LABELS[row.bondAction ?? ''] ?? '—'}</div>
               {/* What the bond stands for: the asset it was issued against and redeems
                   for 1:1 at maturity. The issue fee is charged in that asset too, and
                   stays with the Treasury. */}
-              {row.bondUnderlying && <><div className="dt">Underlying</div><div className="dd"><AssetChip asset={row.bondUnderlying} /></div></>}
+              {row.bondUnderlying && <><div className="dt">Redeems for</div><div className="dd"><AssetChip asset={row.bondUnderlying} /></div></>}
               {row.bondAction === 'Issue' && row.bondFee != null && row.bondUnderlying && <><div className="dt">Issue fee</div><div className="dd mono"><ExactAmt raw={row.bondFee} dec={row.bondUnderlying.decimals} /> <AssetChip asset={row.bondUnderlying} /></div></>}
             </>}
             {row.type === 'juicer' && <>
-              <div className="dt">Action</div><div className="dd">{JUICER_LABELS[row.juicerAction ?? ''] ?? 'Juicer'}</div>
               {row.juicerVault && <><div className="dt">Vault</div><div className="dd"><AddrPill account={row.juicerVault} />{row.juicerShareAsset && <> <AssetChip asset={row.juicerShareAsset} /></>}</div></>}
-              {row.juicerRequestId != null && <><div className="dt">Request</div><div className="dd mono"><Link to={`${paths.juicer()}#juicer-request-${row.juicerRequestId}`}>#{row.juicerRequestId}</Link> <span className="muted">· its state on the Juicer page</span></div></>}
-              {row.juicerEligibleAt && <><div className="dt">Unwind from</div><div className="dd">{F.datetime(row.juicerEligibleAt)} <span className="muted">· the cooldown's end; requests cannot be cancelled</span></div></>}
-              {row.juicerLtvBefore != null && row.juicerLtvAfter != null && <><div className="dt">Main LTV</div><div className="dd mono">{(row.juicerLtvBefore / 100).toFixed(2)}% → {(row.juicerLtvAfter / 100).toFixed(2)}%</div></>}
+              {row.juicerRequestId != null && <><div className="dt">Request</div><div className="dd mono"><Link to={`${paths.juicer()}#juicer-request-${row.juicerRequestId}`}>#{row.juicerRequestId}</Link></div></>}
+              {row.juicerEligibleAt && <><div className="dt">Cooldown ends</div><div className="dd">{F.datetime(row.juicerEligibleAt)} <span className="muted">· the request cannot be cancelled</span></div></>}
+              {row.juicerLtvBefore != null && row.juicerLtvAfter != null && <><div className="dt">Vault LTV</div><div className="dd mono">{(row.juicerLtvBefore / 100).toFixed(2)}% → {(row.juicerLtvAfter / 100).toFixed(2)}%</div></>}
               {row.juicerFee != null && row.asset && <><div className="dt">Protocol share</div><div className="dd mono"><ExactAmt raw={row.juicerFee} dec={row.asset.decimals} /> <AssetChip asset={row.asset} /></div></>}
             </>}
             {row.type === 'bil' && <>
-              <div className="dt">Action</div><div className="dd">{row.bilAction === 'Settle' && row.bilPartial ? 'Redemption partly settled' : BIL_LABELS[row.bilAction ?? ''] ?? 'BIL'}</div>
-              {row.bilShareAsset && row.bilShares != null && <><div className="dt">{({ Deposit: 'Minted', Redeem: 'Queued', Cancel: 'Returned', Settle: 'Rate-locked', Claim: 'Burned' } as Record<string, string>)[row.bilAction ?? ''] ?? 'uBIL'}</div><div className="dd mono"><ExactAmt raw={row.bilShares} dec={row.bilShareAsset.decimals} /> <AssetChip asset={row.bilShareAsset} /></div></>}
-              {row.bilAction === 'Deposit' && row.bilShares != null && row.amount != null && BigInt(row.bilShares) > 0n && <><div className="dt">Exchange rate</div><div className="dd mono">{(Number(BigInt(row.amount) * 10n ** 9n / BigInt(row.bilShares)) / 1e9).toFixed(6)} <span className="muted">HOLLAR per BIL — the vault's NAV when it minted</span></div></>}
-              {row.bilAction === 'Settle' && row.bilShares != null && row.amount != null && BigInt(row.bilShares) > 0n && <><div className="dt">Exchange rate</div><div className="dd mono">{(Number(BigInt(row.amount) * 10n ** 9n / BigInt(row.bilShares)) / 1e9).toFixed(6)} <span className="muted">HOLLAR per uBIL — fixed for the settled part</span></div></>}
-              {row.bilRequestId != null && <><div className="dt">Request</div><div className="dd mono"><Link to={bilRequestHref(row.bilRequestId)}>#{row.bilRequestId}</Link> <span className="muted">· its state on the BIL page</span></div></>}
+              {row.bilShareAsset && row.bilShares != null && <><div className="dt">{({ Deposit: 'Minted', Redeem: 'Queued', Cancel: 'Returned', Settle: 'Settled', Claim: 'Burned' } as Record<string, string>)[row.bilAction ?? ''] ?? 'uBIL'}</div><div className="dd mono"><ExactAmt raw={row.bilShares} dec={row.bilShareAsset.decimals} /> <AssetChip asset={row.bilShareAsset} /></div></>}
+              {row.bilAction === 'Deposit' && row.bilShares != null && row.amount != null && BigInt(row.bilShares) > 0n && <><div className="dt">Exchange rate</div><div className="dd mono">{(Number(BigInt(row.amount) * 10n ** 9n / BigInt(row.bilShares)) / 1e9).toFixed(6)} <span className="muted">HOLLAR per BIL at the time</span></div></>}
+              {row.bilAction === 'Settle' && row.bilShares != null && row.amount != null && BigInt(row.bilShares) > 0n && <><div className="dt">Exchange rate</div><div className="dd mono">{(Number(BigInt(row.amount) * 10n ** 9n / BigInt(row.bilShares)) / 1e9).toFixed(6)} <span className="muted">HOLLAR per uBIL, fixed for the settled part</span></div></>}
+              {row.bilRequestId != null && <><div className="dt">Request</div><div className="dd mono"><Link to={bilRequestHref(row.bilRequestId)}>#{row.bilRequestId}</Link></div></>}
               {/* A settlement names the request's controller, but the vault's keeper signs
                   it: say who did, so the row is not read as the controller's own act. */}
-              {row.bilAction === 'Settle' && ext?.signer && row.who && ext.signer.accountId !== row.who.accountId && <><div className="dt">Signed by</div><div className="dd"><AddrPill account={ext.signer} /> <span className="muted">· settled for the controller</span></div></>}
+              {row.bilAction === 'Settle' && ext?.signer && row.who && ext.signer.accountId !== row.who.accountId && <><div className="dt">Signed by</div><div className="dd"><AddrPill account={ext.signer} /> <span className="muted">· on behalf of the account above</span></div></>}
               {(() => {
                 const pos = bilPositionsLabel(row)
                 return pos && <><div className="dt">{pos.count > 1 ? `Decentral positions (${pos.count})` : 'Decentral position'}</div><div className="dd mono">{pos.label}</div></>
@@ -242,34 +236,31 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
             </>}
             {row.type === 'otc' && <>
               <div className="dt">Order ID</div><div className="dd mono">#{row.otcOrderId}</div>
-              <div className="dt">Action</div><div className="dd">{row.otcAction ?? '—'}</div>
               {/* A bond's primary sale: the bond, its round on the family page, and what a fill locked in. */}
               {bondSale && (() => {
                 const bond = row.otcAction === 'Fill' ? row.assetOut : row.assetIn
                 return <>
                   <div className="dt">Bond sale</div>
-                  <div className="dd">{bondSaleLabel(row)}{bond && <> · <AssetChip asset={bond} /></>}{bondPage && <> · <Link to={bondPage}>{bondSale.round != null ? `round ${bondSale.round}` : 'the bond'} on its page</Link></>} <span className="muted">· the issuer's own offer, placed by governance</span></div>
+                  <div className="dd">{bondSaleLabel(row)}{bond && <> · <AssetChip asset={bond} /></>}{bondPage && <> · <Link to={bondPage}>{bondSale.round != null ? `round ${bondSale.round}` : 'the bond'} on its page</Link></>} <span className="muted">· offered by the issuer through governance</span></div>
                   {row.otcAction === 'Fill' && bondSale.price != null && <>
                     <div className="dt">Locked in</div>
-                    <div className="dd mono">{bondSale.price.toFixed(4)} {bondSale.kind === 'rollover' ? 'old bonds' : row.assetIn?.symbol ?? ''} per bond · {bondSale.returnPct != null ? `${bondSale.returnPct.toFixed(4)}% to maturity` : '—'}{bondSale.aprPct != null && <> · {bondSale.aprPct.toFixed(2)}% APR</>} <span className="muted" style={{ fontFamily: 'inherit' }}>· net of the fee, held to {bondSale.maturityAt ? bondDate(bondSale.maturityAt) : 'maturity'}</span></div>
+                    <div className="dd mono">{bondSale.price.toFixed(4)} {bondSale.kind === 'rollover' ? 'old bonds' : row.assetIn?.symbol ?? ''} per bond · {bondSale.returnPct != null ? `${bondSale.returnPct.toFixed(4)}% to maturity` : '—'}{bondSale.aprPct != null && <> · {bondSale.aprPct.toFixed(2)}% APR</>} <span className="muted" style={{ fontFamily: 'inherit' }}>· after the fee, if held to {bondSale.maturityAt ? bondDate(bondSale.maturityAt) : 'maturity'}</span></div>
                   </>}
                 </>
               })()}
               {/* The Account row above is the taker who called the fill; this is
                   the account whose order it consumed. */}
-              {row.otcAction === 'Fill' && row.to && <><div className="dt">Maker</div><div className="dd"><AddrPill account={row.to} /></div></>}
-              {row.otcAction === 'Place' && <><div className="dt">Partially fillable</div><div className="dd">{row.otcPartiallyFillable ? 'Yes' : 'No'}</div></>}
+              {row.otcAction === 'Fill' && row.to && <><div className="dt">Order placed by</div><div className="dd"><AddrPill account={row.to} /></div></>}
+              {row.otcAction === 'Place' && <><div className="dt">Partial fills</div><div className="dd">{row.otcPartiallyFillable ? 'Allowed' : 'Not allowed'}</div></>}
               {row.otcAction === 'Fill' && <><div className="dt">Partial fill</div><div className="dd">{row.otcPartial ? 'Yes' : 'No'}</div></>}
               {row.otcAction === 'Fill' && row.otcFee != null && row.assetOut && <><div className="dt">Fee</div><div className="dd mono"><ExactAmt raw={row.otcFee} dec={row.assetOut.decimals} /> <AssetChip asset={row.assetOut} /></div></>}
             </>}
             {row.type === 'intent' && <>
               {/* The order is what this event belongs to; its page lists every event of
-                  its life. The short #seq is its handle, the full u128 its identity. The
+                  its life and carries its full u128 id; here the short #seq names it. The
                   Activity row above already states the limit or the legs, so the rest
                   here is the order's terms as labelled rows. */}
-              {row.intentId != null && <><div className="dt">Order</div><div className="dd mono"><Link to={paths.intent(row.intentId)} className="hash">#{row.intentSeq ?? row.intentId}</Link>{row.intentSeq != null && <span className="muted"> · {row.intentId}</span>}</div></>}
-              <div className="dt">Kind</div><div className="dd">{intentLabel(row.intentKind, undefined)}</div>
-              <div className="dt">Action</div><div className="dd">{intentLabel(row.intentKind, row.intentAction)}</div>
+              {row.intentId != null && <><div className="dt">Order</div><div className="dd mono"><Link to={paths.intent(row.intentId)} className="hash">#{row.intentSeq ?? row.intentId}</Link></div></>}
               {row.intentAction === 'Place' && <><div className="dt">Partial fills</div><div className="dd">{row.intentPartial ? 'Allowed' : 'Not allowed'}</div></>}
               {row.intentDeadline && <><div className="dt">Deadline</div><div className="dd mono">{F.datetime(row.intentDeadline)}</div></>}
               {row.intentForward && <><div className="dt">Forward contract</div><div className="dd mono" style={{ overflowWrap: 'anywhere' }}>{row.intentForward}</div></>}
@@ -277,7 +268,7 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
               {row.intentMigratedFrom != null && <><div className="dt">Migrated from</div><div className="dd mono"><Link to={paths.dcaSchedule(row.intentMigratedFrom)} className="hash">DCA schedule #{row.intentMigratedFrom}</Link></div></>}
             </>}
             {row.dca && row.dcaStatus === 'failed' && <><div className="dt">Result</div><div className="dd"><StatusBadge ok={false} /></div></>}
-            <div className="dt">When</div><div className="dd mono"><MomentLink at={row} now={now} /> <FinalizedBadge finalized={row.blockHeight <= (stats?.finalizedBlock ?? -1)} /></div>
+            <div className="dt">When</div><div className="dd mono"><MomentLink at={row} now={now} /> {stats && <FinalizedBadge finalized={row.blockHeight <= stats.finalizedBlock} />}</div>
             {extId && <><div className="dt">Extrinsic</div><div className="dd mono"><Link to={paths.extrinsic(extId)} className="hash">{extId}</Link></div></>}
             {eventId && <><div className="dt">Event</div><div className="dd mono"><Link to={paths.event(eventId)} className="hash">{eventId}</Link></div></>}
             {ext && <>
@@ -320,9 +311,9 @@ function SwapRows({ row }: { row: ActivityRow }) {
     {amount && <><div className="dt">Delivered</div><div className="dd">{amount}{row.xcswapDestAmountUsd != null && <span className="muted mono"><Usd v={row.xcswapDestAmountUsd} /></span>}</div></>}
     {row.xcswapRecipient && <><div className="dt">Recipient</div><div className="dd">{chain && <ChainBadge chain={chain} />}<span className="mono" title={row.xcswapRecipient}><ForeignAddr address={row.xcswapRecipient} /></span>{row.xcswapRecipientUrl && <a className="ext-link" href={row.xcswapRecipientUrl} target="_blank" rel="noopener">{explorerSiteName(row.xcswapRecipientUrl)} ↗</a>}</div></>}
     {row.xcswapDestTxUrl && <><div className="dt">Destination transaction</div><div className="dd"><a className="ext-link" href={row.xcswapDestTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.xcswapDestTxUrl)} ↗</a></div></>}
-    {row.xcswapEthOut && <><div className="dt">Bridged as</div><div className="dd mono"><ExactAmt raw={row.xcswapEthOut} dec={18} /> WETH <span className="muted">over Wormhole, for the solvers to swap</span></div></>}
-    {row.intentId && <><div className="dt">Order</div><div className="dd mono"><Link to={paths.intent(row.intentId)} className="hash">#{row.intentSeq ?? row.intentId}</Link> <span className="muted">the intent that sold the asset on Hydration</span></div></>}
-    {row.xcswapTerms && <><div className="dt">Deadline</div><div className="dd mono">{F.datetime(row.xcswapTerms.deadline)} <span className="muted">refunded after that if nobody delivers</span></div></>}
+    {row.xcswapEthOut && <><div className="dt">Bridged as</div><div className="dd mono"><ExactAmt raw={row.xcswapEthOut} dec={18} /> WETH <span className="muted">sent over Wormhole to be swapped there</span></div></>}
+    {row.intentId && <><div className="dt">Order</div><div className="dd mono"><Link to={paths.intent(row.intentId)} className="hash">#{row.intentSeq ?? row.intentId}</Link> <span className="muted">the sale on Hydration</span></div></>}
+    {row.xcswapTerms && <><div className="dt">Deadline</div><div className="dd mono">{F.datetime(row.xcswapTerms.deadline)} <span className="muted">refunded if not delivered by then</span></div></>}
     {row.messageId && <><div className="dt">Message ID</div><div className="dd mono" style={{ overflowWrap: 'anywhere' }}><MessageId id={row.messageId} /></div></>}
   </>
 }
@@ -349,20 +340,20 @@ function TrappedRows({ row }: { row: ActivityRow }) {
   const from = row.fromChain ?? 'the sending chain'
   return <>
     <div className="dt">Status</div>
-    <div className="dd"><span className="badge fail">Trapped</span> <span className="muted">The message failed on Hydration. Nothing was credited; its assets sit in Hydration's XCM asset trap.</span></div>
+    <div className="dd"><span className="badge fail">Trapped</span> <span className="muted">The transfer failed on Hydration and nobody was credited. Hydration holds the assets until they are claimed.</span></div>
     <div className="dt">Trapped assets</div>
     <div className="dd mono xcm-fee">{t.assets.map((a, i) => <span key={i}>
-      {a.asset ? <><ExactAmt raw={a.amount} dec={a.asset.decimals} /> <AssetChip asset={a.asset} /></> : <>{a.amount} <span className="muted">unregistered asset</span></>}
+      {a.asset ? <><ExactAmt raw={a.amount} dec={a.asset.decimals} /> <AssetChip asset={a.asset} /></> : <>{a.amount} <span className="muted">raw units of an unknown asset</span></>}
       {a.valueUsd != null && <span className="muted"> · <Usd v={a.valueUsd} /></span>}
     </span>)}</div>
     {t.feeAsset && <>
       <div className="dt">Fee asset</div>
       <div className="dd"><AssetChip asset={t.feeAsset} />{t.feeAssetAccepted === false
-        ? <span className="muted"> not accepted for fees on Hydration at the time — execution stopped where the message tried to buy it</span>
-        : t.feeAssetAccepted === true ? <span className="muted"> accepted for fees — the message failed for another reason</span> : null}</div>
+        ? <span className="muted"> Hydration did not accept it for fees at the time, so the transfer stopped</span>
+        : t.feeAssetAccepted === true ? <span className="muted"> accepted for fees, so it failed for another reason</span> : null}</div>
     </>}
     <div className="dt">Recovery</div>
-    <div className="dd muted">Only {from} can claim it, with an XCM program sent from its own origin (ClaimAsset), paying Hydration's fee in an accepted asset.</div>
+    <div className="dd muted">Only {from} itself can claim the assets, not the account. It has to send an XCM message (ClaimAsset) and pay the fee in an asset Hydration accepts.</div>
   </>
 }
 
@@ -410,6 +401,6 @@ export function RemoteTokenRow({ row }: { row: Pick<ActivityRow, 'xcmDir' | 'rem
 // Why a row states no value, in words. A Juicer share (jETH) is valued at its vault
 // collateral's price, so it is unpriced exactly when that collateral was.
 function unvaluedReason(row: ActivityRow): string {
-  if (row.type === 'juicer' && row.asset?.assetId === row.juicerShareAsset?.assetId) return `no price at the time it happened — ${row.juicerShareAsset?.symbol ?? 'the share'} is valued at its vault collateral's price, which had none at that block`
+  if (row.type === 'juicer' && row.asset?.assetId === row.juicerShareAsset?.assetId) return `no price at the time: ${row.juicerShareAsset?.symbol ?? 'the share'} follows its vault collateral, which had none`
   return 'no price at the time it happened'
 }

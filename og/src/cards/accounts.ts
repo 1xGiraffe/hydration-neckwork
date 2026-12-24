@@ -58,7 +58,7 @@ function figures(v: Values | null, since: string | undefined): Stat[] {
   const out: Stat[] = []
   if (v) {
     const debt = debtUsd(v)
-    if (v.portfolioExHdxUsd != null) out.push(['Ex-HDX value', usd(v.portfolioExHdxUsd - debt)])
+    if (v.portfolioExHdxUsd != null) out.push(['Value without HDX', usd(v.portfolioExHdxUsd - debt)])
     if ((v.tradingVolumeUsd ?? 0) > 0) out.push(['Trading', usd(v.tradingVolumeUsd)])
     if (debt >= .01) out.push(['Borrowed', usd(debt)])
     if (v.userRevenueUsd) out.push(['User revenue', usd(v.userRevenueUsd), v.userRevenueUsd < 0 ? T.redText : undefined])

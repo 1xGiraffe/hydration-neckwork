@@ -142,5 +142,5 @@ test('a pool transaction detail page shows the projection state and keeps its ha
   await expect(page.locator('.detail-card .badge.ok:not(.projected)')).toHaveCount(0)
   // The 0-0 placeholders are not an address: no canonical-id redirect.
   await expect(page).toHaveURL(new RegExp(MOCK_MEMPOOL_HASH))
-  await expect(page.locator('.tabs button', { hasText: 'Projected events' })).toBeVisible()
+  await expect(page.locator('.tabs button', { hasText: 'Expected events' })).toBeVisible()
 })

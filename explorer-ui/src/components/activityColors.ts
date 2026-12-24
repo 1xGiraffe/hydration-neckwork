@@ -200,8 +200,8 @@ export function bondSaleLabel(r: Pick<ActivityRow, 'bondSale' | 'otcAction'>): s
 // takes its own, as does the keepers' upkeep (harvest, rebalance, de-lever).
 export const JUICER_LABELS: Record<string, string> = {
   Deposit: 'Juicer deposit', Withdraw: 'Withdrawal requested', Unwind: 'Withdrawal unwinding', Settle: 'Withdrawal settled',
-  Claim: 'Withdrawal claimed', ClaimSurplus: 'Surplus claimed', Harvest: 'Juicer harvest', Rebalance: 'Juicer rebalance', Delever: 'Juicer de-lever',
-  Lever: 'Loop levered', Unlever: 'Loop unlevered',
+  Claim: 'Withdrawal claimed', ClaimSurplus: 'Surplus claimed', Harvest: 'Juicer harvest', Rebalance: 'Juicer rebalance', Delever: 'Juicer debt repaid',
+  Lever: 'Loop increased', Unlever: 'Loop reduced',
 }
 const JUICER_COLORS: Record<string, string> = {
   Deposit: CAT.juicer, Withdraw: CAT.juicerExit, Unwind: CAT.juicerExit, Settle: CAT.juicerExit,

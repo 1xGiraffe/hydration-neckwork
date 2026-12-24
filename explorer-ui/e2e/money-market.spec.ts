@@ -104,7 +104,7 @@ test('/hdx charts stHDX liquidation levels with cumulative tooltip context', asy
   const tip = page.locator('.hdx-tip')
   await expect(tip).toBeVisible()
   await expect(tip).toContainText(/if HDX falls to/)
-  await expect(tip).toContainText(/cumulative/i)
+  await expect(tip).toContainText('in total')
 })
 
 test('liquidation chart stays inside the viewport on mobile', async ({ page }) => {

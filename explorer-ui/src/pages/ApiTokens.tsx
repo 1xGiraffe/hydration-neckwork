@@ -57,7 +57,7 @@ function CreateTokenDialog({ open, onOpenChange, onCreated }: {
             {created ? (
               <>
                 <Dialog.Description className="dialog-hint">
-                  You won't see this token again — store it now. Anyone who has it can spend your API budget, so treat it like a password.
+                  Save this token now. You won't see it again. Anyone who has it can use up your request limit, so treat it like a password.
                 </Dialog.Description>
                 <div className="token-reveal mono">
                   <span className="token-reveal-value">{created.token}</span>
@@ -70,7 +70,7 @@ function CreateTokenDialog({ open, onOpenChange, onCreated }: {
             ) : (
               <form onSubmit={e => { e.preventDefault(); if (!create.isPending) create.mutate(label) }}>
                 <Dialog.Description className="dialog-hint">
-                  A label helps you recognize the token later — “trading bot”, “tax export”, …
+                  A label helps you recognize the token later, e.g. “tax export”.
                 </Dialog.Description>
                 <input
                   className="input"
@@ -87,7 +87,7 @@ function CreateTokenDialog({ open, onOpenChange, onCreated }: {
           </div>
           <div className="dialog-foot">
             {created ? (
-              <button type="button" className="btn primary" onClick={() => onOpenChange(false)}>Done — I stored it</button>
+              <button type="button" className="btn primary" onClick={() => onOpenChange(false)}>I saved it</button>
             ) : (
               <>
                 <button type="button" className="btn" onClick={() => onOpenChange(false)}>Cancel</button>
@@ -155,9 +155,9 @@ export function ApiTokens() {
       </div>
 
       <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12, marginBottom: 16 }}>
-        Tokens authenticate against the Hydration Data API at <span className="mono">{DATA_API_URL}</span> — REST access to the
-        full explorer dataset (balances, trades, pools, governance, …). Send one as <code className="mono">Authorization: Bearer hdd_…</code> on
-        every request. All your tokens share one rate-limit budget, up to {maxTokens} active tokens.{' '}
+        A token lets your own programs read the explorer’s data (balances, trades, pools, governance) from <span className="mono">{DATA_API_URL}</span>.
+        Send it with every request as <code className="mono">Authorization: Bearer hdd_…</code>. You can have {maxTokens} active tokens;
+        they share one request limit.{' '}
         <a className="sec-inline-link" href={docsUrl} target="_blank" rel="noreferrer noopener">Read the API documentation ↗</a>
       </div>
 
@@ -168,7 +168,7 @@ export function ApiTokens() {
             <thead><tr><th>Label</th><th>Token</th><th className="r">Created</th><th className="r">Last used</th><th className="r"></th></tr></thead>
             <tbody>
               {tokens.isLoading && !rows.length ? <TableSkeleton cols={5} rows={2} />
-                : !rows.length ? <EmptyRow cols={5}>No tokens yet — “Create token” mints your first. The secret is shown exactly once.</EmptyRow>
+                : !rows.length ? <EmptyRow cols={5}>No tokens yet. A new token is shown only once, so save it when you create it.</EmptyRow>
                   : rows.map(token => (
                     <tr key={token.id}>
                       <td data-label="Label">{token.label || <span className="muted">Unnamed token</span>}</td>
@@ -191,7 +191,7 @@ export function ApiTokens() {
         onOpenChange={open => { if (!open) setConfirmToken(null) }}
         title="Revoke API token"
         body={<>Revoke {confirmToken?.label ? <strong>{confirmToken.label}</strong> : 'this token'} (<span className="mono">{confirmToken?.tokenPrefix}…</span>)?
-          Requests that authenticate with it stop working within seconds, and nothing can bring it back.</>}
+          Programs using it stop working within seconds. This cannot be undone.</>}
         confirmLabel="Revoke"
         pending={revoke.isPending}
         error={confirmError}

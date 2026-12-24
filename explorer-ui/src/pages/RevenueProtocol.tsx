@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { useRevenueHollarColor } from '../hooks/useRevenueHollarColor'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
@@ -13,6 +13,7 @@ import {
 } from '../components/revenueColors'
 import { monthDayLabel } from '../utils/dashboardDates'
 import type { RevenueDashboard, RevenueRange, RevenueStream, StakerDistributions, StakerPoint, StakerPot } from '../types'
+import { PROTOCOL_STREAM_HINT } from '../utils/revenueNames'
 import { paths, setQuery, useQueryValue } from '../router'
 
 // /revenue/protocol — the protocol's income. The live river lives on the
@@ -209,7 +210,7 @@ export function RevenueProtocol() {
                   <tbody>
                     {data.breakdown.map(b => (
                       <tr key={b.stream}>
-                        <td data-label="Stream">
+                        <td data-label="Stream" title={PROTOCOL_STREAM_HINT[b.stream]}>
                           <span className="rev-dot" style={{ background: REVENUE_STREAM_COLOR[b.stream], marginRight: 8 }} />
                           {REVENUE_STREAM_LABEL[b.stream]}
                         </td>
@@ -224,10 +225,10 @@ export function RevenueProtocol() {
           </div>
         </div>
         <div>
-          <SecTitle title="Top payers" subtitle={`accounts the protocol earned the most from, ${rangeCaption}`} />
+          <SecTitle title="Top payers" subtitle={`accounts that paid the most, ${rangeCaption}`} />
           <div className="panel">
             {!data && <ChartSkeleton />}
-            {data && data.topAccounts.length === 0 && <div className="rev-empty">No attributable payers in this range yet.</div>}
+            {data && data.topAccounts.length === 0 && <div className="rev-empty">No payers in this range yet.</div>}
             {data && data.topAccounts.length > 0 && (
               <table className="tbl">
                 <thead>
@@ -249,7 +250,7 @@ export function RevenueProtocol() {
 
       {/* Own timeframe on purpose: the full history is this section's story. */}
       <div className="sec-title-row">
-        <SecTitle title="Staker distributions" subtitle={`trade-fee HDX routed to the staking pots, ${stakerRangeCaption}`} />
+        <SecTitle title="Shared with stakers" subtitle={`HDX from trade fees paid into staking rewards, ${stakerRangeCaption}`} />
         <div className="tabs" role="tablist" aria-label="Staker timeframe">
           {RANGES.map(r => (
             <button
@@ -266,7 +267,7 @@ export function RevenueProtocol() {
       </div>
       <div className="pf-card">
         {!stakers && <ChartSkeleton />}
-        {stakers && stakerCols.length === 0 && <div className="rev-empty">No staker distributions in this range yet.</div>}
+        {stakers && stakerCols.length === 0 && <div className="rev-empty">Nothing shared with stakers in this range yet.</div>}
         {stakers && stakerCols.length > 0 && (
           <>
             <div className="rev-stakers-head">
@@ -274,11 +275,11 @@ export function RevenueProtocol() {
                 {(stakerRange === 'all'
                   ? ([
                       ['all time', <Num v={stakers.allTime.hdx} suffix=" HDX" />],
-                      ['value at distribution', <Usd v={stakers.allTime.usd} />],
+                      ['value when paid', <Usd v={stakers.allTime.usd} />],
                     ] as const)
                   : ([
                       [stakerRangeCaption, <Num v={stakers.totals.hdx} suffix=" HDX" />],
-                      ['value at distribution', <Usd v={stakers.totals.usd} />],
+                      ['value when paid', <Usd v={stakers.totals.usd} />],
                       ['all time', <Num v={stakers.allTime.hdx} suffix=" HDX" />],
                       ['all-time value', <Usd v={stakers.allTime.usd} />],
                     ] as const)
@@ -300,23 +301,21 @@ export function RevenueProtocol() {
         )}
       </div>
       <p className="rev-note">
-        Half of every Omnipool trade fee leaves the pool; the fee processor converts
-        it to HDX — the buyback — and hands 15% of the fee to the GIGAHDX yield pot,
-        25% to the voting-rewards pot and 5% to legacy staking (referrers take the
-        remaining 5%). Before 22 Jun 2026 the referrals converter and direct in-HDX
-        fee legs played the same role. Treasury incentive programmes paying into the
-        same pots are excluded — only fee-derived flows count. These amounts are the
-        stakers' share of the trade-fee stream above, not additional protocol revenue.
+        Since 22 Jun 2026, 15% of every Omnipool trade fee goes to GIGAHDX yield, 25% to GIGAHDX voting rewards, 5% to legacy
+        staking and 5% to referrers, paid in HDX. This is part of the trade fees above, not extra revenue. Treasury reward
+        programmes are not included.
       </p>
 
       <p className="rev-note">
-        Protocol Revenue counts what the protocol earns from usage: trade fees, liquidations,
-        the reserve factor’s share of borrow interest (all of HOLLAR’s; the rest is the suppliers’ User Revenue),
-        network fees and XCM execution fees. Returns on the treasury's own investments —
-        for example looped PRIME or BIL allocations — are not income from users and
-        are not included here. What users themselves earn is <a href={paths.revenueUsers()}>User Revenue</a>;
-        the two are not additive.
+        Protocol Revenue is what the protocol earns from usage. Returns on the Treasury’s own investments, such as PRIME or
+        BIL, are not included. Do not add it to <a href={paths.revenueUsers()}>User Revenue</a>: some income counts in both.
       </p>
+      <details className="ice-gloss">
+        <summary>What each stream is</summary>
+        <dl>
+          {REVENUE_STREAMS_ORDERED.map(s => <Fragment key={s}><dt>{REVENUE_STREAM_LABEL[s]}</dt><dd>{PROTOCOL_STREAM_HINT[s]}</dd></Fragment>)}
+        </dl>
+      </details>
     </div>
   )
 }

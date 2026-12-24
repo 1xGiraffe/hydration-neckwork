@@ -141,13 +141,12 @@ export function BorrowHistoryCharts({ history, market, address, zoomKey }: { his
   }
   const series = lines(s)
   const notes = [
-    hasHf && `Health factor: lowest in each bucket${s.hfCapped ? `, ≥${HF_CAP} or no debt drawn at ${HF_CAP}` : ''}`,
-    hasHf && markers.length > 0 && `${markers.length} liquidation${markers.length === 1 ? '' : 's'} flagged`,
+    hasHf && `The health factor line shows the lowest value of each period${s.hfCapped ? `. It stops at ${HF_CAP}, also when there is no debt` : ''}`,
     hasChain
-      ? `dashed before ${floorText}: the market's own collateral and debt (getUserAccountData; non-collateral supply excluded)`
-      : floorIdx > 0 && `reserve amounts start ${from?.time ? `on ${floorText}` : `at ${floorText}`}; earlier buckets are unknown, not zero`,
+      ? `Dashed lines, before ${floorText}, show only collateral and debt; other supplies are not known for that time`
+      : floorIdx > 0 && `Amounts start ${from?.time ? `on ${floorText}` : `at ${floorText}`}; earlier ones are unknown, not zero`,
   ].filter((x): x is string => !!x)
-  const note = notes.join(' · ')
+  const note = notes.join('. ')
   return (
     <div className="bw-hist">
       <figure className="bw-chart" data-chart="history">
@@ -157,7 +156,7 @@ export function BorrowHistoryCharts({ history, market, address, zoomKey }: { his
         </figcaption>
         <MultiLineChart buckets={s.dates} h={h} floorZero yFmt={v => F.usd(v)} markLast markers={markers} series={series}
           secondary={hasHf ? HF_SCALE : undefined} floorZone={hasHf ? LIQ_ZONE : undefined} hideDates zoomKey={zoomKey} refine={refine} />
-        {note && <p className="bw-chart-note">{note.charAt(0).toUpperCase() + note.slice(1)}.</p>}
+        {note && <p className="bw-chart-note">{note}.</p>}
       </figure>
     </div>
   )

@@ -47,7 +47,7 @@ describe('emptyActivityReason', () => {
   const ev = (...names: string[]) => names.map((name, eventIndex) => ({ eventIndex, name, args: {} }))
   it('names a dispatched call that failed inside a successful wrapper', () => {
     expect(emptyActivityReason({ success: true, events: ev('Multisig.MultisigExecuted'), innerErrorReason: { label: 'Router.TradingLimitReached', docs: '' } }))
-      .toBe('Nothing happened: the dispatched call failed (Router.TradingLimitReached).')
+      .toBe('Nothing happened: the inner call failed (Router.TradingLimitReached).')
   })
 
   it('names a failed extrinsic', () => {

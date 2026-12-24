@@ -13,6 +13,7 @@ import { activityCountKey } from '../src/utils/directoryActivity'
 import { MAX_BLOCKS_AFTER_RESUME, createRateScheduler, feedUserFlow, initialUserFlowFeed, userRiverModeLabel } from '../src/hooks/useUserRevenueFlowStream'
 import { USER_REVENUE_STREAM_COLOR, userRevenueLegendItems } from '../src/components/revenueColors'
 import { userRevenueCauseLabel, userRevenueViaLabel } from '../src/components/userRevenueLabels'
+import { unmeasuredLines } from '../src/utils/revenueNames'
 import type { RevenueDashboard, TopAccountRow, UserRevenueBreakdown, UserRevenueDashboard, UserRevenueFlowItem, UserRevenueFlowResponse, UserRevenueSummary } from '../src/types'
 
 const DAY = 86_400
@@ -78,18 +79,18 @@ describe('/revenue overview', () => {
     expect(html).toContain('$3.17k')
     expect(html).toContain('$22.7M')
     expect(html).toContain('$431k')
-    expect(text(html)).toContain('User Revenue covers completed hours through 04:00 UTC 2026-10-04')
+    expect(text(html)).toContain('User Revenue is counted up to 04:00 UTC 2026-10-04')
     expect(html).not.toContain('rev-asof')
     expect(html).toContain('href="/revenue/users"')
     expect(html).toContain('href="/revenue/protocol"')
     // Not additive: no figure equals the sum of the two all-time totals.
     expect(text(html)).not.toContain('$23.1M')
-    expect(text(html)).toContain('not additive')
+    expect(text(html)).toContain('Do not add the two together')
   })
 
   it('renders a window that is not fully published as a dash, never $0', () => {
     const html = withClient(c => c.setQueryData(['user-revenue-summary'], summary({ totals: { day: 10, week: null, month: null, allTime: null }, complete: false })), <Revenue />)
-    expect(html).toContain('Not every hour of this window is published yet')
+    expect(html).toContain('Some hours are still being calculated')
     expect(html).not.toContain('>$0<')
   })
 })
@@ -100,7 +101,7 @@ describe('/revenue full screen', () => {
 
   it('puts a full-screen button on BOTH rivers', () => {
     const html = rivers('off')
-    expect(html.split('aria-label="Watch both rivers full screen"').length - 1).toBe(2)
+    expect(html.split('aria-label="Watch full screen"').length - 1).toBe(2)
     expect(html).not.toContain('rev-duo-fs')
     // The user river's mode line: live, never a replayed hour.
     expect(text(html)).toContain('waiting for the live feed')
@@ -167,19 +168,30 @@ describe('/revenue/users', () => {
     for (const label of ['data-label="Earned"', 'data-label="Paid"', 'data-label="Net"', 'data-label="Stream"']) expect(html).toContain(label)
     expect(html).toContain('Omnipool LP fees')
     expect(html).toContain('-$49.5k')
-    expect(html).toContain('revisable')
+    expect(html).toContain('may change')
     expect(html).toContain('3 unpriced')
     // Total net: 9,637 + 40,795 − 49,465 + 1,018 = 1,985.
     expect(html).toContain('$1.99k')
     expect(html).toContain('Not User Revenue')
-    expect(html).toContain('Omnipool hub channel')
-    expect(html).toContain('Unmeasured')
+    expect(html).toContain('Omnipool income no liquidity position can claim')
+    expect(html).toContain('Not measured')
     expect(html).toContain('apyUSD token accrual')
     expect(html).toContain('/account/7Earner111111111111111111111111111111111111111')
     // Referrer commissions are always counted; no toggle, and no net-payer list.
     expect(html).not.toContain('With referrals')
     expect(html).not.toContain('Net payers')
     expect(html.indexOf('Top earners')).toBeLessThan(html.indexOf('Not User Revenue'))
+  })
+  it('groups what is not measured by reason, and leaves out rates whose totals are exact', () => {
+    const lines = unmeasuredLines([
+      { id: 'omnipool-fees-before-fee-events', label: 'era', reason: 'technical' },
+      { id: 'unmeasured:15:peg-pending', label: 'vDOT accrual', reason: 'x' },
+      { id: 'unmeasured:40:peg-pending', label: 'jitoSOL accrual', reason: 'y' },
+      { id: 'unmeasured:41:under-high-water', label: 'sUSDe rate (oracle noise)', reason: 'z' },
+      { id: 'unmeasured:42:some-new-reason', label: 'NEW accrual', reason: 'the api says why' },
+    ])
+    expect(lines.map(l => l.label)).toEqual(['Omnipool LP fees before 4 Aug 2023', 'vDOT, jitoSOL', 'NEW accrual'])
+    expect(lines[2].reason).toBe('the api says why')
   })
   it('charts what a signed stream earned, never its netted bucket, and no cost', async () => {
     const { earnedColumns } = await import('../src/components/userRevenueColumns')
@@ -221,12 +233,12 @@ describe('/revenue/users', () => {
   })
   it('states the cut once, on the headline, and keeps the section subtitles short', () => {
     const html = render()
-    expect(html).toContain('closed hours through 04:00 UTC 2026-10-04')
+    expect(html).toContain('up to 04:00 UTC 2026-10-04')
     expect(html).not.toContain('last 30 days, through')
   })
   it('says when nothing is published instead of drawing zeros', () => {
     const html = withClient(c => c.setQueryData(['user-revenue-dashboard', '30d'], { ...dashboard(), history: { series: [] }, breakdown: [], notUser: [], topEarners: [] }), <RevenueUsers />)
-    expect(html).toContain('No User Revenue published in this range yet.')
+    expect(html).toContain('No User Revenue in this range yet.')
   })
 })
 
@@ -256,8 +268,8 @@ describe('User Revenue tab and stat', () => {
     expect(html).toContain('Protocol Revenue')
     expect(html).not.toContain('Protocol Revenue generated')
     // The short forms carry the long form and its one-line meaning on hover.
-    expect(html).toMatch(/title="Protocol Revenue — [^"]+">P\. Revenue</)
-    expect(html).toMatch(/title="User Revenue — [^"]+">U\. Revenue</)
+    expect(html).toMatch(/title="Protocol Revenue: [^"]+">P\. Revenue</)
+    expect(html).toMatch(/title="User Revenue: [^"]+">U\. Revenue</)
     expect(html).toContain('User Revenue')
     expect(html).toContain('-$5.50')
     const unpublished = renderToStaticMarkup(<ProfileStats revenueUsd={12.4} userRevenueUsd={null} valueUsd={500} />)
@@ -275,7 +287,7 @@ describe('User Revenue tab and stat', () => {
   })
   it('directory rows: a dash for unpublished, $0 for a published zero, signed values', () => {
     const row = (v: number | null, extra: Partial<TopAccountRow> = {}): string => renderToStaticMarkup(<table><tbody><AccountRow r={{ account: ACC, tag: null, portfolioUsd: 1, lastBlock: 1, healthFactor: null, identity: null, suppliedUsd: null, borrowedUsd: null, simAccount: null, userRevenueUsd: v, ...extra } as unknown as TopAccountRow} /></tbody></table>)
-    expect(row(null)).toMatch(/data-label="User Revenue"[^>]*>\s*<span[^>]*title="User Revenue not yet published[^"]*">—/)
+    expect(row(null)).toMatch(/data-label="User Revenue"[^>]*>\s*<span[^>]*title="User Revenue is not available[^"]*">—/)
     expect(row(0)).toContain('>$0<')
     expect(row(0, { holderClass: 'user' })).toContain('>$0<')
     expect(row(-12)).toContain('-$12.00')
@@ -283,7 +295,7 @@ describe('User Revenue tab and stat', () => {
     for (const holderClass of ['protocol', 'unattributed'] as const) {
       const html = row(0, { holderClass })
       expect(html).not.toContain('>$0<')
-      expect(html).toMatch(/title="Not a user account[^"]*">—/)
+      expect(html).toMatch(/title="Not counted: [^"]*">—/)
       expect(html).toMatch(/data-label="User Revenue" class="[^"]*cell-empty/)
     }
     // User Revenue is the first metric after the row's value.
@@ -408,7 +420,7 @@ describe('user river live feed', () => {
 
   it('says it is live and that only the revisable streams run at their mean — never "the hour from"', () => {
     const label = userRiverModeLabel(response({}))
-    expect(label).toBe('live per block; token, farm, voting and legacy staking streams at their 24h mean')
+    expect(label).toBe('live; token yield, farms, voting and legacy staking run at their 24h average')
     expect(label).not.toContain('hour from')
     expect(userRiverModeLabel(null)).toBe('waiting for the live feed')
   })

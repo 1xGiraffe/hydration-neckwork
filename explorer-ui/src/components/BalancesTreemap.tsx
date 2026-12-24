@@ -248,7 +248,7 @@ function FocusedDetail({ balance, hist, allHistory, refineWindow }: {
         ? <AssetBalanceChart selected={hist} all={allHistory} refineWindow={refineWindow} />
         : <div className="tm-hist">
             <div className="tm-hist-head"><span className="tm-metric-label">Balance history</span></div>
-            <div className="muted" style={{ padding: '16px 0', fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12 }}>No balance history indexed.</div>
+            <div className="muted" style={{ padding: '16px 0', fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12 }}>No balance history yet.</div>
           </div>}
     </div>
   )
@@ -320,7 +320,7 @@ function BalanceRows({ hidden, uncounted, unpriced, historical, selectedId, onSe
       )}
       {historical.length > 0 && (
         <div className="tm-rowgroup">
-          <span className="tm-unpriced-cap">{historical.length} historically held asset{historical.length === 1 ? '' : 's'}</span>
+          <span className="tm-unpriced-cap">{historical.length} asset{historical.length === 1 ? '' : 's'} held in the past</span>
           <div className="tm-chips">
             {historical.map(h => (
               <SelectChip key={h.asset.assetId} asset={h.asset} active={selectedId === h.asset.assetId} onSelect={() => onSelect(h.asset.assetId)} />
@@ -445,7 +445,7 @@ export function BalancesTreemap({ balances, balanceHistory = [], refineWindow }:
 
   if (priced.length === 0 && uncounted.length === 0 && unpriced.length === 0 && historical.length === 0) {
     // No section heading — the Balances tab already labels this view and its count.
-    return <div className="panel tm-panel tm-empty">No balances observed</div>
+    return <div className="panel tm-panel tm-empty">No balances</div>
   }
 
   const activeId = active?.kind === 'asset' ? active.id : null

@@ -36,7 +36,7 @@ function WeightCapBar({ weightPct, capPct }: { weightPct: number | null; capPct:
   const tone = used >= 0.95 ? 'var(--red)' : used >= 0.8 ? 'var(--amber)' : 'var(--chart-neutral)'
   const capLabel = `${cap.toLocaleString('en-US', { maximumFractionDigits: 1 })}%`
   return (
-    <span className="cap-bar" title={`Weight ${F.sharePct(weightPct)} · Cap ${capLabel}`}>
+    <span className="cap-bar" title={`${F.sharePct(weightPct)} of the pool. Nobody can add more while it is above ${capLabel}.`}>
       <span className="cap-num mono">{F.sharePct(weightPct)} <span className="muted">/ {capLabel}</span></span>
       <span className="cap-track" aria-hidden="true"><span className="cap-fill" style={{ width: `${(used * 100).toFixed(1)}%`, background: tone }} /></span>
     </span>
@@ -124,8 +124,8 @@ export function Omnipool() {
         <div className="detail-card"><div className="dl">
           <div className="dt">TVL</div><div className="dd mono">{data.tvlUsd != null ? <Usd v={data.tvlUsd} /> : <Dash />}</div>
           <div className="dt">Assets</div><div className="dd num">{F.int(data.assetCount)}</div>
-          <div className="dt">Hub reserve</div>
-          <div className="dd"><AssetAmount asset={HUB_ASSET} raw={data.hubReserveTotal} />{hubUsd != null && <span className="muted mono" style={{ marginLeft: 8 }}><Usd v={hubUsd} /></span>}</div>
+          <div className="dt">H2O in the pool</div>
+          <div className="dd"><AssetAmount asset={HUB_ASSET} raw={data.hubReserveTotal} />{hubUsd != null && <span className="muted mono" style={{ marginLeft: 8 }}><Usd v={hubUsd} /></span>} <span className="muted">· mirrors the other assets, not counted in TVL</span></div>
           <div className="dt">H2O price</div><div className="dd mono">{data.lrnaPrice != null ? F.priceUsd(data.lrnaPrice) : <Dash />}</div>
           <div className="dt">Pool account</div><div className="dd"><AddrPill account={data.account} /></div>
           <PoolVolumeRows d={volume.data} />
@@ -138,7 +138,7 @@ export function Omnipool() {
             <ShareBar segments={segments} h={30} />
           </>}
           <div className="panel" style={{ marginTop: 14 }}><table className="tbl">
-            <thead><tr><th style={{ width: 40 }}>#</th><th>Asset</th><th className="r">Value</th><th className="r" title="The asset's share of the hub reserve against its weight cap">Weight / cap</th><th className="r" title="Estimated APR of providing the asset: 30D fees at current TVL, the asset's own yield and live farm rewards at full loyalty">APR</th></tr></thead>
+            <thead><tr><th style={{ width: 40 }}>#</th><th>Asset</th><th className="r">Value</th><th className="r" title="How much of the pool this asset makes up. Above the cap, nobody can add more of it.">Share / cap</th><th className="r" title="Estimated yearly return for providing the asset: 30 days of fees, its own yield, and farm rewards at the full rate">APR</th></tr></thead>
             <tbody>
               {data.assets.map((r, i) => (
                 <tr key={r.asset.assetId} {...rowNav(`${paths.asset(r.asset.assetId)}?tab=liquidity`)}>
@@ -146,7 +146,7 @@ export function Omnipool() {
                   <td data-label="Asset"><span className="omni-asset"><AssetChip asset={r.asset} />
                     <span className="mono muted omni-reserve" title={`${F.exact(r.reserve, r.asset.decimals)} ${r.asset.symbol} in the pool`}>{F.amount(r.reserve, r.asset.decimals)}</span></span></td>
                   <td data-label="Value" className="r mono">{r.reserveUsd != null ? <Usd v={r.reserveUsd} /> : <Dash />}</td>
-                  <td data-label="Weight / cap" className="r"><WeightCapBar weightPct={r.weightPct} capPct={r.capPct} /></td>
+                  <td data-label="Share / cap" className="r"><WeightCapBar weightPct={r.weightPct} capPct={r.capPct} /></td>
                   <td data-label="APR" className="r"><PoolApr family="omnipool" poolKey={String(r.asset.assetId)} symbol={r.asset.symbol} label={`${r.asset.symbol} in the Omnipool`} /></td>
                 </tr>
               ))}
@@ -184,7 +184,7 @@ export function Omnipool() {
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'Assets', to: paths.assets() }, { label: 'Omnipool' }]} />
         <div className="detail-header">
-          <h1 className="page-title">Omnipool <span className="sub muted">shared liquidity, every asset paired with the H2O hub</span></h1>
+          <h1 className="page-title">Omnipool <span className="sub muted">one shared pool for all its assets, linked by the H2O token</span></h1>
         </div>
       </div>
       {isError

@@ -160,7 +160,7 @@ function ExpandPanel({ id, origin }: { id: string; origin?: ExtrinsicOrigin }) {
         {origin?.kind === 'proxy' && (
           <div style={{ gridColumn: '1 / -1' }}>
             <div className="exp-h">Proxy</div>
-            <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 11 }}>Executed via proxy — the signer is the delegate acting for this account</div>
+            <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 11 }}>The signer is a proxy acting for this account</div>
           </div>
         )}
       </div>
@@ -184,8 +184,8 @@ export function ExtRow({ x, now, isNew, noSigner, showOrigin, senderLabel }: { x
     <>
       <tr
         className={`exp-host${open ? ' open' : ''}${isNew ? ' row-new' : ''}${x.finalized === false && !mempool ? ' unfinalized' : ''}${mempool ? ' mempool' : ''}`}
-        title={mempool ? 'In the transaction pool — the outcome shown is a dry-run projection, not yet in any block'
-          : x.finalized === false ? 'Awaiting finality — may still reorganize' : undefined}
+        title={mempool ? 'Waiting to be put in a block. The result shown is an estimate.'
+          : x.finalized === false ? 'Not final yet, this can still change' : undefined}
         tabIndex={0}
         aria-expanded={open}
         onClick={toggle}
@@ -195,9 +195,9 @@ export function ExtRow({ x, now, isNew, noSigner, showOrigin, senderLabel }: { x
         <td data-label="Extrinsic" className="mono"><Link to={paths.extrinsic(id)} className="hash" onClick={e => e.stopPropagation()}>{mempool ? F.shortHash(x.hash) : id}</Link></td>
         <td data-label="Block" className="mono">{mempool ? <PoolChip /> : <Link to={paths.block(x.blockHeight)} className="hash" onClick={e => e.stopPropagation()}>{F.int(x.blockHeight)}</Link>}</td>
         <td data-label="Call">{showOrigin && x.origin?.callHash
-          ? <span className="mono muted" title={`Call hash ${x.origin.callHash} — call body not published on-chain`}>{F.shortHash(x.origin.callHash)}</span>
+          ? <span className="mono muted" title={`Call hash ${x.origin.callHash}. The call itself was not published on chain.`}>{F.shortHash(x.origin.callHash)}</span>
           : <CallPill name={x.callName} />}</td>
-        {!noSigner && <td data-label={senderLabel ? 'Sender' : 'Signer'}>{sender ? <AddrPill account={sender} noCopy /> : <span className="muted mono">— inherent</span>}</td>}
+        {!noSigner && <td data-label={senderLabel ? 'Sender' : 'Signer'}>{sender ? <AddrPill account={sender} noCopy /> : <span className="muted mono">unsigned</span>}</td>}
         {showOrigin && <td data-label="Origin">{x.origin ? <OriginBadge origin={x.origin} /> : <Dash />}</td>}
         <td data-label="Result" className="r">{mempool
           ? <MempoolResultBadge includability={x.includability} reason={x.unincludableReason} projected={x.projected} compact />
@@ -225,8 +225,8 @@ export function EvRow({ e, now, isNew }: { e: EventRow; now: number; isNew?: boo
     <>
       <tr
         className={`exp-host${open ? ' open' : ''}${isNew ? ' row-new' : ''}${e.finalized === false && !mempool ? ' unfinalized' : ''}${mempool ? ' mempool' : ''}`}
-        title={mempool ? 'Projected by a dry run of a transaction still in the pool — not emitted by any block yet'
-          : e.finalized === false ? 'Awaiting finality — may still reorganize' : undefined}
+        title={mempool ? 'Expected from a transaction that is still waiting to be put in a block'
+          : e.finalized === false ? 'Not final yet, this can still change' : undefined}
         tabIndex={0}
         aria-expanded={open}
         onClick={toggle}
@@ -236,7 +236,7 @@ export function EvRow({ e, now, isNew }: { e: EventRow; now: number; isNew?: boo
         <td data-label="ID" className="mono">{mempool ? <span className="muted">#{e.eventIndex}</span> : <Link to={paths.eventAt(e.blockHeight, e.eventIndex)} className="hash" onClick={ev => ev.stopPropagation()}>{id}</Link>}</td>
         <td data-label="Block" className="mono">{mempool ? <PoolChip /> : <Link to={paths.block(e.blockHeight)} className="hash" onClick={ev => ev.stopPropagation()}>{F.int(e.blockHeight)}</Link>}</td>
         <td data-label="Extrinsic" className="mono">{extId ? <Link to={paths.extrinsic(extId)} className="hash" onClick={ev => ev.stopPropagation()}>{mempool ? F.shortHash(extId) : extId}</Link> : <Dash />}</td>
-        <td data-label="Event"><CallPill name={e.name} />{e.decoded && <span className="badge" style={{ background: 'color-mix(in srgb, var(--neutral) 15%, transparent)', color: 'var(--neutral)', marginLeft: 6 }}>decoded</span>}</td>
+        <td data-label="Event"><CallPill name={e.name} /></td>
         <td data-label="Time" className="r mono muted">{mempool ? <Waiting ts={e.timestamp} now={now} /> : <Ago ts={e.timestamp} now={now} />}</td>
         <td className="r exp-toggle col-hide-mobile"><button className={`exp-btn${open ? ' open' : ''}`} onClick={event => { event.stopPropagation(); toggle() }} aria-label={`${open ? 'Collapse' : 'Expand'} event ${id}`} aria-expanded={open}>▸</button></td>
       </tr>
@@ -246,7 +246,7 @@ export function EvRow({ e, now, isNew }: { e: EventRow; now: number; isNew?: boo
             <div className="exp-h">{e.name}</div>
             {e.evmDecoded ? <EvmLogView decoded={e.evmDecoded} />
               : hasArgs ? <JsonView value={args} /> : <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12 }}>no parameters</div>}
-            {extId ? <Link to={paths.extrinsic(extId)} className="hash">{mempool ? 'Open pool transaction →' : 'Open extrinsic →'}</Link> : <span className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 11 }}>System event · no extrinsic</span>}
+            {extId ? <Link to={paths.extrinsic(extId)} className="hash">{mempool ? 'Open transaction →' : 'Open extrinsic →'}</Link> : <span className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 11 }}>System event · no extrinsic</span>}
           </div>
         </td></tr>
       )}

@@ -153,7 +153,7 @@ describe('the intents page with activity', () => {
   })
   it('names the traders, the pairs and the fills it could not value', () => {
     expect(html).toContain('$900')
-    expect(html).toContain('1 fill has no price at settlement')
+    expect(html).toContain('1 fill has no known price')
     expect(html).toContain('DOT')
     expect(html).toContain('USDT')
   })
@@ -194,13 +194,13 @@ describe('the intents page reads for a non-expert and on a phone', () => {
   const html = render(data)
 
   it('says what an intent is before the figures, with a glossary of the terms it uses', () => {
-    expect(html).toContain('An intent is an order that says what you want')
+    expect(html).toContain('An intent is an order that waits to be filled')
     for (const term of ['<dt>Intent</dt>', '<dt>ICE</dt>', '<dt>Solver</dt>', '<dt>Matched</dt>', '<dt>Routed</dt>']) expect(html).toContain(term)
     expect(html).not.toMatch(/submit_solution|set_solver_mode/)
   })
   it('calls out a window whose matched volume is one day', () => {
     expect(html).toContain(`$690 of the $700 matched came on`)
-    expect(html).toContain('on a typical day with any match it was $5.00')
+    expect(html).toContain('A typical day with a match had $5.00')
     expect(days[10]).toBeDefined()
   })
   it('tells two assets that share a symbol apart by id', () => {

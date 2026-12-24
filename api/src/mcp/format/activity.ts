@@ -133,8 +133,8 @@ const BOND_LABELS: Record<string, string> = { Issue: 'Bond issued', Redeem: 'Bon
 const JUICER_LABELS: Record<string, string> = {
   Deposit: 'Juicer deposit', Withdraw: 'Juicer withdrawal requested', Unwind: 'Juicer withdrawal unwinding',
   Settle: 'Juicer withdrawal settled', Claim: 'Juicer withdrawal claimed', ClaimSurplus: 'Juicer surplus claimed',
-  Harvest: 'Juicer harvest', Rebalance: 'Juicer rebalance', Delever: 'Juicer de-lever',
-  Lever: 'Juicer loop levered', Unlever: 'Juicer loop unlevered',
+  Harvest: 'Juicer harvest', Rebalance: 'Juicer rebalance', Delever: 'Juicer debt repaid',
+  Lever: 'Juicer loop increased', Unlever: 'Juicer loop reduced',
 }
 const JUICER_SLUG: Record<string, string> = {
   Deposit: 'juicer-deposit', Withdraw: 'juicer-withdraw', Unwind: 'juicer-unwind', Settle: 'juicer-settle',

@@ -3,7 +3,7 @@ import { ActiveDcaTable, LimitOrdersTable, dcaAggregates } from '../AccountSecti
 import { AddrPill, AssetAmount, AssetIcon, Dash, EmptyRow, ErrorRow, F, MomentLink, Num, Pager, TableSkeleton, Usd, rowNav } from '../ui'
 import { Link, paths, setQuery, useQuery } from '../../router'
 import { useOrderHistory } from '../../hooks/usePositions'
-import { ORDER_KIND_FILTERS, ORDER_KIND_LABEL, ORDER_STATUS_TONE, orderAvgPrice, orderHandle, parseOrderKind, parseOrderPage } from './ordersFormat'
+import { ORDER_KIND_FILTERS, ORDER_KIND_LABEL, ORDER_STATUS_TONE, orderAvgPrice, orderHandle, orderStateText, parseOrderKind, parseOrderPage } from './ordersFormat'
 
 const HISTORY_PAGE = 25
 
@@ -46,11 +46,11 @@ function OrdersKpis({ activeDcas, openLimitOrders, blockSec }: { activeDcas: Act
     <div className="ord-kpis" role="group" aria-label="Active orders">
       {agg.orders > 0 && <>
         <div className="ord-kpi"><span className="k">DCA orders</span><span className="v">{F.int(agg.orders)}</span></div>
-        <div className="ord-kpi" title="Combined spend rate over the next day, capped by what each order can still fund">
+        <div className="ord-kpi" title="What these orders are set to spend over the next day, limited by the funds each has left">
           <span className="k">Rate</span>
           <span className="v">{agg.perDayUsd > 0 ? <>≈ <Usd v={agg.perDayUsd} /><span className="u">/day</span></> : '—'}</span>
         </div>
-        <div className="ord-kpi" title={dcaUnpriced > 0 ? `${dcaUnpriced} unpriced ${dcaUnpriced === 1 ? 'order is' : 'orders are'} not included` : 'Still to spend across the active DCA orders, at today’s prices'}>
+        <div className="ord-kpi" title={dcaUnpriced > 0 ? `${dcaUnpriced} ${dcaUnpriced === 1 ? 'order has' : 'orders have'} no price and ${dcaUnpriced === 1 ? 'is' : 'are'} not included` : 'At today’s prices'}>
           <span className="k">Left to spend</span>
           <span className="v">{agg.pricedOrders > 0
             ? <>≈ <Usd v={agg.leftUsd} />{dcaUnpriced > 0 && <span className="u"> +{dcaUnpriced} unpriced</span>}</>
@@ -60,8 +60,8 @@ function OrdersKpis({ activeDcas, openLimitOrders, blockSec }: { activeDcas: Act
       {agg.orders > 0 && openLimitOrders.length > 0 && <span className="ord-kpi-sep" aria-hidden="true" />}
       {openLimitOrders.length > 0 && <>
         <div className="ord-kpi"><span className="k">Limit orders</span><span className="v">{F.int(openLimitOrders.length)}</span></div>
-        <div className="ord-kpi" title={limitUnpriced > 0 ? `${limitUnpriced} unpriced ${limitUnpriced === 1 ? 'order is' : 'orders are'} not included` : 'What the open limit orders still have resting, at today’s prices'}>
-          <span className="k">Resting</span>
+        <div className="ord-kpi" title={limitUnpriced > 0 ? `${limitUnpriced} ${limitUnpriced === 1 ? 'order has' : 'orders have'} no price and ${limitUnpriced === 1 ? 'is' : 'are'} not included` : 'What the open limit orders still have to sell, at today’s prices'}>
+          <span className="k">Left to sell</span>
           <span className="v">{limitUnpriced < openLimitOrders.length
             ? <><Usd v={resting} />{limitUnpriced > 0 && <span className="u"> +{limitUnpriced} unpriced</span>}</>
             : <span className="u">unpriced</span>}</span>
@@ -98,8 +98,8 @@ function OrderHistory({ scope, showOwner, now }: { scope: PositionScope; showOwn
       <div className="panel"><table className="tbl dca-tbl ord-tbl">
         <thead><tr>
           <th>Order</th>{showOwner && <th>Owner</th>}<th>Status</th>
-          <th className="r">Sold</th><th className="r">Received</th><th className="r" title="Average price — received per unit sold, across the order’s trades">Avg price</th>
-          <th className="r" title="Trades the order made, and attempts that failed">Trades</th><th className="r">Opened</th><th className="r">Ended</th>
+          <th className="r">Sold</th><th className="r">Received</th><th className="r" title="Received per unit sold, averaged over all trades of the order">Avg price</th>
+          <th className="r" title="Trades made, and attempts that failed">Trades</th><th className="r">Opened</th><th className="r">Ended</th>
         </tr></thead>
         <tbody>
           {q.isLoading ? <TableSkeleton cols={cols} rows={HISTORY_PAGE} />
@@ -139,21 +139,21 @@ function OrderHistoryTr({ row, showOwner, now }: { row: OrderHistoryRow; showOwn
       </td>
       {showOwner && <td data-label="Owner">{row.who ? <AddrPill account={row.who} noCopy /> : <Dash />}</td>}
       <td data-label="Status">
-        <span className="dca-state ord-state" style={{ color: ORDER_STATUS_TONE[row.status] }} title={row.statusReason ?? undefined}>● {row.status}</span>
+        <span className="dca-state ord-state" style={{ color: ORDER_STATUS_TONE[row.status] }} title={row.statusReason ?? undefined}>● {orderStateText(row.status)}</span>
         {row.status === 'migrated' && row.migratedToIntentId
           ? <span className="dca-sub muted">to <Link to={paths.intent(row.migratedToIntentId)} className="hash" title={`Intent ${row.migratedToIntentId}`}>intent</Link></span>
           : row.statusReason && <span className="dca-sub mono muted ord-reason" title={row.statusReason}>{row.statusReason}</span>}
       </td>
       <td data-label="Sold" className="r">
         {row.soldAmount === '0' ? <Dash /> : <AssetAmount asset={assetIn} raw={row.soldAmount} />}
-        <span className="dca-sub mono muted" title="Each trade valued at its own time">
+        <span className="dca-sub mono muted" title="Each trade at its price when it happened">
           {row.soldUsd != null ? <Usd v={row.soldUsd} /> : row.trades > 0 ? 'unpriced' : row.soldAmount === '0' ? 'nothing traded' : open ? 'open-ended' : ''}
         </span>
       </td>
       <td data-label="Received" className="r">{row.receivedAmount === '0' ? <Dash /> : <AssetAmount asset={assetOut} raw={row.receivedAmount} />}</td>
       <td data-label="Avg price" className="r mono">
         {price != null
-          ? <span title={`${price} ${assetOut.symbol} per ${assetIn.symbol}, over the order’s whole life`}>
+          ? <span title={`${price} ${assetOut.symbol} per ${assetIn.symbol}, average of all trades`}>
             <Num v={Number(price)} /> <span className="muted">{assetOut.symbol}</span>
             <span className="dca-sub mono muted">per {assetIn.symbol}</span>
           </span>
@@ -161,7 +161,7 @@ function OrderHistoryTr({ row, showOwner, now }: { row: OrderHistoryRow; showOwn
       </td>
       <td data-label="Trades" className="r mono">
         {F.int(row.trades)}
-        {row.failedTrades > 0 && <span className="dca-sub mono muted" title="Attempts the DCA pallet made that did not trade">{F.int(row.failedTrades)} failed</span>}
+        {row.failedTrades > 0 && <span className="dca-sub mono muted" title="Attempts that did not trade">{F.int(row.failedTrades)} failed</span>}
       </td>
       <td data-label="Opened" className="r mono"><MomentLink at={{ blockHeight: row.openedBlock, extrinsicIndex: row.openedIndex, timestamp: row.openedAt }} now={now} /></td>
       <td data-label="Ended" className="r mono"><MomentLink at={{ blockHeight: row.endedBlock, extrinsicIndex: null, timestamp: row.endedAt }} now={now} /></td>

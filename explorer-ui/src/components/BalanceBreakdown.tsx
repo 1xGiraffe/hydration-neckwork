@@ -30,11 +30,11 @@ const SOURCE_META: Record<string, SourceMeta> = {
   vote: { label: 'vote', color: lockColor('vote') },
   gigahdx: { label: 'GHDX', color: lockColor('gigahdx') },
   democracy: { label: 'vote (old)', color: lockColor('vote') },
-  elections: { label: 'council elections (legacy)', color: 'var(--text-low)' },
-  sufficiency: { label: 'ED cover', color: 'var(--text-low)' },
+  elections: { label: 'council vote (old)', color: 'var(--text-low)' },
+  sufficiency: { label: 'min. balance', color: 'var(--text-low)' },
   dca: { label: 'DCA budget', color: 'var(--bd-clear)' },
   otc: { label: 'OTC order', color: 'var(--bd-clear)' },
-  intent: { label: 'ICE intent', color: 'var(--bd-clear)' },
+  intent: { label: 'open orders', color: 'var(--bd-clear)' },
   preimage: { label: 'preimage deposit', color: 'var(--bd-clear)' },
   identity: { label: 'identity deposit', color: 'var(--bd-clear)' },
   proxy: { label: 'proxy deposit', color: 'var(--bd-clear)' },
@@ -77,20 +77,20 @@ function relWhen(until: string | undefined): string {
 interface ScheduleRow { key: string; cause: string; amount: bigint; desc?: string; color: string; toneOverride?: string; gradient?: boolean }
 
 // The order reserves — capital an open order holds until it clears — and how
-// each one clears: a DCA schedule is cancelled, an OTC order is pulled, an ICE
-// intent (a limit order or a DCA intent; the reserve is one id for both) is
-// filled. Named by the product, never by the reserve id, and kept to a few
+// each one clears: a DCA schedule is cancelled, an OTC order or an ICE intent (a
+// limit order or a DCA intent; the reserve is one id for both, so it reads "open
+// orders") is filled. Named by the product, never by the reserve id, and kept to a few
 // words so the note survives the phone-width legend without clipping.
 const ORDER_RESERVES = new Map<string, { label: string; detail: string }>([
   ['dca', { label: 'DCA', detail: 'until cancelled' }],
-  ['otc', { label: 'OTC', detail: 'until pulled' }],
-  ['intent', { label: 'ICE intent', detail: 'until filled' }],
+  ['otc', { label: 'OTC', detail: 'until filled' }],
+  ['intent', { label: 'open orders', detail: 'until filled' }],
 ])
 
 // Static reserve-side rows collapse into as few slices as possible: DCA, OTC
 // and ICE orders stay their own (product) slices; every deposit-shaped rest —
 // identity, proxy, multisig, referenda, preimages, plus whatever stays
-// unattributed — merges into ONE "until cleared" slice named by its parts.
+// unattributed — merges into ONE "until released" slice named by its parts.
 function mergeStatics(statics: BalanceLockComponent[]): { label: string; color: string; amount: bigint; detail: string }[] {
   const orders = statics.filter(c => ORDER_RESERVES.has(c.source))
   const deposits = statics.filter(c => !ORDER_RESERVES.has(c.source))
@@ -105,7 +105,7 @@ function mergeStatics(statics: BalanceLockComponent[]): { label: string; color: 
       label: 'deposits',
       color: 'var(--bd-clear)',
       amount: deposits.reduce((s, c) => s + big(c.amount), 0n),
-      detail: 'until cleared',
+      detail: 'until released',
     })
   }
   return out
@@ -225,9 +225,9 @@ function BreakdownBand({ rows, segments, legendContent }: {
 function openEndedWhen(cause: string): { detail?: string } {
   const first = cause.split('+')[0]
   if (first === 'staking') return { detail: 'unstake to free' }
-  if (first === 'gigahdx') return { detail: 'staked · 28d unbond' }
+  if (first === 'gigahdx') return { detail: 'staked · 28d to unstake' }
   if (first === 'vote' || first === 'democracy') return { detail: 'while voting/delegating' }
-  if (first === 'elections') return { detail: 'orphaned lock' }
+  if (first === 'elections') return { detail: 'leftover lock' }
   return {}
 }
 
@@ -274,7 +274,7 @@ export function BalanceBreakdown({ balance }: { balance: AddressBalance }) {
       const unstake = s.cause === 'gigahdx'
       releasableRows.push({
         key: `t${i}`, cause: unstake ? 'GHDX unstake' : causeLabel(s.cause), amount,
-        desc: s.cause === 'staking' ? 'unstake to free' : s.cause.includes('vesting') ? 'claim to free' : 'unlock call away',
+        desc: s.cause === 'staking' ? 'unstake to free' : s.cause.includes('vesting') ? 'claim to free' : 'ready to unlock',
         color: unstake ? GHDX_UNSTAKE_GREY : color,
         toneOverride: tone(unstake ? GHDX_UNSTAKE_GREY : color, 38),
       })
@@ -287,7 +287,7 @@ export function BalanceBreakdown({ balance }: { balance: AddressBalance }) {
       const unstake = s.cause === 'gigahdx' && !s.conditional
       datedRows.push({
         key: `t${i}`, cause: unstake ? 'GHDX unstake' : causeLabel(s.cause), amount,
-        desc: [relWhen(s.until), s.linear ? 'vests linearly' : s.conditional ? 'if unstaked now' : ''].filter(Boolean).join(' · ') || 'scheduled',
+        desc: [relWhen(s.until), s.linear ? 'vests bit by bit' : s.conditional ? 'if unstaked now' : ''].filter(Boolean).join(' · ') || 'scheduled',
         color: unstake ? GHDX_UNSTAKE_GREY : color,
         toneOverride: unstake ? GHDX_UNSTAKE_GREY : tone(color, pct),
         gradient: s.linear,
@@ -302,13 +302,13 @@ export function BalanceBreakdown({ balance }: { balance: AddressBalance }) {
       // Open-ended holds render LIGHT (indefinite), dated locks solid — an
       // ongoing vote must not look like a hard vote lock.
       openRows.push({
-        key: `t${i}`, cause: causeLabel(s.cause), amount, desc: desc || 'until cleared', color,
+        key: `t${i}`, cause: causeLabel(s.cause), amount, desc: desc || 'until released', color,
         toneOverride: `color-mix(in srgb, ${color} 52%, white)`,
       })
     }
   })
   // Static rows lead with the reason itself (OTC / DCA / deposits); the
-  // duration description is just "until pulled/cancelled/cleared".
+  // duration description is just "until filled/cancelled/released".
   const staticRows: ScheduleRow[] = mergeStatics(statics).map((m, i) => ({
     key: `s${i}`, cause: m.label, amount: m.amount, desc: m.detail, color: m.color,
   }))

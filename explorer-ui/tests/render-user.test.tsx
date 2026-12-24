@@ -210,8 +210,8 @@ describe('TaggedInHint — logged-out "tagged in a public list" nudge', () => {
   it('renders the fixed nameless line with a working login action, logged out', () => {
     const html = renderToStaticMarkup(<TaggedInHint taggedIn={[oneTag]} session={null} />)
     const hint = hintTextOf(html)
-    expect(hint).toMatch(/^Tags available for this account · /)
-    expect(hint).toMatch(/login to subscribe/)
+    expect(hint).toMatch(/^A public list tags this account · /)
+    expect(hint).toMatch(/sign in to subscribe/)
     expect(hint).toContain('<button')
     expect(hint).not.toContain('Whales')
   })

@@ -11,7 +11,7 @@ function lastSeenLabel(value: string): string {
 function CloseAccountsLoading() {
   return (
     <div className="close-accounts-loading" role="status" aria-live="polite">
-      <span>Comparing activity signals…</span>
+      <span>Comparing accounts…</span>
       {[0, 1, 2].map(i => <div className="close-account-skeleton" key={i}><span /><span /></div>)}
     </div>
   )
@@ -29,27 +29,26 @@ function CloseAccountsDisclosure({ address, tagId }: { address: string | null; t
     <details className="close-accounts" onToggle={event => setOpened(event.currentTarget.open)}>
       <summary>
         <span className="close-accounts-summary-copy">
-          <span className="close-accounts-title">Close accounts</span>
-          <span className="close-accounts-subtitle">Behaviorally similar activity · calculated on demand</span>
+          <span className="close-accounts-title">Possibly linked accounts</span>
+          <span className="close-accounts-subtitle">From transfers, timing and shared exchange deposits</span>
         </span>
         <span className="close-accounts-chevron" aria-hidden="true">⌄</span>
       </summary>
-      <div className="close-accounts-body" role="region" aria-label="Close accounts analysis">
+      <div className="close-accounts-body" role="region" aria-label="Possibly linked accounts">
         {matches.isPending || (matches.isFetching && !data) ? <CloseAccountsLoading />
           : matches.isError ? (
             <div className="close-accounts-state" role="alert">
-              <strong>Couldn’t load close accounts</strong>
-              <span>The activity comparison failed. No relationship conclusion was made.</span>
+              <strong>Couldn’t load linked accounts</strong>
               <button type="button" className="close-accounts-retry" onClick={() => { void matches.refetch() }}>Try again</button>
             </div>
           ) : !data?.accounts.length ? (
             <div className="close-accounts-state">
-              <strong>No sufficiently strong links found</strong>
-              <span>No account passed the false-positive safeguards{data?.lookbackDays != null ? <> in the last {F.int(data.lookbackDays)} days</> : ' across the indexed history'}.</span>
+              <strong>No linked accounts found</strong>
+              <span>{data?.lookbackDays != null ? <>Checked the last {F.int(data.lookbackDays)} days. </> : null}Weak links are not shown.</span>
             </div>
           ) : (
             <>
-              <div className="close-accounts-context">Signals found across {data.lookbackDays != null ? <>the last {F.int(data.lookbackDays)} days</> : "the full indexed history"}</div>
+              <div className="close-accounts-context">Based on {data.lookbackDays != null ? <>the last {F.int(data.lookbackDays)} days</> : 'all activity so far'}</div>
               <ul className="close-accounts-list">
                 {data.accounts.map(match => (
                   <li className="close-account-match" key={match.account.accountId}>

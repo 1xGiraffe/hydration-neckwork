@@ -36,8 +36,8 @@ function VenueBadge({ venue }: { venue: string }) {
 const EXPAND_BY_DEFAULT_MAX = 12
 const HISTORY_PAGE = 25
 
-const POSITION_NOTE = 'This position\'s estimated APR: the pool\'s fee-side yield plus each farm it is in at the entry\'s current loyalty. Impermanent loss is not considered.'
-const REWARDS_TITLE = 'What claiming every farm entry now would pay (loyalty applied, already-claimed rewards subtracted), at current prices. Beside the positions\' value, never inside it.'
+const POSITION_NOTE = 'Estimate for this position. Farm rewards grow with loyalty, the time spent in the farm. Impermanent loss is not included.'
+const REWARDS_TITLE = 'What claiming now would pay, at current prices. Not part of the LP value.'
 
 export function LiquidityTab({ scope, positions, farmRewards, showOwner }: {
   scope: PositionScope
@@ -87,19 +87,19 @@ const aloud = (n: number, what: string) => (n > 0 ? `+ ${n} ${what}` : null)
 function LiquidityKpiStrip({ kpis, claimedLoading, yieldsLoading }: { kpis: ReturnType<typeof liquidityKpis>; claimedLoading: boolean; yieldsLoading: boolean }) {
   const { apr } = kpis
   const partial = apr.pct != null && apr.coveredUsd < apr.totalUsd - 0.005
-  const unclaimedHint = [aloud(kpis.unclaimed.unpriced, 'unpriced'), aloud(kpis.unclaimed.unpayable, 'unpayable')].filter(Boolean).join(' · ')
+  const unclaimedHint = [aloud(kpis.unclaimed.unpriced, 'unpriced'), aloud(kpis.unclaimed.unpayable, 'too small to claim')].filter(Boolean).join(' · ')
   return (
     <div className="lpt-kpis" role="group" aria-label="Liquidity summary">
-      <Kpi label="LP value" hint={kpis.unpricedPositions > 0 ? `+ ${kpis.unpricedPositions} unpriced` : null} title="Current value of every position at current prices (principal only; unclaimed rewards are beside it).">
+      <Kpi label="LP value" hint={kpis.unpricedPositions > 0 ? `+ ${kpis.unpricedPositions} unpriced` : null} title="All positions at current prices, without unclaimed rewards.">
         <Usd v={kpis.valueUsd} />
       </Kpi>
-      <Kpi label="In farms" hint={kpis.inFarmsUnpriced > 0 ? `+ ${kpis.inFarmsUnpriced} unpriced` : null} title="The part of LP value deposited in liquidity-mining farms."><Usd v={kpis.inFarmsUsd} /></Kpi>
-      <Kpi label="Unclaimed" hint={unclaimedHint || null} title={`${REWARDS_TITLE}${unclaimedHint ? ' Unpriced and unpayable rewards (below the existential deposit) are not included.' : ''}`}><Usd v={kpis.unclaimed.usd} /></Kpi>
-      <Kpi label="Claimed all-time" hint={kpis.claimedUnpriced > 0 ? `+ ${kpis.claimedUnpriced} unpriced claims` : null} title="Every farm reward claimed over the holder's history, each claim valued at its own time.">
+      <Kpi label="In farms" hint={kpis.inFarmsUnpriced > 0 ? `+ ${kpis.inFarmsUnpriced} unpriced` : null} title="The part of the LP value that is in farms."><Usd v={kpis.inFarmsUsd} /></Kpi>
+      <Kpi label="Unclaimed" hint={unclaimedHint || null} title={`${REWARDS_TITLE}${unclaimedHint ? ' Rewards with no price or too small to claim are not included.' : ''}`}><Usd v={kpis.unclaimed.usd} /></Kpi>
+      <Kpi label="Claimed all-time" hint={kpis.claimedUnpriced > 0 ? `+ ${kpis.claimedUnpriced} unpriced claims` : null} title="Each claim at its price at the time.">
         {claimedLoading ? <span className="muted">…</span> : <Usd v={kpis.claimedUsd} />}
       </Kpi>
       <Kpi label="APR" hint={partial ? <>of <Usd v={apr.coveredUsd} /></> : null}
-        title={apr.pct == null ? 'No position has a known rate.' : partial ? `Value-weighted over the positions with a known rate: ${F.usd(apr.coveredUsd)} of ${F.usd(apr.totalUsd)}.` : 'Value-weighted over every position (fees plus farms at each entry\'s loyalty).'}>
+        title={apr.pct == null ? 'No known rate.' : partial ? `Average of the positions with a known rate: ${F.usd(apr.coveredUsd)} of ${F.usd(apr.totalUsd)}. Larger positions count more.` : 'Average of all positions. Larger positions count more.'}>
         {yieldsLoading ? <span className="muted">…</span> : <span className="mono">{aprText(apr.pct)}</span>}
       </Kpi>
     </div>
@@ -131,13 +131,13 @@ function positionLegs(p: LpPosition): Leg[] {
 
 function Rewards({ tally }: { tally: RewardTally }) {
   if (!tally.held.length) return <Dash />
-  const notes = `${tally.unpriced ? ` (+ ${tally.unpriced} unpriced)` : ''}${tally.unpayable ? ` (+ ${tally.unpayable} unpayable)` : ''}`
+  const notes = `${tally.unpriced ? ` (+ ${tally.unpriced} unpriced)` : ''}${tally.unpayable ? ` (+ ${tally.unpayable} too small to claim)` : ''}`
   const pricedAny = tally.held.some(r => r.valueUsd != null && r.payable !== false)
   return (
     <span title={REWARDS_TITLE}>
       {pricedAny
         ? <><Usd v={tally.usd} />{notes && <span className="lpt-note">{notes}</span>}</>
-        : tally.held.map((r, i) => <span key={`${r.depositId}-${r.yieldFarmId}`} className="lpt-leg2">{i > 0 ? ' · ' : ''}<Amt raw={r.amount} dec={r.asset.decimals} /> {r.asset.symbol}{r.payable === false ? ' (unpayable)' : ''}</span>)}
+        : tally.held.map((r, i) => <span key={`${r.depositId}-${r.yieldFarmId}`} className="lpt-leg2">{i > 0 ? ' · ' : ''}<Amt raw={r.amount} dec={r.asset.decimals} /> {r.asset.symbol}{r.payable === false ? ' (too small to claim)' : ''}</span>)}
     </span>
   )
 }
@@ -164,7 +164,7 @@ function PoolsTable({ groups, showOwner, yieldsFailed }: { groups: PoolGroup[]; 
         <span className="sec-title lpt-title">Pools · {groups.length}<span className="lpt-sub-title">{total} position{total === 1 ? '' : 's'}</span></span>
         {groups.length > 0 && <button type="button" className="lpt-toggle-all" onClick={() => setAll(!allOpen)} aria-expanded={allOpen}>{allOpen ? 'Collapse all' : 'Expand all'}</button>}
       </div>
-      {yieldsFailed && <div className="lpt-warn muted">Couldn’t load the rates; APR columns read —.</div>}
+      {yieldsFailed && <div className="lpt-warn muted">Couldn’t load the rates, so no APR is shown.</div>}
       <div className="panel"><table className="tbl assets-tbl lpt-tbl">
         <thead><tr>
           <th>Pool</th>{showOwner && <th>Owner</th>}<th className="r">Positions</th><th className="r">Amounts</th><th className="r">Value</th><th className="r">APR</th><th className="r">Unclaimed</th>
@@ -264,7 +264,7 @@ function LpValueChart({ scope, history, loading, failed }: { scope: PositionScop
       {(unpricedBuckets > 0 || incompleteBuckets > 0) && (
         <div className="lpt-foot muted">
           {unpricedBuckets > 0 && <span>{unpricedBuckets} of {series.length} points leave out a position with no price at that time.</span>}
-          {incompleteBuckets > 0 && <span> {incompleteBuckets} points leave out rewards that could not be stated.</span>}
+          {incompleteBuckets > 0 && <span> {incompleteBuckets} points leave out rewards that are not known.</span>}
         </div>
       )}
     </div>
@@ -285,7 +285,7 @@ function RewardsEarnedTable({ rows, loading, failed }: { rows: ReturnType<typeof
   }), { claimed: 0, unclaimed: 0, unpriced: 0, unpayable: 0 })
   return (
     <>
-      <div className="sec-title lpt-subsec">Rewards earned<span className="lpt-sub-title">claimed at the time of each claim · unclaimed at current prices</span></div>
+      <div className="sec-title lpt-subsec">Rewards earned<span className="lpt-sub-title">claimed at past prices · unclaimed at current prices</span></div>
       {failed && <div className="lpt-warn muted">Couldn’t load the claimed rewards; only what is claimable now is shown.</div>}
       <div className="panel"><table className="tbl assets-tbl lpt-tbl lpt-earned">
         <thead><tr><th>Pool</th><th>Reward</th><th className="r">Claimed</th><th className="r">Unclaimed now</th><th className="r">Total earned</th></tr></thead>
@@ -314,7 +314,7 @@ function RewardsEarnedTable({ rows, loading, failed }: { rows: ReturnType<typeof
                   {r.claimedRaw > 0n ? <><Amt raw={r.claimedRaw.toString()} dec={r.reward.decimals} /><div className="lpt-leg2"><Usd v={r.claimedUsd} />{r.claimedUnpriced > 0 && ` (+ ${r.claimedUnpriced} unpriced)`}</div></> : <Dash />}
                 </td>
                 <td data-label="Unclaimed now" className="r mono">
-                  {r.unclaimedRaw > 0n ? <><Amt raw={r.unclaimedRaw.toString()} dec={r.reward.decimals} /><div className="lpt-leg2">{r.unclaimedUsd > 0 || (r.unclaimedUnpriced === 0 && r.unclaimedUnpayable === 0) ? <Usd v={r.unclaimedUsd} /> : null}{r.unclaimedUnpriced > 0 && ` (+ ${r.unclaimedUnpriced} unpriced)`}{r.unclaimedUnpayable > 0 && ` (+ ${r.unclaimedUnpayable} unpayable)`}</div></> : <Dash />}
+                  {r.unclaimedRaw > 0n ? <><Amt raw={r.unclaimedRaw.toString()} dec={r.reward.decimals} /><div className="lpt-leg2">{r.unclaimedUsd > 0 || (r.unclaimedUnpriced === 0 && r.unclaimedUnpayable === 0) ? <Usd v={r.unclaimedUsd} /> : null}{r.unclaimedUnpriced > 0 && ` (+ ${r.unclaimedUnpriced} unpriced)`}{r.unclaimedUnpayable > 0 && ` (+ ${r.unclaimedUnpayable} too small to claim)`}</div></> : <Dash />}
                 </td>
                 <td data-label="Total earned" className="r mono">
                   <Amt raw={total.toString()} dec={r.reward.decimals} /> {r.reward.symbol}
@@ -330,7 +330,7 @@ function RewardsEarnedTable({ rows, loading, failed }: { rows: ReturnType<typeof
               <td data-label="Claimed" className="r mono"><Usd v={totals.claimed} /></td>
               <td data-label="Unclaimed now" className="r mono"><Usd v={totals.unclaimed} /></td>
               <td data-label="Total earned" className="r mono"><Usd v={totals.claimed + totals.unclaimed} />
-                {(totals.unpriced > 0 || totals.unpayable > 0) && <div className="lpt-leg2">{totals.unpriced > 0 && `+ ${totals.unpriced} unpriced`}{totals.unpriced > 0 && totals.unpayable > 0 && ' · '}{totals.unpayable > 0 && `+ ${totals.unpayable} unpayable`}, not included</div>}
+                {(totals.unpriced > 0 || totals.unpayable > 0) && <div className="lpt-leg2">{totals.unpriced > 0 && `+ ${totals.unpriced} unpriced`}{totals.unpriced > 0 && totals.unpayable > 0 && ' · '}{totals.unpayable > 0 && `+ ${totals.unpayable} too small to claim`}, not included</div>}
               </td>
             </tr>
           )}
@@ -338,7 +338,7 @@ function RewardsEarnedTable({ rows, loading, failed }: { rows: ReturnType<typeof
       </table></div>
       {rows.length > EARNED_FOLD && (
         <button type="button" className="hint-link lpt-fold" aria-expanded={showAll} onClick={() => setShowAll(v => !v)}>
-          {showAll ? 'Show the largest only' : `Show all ${rows.length} pool × reward pairs`}
+          {showAll ? 'Show the largest only' : `Show all ${rows.length} rewards`}
         </button>
       )}
     </>
@@ -372,10 +372,10 @@ function PositionHistoryTable({ history, loading }: { history?: LiquidityHistory
         {omitted > 0 && <span className="lpt-sub-title">{F.int(omitted)} older position{omitted === 1 ? '' : 's'} not listed</span>}
       </div>
       <div className="panel"><table className="tbl assets-tbl lpt-tbl lpt-hist">
-        <thead><tr><th>Pool</th><th>Venue</th><th>Position</th><th className="r">Opened</th><th className="r">Closed</th><th className="r">Last value</th></tr></thead>
+        <thead><tr><th>Pool</th><th>Type</th><th>Position</th><th className="r">Opened</th><th className="r">Closed</th><th className="r">Last value</th></tr></thead>
         <tbody>
           {loading && <tr><td colSpan={6} className="muted">Loading…</td></tr>}
-          {!loading && !rows.length && <tr><td colSpan={6} className="muted">No positions in the history.</td></tr>}
+          {!loading && !rows.length && <tr><td colSpan={6} className="muted">No positions yet.</td></tr>}
           {slice.map(r => (
             <tr key={r.key}>
               <td data-label="Pool">
@@ -384,7 +384,7 @@ function PositionHistoryTable({ history, loading }: { history?: LiquidityHistory
                   <span className="ar-sym">{r.poolLabel}</span>
                 </div>
               </td>
-              <td data-label="Venue"><VenueBadge venue={r.venue} /></td>
+              <td data-label="Type"><VenueBadge venue={r.venue} /></td>
               <td data-label="Position" className="mono">{historyPositionName(r.venue, r.positionId)}</td>
               <td data-label="Opened" className="r mono"><BlockDate block={r.openedBlock} at={r.openedAt} /></td>
               <td data-label="Closed" className="r mono">{r.active ? <span className="lpt-active">active</span> : <BlockDate block={r.closedBlock} at={r.closedAt} />}</td>

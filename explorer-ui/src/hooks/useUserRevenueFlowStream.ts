@@ -204,7 +204,7 @@ export function createRateScheduler(opts: RateSchedulerOptions): RateScheduler {
 export function userRiverModeLabel(rates: Pick<UserRevenueFlowResponse, 'revisableMeanHours'> | null): string {
   if (!rates) return 'waiting for the live feed'
   const mean = rates.revisableMeanHours ?? 24
-  return `live per block; token, farm, voting and legacy staking streams at their ${mean}h mean`
+  return `live; token yield, farms, voting and legacy staking run at their ${mean}h average`
 }
 
 /**

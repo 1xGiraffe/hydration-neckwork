@@ -106,21 +106,20 @@ function LiquidityDistribution({ d }: { d: UniswapV3PoolDetail }) {
     segments: [{ key: 'L', label: 'Liquidity', color: colorOf(s.side, s.current), value: s.liquidity }],
     tip: <>
       <span className="t-d">{fmtPrice(priceAt(s.tickFrom))} – {fmtPrice(priceAt(s.tickTo))} {d.token1.symbol}/{d.token0.symbol}</span>
-      <span className="t-row">L = {s.liquidity > 0 ? fmtLiquidity(s.liquidity) : 'none'}</span>
-      {s.segment && <span className="t-row">range holds {F.amount(s.segment.amount0, d.token0.decimals)} {d.token0.symbol} + {F.amount(s.segment.amount1, d.token1.decimals)} {d.token1.symbol}</span>}
+      <span className="t-row">{s.liquidity > 0 ? `liquidity ${fmtLiquidity(s.liquidity)}` : 'no liquidity'}</span>
+      {s.segment && <span className="t-row">this range holds {F.amount(s.segment.amount0, d.token0.decimals)} {d.token0.symbol} + {F.amount(s.segment.amount1, d.token1.decimals)} {d.token1.symbol}</span>}
       {s.current && dist.price != null && <span className="t-row">current price {priceLabel(d, dist.price)}</span>}
     </>,
   }))
   const legend = [
-    { label: `${d.token1.symbol} side · below the price`, color: c1 },
-    { label: `${d.token0.symbol} side · above the price`, color: c0 },
-    { label: 'Both · the band the price sits in', color: bothColor },
+    { label: `${d.token1.symbol}, below the current price`, color: c1 },
+    { label: `${d.token0.symbol}, above the current price`, color: c0 },
+    { label: 'Both, at the current price', color: bothColor },
   ]
   return (
     <>
       <div className="sec-title">Liquidity distribution
-        <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · active L per price band{dist.liquidity ? ` · L = ${fmtLiquidity(Number(dist.liquidity))} at the current tick` : ''}
-          {vaultRanges.length > 0 && <> · vault {vaultRanges.length === 1 ? 'range' : 'ranges'} {vaultRanges.map(r => `${fmtPrice(r.priceLower)}–${fmtPrice(r.priceUpper)}`).join(', ')}</>}</span>
+        <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · how much liquidity is waiting at each price</span>
       </div>
       <div className="pf-card">
         <ChartLegend items={legend} />
@@ -152,7 +151,7 @@ function PoolCharts({ d }: { d: UniswapV3PoolDetail }) {
   const zones: ChartZone[] = h.vaultRanges
     .slice()
     .sort((a, b) => (b.priceUpper - b.priceLower) - (a.priceUpper - a.priceLower))
-    .map((r, i) => ({ from: r.priceLower, to: r.priceUpper, label: i === 0 ? 'vault band' : 'limit range', color: 'var(--lavender-deep)' }))
+    .map((r, i) => ({ from: r.priceLower, to: r.priceUpper, label: i === 0 ? 'vault’s range' : '', color: 'var(--lavender-deep)' }))
   // Zoom refetch: the same shapes on the window's finer grain (or its swaps).
   const refineGrid = (pick: (hh: UniswapV3PoolHistory) => { key: string; label: string; color: string; values: (number | null)[] }[]) =>
     async (fromTs: number, toTs: number, points: number) => {
@@ -169,8 +168,6 @@ function PoolCharts({ d }: { d: UniswapV3PoolDetail }) {
   const usdPoints = (pick: (p: UniswapV3HistoryPointLike) => number | null) => h.points.map(p => ({ b: p.bucket, v: pick(p) }))
   const refineArea = (pick: (p: UniswapV3HistoryPointLike) => number | null) =>
     windowRefine((f, t, n) => api.v3PoolHistoryWindow(d.address, f, t, n), r => r.points.map(p => ({ b: p.bucket, v: pick(p) })))
-  const swaps = h.points.reduce((s, p) => s + p.swaps, 0)
-  const sub = `${grainLabel(h.grain)} · ${swaps} ${swaps === 1 ? 'swap' : 'swaps'} · drag to zoom`
   const volume = usdPoints(p => p.volumeUsd)
   const tvl = usdPoints(p => p.tvlUsd)
   // Turnover per bucket: the bucket's volume over what the pool held at its end.
@@ -179,9 +176,6 @@ function PoolCharts({ d }: { d: UniswapV3PoolDetail }) {
   // Fees are the swap fee on exactly this volume, so their curve is this curve
   // rescaled: the caption names the fee and the LPs' cut of it, not a chart of its own.
   const lpShare = d.protocolFee.sharePct != null ? 1 - d.protocolFee.sharePct / 100 : 1
-  // Active liquidity moved into this caption for the same reason: between rebalances
-  // it is one flat line, and the distribution above shows where it sits.
-  const lastLiquidity = [...h.points].reverse().find(p => p.liquidity != null)?.liquidity ?? null
   // The one thing an LP checks on this chart: is the price still where the vault's
   // liquidity is? Null when the pool has no vault or no price yet.
   const lastClose = [...h.points].reverse().find(p => p.close != null)?.close ?? null
@@ -191,19 +185,17 @@ function PoolCharts({ d }: { d: UniswapV3PoolDetail }) {
   return (
     <>
       <div className="sec-title">Price
-        <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · {d.token1.symbol} per {d.token0.symbol} · {sub}
-          {inBand != null && <> · <span style={{ color: inBand ? 'var(--green-deep)' : 'var(--amber)' }}>{inBand ? 'price inside the vault band' : 'price outside the vault band'}</span></>}</span>
+        <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · {d.token1.symbol} per {d.token0.symbol} · {grainLabel(h.grain)}
+          {inBand != null && <> · <span style={{ color: inBand ? 'var(--green-deep)' : 'var(--amber)' }}>{inBand ? 'price inside the vault’s range' : 'price outside the vault’s range'}</span></>}</span>
       </div>
       <div className="pf-card">
-        <ChartLegend items={[{ label: priceSeries[0].label, color: priceSeries[0].color }, { label: 'Low–high in bucket', color: priceSeries[1].color }, ...(zones.length ? [{ label: 'Vault band · liquidity is active inside it', color: 'var(--lavender-deep)' }] : [])]} />
+        <ChartLegend items={[{ label: priceSeries[0].label, color: priceSeries[0].color }, { label: 'Lowest to highest price', color: priceSeries[1].color }, ...(zones.length ? [{ label: 'Vault’s range · earns fees while the price is inside', color: 'var(--lavender-deep)' }] : [])]} />
         <MultiLineChart buckets={buckets} series={priceSeries} yFmt={priceFmt} zoomKey="zv3" band={{ lo: 'low', hi: 'high', label: 'Traded range' }}
           zones={zones} markLast h={220} refine={refineGrid(priceFrom)} />
       </div>
 
       {tvl.some(p => (p.v ?? 0) > 0) && (
-        <TvlSection zoomKey="zv3" nowUsd={d.tvlUsd} points={tvl.map(p => ({ b: p.b, v: p.v ?? 0 }))} ago={week?.tvlAgo} refine={refineArea(p => p.tvlUsd)}
-          sub={<>what the pool's mints, swaps and collects imply it held, USD at the bucket's prices
-            {lastLiquidity != null && <> · L = {fmtLiquidity(Number(lastLiquidity))} active at the last bucket's tick</>}</>} />
+        <TvlSection zoomKey="zv3" nowUsd={d.tvlUsd} points={tvl.map(p => ({ b: p.b, v: p.v ?? 0 }))} ago={week?.tvlAgo} refine={refineArea(p => p.tvlUsd)} />
       )}
 
       {volume.some(p => (p.v ?? 0) > 0) && (
@@ -211,8 +203,8 @@ function PoolCharts({ d }: { d: UniswapV3PoolDetail }) {
           <div className="sec-title">Volume
             <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · {d.feeTier} swap fee
               {d.protocolFee.sharePct != null
-                ? <>, {F.share(lpShare)} of it to the LPs</>
-                : ', all of it to the LPs'}</span>
+                ? <>, {F.share(lpShare)} of it for liquidity providers</>
+                : ', all of it for liquidity providers'}</span>
           </div>
           <div className="pf-card">
             <PoolVolumeHead allTimeUsd={week?.allTime.volumeUsd ?? d.volume.allUsd ?? 0} kpis={week?.kpis} />
@@ -245,6 +237,8 @@ function PoolBody({ d }: { d: UniswapV3PoolDetail }) {
       }))
     : []
   const p10 = d.price.token1PerToken0
+  // The contract's own terms for the price, one hover away.
+  const technical = [d.price.tick != null && `Tick ${F.int(d.price.tick)}, spacing ${d.tickSpacing}`, d.liquidity && `active liquidity ${d.liquidity}`].filter(Boolean).join(' · ')
   const v = d.vault
   // The pool APR the positions' Liquidity tab shows (7D fees to LPs over the 7D time-weighted TVL,
   // annualised over the pool's age while it is younger than a week) — one source.
@@ -257,23 +251,18 @@ function PoolBody({ d }: { d: UniswapV3PoolDetail }) {
   return (
     <>
       <div className="detail-card"><div className="dl">
-        <div className="dt">Venue</div><div className="dd">Uniswap v3 <span className="muted">· concentrated liquidity · {d.feeTier} fee tier</span></div>
+        <div className="dt">Type</div><div className="dd">Uniswap v3 <span className="muted">· providers choose the price range they serve · {d.feeTier} swap fee</span></div>
         <div className="dt">Pool contract</div><div className="dd"><AddrPill account={d.account} /></div>
         <div className="dt">Pair</div><div className="dd"><AssetChip asset={d.token0} /> <span className="muted">/</span> <AssetChip asset={d.token1} /></div>
         <div className="dt">TVL</div><div className="dd mono">{d.tvlUsd != null ? <Usd v={d.tvlUsd} /> : <Dash />}</div>
         <div className="dt">Price</div>
-        <div className="dd mono">{p10 != null
+        <div className="dd mono" title={technical || undefined}>{p10 != null
           ? <>{priceLabel(d, p10)}{d.price.token0PerToken1 != null && <span className="muted" style={{ marginLeft: 8 }}>({fmtPrice(d.price.token0PerToken1)} {d.token0.symbol}/{d.token1.symbol})</span>}</>
           : <Dash />}</div>
-        <div className="dt">Tick</div><div className="dd mono">{d.price.tick != null ? F.int(d.price.tick) : <Dash />} <span className="muted">· spacing {d.tickSpacing}</span></div>
-        {/* L is a raw uint128 — 20-30 digits, which overflows the card on a
-            phone. Compacted like every other L on this page; the exact integer
-            stays one hover away. */}
-        <div className="dt">In-range liquidity</div><div className="dd mono">{d.liquidity ? <span title={d.liquidity}>L = {fmtLiquidity(Number(d.liquidity))}</span> : <span className="muted">not initialised</span>}</div>
         <div className="dt">Protocol fee</div>
         <div className="dd mono">{d.protocolFee.sharePct != null
-          ? <>{d.protocolFee.sharePct.toLocaleString('en-US', { maximumFractionDigits: 2 })}% <span className="muted">of every swap fee, collected by the factory owner</span></>
-          : <span className="muted">off — every swap fee goes to the LPs</span>}</div>
+          ? <>{d.protocolFee.sharePct.toLocaleString('en-US', { maximumFractionDigits: 2 })}% <span className="muted">of every swap fee</span></>
+          : <span className="muted">none, liquidity providers get every swap fee</span>}</div>
         <div className="dt">Volume</div>
         <div className="dd mono">{week
           ? <><Usd v={week.kpis.d1.volumeUsd} /> <span className="muted">24H{through && <> · through {through}</>}</span>
@@ -288,24 +277,24 @@ function PoolBody({ d }: { d: UniswapV3PoolDetail }) {
           </div>
         </>}
         <div className="dt">APR</div>
-        <div className="dd"><PoolApr family="uniswapV3" poolKey={d.address} label={d.name} /> <span className="muted">· 7D fees to LPs over the 7D time-weighted TVL, annualised</span></div>
+        <div className="dd"><PoolApr family="uniswapV3" poolKey={d.address} label={d.name} /> <span className="muted">· estimate from the last 7 days of fees</span></div>
         <div className="dt">Fees to LPs</div>
         <div className="dd mono">{week
           ? <><Usd v={week.fees.d1.lpUsd} /> <span className="muted">24H</span>
             <span style={{ marginLeft: 12 }}><Usd v={week.fees.d7.lpUsd} /> <span className="muted">7D</span></span></>
           : <>{d.volume.feesDayUsd != null ? <Usd v={d.volume.feesDayUsd} /> : '—'} <span className="muted">24H</span></>}
-          <span style={{ marginLeft: 12 }}>{d.volume.feesAllUsd != null ? <Usd v={d.volume.feesAllUsd} /> : '—'} <span className="muted">all time · {d.feesCollected.usd != null ? <><Usd v={d.feesCollected.usd} /> collected</> : 'nothing collected yet'}</span></span>
+          <span style={{ marginLeft: 12 }}>{d.volume.feesAllUsd != null ? <Usd v={d.volume.feesAllUsd} /> : '—'} <span className="muted">all time · {d.feesCollected.usd != null ? <><Usd v={d.feesCollected.usd} /> collected, at today’s prices</> : 'nothing collected yet'}</span></span>
         </div>
         {d.lastSwapAt && <>
           <div className="dt">Last swap</div>
           <div className="dd mono">{d.lastSwapBlock != null ? <Link to={paths.block(d.lastSwapBlock)} className="hash"><Ago ts={d.lastSwapAt} now={now} /></Link> : <Ago ts={d.lastSwapAt} now={now} />}</div>
         </>}
         <div className="dt">Created</div>
-        <div className="dd mono"><Link to={paths.block(d.createdBlock)} className="hash"><Ago ts={d.createdAt} now={now} /></Link> <span className="muted">· factory {d.factory.slice(0, 10)}…</span></div>
+        <div className="dd mono"><Link to={paths.block(d.createdBlock)} className="hash"><Ago ts={d.createdAt} now={now} /></Link></div>
       </div></div>
 
       <div className="sec-title">Composition
-        <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · what the pool's mints, swaps and collects imply it holds</span>
+        <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · counted from deposits and swaps, so it can run slightly below the real balance</span>
       </div>
       <div className="pf-card">
         {segments.length > 0 && <ShareBar segments={segments} h={30} />}
@@ -330,7 +319,7 @@ function PoolBody({ d }: { d: UniswapV3PoolDetail }) {
       {v && (
         <>
           <div className="sec-title">Vault
-            <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · a Gamma Strategies Hypervisor manages a base and a limit range for its depositors</span>
+            <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · Gamma keeps depositors’ liquidity in ranges around the price</span>
           </div>
           <div className="detail-card"><div className="dl">
             <div className="dt">Vault contract</div><div className="dd"><AddrPill account={v.account} /></div>
@@ -343,20 +332,20 @@ function PoolBody({ d }: { d: UniswapV3PoolDetail }) {
               <span className="mono muted" style={{ marginLeft: 8 }}>{v.feesUsd != null ? <Usd v={v.feesUsd} /> : ''}</span></div>
             {vaultApy != null && <>
               <div className="dt">Depositor APY</div>
-              <div className="dd mono">{vaultApy.toFixed(1)}% <span className="muted">· the pool APR less the vault fee, compounded</span></div>
+              <div className="dd mono">{vaultApy.toFixed(1)}% <span className="muted">· estimate: the pool’s APR minus the vault fee, compounded</span></div>
             </>}
             <div className="dt">Vault fee</div>
-            <div className="dd mono">{v.feeSharePct != null ? <>{v.feeDivisor ? `1/${v.feeDivisor} · ` : ''}{v.feeSharePct.toLocaleString('en-US', { maximumFractionDigits: 2 })}% of earned fees</> : <Dash />} <span className="muted">· the vault's own cut, paid to the Treasury on every compound — separate from the pool's protocol fee</span></div>
+            <div className="dd mono">{v.feeSharePct != null ? <>{v.feeSharePct.toLocaleString('en-US', { maximumFractionDigits: 2 })}% of the fees earned</> : <Dash />} <span className="muted">· paid to the Treasury, on top of the pool’s protocol fee</span></div>
             <div className="dt">Rebalances</div>
             <div className="dd mono">{F.int(v.rebalances)}{v.lastRebalanceAt && v.lastRebalanceBlock != null && <span className="muted" style={{ marginLeft: 8 }}>· last <Link to={paths.block(v.lastRebalanceBlock)} className="hash"><Ago ts={v.lastRebalanceAt} now={now} /></Link></span>}</div>
             {v.compounds != null && <>
-              <div className="dt">Compounds</div>
-              <div className="dd mono">{F.int(v.compounds)}{v.lastCompoundAt && v.lastCompoundBlock != null && <span className="muted" style={{ marginLeft: 8 }}>· last <Link to={paths.block(v.lastCompoundBlock)} className="hash"><Ago ts={v.lastCompoundAt} now={now} /></Link></span>}</div>
+              <div className="dt">Fees reinvested</div>
+              <div className="dd mono">{F.int(v.compounds)} {v.compounds === 1 ? 'time' : 'times'}{v.lastCompoundAt && v.lastCompoundBlock != null && <span className="muted" style={{ marginLeft: 8 }}>· last <Link to={paths.block(v.lastCompoundBlock)} className="hash"><Ago ts={v.lastCompoundAt} now={now} /></Link></span>}</div>
             </>}
             {v.ranges.map((r, i) => (
               <div key={`${r.tickLower}:${r.tickUpper}`} style={{ display: 'contents' }}>
                 <div className="dt">{i === 0 ? 'Ranges' : ''}</div>
-                <div className="dd"><RangeCell d={d} lower={r.priceLower} upper={r.priceUpper} inRange={r.inRange} /> <span className="mono muted" style={{ marginLeft: 8 }} title={r.liquidity}>L = {fmtLiquidity(Number(r.liquidity))}</span></div>
+                <div className="dd"><RangeCell d={d} lower={r.priceLower} upper={r.priceUpper} inRange={r.inRange} /></div>
               </div>
             ))}
           </div></div>
@@ -366,12 +355,12 @@ function PoolBody({ d }: { d: UniswapV3PoolDetail }) {
       <V3LpsSection d={d} />
 
       <div className="sec-title">Positions
-        <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · opened through the position manager, with what is left in them</span>
+        <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}> · opened directly by accounts, with what is left in them</span>
       </div>
       <div className="panel"><table className="tbl">
         <thead><tr><th>Position</th><th>Owner</th><th>Range</th><th className="r">Holdings</th><th className="r">Value</th><th className="r">Opened</th></tr></thead>
         <tbody>
-          {d.positions.length ? d.positions.map(p => <PositionRow key={`${p.manager}:${p.tokenId}`} d={d} p={p} now={now} />) : <EmptyRow cols={6}>No positions opened through the manager{v ? ' — liquidity here is the vault’s' : ''}</EmptyRow>}
+          {d.positions.length ? d.positions.map(p => <PositionRow key={`${p.manager}:${p.tokenId}`} d={d} p={p} now={now} />) : <EmptyRow cols={6}>No direct positions{v ? '. The liquidity here is the vault’s' : ''}</EmptyRow>}
         </tbody>
       </table></div>
 

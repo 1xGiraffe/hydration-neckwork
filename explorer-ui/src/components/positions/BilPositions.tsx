@@ -20,12 +20,12 @@ const dt = (iso: string) => F.datetime(iso).replace(/:\d\d UTC$/, ' UTC')
  */
 export function BilWaitText({ wait, fromIdle, now }: { wait: BilWait | null; fromIdle: boolean; now: number }) {
   const style = { fontSize: 11 }
-  if (fromIdle) return <span className="muted" style={style}>covered by idle HOLLAR, paid at the next settlement</span>
-  if (!wait) return <span className="muted" style={style}>beyond the current ladder</span>
+  if (fromIdle) return <span className="muted" style={style}>paid at the next settlement</span>
+  if (!wait) return <span className="muted" style={style}>no date yet</span>
   if (wait.matured) {
-    return <span className="muted" style={style} title={`maturity ${dt(wait.maturesAt)}`}>matured, awaiting processing{Date.parse(wait.to) > now ? <> · usually paid by {dt(wait.to)}</> : null}</span>
+    return <span className="muted" style={style} title={`Paid from loans that ended ${dt(wait.maturesAt)}`}>matured, awaiting processing{Date.parse(wait.to) > now ? <> · usually paid by {dt(wait.to)}</> : null}</span>
   }
-  return <span className="muted" style={style} title={`maturity ${dt(wait.maturesAt)} + measured processing`}>expected {dt(wait.from)} – {dt(wait.to)}</span>
+  return <span className="muted" style={style} title={`Paid from loans that end ${dt(wait.maturesAt)}, plus the usual processing time`}>expected {dt(wait.from)} – {dt(wait.to)}</span>
 }
 
 export function BilPositions({ positions }: { positions: AccountBil }) {
@@ -39,54 +39,54 @@ export function BilPositions({ positions }: { positions: AccountBil }) {
   return (
     <div className="pf-card juicer-position bil-position">
       <div className="sec-title-row" style={{ marginTop: 0 }}>
-        <h3 className="sec-title" style={{ margin: 0 }}><Link to={paths.bil()}>Brazilian Invoice Loans</Link> <span className="muted" style={{ textTransform: 'none', letterSpacing: 0 }}>· fixed-rate Decentral invoice receivables</span></h3>
+        <h3 className="sec-title" style={{ margin: 0 }}><Link to={paths.bil()}>Brazilian Invoice Loans</Link> <span className="muted" style={{ textTransform: 'none', letterSpacing: 0 }}>· loans to Brazilian businesses at a fixed rate</span></h3>
       </div>
       <div className="hdx-cards" style={{ marginTop: 10 }}>
         <div className="hdx-card">
           <div className="hk">Position</div>
           <div className="hv"><Usd v={p.totalUsd} /></div>
-          <div className="hs">{p.totalHollar != null ? <><AssetAmount asset={p.hollarAsset} raw={p.totalHollar} />{claimable && (held || queued) ? ' — at NAV plus the claimable HOLLAR' : claimable ? ' to claim' : ' at NAV'}</> : 'unknown'}</div>
+          <div className="hs">{p.totalHollar != null ? <><AssetAmount asset={p.hollarAsset} raw={p.totalHollar} />{claimable && (held || queued) ? ' incl. HOLLAR to claim' : claimable ? ' to claim' : ''}</> : 'unknown'}</div>
         </div>
         {held && (
           <div className="hdx-card">
             <div className="hk">Held</div>
             <div className="hv">{p.bil !== '0' ? <AssetAmount asset={p.bilAsset} raw={p.bil} /> : <AssetAmount asset={p.ubilAsset} raw={p.ubil} />}</div>
-            <div className="hs">{p.bil !== '0' && p.ubil !== '0' ? <>+ <AssetAmount asset={p.ubilAsset} raw={p.ubil} /> · </> : null}BIL is uBIL supplied to the BIL market, 1:1</div>
+            <div className="hs">{p.bil !== '0' && p.ubil !== '0' ? <>+ <AssetAmount asset={p.ubilAsset} raw={p.ubil} /> · </> : null}in the vault, 1 BIL = 1 uBIL</div>
           </div>
         )}
         {queued && (
           <div className="hdx-card">
             <div className="hk">Queued for redemption</div>
             <div className="hv"><AssetAmount asset={p.ubilAsset} raw={p.queuedShares} /></div>
-            <div className="hs">still earning at NAV until settled</div>
+            <div className="hs">still earning until settled</div>
           </div>
         )}
         {claimable && (
           <div className="hdx-card">
-            <div className="hk">Settled, claimable</div>
+            <div className="hk">Ready to claim</div>
             <div className="hv"><AssetAmount asset={p.hollarAsset} raw={p.claimableHollar} /></div>
-            <div className="hs">fixed at settlement, no longer earning</div>
+            <div className="hs">fixed amount, no longer earning</div>
           </div>
         )}
         {p.apyPct != null && (
           <div className="hdx-card">
             <div className="hk">APY</div>
             <div className="hv">{pctText(p.apyPct)}</div>
-            <div className="hs">fixed on each {p.termDays}-day Decentral position · NAV <span className="mono">{nav.toFixed(4)}</span> HOLLAR</div>
+            <div className="hs">fixed for each {p.termDays}-day term · 1 BIL = <span className="mono">{nav.toFixed(4)}</span> HOLLAR</div>
           </div>
         )}
-        {p.share != null && <div className="hdx-card"><div className="hk">Vault share</div><div className="hv">{F.share(p.share)}</div><div className="hs">of the uBIL earning in the vault</div></div>}
+        {p.share != null && <div className="hdx-card"><div className="hk">Vault share</div><div className="hv">{F.share(p.share)}</div><div className="hs">of all uBIL earning in the vault</div></div>}
       </div>
       {p.requests.length > 0 && (
         <div className="panel" style={{ marginTop: 12 }}>
           <table className="tbl">
-            <thead><tr><th>Redemption</th><th className="r">uBIL</th><th className="r">Worth</th><th>State</th></tr></thead>
+            <thead><tr><th>Redemption</th><th className="r">Requested</th><th className="r">Not yet claimed</th><th>State</th></tr></thead>
             <tbody>
               {p.requests.map(r => (
                 <tr key={r.requestId}>
                   <td data-label="Redemption" className="mono"><Link to={bilRequestHref(r.requestId)}>#{r.requestId}</Link></td>
-                  <td data-label="uBIL" className="r mono"><AssetAmount asset={p.ubilAsset} raw={r.shares} /></td>
-                  <td data-label="Worth" className="r mono">{r.worthHollar != null ? <AssetAmount asset={p.hollarAsset} raw={r.worthHollar} /> : '—'}</td>
+                  <td data-label="Requested" className="r mono"><AssetAmount asset={p.ubilAsset} raw={r.shares} /></td>
+                  <td data-label="Not yet claimed" className="r mono">{r.worthHollar != null ? <AssetAmount asset={p.hollarAsset} raw={r.worthHollar} /> : '—'}</td>
                   <td data-label="State">
                     <span className={`badge ${BIL_STATUS_TONE[r.status]}`}>{BIL_STATUS_LABEL[r.status]}</span>
                     {r.pendingShares !== '0' && <> <BilWaitText wait={r.wait} fromIdle={r.paidFromIdle} now={now} /></>}
@@ -97,8 +97,8 @@ export function BilPositions({ positions }: { positions: AccountBil }) {
           </table>
         </div>
       )}
-      {!positions.complete && <div className="hdx-note">The vault’s open redemption requests could not be read at this block, so a queued or claimable part may be missing above.</div>}
-      <div className="hdx-note">As of block {F.int(positions.asOfBlock ?? 0)}. This holding is in the account’s Value already — BIL, uBIL and queued uBIL at the vault’s NAV, a settled part at its fixed HOLLAR — so it restates that value, it does not add to it. The unsettled part of a request can be cancelled.</div>
+      {!positions.complete && <div className="hdx-note">Open redemption requests could not be read, so a queued or claimable part may be missing above.</div>}
+      <div className="hdx-note">As of block {F.int(positions.asOfBlock ?? 0)}. Already included in the account’s Value. The part of a request that is not settled yet can be cancelled.</div>
     </div>
   )
 }

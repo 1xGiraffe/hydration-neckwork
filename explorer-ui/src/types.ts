@@ -592,8 +592,8 @@ export interface UncountedBalance { amount: string; reason: 'pool-hub-reserve' |
 // Decentral pool it invests in; the Bonds pallet pot) holds for its share or bond holders,
 // and what the currency reserve holds for the owners of reserved tokens (their receipts).
 export const UNCOUNTED_REASON: Record<UncountedBalance['reason'], string> = {
-  'pool-hub-reserve': 'the pool\'s own hub reserve — H2O is priced off the assets the pool holds, which the value already counts',
-  'strategy-custody': 'held in custody for others — a strategy\'s share holders, a bond\'s holders or the owners of reserved tokens, whose shares, bonds and reserved balances are valued for it',
+  'pool-hub-reserve': 'the pool\'s internal token, backed by pool assets that are already counted',
+  'strategy-custody': 'held for others and counted in their accounts instead',
 }
 export interface MmReserve {
   assetId: number

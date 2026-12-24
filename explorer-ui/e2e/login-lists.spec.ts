@@ -198,11 +198,11 @@ test.describe('Account page — logged-out "tagged in a public list" hint', () =
 
     // One fixed line in the account header — deliberately names no list.
     const hint = page.locator('.acct-head .lists-login-hint')
-    await expect(hint).toContainText('Tags available for this account ·')
+    await expect(hint).toContainText('A public list tags this account ·')
     await expect(hint).not.toContainText('DeFi desks')
     await expect(page.locator('.dialog')).toHaveCount(0)
 
-    await hint.getByRole('button', { name: 'login to subscribe' }).click()
+    await hint.getByRole('button', { name: 'sign in to subscribe' }).click()
 
     await expect(page.locator('.dialog-head h2')).toHaveText('Sign in with your wallet')
   })
@@ -435,7 +435,7 @@ test('a user-tag pill opens its own aggregate page, header included', async ({ p
 
   await expect(page).toHaveURL(new RegExp(`/tag/${USER_TAG_ID}$`))
   await expect(page.locator('.acct-meta > .tag')).toContainText('Mine')
-  await expect(page.locator('.acct-meta')).toContainText('1 accounts')
+  await expect(page.locator('.acct-meta')).toContainText('1 account')
 })
 
 // Regression coverage for a cold load racing the tag-map fetch: TagDetail
@@ -964,7 +964,7 @@ test('the tag member editor and the private Subscribers tab both show tabs, and 
   await expect(page).toHaveURL(/\?view=subscribers$/)
   await expect(page.locator('.tabs.detail-tabs button.active')).toHaveText(/Subscribers/)
   await expect(tagPanel).toHaveCount(0) // the Tags tab's panels are gone, not just hidden
-  const subscribersPanel = page.locator('.panel', { hasText: 'invites it to this private list' })
+  const subscribersPanel = page.locator('.panel', { has: page.locator('#subscribers-input') })
   await subscribersPanel.locator('.acct-picker input').fill(BINANCE_ADDRESS)
   await assertDropdownReadsLikeSearchDropdown(subscribersPanel)
 
@@ -987,7 +987,7 @@ test('the private Subscribers tab invites via Enter and revokes via the chip ×,
   seedOneTagList(userMock)   // visibility: 'private'
 
   await page.goto('/list/lib1?view=subscribers')
-  const panel = page.locator('.panel', { hasText: 'invites it to this private list' })
+  const panel = page.locator('.panel', { has: page.locator('#subscribers-input') })
   await expect(panel.getByRole('button', { name: 'Invite', exact: true })).toHaveCount(0)
   await expect(panel.getByRole('button', { name: 'Revoke', exact: true })).toHaveCount(0)
   await expect(panel).toContainText('No subscribers yet')
@@ -1020,7 +1020,7 @@ test('a public list shows its subscriber list read-only, with no input and no re
 
   await page.goto('/list/list-pub?view=subscribers')
   await expect(page.locator('.tabs.detail-tabs button', { hasText: 'Subscribers' }).locator('.cnt')).toHaveText('1')
-  const panel = page.locator('.panel', { hasText: 'open-subscription' })
+  const panel = page.locator('.panel', { hasText: 'Anyone can subscribe to a public list' })
   await expect(panel.locator('.acct-picker')).toHaveCount(0)
   await expect(panel.locator('.acct-chip-x')).toHaveCount(0)
   await expect(panel.locator('.tag-member-chips .acct-chip')).toHaveCount(1)

@@ -5,11 +5,12 @@ import { AssetChip, ChartSkeleton, F, Usd } from './ui'
 import { MirroredBarChart } from './HdxCharts'
 import type { MirrorBar } from './HdxCharts'
 import { ChartTooltipRow as TipRow } from './DashboardPrimitives'
-import { userRevenueColor } from './revenueColors'
+import { USER_REVENUE_STREAM_LABEL, userRevenueColor } from './revenueColors'
 import { useRevenueHollarColor } from '../hooks/useRevenueHollarColor'
 import { userRevenueViaLabel } from './userRevenueLabels'
 import { monthDayLabel } from '../utils/dashboardDates'
 import { paths } from '../router'
+import { USER_STREAM_HINT } from '../utils/revenueNames'
 import type { RevenueRange, UserRevenueBreakdown, UserRevenueStreamRow } from '../types'
 
 type Scope =
@@ -63,7 +64,7 @@ export function UserRevenueTab({ scope }: { scope: Scope }) {
     setToggled(next)
   }
 
-  const labels = useMemo(() => new Map((data?.streams ?? []).map(s => [s.stream, s.label])), [data])
+  const labels = useMemo(() => new Map((data?.streams ?? []).map(s => [s.stream, USER_REVENUE_STREAM_LABEL[s.stream] ?? s.label])), [data])
   const bars: MirrorBar[] = useMemo(() => (data?.points ?? []).map(p => ({
     key: new Date(p.t * 1000).toISOString().slice(0, 10),
     up: p.earned,
@@ -113,7 +114,7 @@ export function UserRevenueTab({ scope }: { scope: Scope }) {
     <>
       <div className="pf-card">
         {head}
-        {!data.complete && <div className="rev-empty">Not every month is published yet: these figures are partial.</div>}
+        {!data.complete && <div className="rev-empty">Some months are still missing from these figures.</div>}
         {data.streams.length === 0
           ? <div className="rev-empty">No User Revenue recorded for this {noun} {range === 'all' ? 'yet' : 'in this range'}.</div>
           : (
@@ -132,16 +133,13 @@ export function UserRevenueTab({ scope }: { scope: Scope }) {
       </div>
       {protocolNet !== 0 && (
         <p className="rev-note">
-          These accounts are also the protocol’s own balance sheet: <Usd v={protocolNet} /> of income on them is classed
-          protocol or unattributed and is not User Revenue.
+          Not included: <Usd v={protocolNet} /> on {scope.kind === 'account' ? 'this account' : 'these accounts'} that belongs to the protocol or to no known user.
         </p>
       )}
       <p className="rev-note">
-        What this {noun} earned on Hydration, {GRAIN_WORD[data.grain]}, net: liquidity-provider fees, farm and staking
-        rewards, lending interest and incentives, token accrual and referrer commissions, less borrow interest, exit fees and
-        forfeited staking rewards — booked as it accrued, valued at the hour’s closed candle
-        {data.asOf ? `, as of ${fmtAsOf(data.asOf)}` : ''}. Farm and voting figures can still be revised. See the <a href={paths.revenueUsers()}>User Revenue</a> page
-        for what is not measured.
+        What this {noun} earned on Hydration minus what it paid, {GRAIN_WORD[data.grain]}, in USD at the time
+        {data.asOf ? ` (up to ${fmtAsOf(data.asOf)})` : ''}. Price changes and trading profit or loss are not included.
+        More on the <a href={paths.revenueUsers()}>User Revenue</a> page.
       </p>
     </>
   )
@@ -153,11 +151,11 @@ function StreamRows({ stream, open, onToggle }: { stream: UserRevenueStreamRow; 
   return (
     <>
       <tr className={`revbd-stream${expandable ? ' expandable' : ''}`} onClick={expandable ? onToggle : undefined} aria-expanded={expandable ? open : undefined}>
-        <td data-label="Stream">
+        <td data-label="Stream" title={USER_STREAM_HINT[stream.stream]}>
           <span className="rev-dot" style={{ background: color, marginRight: 8 }} />
-          {stream.label}
-          {stream.revisable && <span className="ur-tag" title="A later chain event can still move this figure">revisable</span>}
-          {stream.unpriced > 0 && <span className="ur-tag ur-tag-muted" title="Facts booked but not valued: counted, never valued at $0">{F.count(stream.unpriced)} unpriced</span>}
+          {USER_REVENUE_STREAM_LABEL[stream.stream] ?? stream.label}
+          {stream.revisable && <span className="ur-tag" title="Recent figures can still be corrected later">may change</span>}
+          {stream.unpriced > 0 && <span className="ur-tag ur-tag-muted" title="Entries with no known price at the time. They are not included in the USD figures.">{F.count(stream.unpriced)} unpriced</span>}
           {expandable && <span className="revbd-chev" aria-hidden="true">{open ? '▾' : '▸'}</span>}
         </td>
         <td className={`num mono${stream.earned ? '' : ' ur-empty'}`} data-label="Earned">{stream.earned ? <Usd v={stream.earned} /> : '—'}</td>

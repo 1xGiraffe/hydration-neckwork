@@ -32,7 +32,7 @@ export const YIELD_LABELS: Record<YieldComponent['kind'], string> = {
   'omnipool-fee': 'Omnipool fee',
   'stablepool-fee': 'Stablepool fee',
   'xyk-fee': 'Isolated pool fee',
-  'v3-fee': 'Pool fee (range-wide)',
+  'v3-fee': 'Pool fee (average of all ranges)',
   'mm-supply': 'Supply APY',
   'mm-incentive': 'Incentives APR',
   'token-yield': 'Token yield',
@@ -41,9 +41,9 @@ export const YIELD_LABELS: Record<YieldComponent['kind'], string> = {
 
 // A token rate's source, as the hover names it. The Hydration app knows only the
 // external sources, so an on-chain rate is one its figure leaves out.
-const TOKEN_YIELD_SOURCE: Record<string, string> = { defillama: 'DeFiLlama', kamino: 'Kamino', 'on-chain': 'on-chain, 180d · not in the Hydration app', 'gigahdx-rate': 'staking rate, 7–28d' }
+const TOKEN_YIELD_SOURCE: Record<string, string> = { defillama: 'DeFiLlama', kamino: 'Kamino', 'on-chain': 'last 180 days · not in the Hydration app', 'gigahdx-rate': 'staking rate, last 7–28 days' }
 
-const FARM_STATE_NOTE: Record<FarmRateState, string> = { active: 'full loyalty', 'past-end': 'past planned end · paid, 30D', ended: 'ended · pot empty' }
+const FARM_STATE_NOTE: Record<FarmRateState, string> = { active: 'full loyalty', 'past-end': 'past its end date · last 30 days', ended: 'ended · no rewards left' }
 
 /**
  * What a breakdown line needs to know about the pool it belongs to, to name the
@@ -65,7 +65,7 @@ export function yieldComponentRow(c: YieldComponent, i: number, ctx: YieldRowCon
   const source = c.kind === 'token-yield' && c.source ? TOKEN_YIELD_SOURCE[c.source] : undefined
   const hdxOwn = c.kind === 'omnipool-fee' && ctx.omnipoolAsset?.assetId === 0 ? 'HDX\'s own fees · the Hydration app shows 0%' : undefined
   const ownSupply = c.kind === 'mm-supply' && ctx.ownSupply && ctx.omnipoolAsset && !share ? `${ctx.omnipoolAsset.symbol}'s own lending yield · not in the Hydration app` : undefined
-  const programme = c.kind === 'mm-incentive' && c.incentiveSource === 'distributor' ? 'rewards programme · eligible suppliers' : undefined
+  const programme = c.kind === 'mm-incentive' && c.incentiveSource === 'distributor' ? 'only for eligible accounts' : undefined
   const note = [share, source, hdxOwn, ownSupply, programme].filter(Boolean).join(' · ') || undefined
   const label = weighted || c.kind === 'mm-incentive'
     ? `${YIELD_LABELS[c.kind]}${c.asset ? ` · ${c.asset.symbol}` : ''}`

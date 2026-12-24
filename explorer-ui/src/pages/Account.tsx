@@ -217,10 +217,10 @@ export function Account({ address }: { address: string }) {
                           // exclusive to registrar-verified identities).
                           ? <span style={{ fontSize: 18 }}>{data.contract.verification.name}</span>
                           : <span style={{ fontSize: 18 }}>{emojiName(data.emoji) ?? 'Account'}</span>}
-                    {data.contract && <span className="badge" title="Deployed EVM smart contract — this address holds code" style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }}>contract</span>}
-                    {data.contract?.destroyed && <span className="badge" title="No code at this address anymore (selfdestructed or removed); history stays addressable" style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }}>destroyed</span>}
-                    {data.proxy?.isPure && <span className="badge" title="Keyless pure-proxy account — controlled only through its proxies" style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }}>pure proxy</span>}
-                    {data.multisig && <span className="badge" title={`Multisig account — any ${data.multisig.threshold} of ${data.multisig.signatories.length} signatories can act`} style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }}>{data.multisig.threshold}/{data.multisig.signatories.length} multisig</span>}</h1>
+                    {data.contract && <span className="badge" title="This address is a smart contract" style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }}>contract</span>}
+                    {data.contract?.destroyed && <span className="badge" title="The contract was removed. Its history stays here" style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }}>destroyed</span>}
+                    {data.proxy?.isPure && <span className="badge" title="This account has no key of its own. Only its proxies can control it" style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }}>pure proxy</span>}
+                    {data.multisig && <span className="badge" title={`Shared account: ${data.multisig.threshold} of its ${data.multisig.signatories.length} members must approve each action`} style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }}>{data.multisig.threshold}/{data.multisig.signatories.length} multisig</span>}</h1>
                   {/* No EVM badge here: the 0x prefix already says it (and the
                       identities card shows "EVM (H160)") — the badge forced the
                       address to wrap mid-token on phones. */}
@@ -289,7 +289,7 @@ export function Account({ address }: { address: string }) {
                 if (!rows.length) return null
                 return (
                   <div className="id-card">
-                    <div className="id-card-head">Identities</div>
+                    <div className="id-card-head">{data.identity?.display ? 'Identity and addresses' : 'Addresses'}</div>
                     <div className="dl">
                       {rows.map(r => <span key={r.dt} style={{ display: 'contents' }}><div className="dt">{r.dt}</div><div className="dd">{r.dd}</div></span>)}
                     </div>
@@ -305,7 +305,7 @@ export function Account({ address }: { address: string }) {
                 <WithNow>{now => <ProxyMultisigSection proxy={data.proxy} multisig={data.multisig} memberships={data.multisigMemberships} now={now} blockSec={stats?.avgBlockSec} />}</WithNow>
               </SectionBoundary>
 
-              <SectionBoundary label="Close accounts" resetKey={address}>
+              <SectionBoundary label="Possibly linked accounts" resetKey={address}>
                 <CloseAccountsSection address={canonicalAddress ?? address} />
               </SectionBoundary>
 
@@ -408,7 +408,7 @@ export function ListsSection({ publicLists, ownLists, isOwn }: {
         <thead><tr><th>List</th><th className="r">Accounts</th></tr></thead>
         <tbody>
           {!rows.length
-            ? <EmptyRow cols={2}>Not listed in any list yet</EmptyRow>
+            ? <EmptyRow cols={2}>Not in any list yet</EmptyRow>
             : rows.map(lib => (
               <tr key={lib.listId} {...rowNav(paths.list(lib.listId))}>
                 <td data-label="List">
@@ -450,7 +450,7 @@ export function TaggedInHint({ taggedIn, session }: {
   // Deliberately names no list and counts nothing — just that tags exist.
   return (
     <span className="muted lists-login-hint">
-      Tags available for this account · <button type="button" className="hint-link" onClick={requestConnect}>login to subscribe</button>
+      A public list tags this account · <button type="button" className="hint-link" onClick={requestConnect}>sign in to subscribe</button>
     </span>
   )
 }

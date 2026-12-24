@@ -10,10 +10,10 @@ import { JUICER_STATUS_LABEL, JUICER_STATUS_TONE, pctText } from './juicerStatus
 // position is (held shares, funded earnings included, plus what is on its way out),
 // what it converts to now and its value, and each request on its way out.
 
-/** "unwinds in 5d 9h" against the shared clock, the exact moment on hover. */
+/** "withdrawal starts in 5d 9h" against the shared clock, the exact moment on hover. */
 export function UnwindsIn({ iso, now }: { iso: string; now: number }) {
   const left = (Date.parse(iso) - now) / 1000
-  return <span className="muted" style={{ fontSize: 11 }} title={F.datetime(iso)}>{left > 0 ? `unwinds in ${fmtDuration(left)}` : 'cooldown over'}</span>
+  return <span className="muted" style={{ fontSize: 11 }} title={F.datetime(iso)}>{left > 0 ? `withdrawal starts in ${fmtDuration(left)}` : 'waiting time over'}</span>
 }
 
 export function JuicerPositions({ positions, loading, failed }: { positions: AccountJuicer | undefined; loading?: boolean; failed?: boolean }) {
@@ -23,10 +23,10 @@ export function JuicerPositions({ positions, loading, failed }: { positions: Acc
     return <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>Couldn’t load this account’s Juicer positions. Try again in a moment.</div>
   }
   if (positions.asOfBlock == null) {
-    return <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>The Juicer vault state is unavailable right now (no fresh read), so this account’s positions can’t be stated — they are unknown, not empty.</div>
+    return <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>Juicer data is unavailable right now, so this account’s positions are unknown, not empty.</div>
   }
   if (!positions.positions.length) {
-    return <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>No Juicer position or open withdrawal request as of block {F.int(positions.asOfBlock)}.</div>
+    return <div className="detail-card" style={{ padding: 24, color: 'var(--text-medium)' }}>No Juicer position or open withdrawal as of block {F.int(positions.asOfBlock)}.</div>
   }
   return (
     <>
@@ -39,19 +39,19 @@ export function JuicerPositions({ positions, loading, failed }: { positions: Acc
             <div className="hdx-card">
               <div className="hk">Position</div>
               <div className="hv"><Usd v={p.totalUsd} /></div>
-              <div className="hs">{p.totalAssets != null ? <><AssetAmount asset={p.collateral} raw={p.totalAssets} /> now</> : 'unknown'}{p.inWithdrawal !== '0' && <> · {p.inWithdrawalUsd != null ? F.usd(p.inWithdrawalUsd) : 'part'} on its way out</>}</div>
+              <div className="hs">{p.totalAssets != null ? <><AssetAmount asset={p.collateral} raw={p.totalAssets} /> now</> : 'unknown'}{p.inWithdrawal !== '0' && <> · {p.inWithdrawalUsd != null ? F.usd(p.inWithdrawalUsd) : 'part'} being withdrawn</>}</div>
             </div>
             <div className="hdx-card">
               <div className="hk">Shares</div>
               <div className="hv"><AssetAmount asset={p.shareAsset} raw={p.shares} /></div>
-              <div className="hs">{p.inWithdrawal !== '0' ? <>+ <AssetAmount asset={p.shareAsset} raw={p.inWithdrawal} /> in withdrawal</> : 'funded earnings included'}</div>
+              <div className="hs">{p.inWithdrawal !== '0' ? <>+ <AssetAmount asset={p.shareAsset} raw={p.inWithdrawal} /> being withdrawn</> : 'incl. earnings paid in'}</div>
             </div>
             <div className="hdx-card">
               <div className="hk">Est. APY</div>
               <div className="hv">{pctText(p.apyPct)}</div>
               <div className="hs">at target leverage · {p.runRateApyPct != null ? <>earning {pctText(p.runRateApyPct)} now</> : 'variable'}</div>
             </div>
-            <div className="hdx-card"><div className="hk">Vault share</div><div className="hv">{F.share(p.share)}</div><div className="hs">of the shares outstanding</div></div>
+            <div className="hdx-card"><div className="hk">Vault share</div><div className="hv">{F.share(p.share)}</div><div className="hs">of all vault shares</div></div>
           </div>
           {p.withdrawals.length > 0 && (
             <div className="panel" style={{ marginTop: 12 }}>
@@ -73,7 +73,7 @@ export function JuicerPositions({ positions, loading, failed }: { positions: Acc
               </table>
             </div>
           )}
-          <div className="hdx-note">As of block {F.int(positions.asOfBlock ?? 0)}. The shares are in the account’s Value at what one converts to in the vault’s collateral. Withdrawal requests cannot be cancelled; escrowed shares keep earning until their unwind starts, and an exit then bears its own borrowing interest.</div>
+          <div className="hdx-note">As of block {F.int(positions.asOfBlock ?? 0)}. Already included in the account’s Value. A withdrawal request cannot be cancelled. It keeps earning until the withdrawal starts, then pays its own loan interest.</div>
         </div>
       ))}
     </>

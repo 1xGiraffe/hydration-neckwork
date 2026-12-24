@@ -32,7 +32,7 @@ export function Accounts() {
   // says so rather than passing for a complete ranking.
   const rankedDepth = sort === 'activity' ? data?.rankedDepth : undefined
   const pages = rankedDepth != null && rankedDepth < total && (page + 1) * PAGE > rankedDepth
-    ? { ...offered, note: `activity order is exact for the first ${F.int(rankedDepth)} accounts, indicative past that` }
+    ? { ...offered, note: `sorted exactly for the first ${F.int(rankedDepth)} accounts, roughly after that` }
     : offered
   // Sorting is server-side and lives in the URL, so it survives a reload and a
   // shared link; 'value' is the default and stays out of the query string.

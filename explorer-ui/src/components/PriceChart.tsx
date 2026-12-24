@@ -345,7 +345,7 @@ export function PriceChart({ data, dates, price, change24h, change7d, liquidatio
           <ChartTip xPct={hover.xPct}>
             <span className="t-d">{hover.label}</span>
             <span className="t-p">{hover.price}</span>
-            {!subDaily && <span className="t-e">EMA {hover.ema}</span>}
+            {!subDaily && <span className="t-e">7D average {hover.ema}</span>}
             {/* Liquidation and price in one tooltip, over the same span: the bar is
                 sized by value, so the value leads and the token amount follows it. */}
             {hovered && liquidations && asset && (
@@ -359,7 +359,7 @@ export function PriceChart({ data, dates, price, change24h, change7d, liquidatio
       </div>
       <div className="bal-legend" style={{ marginTop: 10 }}>
         <span><i style={{ background: col }} />Price</span>
-        {!subDaily && <span><i style={{ background: 'var(--lavender)' }} />EMA7</span>}
+        {!subDaily && <span><i style={{ background: 'var(--lavender)' }} />7D average</span>}
         {bars.length > 0 && <span><i style={{ background: BAR_COLOR }} />Liquidations{size !== 'day' && <span className="muted"> per {size}</span>}</span>}
       </div>
     </div>

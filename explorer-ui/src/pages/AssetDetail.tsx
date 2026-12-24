@@ -49,10 +49,10 @@ function preisPairUrl(assetId: number): string {
 
 // How a strategy's share token is priced: its NAV (strategySharePrice.ts), not a market feed.
 const VALUATION_NOTE: Record<number, string> = {
-  55: 'The vault’s NAV in HOLLAR',
-  550: 'The vault share BIL wraps 1:1, valued at its NAV in HOLLAR. Its TVL counts the same uBIL as BIL’s (most uBIL is supplied as BIL), so the two are the same money, never to be summed; its price history below is BIL’s BIL/HOLLAR pool series, as uBIL has no market of its own',
-  5551: 'The vault’s exchange rate in its collateral',
-  5552: 'The vault’s exchange rate in its collateral',
+  55: 'Priced at its share of the vault’s value, in HOLLAR',
+  550: 'Priced at its share of the vault’s value, in HOLLAR. BIL holds the same money, so do not add the two TVLs together. The price chart below is BIL’s, as uBIL has no market of its own.',
+  5551: 'Priced at what one vault share is worth in its collateral',
+  5552: 'Priced at what one vault share is worth in its collateral',
 }
 
 export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: number; initialTab?: 'holders' | 'activity' }) {
@@ -139,10 +139,9 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
         : isLoading || !data || !a ? <AssetDetailSkeleton /> : (
           <>
             <div className="detail-card"><div className="dl">
-              <div className="dt">Asset ID</div><div className="dd num">#{a.assetId}</div>
               <div className="dt">Name</div><div className="dd">{a.name ?? a.symbol}</div>
               <div className="dt">Decimals</div><div className="dd num">{a.decimals}</div>
-              <div className="dt">Price</div><div className="dd mono"><PriceUsd v={a.price} /> <span style={{ color: chCol(a.change24h), marginLeft: 8 }}>{F.pct(a.change24h)}</span>{emaNow != null && <span className="mono ema-tag">EMA7 <PriceUsd v={emaNow} /></span>}</div>
+              <div className="dt">Price</div><div className="dd mono"><PriceUsd v={a.price} /> <span style={{ color: chCol(a.change24h), marginLeft: 8 }}>{F.pct(a.change24h)}</span>{emaNow != null && <span className="mono ema-tag">7D average <PriceUsd v={emaNow} /></span>}</div>
               <div className="dt">Holders</div><div className="dd num">{F.int(data.holderCount)}</div>
               <div className="dt">TVL</div><div className="dd mono"><Usd v={data.totalUsd} /></div>
               {data.bridge && <BridgeRow bridge={data.bridge} />}
@@ -162,11 +161,11 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
                   <div className="dt">Bond</div>
                   <div className="dd">
                     {page ? <Link to={page}>{bondFamilyUi(bond.family ?? '')?.title ?? `${sym} Bonds`}{bond.round != null ? ` · round ${bond.round}` : ''}</Link> : 'Bond'}
-                    <div className="muted" style={{ marginTop: 2 }}>Redeems 1:1 for <AssetChip asset={bond.underlying} /> {bond.matured ? 'since' : 'from'} {bondDate(bond.maturityAt)}
-                      {bond.matured ? ' — redeemable now, valued at face.'
-                        : bond.saleOpen && bond.salePrice != null ? ` — valued at its sale’s price, ${bond.salePrice.toFixed(4)} ${sym} per bond (net of the fee), while the sale stands.`
-                        : bond.valueFactor != null ? ` — valued at its sale’s price accreting to face by maturity: ${bond.valueFactor.toFixed(4)} ${sym} per bond today.`
-                        : ' — no sale price to value it by before then, so it is unpriced.'} Its price history is {sym}’s × that rule.</div>
+                    <div className="muted" style={{ marginTop: 2 }}>Redeems 1:1 for <AssetChip asset={bond.underlying} /> {bond.matured ? 'since' : 'from'} {bondDate(bond.maturityAt)}.{' '}
+                      {bond.matured ? `It is worth one ${sym} now.`
+                        : bond.saleOpen && bond.salePrice != null ? `While its sale is open it is valued at the sale price: ${bond.salePrice.toFixed(4)} ${sym} per bond after the fee.`
+                        : bond.valueFactor != null ? `Until then its value rises from the sale price to one ${sym}: today ${bond.valueFactor.toFixed(4)} ${sym} per bond.`
+                        : 'It has no price until then, because no sale price is known.'}</div>
                   </div>
                 </>
               })()}
@@ -201,7 +200,7 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
               </>
             )}
 
-            <AssetVolumeSection assetId={a.assetId} symbol={a.symbol} />
+            <AssetVolumeSection assetId={a.assetId} symbol={a.symbol} inLending={!!data.liquidations} />
 
             <div className="tabs">
               <button className={tab === 'activity' ? 'active' : ''} onClick={() => initialTab === 'holders' ? navigate(paths.asset(assetId)) : setQuery({ tab: bareTab, page: null, hpage: null, side: null })}>Activities</button>
@@ -251,19 +250,19 @@ export function AssetDetail({ assetId, initialTab = 'activity' }: { assetId: num
               dcas.isLoading && !dcas.data
                 ? <div className="panel"><table className="tbl"><tbody><TableSkeleton cols={8} rows={6} /></tbody></table></div>
                 : dcas.isError
-                  ? <LoadError title="Couldn’t load the DCA orders" onRetry={() => { void dcas.refetch() }} />
+                  ? <LoadError title="Couldn’t load the DCAs" onRetry={() => { void dcas.refetch() }} />
                   : <WithNow>{now => <>
                     {/* scrollMarginTop keeps a scrolled-to section title clear of
                         the 61px sticky topbar. */}
                     <div id="dca-buys" style={{ scrollMarginTop: 74 }}>
                       <ActiveDcaTable dcas={dcaBuys} showOwner totals headBlock={stats?.headBlock ?? 0} headTime={stats?.headTime} now={now} blockSec={stats?.avgBlockSec}
-                        title={<>Buys · {dcaBuys.length} <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· ongoing orders buying {a.symbol}</span></>}
-                        emptyText={`No ongoing DCA orders buying ${a.symbol}`} />
+                        title={<>Buying {a.symbol} · {dcaBuys.length}</>}
+                        emptyText={`No active DCAs buying ${a.symbol}`} />
                     </div>
                     <div id="dca-sells" style={{ scrollMarginTop: 74 }}>
                       <ActiveDcaTable dcas={dcaSells} showOwner totals headBlock={stats?.headBlock ?? 0} headTime={stats?.headTime} now={now} blockSec={stats?.avgBlockSec}
-                        title={<>Sells · {dcaSells.length} <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· ongoing orders selling {a.symbol}</span></>}
-                        emptyText={`No ongoing DCA orders selling ${a.symbol}`} />
+                        title={<>Selling {a.symbol} · {dcaSells.length}</>}
+                        emptyText={`No active DCAs selling ${a.symbol}`} />
                     </div>
                   </>}</WithNow>
             )}

@@ -111,7 +111,7 @@ describe('OrdersTab', () => {
   })
   it('names kinds and the filter-specific empty state', () => {
     const html = render({ total: 2, offset: 0, limit: 25, rows: [row({ kind: 'limit', id: '55340232221128654848', seq: 1000, direction: null, status: 'filled' }), row({ kind: 'dca-intent', id: '55340232221128654849', seq: 1001, direction: null })] })
-    expect(html).toContain('>Limit<')
+    expect(html).toContain('>Limit order<')
     expect(html).toContain('>DCA intent<')
     expect(html).toContain('#1000')
     expect(render({ total: 0, offset: 0, limit: 25, rows: [] })).toContain('No finished orders yet')
@@ -128,7 +128,7 @@ describe('OrdersTab', () => {
     const html = render({ total: 0, offset: 0, limit: 25, rows: [] }, { openLimitOrders: [limit] })
     expect(html).toContain('ord-kpis')
     expect(html).toContain('Limit orders')
-    expect(html).toContain('Resting')
+    expect(html).toContain('Left to sell')
     expect(html).not.toContain('DCA orders</span>')
     expect(html).not.toContain('No active DCA')
   })

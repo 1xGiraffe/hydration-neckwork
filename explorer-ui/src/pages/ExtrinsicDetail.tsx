@@ -22,23 +22,17 @@ import type { EvmTransactionFacts, IceSolutionPanel } from '../types'
 // when any leg is unpriced: a partial sum would read as a smaller solution.
 function IceSolutionCard({ panel, now }: { panel: IceSolutionPanel; now: number }) {
   return <>
-    <div className="sec-title" style={{ marginTop: 22 }}>ICE solution <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· one batch of the <Link to={paths.intents()}>intents</Link> venue</span></div>
+    <div className="sec-title" style={{ marginTop: 22 }}>ICE solution <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· <Link to={paths.intents()}>limit orders and DCA trades</Link> filled in one batch</span></div>
     <div className="detail-card"><div className="dl">
-      <div className="dt">Executed</div>
-      <div className="dd mono">{F.int(panel.intentsExecuted)} {panel.intentsExecuted === 1 ? 'intent' : 'intents'}
+      <div className="dt">Filled</div>
+      <div className="dd mono">{F.int(panel.intentsExecuted)} {panel.intentsExecuted === 1 ? 'order' : 'orders'}
         <span className="muted"> · {F.int(panel.tradesExecuted)} {panel.tradesExecuted === 1 ? 'trade' : 'trades'}</span>
       </div>
-      <div className="dt">Score</div>
-      <div className="dd mono">{panel.score}<span className="muted"> · the solver’s claim the runtime accepted</span></div>
-      <div className="dt">Built at</div>
-      <div className="dd mono">block <Link to={paths.block(panel.builtAt)} className="hash">{F.int(panel.builtAt)}</Link>
-        <span className="muted"> · the state the solution was computed against</span>
-      </div>
       <div className="dt">Matched</div>
-      <div className="dd mono"><Usd v={panel.matchedInUsd} /><span className="muted"> · intents settled against each other, off the pools</span></div>
+      <div className="dd mono"><Usd v={panel.matchedInUsd} /><span className="muted"> · orders filled against each other, without a pool</span></div>
       <div className="dt">Routed</div>
-      <div className="dd mono"><Usd v={panel.routedInUsd} /><span className="muted"> · the remainder the pot traded through the pools</span></div>
-      <div className="dt">Fees swept</div>
+      <div className="dd mono"><Usd v={panel.routedInUsd} /><span className="muted"> · the rest, traded through the pools</span></div>
+      <div className="dt">Fees collected</div>
       <div className="dd">{panel.feeSwept.length === 0
         ? <span className="muted">none</span>
         : panel.feeSwept.map((f, i) => (
@@ -52,7 +46,7 @@ function IceSolutionCard({ panel, now }: { panel: IceSolutionPanel; now: number 
         its trades through the pools, which the tab folds behind the fills so one
         intent does not read as three trades. Each row links to its own page. */}
     {panel.potTrades.length > 0 && <>
-      <div className="sec-title">Routed through the pools <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· the pot’s trades that filled the intents below</span></div>
+      <div className="sec-title">Routed through the pools <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· the trades that filled the orders below</span></div>
       <ActivityTable rows={panel.potTrades} now={now} dcaExecutionLinks />
     </>}
   </>
@@ -195,10 +189,10 @@ export function ExtrinsicDetail({ id }: { id: string }) {
           <>
             <div className="detail-card"><div className="dl">
               <div className="dt">Extrinsic ID</div><div className="dd mono">{inPool ? <span className="muted">not yet in a block</span> : <>{data.blockHeight}-{data.index}</>}</div>
-              <div className="dt">Block</div><div className="dd mono">{inPool ? <PoolChip /> : <><Link to={paths.block(data.blockHeight)} className="hash">{F.int(data.blockHeight)}</Link> <FinalizedBadge finalized={data.finalized !== false && data.blockHeight <= (stats?.finalizedBlock ?? -1)} /></>}</div>
+              <div className="dt">Block</div><div className="dd mono">{inPool ? <PoolChip /> : <><Link to={paths.block(data.blockHeight)} className="hash">{F.int(data.blockHeight)}</Link> {(stats || data.finalized === false) && <FinalizedBadge finalized={data.finalized !== false && data.blockHeight <= (stats?.finalizedBlock ?? -1)} />}</>}</div>
               <div className="dt">{inPool ? 'First seen' : 'Timestamp'}</div><div className="dd mono">{F.datetime(data.timestamp)}{inPool && <span className="muted"> · waiting {F.waiting(data.timestamp, now)}</span>}</div>
               <div className="dt">Extrinsic hash</div><div className="dd mono wrap-anywhere">{data.hash} <Copy text={data.hash} /></div>
-              <div className="dt">Module / Call</div><div className="dd"><CallPill name={data.callName} /> {!inPool && <CallDataCopy height={data.blockHeight} index={data.index} />}</div>
+              <div className="dt">Call</div><div className="dd"><CallPill name={data.callName} /> {!inPool && <CallDataCopy height={data.blockHeight} index={data.index} />}</div>
               <div className="dt">Result</div><div className="dd">{inPool ? <MempoolResultBadge includability={data.includability} reason={data.unincludableReason} projected={data.projected} /> : <StatusBadge ok={data.success} />}</div>
               {/* A nonce can be spent once, so this transaction is finished:
                   the replacement is the one to watch, and it is one click away. */}
@@ -206,14 +200,14 @@ export function ExtrinsicDetail({ id }: { id: string }) {
                 <div className="dt">Replaced by</div>
                 <div className="dd mono wrap-anywhere">
                   <Link to={paths.extrinsic(data.replacedBy)} className="hash">{F.shortHash(data.replacedBy)}</Link>
-                  <span className="muted"> · same nonce, so this one can no longer be included</span>
+                  <span className="muted"> · it used the same nonce, so this one can no longer go through</span>
                 </div>
               </>}
               {!data.success && data.errorReason && <FailureReasonRow reason={data.errorReason} />}
               {/* The wrapper succeeded (the fee was paid, the multisig or proxy did
                   its part), but the call it dispatched failed: say so beside the
                   green badge rather than let it read as a trade that went through. */}
-              {data.success && data.innerErrorReason && <FailureReasonRow reason={data.innerErrorReason} label="Dispatched call failed" />}
+              {data.success && data.innerErrorReason && <FailureReasonRow reason={data.innerErrorReason} label="Inner call failed" />}
               {data.signer
                 ? <><div className="dt">Signer</div><div className="dd"><AddrPill account={data.signer} /></div>
                   <div className="dt">Fee</div><div className="dd mono"><FeeAmount payment={data.feePayment} hdxRaw={data.fee} /></div>
@@ -222,7 +216,7 @@ export function ExtrinsicDetail({ id }: { id: string }) {
                       batch of EVM calls): a second charge, so a second line —
                       what the account paid is the two together. */}
                   {hasGas(data.feePayment) && <><div className="dt">EVM gas</div><div className="dd mono"><FeeAmount payment={data.feePayment} part="gas" /></div></>}</>
-                : <><div className="dt">Type</div><div className="dd"><span className="badge pending" style={{ background: 'var(--panel)', color: 'var(--text-medium)' }}>Inherent</span></div></>}
+                : <><div className="dt">Signer</div><div className="dd muted">none (unsigned)</div></>}
               {data.callName === 'Ethereum.transact' && <EvmTxRows tx={data.evmTx} callArgs={data.callArgs} />}
             </div></div>
 
@@ -231,7 +225,7 @@ export function ExtrinsicDetail({ id }: { id: string }) {
             <div className="tabs">
               <button className={tab === 'activity' ? 'active' : ''} onClick={() => setTab('activity')}>Activity {activityRows.length > 0 && <span className="cnt">{activityRows.length}</span>}</button>
               <button className={tab === 'params' ? 'active' : ''} onClick={() => setTab('params')}>Parameters</button>
-              <button className={tab === 'events' ? 'active' : ''} onClick={() => setTab('events')}>{inPool ? 'Projected events' : 'Events'} <span className="cnt">{data.events.length}</span></button>
+              <button className={tab === 'events' ? 'active' : ''} onClick={() => setTab('events')}>{inPool ? 'Expected events' : 'Events'} <span className="cnt">{data.events.length}</span></button>
               <button className={tab === 'json' ? 'active' : ''} onClick={() => setTab('json')}>Raw JSON</button>
             </div>
 
@@ -251,7 +245,7 @@ export function ExtrinsicDetail({ id }: { id: string }) {
                   <div className="event-row" key={e.eventIndex}>
                     <div className="ei">{inPool ? <span className="muted mono">{e.eventIndex}</span> : <Link to={paths.eventAt(data.blockHeight, e.eventIndex)} className="hash">{e.eventIndex}</Link>}</div>
                     <div className="ec">
-                      <div className="row gap6">{inPool ? <CallPill name={e.name} /> : <Link to={paths.eventAt(data.blockHeight, e.eventIndex)} className="hash"><CallPill name={e.name} /></Link>}{e.decoded && <span className="badge" style={{ background: 'color-mix(in srgb, var(--neutral) 15%, transparent)', color: 'var(--neutral)' }}>decoded</span>}</div>
+                      <div className="row gap6">{inPool ? <CallPill name={e.name} /> : <Link to={paths.eventAt(data.blockHeight, e.eventIndex)} className="hash"><CallPill name={e.name} /></Link>}</div>
                       {e.evmDecoded
                         ? <EvmLogView decoded={e.evmDecoded} />
                         : e.args != null && typeof e.args === 'object' && Object.keys(e.args).length > 0 && <JsonView value={e.args} />}

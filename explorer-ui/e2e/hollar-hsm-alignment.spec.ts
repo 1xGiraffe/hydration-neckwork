@@ -5,7 +5,7 @@ test.use({ viewport: { width: 1280, height: 900 } })
 
 test('HSM holdings amount and USD value share one line', async ({ page }) => {
   await page.goto('/hollar')
-  const cells = page.locator('td[data-label="HSM holdings"]')
+  const cells = page.locator('td[data-label="Reserves"]')
   await expect(cells.first()).toBeVisible()
   const n = await cells.count()
   expect(n).toBeGreaterThan(0)

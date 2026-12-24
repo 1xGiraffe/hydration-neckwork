@@ -5,7 +5,7 @@ import { useRevenueHollarColor } from '../hooks/useRevenueHollarColor'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { subscribeFrame } from '../hooks/flowLoop'
 import { createRateScheduler, userRiverModeLabel, useUserRevenueFlowStream, type RateEmission, type RateScheduler } from '../hooks/useUserRevenueFlowStream'
-import { userRevenueColor, userRevenueLegendItems } from './revenueColors'
+import { USER_REVENUE_STREAM_LABEL, userRevenueColor, userRevenueLegendItems } from './revenueColors'
 import type { UserRevenueFlowResponse } from '../types'
 
 // The user river — the twin of the protocol river (RevenueFlow.tsx): what
@@ -44,6 +44,12 @@ function fraction(seed: string): number {
 function moteSize(usd: number): number {
   const magnitude = Math.log10(Math.max(usd, 0.001) / 0.001)
   return Math.round(Math.min(11, 3 + magnitude * 2.6))
+}
+
+/** The api's "<stream> · <asset>" label under the legend's short stream name, so a pill has room for the asset. */
+const shortLabel = ({ stream, label }: { stream: string; label: string }): string => {
+  const [head, ...asset] = label.split(' · ')
+  return [USER_REVENUE_STREAM_LABEL[stream] ?? head, ...asset].join(' · ')
 }
 
 const nowMs = () => Date.now()
@@ -170,14 +176,14 @@ export function UserRevenueFlow({ maxActive = { desktop: 90, mobile: 20 }, fulls
           {recent.map(e => (
             <div className="rev-ledger-row" key={e.id}>
               <span className="rev-dot" style={{ background: userRevenueColor(e.stream) }} />
-              <span className="rev-ledger-label">{e.account ? <AddrPill account={e.account} noCopy /> : e.label}</span>
+              <span className="rev-ledger-label">{e.account ? <AddrPill account={e.account} noCopy /> : shortLabel(e)}</span>
               <span className="mono"><Usd v={e.usd} /></span>
             </div>
           ))}
           {ledger.map(d => (
             <div className="rev-ledger-row" key={d.key}>
               <span className="rev-dot" style={{ background: userRevenueColor(d.stream) }} />
-              <span className="rev-ledger-label">{d.label}{d.mode === 'mean' ? ` · ${rates?.revisableMeanHours ?? 24}h mean` : ''}</span>
+              <span className="rev-ledger-label">{shortLabel(d)}{d.mode === 'mean' ? ` · ${rates?.revisableMeanHours ?? 24}h average` : ''}</span>
               <span className="mono">{F.usd(rates ? d.usdPerBlock * (3_600 / rates.blockSeconds) : 0)}/h</span>
             </div>
           ))}
@@ -207,14 +213,14 @@ export function UserRevenueFlow({ maxActive = { desktop: 90, mobile: 20 }, fulls
               {p.account
                 // noFocus: the stage is aria-hidden, so a tab stop here would land focus on content assistive tech cannot see.
                 ? <AddrPill account={p.account} noCopy noFocus />
-                : <span className="rev-pill-label">{p.label}</span>}
+                : <span className="rev-pill-label">{shortLabel(p)}</span>}
               <span className="rev-pill-usd mono">{F.usd(p.usd)}</span>
             </div>
           ) : (
             <span
               key={p.id}
               className="rev-particle rev-mote"
-              title={`${p.label} · ${F.usd(p.usd)}`}
+              title={`${shortLabel(p)} · ${F.usd(p.usd)}`}
               style={style}
               onAnimationEnd={() => arrive(p)}
             />

@@ -10,7 +10,7 @@ export function emptyActivityReason(detail: {
   events: readonly { name: string }[]
   innerErrorReason?: FailureReason | null
 }): string | null {
-  if (detail.innerErrorReason) return `Nothing happened: the dispatched call failed (${detail.innerErrorReason.label}).`
+  if (detail.innerErrorReason) return `Nothing happened: the inner call failed (${detail.innerErrorReason.label}).`
   if (!detail.success) return 'Nothing happened: the extrinsic failed.'
   const has = (name: string) => detail.events.some(e => e.name === name)
   if (has('Multisig.MultisigCancelled')) return 'This cancelled a pending multisig operation; nothing else happened.'

@@ -78,21 +78,21 @@ describe('the timeline', () => {
   it('says what a transfer waits for at each stage', () => {
     expect(journeyWaitsFor(detail)).toBe('Waiting for 8 more signatures')
     expect(journeyWaitsFor({ ...detail, status: 'sent' })).toBe('Waiting for Ethereum to finalize the transaction')
-    expect(journeyWaitsFor({ ...detail, status: 'sent', steps: [{ ...sent, finalized: true }] })).toBe('Waiting for the guardians to sign')
+    expect(journeyWaitsFor({ ...detail, status: 'sent', steps: [{ ...sent, finalized: true }] })).toBe('Waiting for the bridge to sign')
     expect(journeyWaitsFor({ ...detail, status: 'sent', steps: [{ ...sent, finalized: true }], guardians: undefined })).toBe('On its way to Hydration')
-    expect(journeyWaitsFor({ ...detail, status: 'signed' })).toBe('Signed. Waiting to be redeemed on Hydration')
+    expect(journeyWaitsFor({ ...detail, status: 'signed' })).toBe('Signed. Waiting to be paid out on Hydration')
   })
   it('shows the send as pending until its chain finalizes it, then the guardians', () => {
     const html = renderToStaticMarkup(<JourneyTimeline journey={detail} now={NOW} />)
     expect(html).toContain('Pending')
-    expect(html.indexOf('Sent on')).toBeLessThan(html.indexOf('Guardian signatures'))
+    expect(html.indexOf('Sent on')).toBeLessThan(html.indexOf('Bridge signatures'))
     expect(html).toContain('5/13')
     expect(html).toContain('>Wormholescan ↗<')
   })
   it('names the VAA only once the guardians have signed one', () => {
     const line = (d: JourneyDetail) => renderToStaticMarkup(<JourneyTimeline journey={d} now={NOW} />)
-    expect(line(detail)).not.toContain('VAA on Wormholescan')
-    expect(line({ ...detail, status: 'signed', guardians: { signed: 13, quorum: 13, total: 19 } })).toContain('VAA on Wormholescan')
+    expect(line(detail)).not.toContain('Signed message on Wormholescan')
+    expect(line({ ...detail, status: 'signed', guardians: { signed: 13, quorum: 13, total: 19 } })).toContain('Signed message on Wormholescan')
   })
 })
 
@@ -117,15 +117,15 @@ describe('a transfer that goes on from where its bridge delivers it', () => {
   it('does not call the last part delivered', () => {
     const html = renderToStaticMarkup(<JourneyTimeline journey={onward} now={NOW} />)
     expect(html).toContain('Headed for')
-    expect(html).toContain('not tracked')
-    expect(onwardNote('Zcash', 'NEAR')).toMatch(/our view ends on NEAR; the payout on Zcash is not tracked/)
+    expect(html).toContain('not followed further')
+    expect(onwardNote('Zcash', 'NEAR')).toBe('We can follow it to NEAR only, not the payout on Zcash.')
   })
   it('states a payout that is followed', () => {
     const swap = (status: 'SUCCESS' | 'PROCESSING' | 'REFUNDED' | null) => page({ ...onward, onward: { ...onward.onward!, status } })
     expect(swap('SUCCESS')).toContain('Paid out on')
-    expect(swap('REFUNDED')).toContain('Refunded instead of paid out on')
+    expect(swap('REFUNDED')).toContain('Refunded, not paid out on')
     for (const open of ['PROCESSING', null] as const) expect(swap(open)).toContain('Headed for')
-    for (const s of ['SUCCESS', null] as const) expect(swap(s)).not.toContain('not tracked')
+    for (const s of ['SUCCESS', null] as const) expect(swap(s)).not.toContain('not followed further')
   })
   it('names only the contract while the rest of the way is unknown', () => {
     const html = page({ ...onward, onward: { ...onward.onward!, chain: null, account: null } })

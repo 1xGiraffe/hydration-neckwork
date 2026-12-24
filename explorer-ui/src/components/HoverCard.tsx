@@ -245,7 +245,7 @@ function ReferendumHover({ id }: { id: string }) {
         <div className="tally-nay" style={{ width: `${100 - ayePct}%` }} />
       </div>}
       {ayePct != null && <div className="hc-row">
-        <span>{tally.source === 'chain' ? 'AYE' : 'AYE (attributed)'}</span>
+        <span>{tally.source === 'chain' ? 'AYE' : 'AYE (from votes seen)'}</span>
         <span className="mono">{ayePct.toFixed(1)}%</span>
       </div>}
       <div className="hc-row"><span>Voters</span><span className="mono">{F.int(data.directTally.voters)}</span></div>
@@ -517,8 +517,8 @@ function BlockHover({ id }: { id: number }) {
       </div>
       <div className="hc-row"><span>Status</span><FinalizedBadge finalized={data.height <= (stats?.finalizedBlock ?? -1)} /></div>
       <div className="hc-row"><span>Time</span><span className="mono">{F.datetime(data.timestamp)}</span></div>
-      {data.author && <div className="hc-row"><span>Author</span><AddrPill account={data.author} noCopy /></div>}
-      <div className="hc-row"><span>Spec</span><span className="mono">hydration/{data.specVersion}</span></div>
+      {data.author && <div className="hc-row"><span>Collator</span><AddrPill account={data.author} noCopy /></div>}
+      <div className="hc-row"><span>Runtime version</span><span className="mono">hydration/{data.specVersion}</span></div>
       <div className="hc-row"><span>Extrinsics</span><span className="mono">{F.int(data.extrinsicCount)}</span></div>
       <div className="hc-row"><span>Events</span><span className="mono">{F.int(data.eventCount)}</span></div>
     </>

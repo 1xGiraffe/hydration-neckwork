@@ -28,9 +28,9 @@ test('trade detail renders asset chips for route, fees, price, and execution val
   await expect(fee.locator('.asset-chip')).toContainText('HDX')
   await expect(fee.locator('.mono')).not.toHaveText('—')
 
-  const execution = page.locator('.detail-card').filter({ hasText: 'Min received (limit)' })
+  const execution = page.locator('.detail-card').filter({ hasText: 'Minimum to receive' })
   const executionValue = (label: string | RegExp) => execution.locator('.dt', { hasText: label }).locator('xpath=following-sibling::*[1]')
-  await expect(executionValue(/^Min received \(limit\)$/).locator('.asset-chip')).toContainText('DOT')
+  await expect(executionValue(/^Minimum to receive$/).locator('.asset-chip')).toContainText('DOT')
   await expect(executionValue(/^Received$/).locator('.asset-chip')).toContainText('DOT')
 
   await aaveRow.locator('[data-label="In"] .asset-chip').hover()

@@ -59,11 +59,11 @@ export function ProxyNoteCard({ proxy, implUnverified }: { proxy: ProxyInfo; imp
     <div className="id-card">
       <div className="write-bar" style={{ fontSize: 13 }}>
         <span>
-          This contract is an {proxyKindLabel(proxy.kind)} — it delegates calls to the implementation{' '}
+          This contract is an {proxyKindLabel(proxy.kind)}. It runs the code of{' '}
           <ImplPill address={proxy.implementation} />.{' '}
           {implUnverified
-            ? 'The implementation is not verified, so its functions cannot be shown — verify it on its own contract tab.'
-            : 'Read and Write use the implementation\'s ABI, executed on this proxy.'}
+            ? 'That contract is not verified, so its functions cannot be shown. You can verify it on its own Contract tab.'
+            : 'Read and Write show its functions and call them on this address.'}
         </span>
       </div>
     </div>

@@ -25,8 +25,8 @@ async function fileToAvatar(file: File): Promise<{ base64: string; dataUrl: stri
   ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 128, 128)
   const blob = await new Promise<Blob | null>(r => canvas.toBlob(r, 'image/webp', 0.8))
     ?? await new Promise<Blob | null>(r => canvas.toBlob(r, 'image/jpeg', 0.85))
-  if (!blob) throw new Error('Couldn’t encode the image')
-  if (blob.size > 64 * 1024) throw new Error('Image is too large after resize')
+  if (!blob) throw new Error('Couldn’t read this image')
+  if (blob.size > 64 * 1024) throw new Error('This image is too large. Try another one')
   const bytes = new Uint8Array(await blob.arrayBuffer())
   let bin = ''
   for (const b of bytes) bin += String.fromCharCode(b)
@@ -119,7 +119,7 @@ export function EditProfileDialog({ open, onOpenChange, account, profile }: {
             </Dialog.Close>
           </div>
           <div className="dialog-body">
-            <Dialog.Description className="dialog-hint">Shown wherever this account appears, exactly like an on-chain identity.</Dialog.Description>
+            <Dialog.Description className="dialog-hint">Everyone sees this name and picture wherever the account appears.</Dialog.Description>
             {error && <div className="dialog-error">{error}</div>}
 
             {/* The picture control IS the avatar: the current (or just-uploaded)

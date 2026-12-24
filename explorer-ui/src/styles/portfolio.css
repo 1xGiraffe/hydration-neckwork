@@ -127,6 +127,7 @@
 .bd-note { color: var(--text-low); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 480px) {
   .bd-sched-row { grid-template-columns: 8px 82px 92px 1fr; gap: 6px; font-size: 11px; }
+  .bd-note { white-space: normal; }
 }
 @media (min-width: 721px) {
   /* Right-aligned so the legend ends flush with the bar's right edge rather

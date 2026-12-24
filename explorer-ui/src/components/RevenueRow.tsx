@@ -16,7 +16,7 @@ const streamName = (stream: string): string =>
 export function RevenueRow({ revenue }: { revenue: ActivityRevenue | undefined }) {
   if (!revenue) return null
   return <>
-    <div className="dt" title="Protocol Revenue — what this extrinsic paid to the protocol">Protocol Revenue</div>
+    <div className="dt" title="Protocol Revenue: what Hydration earned from this transaction">Protocol Revenue</div>
     <div className="dd mono">
       <Usd v={revenue.protocolUsd} />
       {revenue.lpUsd > 0 && <span className="muted"> · <Usd v={revenue.lpUsd} /> to LPs</span>}

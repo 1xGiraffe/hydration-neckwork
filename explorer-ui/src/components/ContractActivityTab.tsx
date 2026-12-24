@@ -26,7 +26,7 @@ const onPage = (p: number) => setQuery({ cpage: p > 0 ? String(p) : null })
 function MethodChip({ method }: { method: ContractTxRow['method'] }) {
   if (!method.name && !method.selector) return <Dash />
   return (
-    <span className="pill-badge mono" style={chipStyle} title={method.signature ?? (method.name ? undefined : 'Selector not in the verified ABI')}>
+    <span className="pill-badge mono" style={chipStyle} title={method.signature ?? (method.name ? undefined : 'The function name is not known')}>
       {method.name ?? method.selector}
     </span>
   )
@@ -73,7 +73,7 @@ export function ContractTransactionsView({ address }: { address: string }) {
 function EventChip({ e }: { e: ContractEventRow }) {
   if (e.name) {
     return (
-      <span className="pill-badge" style={chipStyle} title={e.evmDecoded?.signature ?? (e.decodedBy === 'ingest' ? 'Decoded at ingest' : undefined)}>
+      <span className="pill-badge" style={chipStyle} title={e.evmDecoded?.signature}>
         {e.name}
       </span>
     )

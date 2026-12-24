@@ -61,11 +61,11 @@ export function wrapperYieldOf(yields: ExplorerYields | null | undefined, wrappe
   return yields.moneyMarket?.[wrapper.marketKey]?.[String(wrapper.asset.assetId)]?.supply ?? null
 }
 
-export const POOL_APR_NOTE = 'Estimated APR of the pool: the last 30 days of fees at current TVL (concentrated liquidity: 7 days over the week\'s time-weighted value, range-wide), live farm rewards at full loyalty (a farm past its planned end at what its pot paid over 30 days, an emptied one at 0%), the lending yield of money-market legs and the own yield of yield-bearing legs (vDOT, wstETH, PRIME… at the current APY the Hydration UI shows, else their on-chain rate). Every part counts, including the ones the Hydration app leaves out on some pools (HDX\'s own Omnipool fee, a listed aToken\'s own supply APY, an on-chain token yield). Impermanent loss is not considered.'
+export const POOL_APR_NOTE = 'Estimate from recent pool fees (30 days, or 7 for Uniswap v3), farm rewards at full loyalty and what the tokens earn by themselves. Impermanent loss is not included.'
 // A pool whose share is a money-market reserve (HUSDT over 2-Pool-HUSDT, GDOT over
 // 2-Pool-GDOT): the Hydration app's add-liquidity flow supplies the share and
 // hands the holder the aToken, so the app rates the pool as that aToken earns.
-export const wrappedPoolAprNote = (symbol: string) => `Estimated APR of the pool as the Hydration app states it: what ${symbol}, the pool share supplied to the money market, earns — the last 30 days of fees at current TVL, the lending yield and own yield of the pool's legs, the reserve's supply APY and its incentive programmes. Shares held unwrapped earn the fee and legs only. Impermanent loss is not considered.`
+export const wrappedPoolAprNote = (symbol: string) => `Estimate for ${symbol}, the pool share supplied to the money market. Shares that are not supplied miss its supply APY and incentives. Impermanent loss is not included.`
 
 /** A pool's headline rate as every pool surface states it, and the wrapper it is rated through. */
 export interface PoolHeadline { yield: PoolYield | null; wrapper?: LpShareWrapper }
@@ -114,7 +114,7 @@ export function rewardIcons(y: PoolYield | null): AssetRef[] {
  * names it by its on-chain name (`name`: 2-Pool-HUSDT) to keep the two apart.
  */
 export function unwrappedNote(wrapper: LpShareWrapper, share: AssetRef): string {
-  return `Unwrapped ${share.name ?? share.symbol} pool shares: the money market's supply APY and incentives on this pool are paid on ${wrapper.asset.symbol}, the share supplied there — these shares earn the pool's fee and legs.`
+  return `These ${share.name ?? share.symbol} shares are not supplied to the money market, so they miss the supply APY and incentives paid on ${wrapper.asset.symbol}.`
 }
 
 export const isFarmVenue = (venue: string): boolean => venue === 'Omnipool Farm' || venue === 'XYK Farm'
@@ -179,7 +179,7 @@ export function positionApr(p: LpPosition, y: PoolYield | null, entries: FarmIte
     const live = entries.filter(e => e.farmState == null || e.farmState === 'active')
     if (!entries.length) {
       terms.push(null)
-      note = 'Farm entries unavailable (rewards snapshot missing or stale).'
+      note = 'Farm rewards are unavailable right now.'
     }
     const byFarm = new Map<number, FarmItem[]>()
     for (const e of live) {
@@ -201,7 +201,7 @@ export function positionApr(p: LpPosition, y: PoolYield | null, entries: FarmIte
         asset: farm?.rewardAsset ?? list[0].asset,
         pct,
         group: 'Farm rewards',
-        note: !farm ? 'farm not listed' : farm.state === 'ended' ? 'ended · pot empty' : !known ? 'loyalty unknown' : uniform ? `${fmtPct(lo)} loyalty` : `loyalty ${fmtPct(lo)}–${fmtPct(hi)}`,
+        note: !farm ? 'rate unknown' : farm.state === 'ended' ? 'ended · no rewards left' : !known ? 'loyalty unknown' : uniform ? `${fmtPct(lo)} loyalty` : `loyalty ${fmtPct(lo)}–${fmtPct(hi)}`,
       })
     }
   }

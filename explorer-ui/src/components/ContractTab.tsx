@@ -79,8 +79,8 @@ export function ContractCodeView({ address, contract }: { address: string; contr
 }
 
 const MATCH_EXPLANATION: Record<string, string> = {
-  exact_match: 'exact match — bytecode and metadata hash both matched',
-  match: 'match — bytecode matched; the metadata hash differs (common with Foundry\'s bytecode_hash = "none")',
+  exact_match: 'exact match: the source below is the exact source of this contract',
+  match: 'match: the source below gives the same contract code, but comments or file names may differ',
 }
 
 function sourceLabel(source?: string): string | null {
@@ -108,7 +108,7 @@ function VerifiedCode({ address, contract }: { address: string; contract: Contra
           </div>
           {v.supersededBytecode && (<>
             <div className="dt">Bytecode</div>
-            <div className="dd"><span className="badge" style={neutralBadge} title="The code at this address changed after verification (CREATE2 redeploy) — the verified source describes the previous bytecode">superseded — code changed after verification</span></div>
+            <div className="dd"><span className="badge" style={neutralBadge} title="The code at this address was replaced after it was verified">changed since: the source below is the old code</span></div>
           </>)}
           {sourceLabel(v.source) && (<><div className="dt">Source</div><div className="dd"><span className="muted">{sourceLabel(v.source)}</span></div></>)}
           {v.compilerVersion && (<><div className="dt">Compiler</div><div className="dd"><span className="mono">{v.compilerVersion}</span></div></>)}
@@ -219,10 +219,10 @@ function VerifyPanel({ address }: { address: string }) {
 
   async function submit() {
     setError(null)
-    if (!stdJson) return setError('Select the compiler standard-JSON input first')
+    if (!stdJson) return setError('Choose the standard JSON file first')
     const identifierError = validateContractIdentifier(identifier)
     if (identifierError) return setError(identifierError)
-    if (!version.trim()) return setError('Pick the compiler version the contract was built with')
+    if (!version.trim()) return setError('Choose the compiler version the contract was built with')
     try {
       const { verificationId } = await api.verifySubmit(address, {
         stdJsonInput: stdJson,
@@ -231,7 +231,7 @@ function VerifyPanel({ address }: { address: string }) {
       })
       setJobId(verificationId)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Submission failed')
+      setError(err instanceof ApiError ? err.message : 'Couldn’t submit. Try again.')
     }
   }
 
@@ -239,6 +239,7 @@ function VerifyPanel({ address }: { address: string }) {
     <>
       <div className="id-card">
         <div className="id-card-head">Verify this contract</div>
+        <div className="id-card-note">Publish the source code so everyone can check what this contract does.</div>
         <div className="dl">
           <div className="dt">Foundry</div>
           <div className="dd dd-stack">
@@ -272,11 +273,11 @@ function VerifyPanel({ address }: { address: string }) {
                 >
                   <input {...noAutofill} ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={e => { void onFile(e.target.files?.[0]); e.target.value = '' }} />
                   <button type="button" className="btn sm" onClick={() => fileRef.current?.click()}>Choose file</button>
-                  <span className="muted" style={{ fontSize: 12 }}>{fileName ?? 'or drop the standard JSON here (forge build-info input / hardhat build-info)'}</span>
+                  <span className="muted" style={{ fontSize: 12 }}>{fileName ?? 'or drop it here (from the Foundry or Hardhat build-info folder)'}</span>
                 </div>
               </div>
               <div className="field">
-                <label>Contract</label>
+                <label>File and contract name</label>
                 <input {...noAutofill} className="input" placeholder="src/MyToken.sol:MyToken" value={identifier} onChange={e => setIdentifier(e.target.value)} />
               </div>
               <div className="field">
@@ -290,7 +291,7 @@ function VerifyPanel({ address }: { address: string }) {
             </div>
             <div className="id-card-foot">
               {jobId && !completed
-                ? <span className="muted">Verifying — compiling and comparing bytecode…</span>
+                ? <span className="muted">Compiling and comparing…</span>
                 : <button type="button" className="btn primary" onClick={() => { void submit() }}>Verify</button>}
             </div>
           </>
@@ -306,13 +307,13 @@ export function ContractReadView({ address, contract }: { address: string; contr
   const verified = contract.verification?.status === 'verified' && contract.verification.abiPresent !== false
   const abi = useContractAbi(address, verified)
   const { proxy, implAbi, implUnverified, resolving } = useProxyContract(address)
-  if (resolving || (verified && !abi.data)) return <div className="id-card"><div className="id-card-note">Loading ABI…</div></div>
+  if (resolving || (verified && !abi.data)) return <div className="id-card"><div className="id-card-note">Loading…</div></div>
   if (!verified && !proxy) {
     return (
       <div className="id-card">
         <div className="id-card-head">Read</div>
         <div className="id-card-note">
-          Reading needs a verified ABI — <button type="button" className="hint-link" onClick={() => setQuery({ contract: null })}>verify this contract</button> first.
+          Reading works once the source code is verified. <button type="button" className="hint-link" onClick={() => setQuery({ contract: null })}>Verify this contract</button>
         </div>
       </div>
     )
@@ -325,7 +326,7 @@ export function ContractReadView({ address, contract }: { address: string; contr
   return (
     <>
       {proxy && <ProxyNoteCard proxy={proxy} implUnverified={implUnverified} />}
-      {!fns.length && !implUnverified && <div className="id-card"><div className="id-card-note">The verified ABI has no view or pure functions.</div></div>}
+      {!fns.length && !implUnverified && <div className="id-card"><div className="id-card-note">This contract has no functions to read.</div></div>}
       {fns.map((fn, i) => <ReadFnRow key={`${fn.name}-${i}`} index={i + 1} fn={fn} address={address} />)}
     </>
   )

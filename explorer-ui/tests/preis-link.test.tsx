@@ -35,8 +35,7 @@ describe('the preis offer on the assets page', () => {
   it('says what is on the other side rather than only where it goes', () => {
     // A bare URL is not an offer. The line names what preis adds over the
     // 7-day sparkline this table already shows.
-    expect(html).toMatch(/candle by candle/)
-    expect(html).toMatch(/7-day glance/)
+    expect(html).toMatch(/Full price charts for every pair, at any timeframe/)
   })
 
   it('marks the link as leaving the Explorer in its own text', () => {

@@ -73,7 +73,7 @@ export function programmeNotice(
   const assets = rp.assets?.length ? rp.assets.join(', ') : 'HUSDC, HUSDT'
   const limit = `$${Number(rp.maxHollarDebtUsd).toFixed(2)}`
   return out.reason === 'hollar_debt'
-    ? `This account is not earning ${rp.rewardAsset.symbol} rewards on ${assets}. An account with more than ${limit} of HOLLAR debt earns nothing while it has that debt.`
+    ? `No ${rp.rewardAsset.symbol} rewards on ${assets} while this account has more than ${limit} of HOLLAR debt.`
     : `This account is excluded from ${rp.rewardAsset.symbol} rewards on ${assets}.`
 }
 
@@ -274,8 +274,8 @@ export function exposureLines(s: BorrowSeries, chain: boolean, c: BorrowChartCol
     { key: 'sup', label: 'Supplied', color: c.supplied, values: s.supplied },
     { key: 'debt', label: 'Borrowed', color: c.borrowed, values: s.borrowed },
     ...(chain ? [
-      { key: 'colChain', label: 'Collateral (chain)', color: c.supplied, values: s.collateralChain, dashed: true },
-      { key: 'debtChain', label: 'Debt (chain)', color: c.borrowed, values: s.debtChain, dashed: true },
+      { key: 'colChain', label: 'Early collateral', color: c.supplied, values: s.collateralChain, dashed: true },
+      { key: 'debtChain', label: 'Early debt', color: c.borrowed, values: s.debtChain, dashed: true },
     ] : []),
   ]
 }

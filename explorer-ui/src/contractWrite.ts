@@ -64,9 +64,9 @@ export function parseWethValue(raw: string): bigint {
   const t = raw.trim()
   if (!t) return 0n
   const m = /^(\d+)(?:\.(\d*))?$/.exec(t)
-  if (!m) throw new Error('value expects a WETH amount like 0.25')
+  if (!m) throw new Error('Enter a WETH amount, e.g. 0.25')
   const fraction = m[2] ?? ''
-  if (fraction.length > 18) throw new Error('WETH has 18 decimals — the fraction is too precise')
+  if (fraction.length > 18) throw new Error('Too many decimals: WETH has at most 18')
   return BigInt(m[1]) * 10n ** 18n + BigInt(fraction.padEnd(18, '0') || '0')
 }
 
@@ -155,7 +155,7 @@ export async function watchSubmittedWrite(opts: WatchOptions): Promise<WriteStag
         const txIndex = status.value?.txIndex
         opts.emit({ phase: 'in-block', txHash: result.txHash, blockHeight, txIndex })
         if (result.dispatchError) {
-          settle({ phase: 'failed', error: 'The extrinsic failed on chain' })
+          settle({ phase: 'failed', error: 'The transaction failed on chain' })
           return
         }
         const outcome = interpretEvmCallEvents(result.events)
@@ -166,7 +166,7 @@ export async function watchSubmittedWrite(opts: WatchOptions): Promise<WriteStag
           return
         }
         if (outcome === 'unknown' && opts.unknownIs === 'failed') {
-          settle({ phase: 'failed', error: opts.unknownError ?? 'The extrinsic ran no EVM call' })
+          settle({ phase: 'failed', error: opts.unknownError ?? 'The transaction did not run the contract call' })
           return
         }
         settle({ phase: 'success', txHash: result.txHash, blockHeight, txIndex })

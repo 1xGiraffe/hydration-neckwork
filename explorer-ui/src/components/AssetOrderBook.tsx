@@ -41,7 +41,7 @@ function BookSide({ side, entries, asset }: { side: 'bids' | 'asks'; entries: As
                       <span className="dca-sub mono muted">
                         {e.priceUsd != null
                           ? F.priceUsd(e.priceUsd)
-                          : <span title={`No price feed for ${e.counter.symbol}, so this order cannot be ranked against the rest of the book`}>unranked</span>}
+                          : <span title={`${e.counter.symbol} has no dollar price here, so this order cannot be ranked`}>unranked</span>}
                       </span>
                     </>
                     : <Dash />}
@@ -57,8 +57,8 @@ function BookSide({ side, entries, asset }: { side: 'bids' | 'asks'; entries: As
                     <AssetIcon assetId={e.counter.assetId} iconAssetId={e.counter.iconAssetId} iconAssetIds={e.counter.iconAssetIds} symbol={e.counter.symbol} size={16} parachainId={e.counter.parachainId} origin={e.counter.origin} />
                     {' '}<span className="mono"><Amt raw={e.total} dec={e.counter.decimals} /></span>
                   </span>
-                  {e.fills > 0 && <span className="dca-sub mono muted" title={`${e.fills} partial ${e.fills === 1 ? 'fill' : 'fills'} already taken off this order`}>
-                    {F.int(e.fills)} filled
+                  {e.fills > 0 && <span className="dca-sub mono muted" title="Times this order was partly filled">
+                    {F.int(e.fills)} {e.fills === 1 ? 'fill' : 'fills'}
                   </span>}
                 </td>
                 <td data-label="Owner"><AddrPill account={e.who} noCopy /></td>
@@ -82,8 +82,8 @@ export function AssetOrderBook({ book, asset }: { book: AssetLimitOrderBook; ass
               fills against the AMM as well, so a crossing pair simply has not
               been matched yet. Say the number either way. */}
           <span className="mono">{F.priceUsd(Math.abs(spread.absUsd))}</span>
-          <span className="mono muted">{spread.absUsd < 0 ? 'crossed · ' : ''}{Math.abs(spread.pct).toFixed(2)}%</span>
-          <span className="muted">mid</span>
+          <span className="mono muted" title={spread.absUsd < 0 ? 'The best buy order offers more than the best sell order asks' : undefined}>{spread.absUsd < 0 ? 'crossed · ' : ''}{Math.abs(spread.pct).toFixed(2)}%</span>
+          <span className="muted">middle price</span>
           <span className="mono">{F.priceUsd(spread.midUsd)}</span>
         </div>
       )}

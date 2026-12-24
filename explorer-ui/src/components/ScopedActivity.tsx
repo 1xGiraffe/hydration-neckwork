@@ -102,7 +102,7 @@ export function ScopedActivity({ scope, tab, markFeed }: { scope: ActivityScope;
   // narrowest window would not assemble, which leaves the "of M" missing entirely.
   const countNote = total == null
     ? (count ? 'too much history to count exactly' : undefined)
-    : count?.complete === false ? 'older history beyond the counted window' : undefined
+    : count?.complete === false ? 'pick a date range to see older history' : undefined
 
   const commonActivityArgs = [
     activityType,

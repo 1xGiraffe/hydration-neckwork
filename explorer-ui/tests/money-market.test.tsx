@@ -127,7 +127,7 @@ describe('the Value stat names the money-market debt it nets out', () => {
     const html = renderToStaticMarkup(<ProfileStats valueUsd={-5_240} moneyMarket={borrowing} />)
 
     expect(html).toContain('acct-stats-hint')
-    expect(html.replace(/<[^>]+>/g, '')).toContain('primary $100 lent · −$40.00 borrowed')
+    expect(html.replace(/<[^>]+>/g, '')).toContain('$100 supplied · −$40.00 borrowed')
     expect(html.replace(/<[^>]+>/g, '')).toContain('GIGAHDX debt −$6.2k')
   })
 
@@ -159,7 +159,7 @@ describe('the Value stat names the money-market debt it nets out', () => {
     )
 
     expect(html).toContain('-$5.24k')          // portfolio $1,000 − $6,240 of debt
-    expect(html.replace(/<[^>]+>/g, '')).toContain('primary $100 lent · −$40.00 borrowed')
+    expect(html.replace(/<[^>]+>/g, '')).toContain('$100 supplied · −$40.00 borrowed')
     expect(html.replace(/<[^>]+>/g, '')).toContain('GIGAHDX debt −$6.2k')
   })
 })
@@ -186,7 +186,7 @@ describe('unclaimed lending incentives', () => {
 
   it('states the account total as part of the value, counting unpriced ones aloud', () => {
     const html = text(renderToStaticMarkup(<ProfileStats valueUsd={1000} moneyMarketRewards={{ asOfBlock: 15_000_000, totalUsd: 12.5, items: [item(), item({ claimableUsd: null })] }} />))
-    expect(html).toContain('Incl. $12.50 unclaimed lending incentives (+ 1 unpriced, not included)')
+    expect(html).toContain('Includes $12.50 unclaimed lending incentives (+ 1 without a price, not included)')
     expect(text(renderToStaticMarkup(<ProfileStats valueUsd={1000} moneyMarketRewards={{ asOfBlock: 1, totalUsd: 0, items: [] }} />))).not.toContain('lending incentives')
   })
 })

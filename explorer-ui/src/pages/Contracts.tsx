@@ -36,8 +36,8 @@ function ContractRow({ c, now }: { c: ContractInfo; now: number }) {
       <td data-label="Contract">
         <span className="cell-inline">
           <AddrPill account={c.account} noTag />
-          {c.verified && <span className="ok-check" title={exact ? 'Source verified — metadata hash matched exactly' : 'Source verified — bytecode matched, metadata differs'} aria-label={exact ? 'Verified, exact match' : 'Verified, bytecode match'}>✓</span>}
-          {c.destroyed && <span className="badge" style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }} title="No code at this address anymore (selfdestructed or removed); history stays addressable">destroyed</span>}
+          {c.verified && <span className="ok-check" title={exact ? 'Verified: the published source code matches exactly' : 'Verified: the published source code gives the same contract code'} aria-label={exact ? 'Verified, exact match' : 'Verified, match'}>✓</span>}
+          {c.destroyed && <span className="badge" style={{ color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' }} title="The code at this address was removed. Its history is still here.">destroyed</span>}
         </span>
       </td>
       {/* The factory note is a second item competing with the pill for a column
@@ -48,7 +48,7 @@ function ContractRow({ c, now }: { c: ContractInfo; now: number }) {
       <td data-label="Deployer"
         className={emptyIf(creation.method === 'unknown') ? 'cell-empty' : undefined}
         title={creation.method === 'factory' && creation.factory
-          ? creation.attribution === 'new-account' ? 'Created inside a call to this contract' : 'Deployed internally by this contract (first-log attribution)'
+          ? creation.attribution === 'new-account' ? 'Created by this contract' : 'Probably created by this contract, judging by its first event'
           : undefined}>
         <span className="cell-inline">
           {creation.method === 'create' && creation.deployer ? <AddrPill account={creation.deployer} noCopy />
@@ -66,13 +66,13 @@ function ContractRow({ c, now }: { c: ContractInfo; now: number }) {
         {c.activityCount != null ? <><span className="muted"><Num v={c.activityCount} /></span>{c.activityCountComplete === false ? '+' : ''}</> : <Dash />}
       </td>
       <td data-label="Txs" className={`r mono${emptyIf(!c.txCount)}`}>{c.txCount ? <span className="muted"><Num v={c.txCount} /></span> : <Dash />}</td>
-      <td data-label="Logs" className={`r mono${emptyIf(!c.logCount)}`}>{c.logCount ? <span className="muted"><Num v={c.logCount} /></span> : <Dash />}</td>
+      <td data-label="Events" className={`r mono${emptyIf(!c.logCount)}`}>{c.logCount ? <span className="muted"><Num v={c.logCount} /></span> : <Dash />}</td>
       <td data-label="Created" className={`r${emptyIf(creation.method === 'unknown')}`}>
         {creation.method === 'create' && creation.timestamp ? <Ago ts={creation.timestamp} now={now} />
           : creation.method === 'factory' && creation.timestamp
             ? creation.attribution === 'new-account'
               ? <Ago ts={creation.timestamp} now={now} />
-              : <span title="Creation not directly observable for this factory child — this is its first on-chain log"><span className="muted mono" style={{ fontSize: 11 }}>first seen </span><Ago ts={creation.timestamp} now={now} /></span>
+              : <span title="The creation date is not known. This is its first event."><span className="muted mono" style={{ fontSize: 11 }}>first seen </span><Ago ts={creation.timestamp} now={now} /></span>
             : <Dash />}
       </td>
       <td data-label="Last active" className={`r${emptyIf(!c.lastActivity)}`}>{c.lastActivity ? <Ago ts={c.lastActivity} now={now} /> : <Dash />}</td>
@@ -116,7 +116,7 @@ export function Contracts() {
           <option value="volume">Trading $</option>
           <option value="activity">Activity</option>
           <option value="txs">Txs</option>
-          <option value="logs">Logs</option>
+          <option value="logs">Events</option>
         </select>
       </div>
 
@@ -129,7 +129,7 @@ export function Contracts() {
             <th className="r">{sTh('volume', 'Trading $')}</th>
             <th className="r">{sTh('activity', 'Activity')}</th>
             <th className="r">{sTh('txs', 'Txs')}</th>
-            <th className="r">{sTh('logs', 'Logs')}</th>
+            <th className="r">{sTh('logs', 'Events')}</th>
             <th className="r">{sTh('created', 'Created')}</th>
             <th className="r">{sTh('active', 'Last active')}</th>
           </tr></thead>

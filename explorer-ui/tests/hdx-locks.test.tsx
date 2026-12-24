@@ -153,7 +153,7 @@ describe('HDX Upcoming unlocks — claimable-now column', () => {
 
   it('reports how much of the GIGAHDX pending pool has matured', () => {
     const html = render(mockData())
-    expect(html).toContain('5 matured')
+    expect(html).toContain('5 ready to claim')
   })
 
   it('omits the matured note while every position is still cooling', () => {
@@ -161,7 +161,7 @@ describe('HDX Upcoming unlocks — claimable-now column', () => {
     data.unlocks.gigaPending.maturedCount = 0
     data.unlocks.gigaPending.maturedHdx = 0
     const html = render(data)
-    expect(html).not.toContain('matured')
+    expect(html).not.toContain('ready to claim')
   })
 })
 
@@ -179,6 +179,29 @@ describe('HDX history charts — zoomable, refetch on zoom', () => {
       expect(html).toContain(`data-zoom-key="${key}"`)
     }
     // The page says how far a zoom refines.
-    expect(html.replace(/<[^>]+>/g, '')).toContain('a few days refine to hourly bars')
+    expect(html.replace(/<[^>]+>/g, '')).toContain('a few days show hourly data')
+  })
+})
+
+// Liquidation is decided on the money market's smoothed price; the note compares it
+// with the market price, which can stand on either side of it.
+describe('HDX liquidation levels: market price against the smoothed one', () => {
+  const note = (spotPrice: number) => {
+    const data = mockData()
+    data.gigaMarket = [{
+      asset: { assetId: 670, symbol: 'stHDX', name: 'stHDX', decimals: 12 }, supplied: 1e9, suppliedUsd: 4e6, suppliers: 1, debt: 0, debtUsd: 0, borrowers: 0,
+    }] as unknown as HdxDashboard['gigaMarket']
+    data.gigaLiquidations = { currentPrice: 0.004, spotPrice, points: [{ price: 0.002, stHdx: 1e6 }] } as unknown as HdxDashboard['gigaLiquidations']
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queryClient.setQueryData(['hdx-dashboard'], data)
+    return renderToStaticMarkup(<QueryClientProvider client={queryClient}><Hdx /></QueryClientProvider>).replace(/<[^>]+>/g, '')
+  }
+
+  it('warns that liquidations come closer only while the market is below', () => {
+    expect(note(0.0036)).toContain('10.0% lower')
+    expect(note(0.0036)).toContain('even if the market stands still')
+    expect(note(0.0044)).toContain('10.0% higher')
+    expect(note(0.0044)).not.toContain('even if the market stands still')
+    expect(note(0.004)).not.toContain('The market price is')
   })
 })

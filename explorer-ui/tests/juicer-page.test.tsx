@@ -64,11 +64,11 @@ describe('the /juicer route', () => {
 })
 
 describe('the Juicer page', () => {
-  it('explains the strategy in the official app’s terms before any figure', () => {
+  it('explains the strategy before any figure', () => {
     const html = render(dashboard())
-    expect(html).toContain('PRIME looping strategy')
+    expect(html).toContain('invests that HOLLAR in PRIME')
     expect(html).toContain('Requests cannot be cancelled')
-    expect(html).toContain('not an unconditional guarantee')
+    expect(html).toContain('this is not guaranteed')
     expect(html).toContain('Terms on this page')
     expect(html.indexOf('Terms on this page')).toBeLessThan(html.indexOf('>TVL<'))
   })
@@ -81,7 +81,7 @@ describe('the Juicer page', () => {
     expect(html).toContain('7 days')
     expect(html).toContain('at target leverage')
     expect(html).toContain('-0.40%')
-    expect(html).toContain('relevers under 65%, delevers over 83%')
+    expect(html).toContain('borrows more under 65%, repays over 83%')
   })
   it('splits the leaving withdrawals out of the cap once the vault counts the holders who stay', () => {
     const base = dashboard().vaults[0]
@@ -89,13 +89,13 @@ describe('the Juicer page', () => {
     expect(html).toContain('Staying 29.4 GETH')
     expect(html).toContain('Leaving 15 GETH')
     expect(html).toContain('Room 15 GETH')
-    expect(html).not.toContain('past liquidation')
+    expect(html).not.toContain('above the liquidation level')
   })
   it('says when the delever point sits past the liquidation threshold', () => {
     const base = dashboard().vaults[0]
     const html = render(dashboard({ vaults: [{ ...base, targetLtvBps: 7800, releverLtvBps: 7500, deleverLtvBps: 9000 }] }))
-    expect(html).toContain('delevers over 90%')
-    expect(html).toContain('the delever point is past liquidation')
+    expect(html).toContain('repays over 90%')
+    expect(html).toContain('repays only above the liquidation level')
   })
   it('lists positions with the shares in withdrawal, and each request with its state', () => {
     const html = render(dashboard())
@@ -105,7 +105,7 @@ describe('the Juicer page', () => {
   })
   it('says when the current state is unavailable instead of showing zeros', () => {
     const html = render(dashboard({ asOfBlock: null }))
-    expect(html).toContain('current state is unavailable')
+    expect(html).toContain('current data is unavailable')
   })
 })
 

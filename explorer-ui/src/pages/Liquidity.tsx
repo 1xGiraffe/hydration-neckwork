@@ -21,8 +21,8 @@ import { aprText } from '../components/positions/yieldFormat'
 // as a descending cascade of mixtures: a 50/50 basket and a venue holding
 // twenty slivers are different shapes long before you read their numbers.
 //
-// Most pools hold nothing. Of 307 pools, 286 hold under $100 between them and
-// 278 cannot be priced at all — the long tail of XYK pairs of tokens nothing
+// Most pools hold next to nothing. Of 313 pools, 18 hold under $100 between them and
+// 262 cannot be priced at all — the long tail of XYK pairs of tokens nothing
 // trades. Listing them flat would bury the twenty that matter, so the dust
 // folds behind one honest line that says exactly what is folded and unfolds in
 // place. Nothing is hidden permanently; the page just does not open on it.
@@ -35,7 +35,7 @@ const DUST_USD = 100
 // separated centrally), so a row's bar matches the pool page it links to.
 function CompositionBar({ composition, colors }: { composition: PoolCompositionEntry[]; colors: string[] }) {
   const priced = composition.filter(c => (c.usd ?? 0) > 0)
-  if (!priced.length) return <span className="muted mono comp-none">no priced legs</span>
+  if (!priced.length) return <span className="muted mono comp-none">no prices</span>
   const total = priced.reduce((s, c) => s + (c.usd ?? 0), 0)
   return (
     <span className="comp-bar" role="img"
@@ -79,7 +79,7 @@ function PoolRow({ p }: { p: PoolListEntry }) {
       <td data-label="Composition" className="comp-cell"><CompositionBar composition={p.composition} colors={colors} /></td>
       <td data-label="TVL" className="r mono liq-tvl">{p.tvlUsd != null ? <Usd v={p.tvlUsd} /> : <Dash />}</td>
       <td data-label="24H volume" className="r mono">{p.volume24hUsd != null ? <Usd v={p.volume24hUsd} /> : <Dash />}</td>
-      <td data-label="Volume/TVL" className="r mono muted" title="24H volume over the pool's current TVL">{p.volumeTvl24h != null ? fmtVolumeTvl(p.volumeTvl24h) : <Dash />}</td>
+      <td data-label="Volume/TVL" className="r mono muted" title="24H volume as a share of the pool's TVL. 100% means the pool traded as much as it holds.">{p.volumeTvl24h != null ? fmtVolumeTvl(p.volumeTvl24h) : <Dash />}</td>
       <td data-label="Share" className="r mono muted">{p.sharePct == null ? <Dash /> : p.sharePct < 0.1 ? '<0.1%' : F.sharePct(p.sharePct)}</td>
       <td data-label="APR" className="r"><PoolRowApr p={p} /></td>
     </tr>
@@ -94,7 +94,7 @@ function PoolRowApr({ p }: { p: PoolListEntry }) {
   if (p.kind === 'omnipool') {
     const span = omnipoolAprSpan(yields.data)
     return span
-      ? <span className="mono muted" title="Each Omnipool asset earns its own APR (fees and farms) — see the Omnipool page">{aprText(span[0])}–{aprText(span[1])}</span>
+      ? <span className="mono muted" title="Each Omnipool asset earns its own APR. The Omnipool page lists them.">{aprText(span[0])}–{aprText(span[1])}</span>
       : <span className="mono muted">{yields.isPending ? '…' : 'per asset'}</span>
   }
   const family = p.kind === 'uniswapv3' ? 'uniswapV3' : p.kind
@@ -107,7 +107,7 @@ function PoolRowApr({ p }: { p: PoolListEntry }) {
   return (
     <>
       <PoolApr family={family} poolKey={key} label={p.name} />
-      {omni != null && <span className="liq-apr-omni muted mono" title="What providing this pool's token to the Omnipool earns (fees, its own yield and farms)">{aprText(omni)} in Omnipool</span>}
+      {omni != null && <span className="liq-apr-omni muted mono" title="What you earn by providing this pool's token to the Omnipool: fees, its own yield and farm rewards">{aprText(omni)} in Omnipool</span>}
     </>
   )
 }
@@ -148,7 +148,7 @@ export function Liquidity() {
 
       <div className="panel">
         <table className="tbl liq-tbl">
-          <thead><tr><th>Pool</th><th>Composition</th><th className="r">TVL</th><th className="r">24H volume</th><th className="r">Volume/TVL</th><th className="r">Share</th><th className="r" title="Estimated APR: 30D fees at current TVL (concentrated liquidity: 7D), the legs' lending and own yield, and live farm rewards at full loyalty">APR</th></tr></thead>
+          <thead><tr><th>Pool</th><th>Composition</th><th className="r">TVL</th><th className="r">24H volume</th><th className="r">Volume/TVL</th><th className="r" title="The pool's part of all pooled money">Share</th><th className="r" title="Estimated yearly return from fees, the tokens' own yield and farm rewards. Hover a rate to see its parts.">APR</th></tr></thead>
           <tbody>
             {isLoading ? <TableSkeleton cols={7} rows={12} />
               : !rows.length ? <EmptyRow cols={7}>No pools</EmptyRow>
@@ -174,13 +174,9 @@ export function Liquidity() {
       )}
 
       <div className="liq-foot muted">
-        Reserves come from the newest chain snapshot. A pool whose legs have no price shows no TVL —
-        it still holds tokens, they just have nothing to be worth. A pool can hold another listed pool's
-        token (the Omnipool holds GETH, the GETH pool's): each row keeps what it holds, and the pooled
-        total counts that liquidity once. 24h volume counts every swap that executed in the
-        pool once (a route through two pools counts in both); Volume/TVL is that over the pool's current TVL. APR is
-        the pool's estimated rate — 30D fees at current TVL (concentrated liquidity: 7D), the legs' own and lending yield and
-        live farms at full loyalty; hover it for the breakdown. The Omnipool row spans its assets' rates. <Link to={paths.omnipool()} className="hash">Open the Omnipool →</Link>
+        APR is an estimate: the last 30 days of fees (7 for Uniswap v3), the tokens' own yield, and farm rewards at the
+        full rate, which you reach by staying in. A swap through two pools counts in the volume of both. The Omnipool holds
+        some other pools' tokens; the total counts that money once. A pool shows no TVL when one of its tokens has no price. <Link to={paths.omnipool()} className="hash">Open the Omnipool →</Link>
       </div>
     </div>
   )

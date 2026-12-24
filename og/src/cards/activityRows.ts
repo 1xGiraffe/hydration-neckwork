@@ -26,7 +26,7 @@ export interface Row {
 }
 
 const LIQ: Record<string, string> = { Add: 'Add liquidity', Remove: 'Remove liquidity', Create: 'Create pool', Destroy: 'Destroy pool', Claim: 'Claim LP rewards', ClaimReferral: 'Claim referral rewards', CollectFees: 'Collect fees', Rebalance: 'Rebalance vault', Compound: 'Compound' }
-const JUICER: Record<string, string> = { Deposit: 'Juicer deposit', Withdraw: 'Withdrawal requested', Unwind: 'Withdrawal unwinding', Settle: 'Withdrawal settled', Claim: 'Withdrawal claimed', ClaimSurplus: 'Surplus claimed', Harvest: 'Juicer harvest', Rebalance: 'Juicer rebalance', Delever: 'Juicer de-lever', Lever: 'Loop levered', Unlever: 'Loop unlevered' }
+const JUICER: Record<string, string> = { Deposit: 'Juicer deposit', Withdraw: 'Withdrawal requested', Unwind: 'Withdrawal unwinding', Settle: 'Withdrawal settled', Claim: 'Withdrawal claimed', ClaimSurplus: 'Surplus claimed', Harvest: 'Juicer harvest', Rebalance: 'Juicer rebalance', Delever: 'Juicer debt repaid', Lever: 'Loop increased', Unlever: 'Loop reduced' }
 const BIL: Record<string, string> = { Deposit: 'BIL deposit', Redeem: 'Redemption requested', Cancel: 'Redemption cancelled', Settle: 'Redemption settled', Claim: 'Redemption claimed', Reinvest: 'BIL reinvested', Interest: 'Decentral interest', Principal: 'Decentral principal', Draw: 'Decentral draw', Repay: 'Decentral repayment' }
 const OTC: Record<string, string> = { Place: 'OTC order placed', Pull: 'OTC order pulled', Fill: 'OTC order filled' }
 const SALE: Record<string, Record<string, string>> = { sale: { Place: 'Bond sale opened', Pull: 'Bond sale closed', Fill: 'Bond purchase' }, rollover: { Place: 'Bond rollover opened', Pull: 'Bond rollover closed', Fill: 'Bond rollover' } }

@@ -22,15 +22,15 @@ export function limitBinding(marketRatio: number | null | undefined): LimitBindi
   if (marketRatio > LIMIT_NOT_BINDING_ABOVE) {
     return {
       kind: 'not-binding',
-      label: 'not binding',
-      title: `This ceiling is ${times}× the current price, so it cannot reject a fill. What constrains this order is its slippage tolerance against the oracle price, not the limit it states.`,
+      label: 'no effect now',
+      title: `This limit is ${times}× the current price, so it has no effect now. Only the slippage setting limits this order.`,
     }
   }
   if (marketRatio < LIMIT_BELOW_MARKET_UNDER) {
     return {
       kind: 'below-market',
       label: 'below market',
-      title: `This ceiling is ${times}× the current price, so the order cannot fill until the price falls to meet it.`,
+      title: `This limit is ${times}× the current price. The order cannot fill until the price falls to it.`,
     }
   }
   return null

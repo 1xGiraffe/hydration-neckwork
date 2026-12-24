@@ -35,7 +35,7 @@ const DIRECT_TRANSFER_CALLS = [
 ]
 const CEX_TAG_IDS = ['kraken']
 const SYSTEM_PREFIXES = ['0x6d6f646c', '0x7369626c', '0x70617261', '0x506172656e74']
-const DISCLAIMER = 'Behavioral signals, not proof of common ownership.'
+const DISCLAIMER = 'A hint, not proof that the same person owns them.'
 
 const QUERY_SETTINGS = {
   max_threads: 4,

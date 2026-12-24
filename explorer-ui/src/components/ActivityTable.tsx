@@ -101,7 +101,7 @@ export function ExternalAccountPill({ account }: { account: NonNullable<Activity
   useTagMapVersion()   // re-render when the viewer's tag map changes
   // A far end the chain names no address for: its words, never an avatar or a
   // shortened "address" that would read like an account.
-  if (account.label) return <span className="addr-pill muted" title="The chain names no single address for this side">{account.label}</span>
+  if (account.label) return <span className="addr-pill muted" title="No single address is known for this side">{account.label}</span>
   // Prefer the server-resolved canonical accountId: for an AccountId32 it
   // already equals `raw`, but for a bound-EVM AccountKey20 `raw` is the bare
   // H160, not the accountId user tags/avatars are keyed by — using `raw` there
@@ -314,7 +314,7 @@ export function subordinateActivityTarget(rows: ActivityRow[], extrinsicIndex: n
 // bobs where nothing else in the row moves; the bob stops under
 // prefers-reduced-motion (CSS).
 export function PoolChip() {
-  return <span className="pool-chip" role="img" aria-label="In the transaction pool" title="In the transaction pool — projected, not yet in any block">👾</span>
+  return <span className="pool-chip" role="img" aria-label="In the transaction pool" title="Waiting to be put in a block">👾</span>
 }
 
 // Conviction beside the side badge. It carries its own word because on a
@@ -323,7 +323,7 @@ export function PoolChip() {
 export function ConvictionTag({ conviction }: { conviction: string | null | undefined }) {
   const label = convictionLabel(conviction)
   if (!label) return null
-  return <span className="muted conviction-tag" title="Conviction — the lock multiplier applied to this vote">{label}</span>
+  return <span className="muted conviction-tag" title="Conviction: how many times the HDX counts in this vote. Above 1x, more means a longer lock.">{label}</span>
 }
 
 export function ActivityBadge({ r }: { r: ActivityRow }) {
@@ -375,7 +375,7 @@ function JuicerFlow({ r, headed }: { r: ActivityRow; headed?: boolean }) {
     const ltv = (b: number) => `${(b / 100).toFixed(1)}%`
     return (
       <span className="asset-flow">
-        {r.juicerLtvBefore != null && r.juicerLtvAfter != null && <span className="muted">Main LTV <span className="mono">{ltv(r.juicerLtvBefore)} → {ltv(r.juicerLtvAfter)}</span></span>}
+        {r.juicerLtvBefore != null && r.juicerLtvAfter != null && <span className="muted">Vault LTV <span className="mono">{ltv(r.juicerLtvBefore)} → {ltv(r.juicerLtvAfter)}</span></span>}
         {amount && <><span className="muted">·</span>{amount}<span className="muted">into the loop</span></>}
       </span>
     )
@@ -464,7 +464,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
     const recipient = r.fastRelay?.role === 'settlement' && r.fastRelay.recipient ? <AddrPill account={r.fastRelay.recipient} noCopy />
       : headed && r.who ? <AddrPill account={r.who} noCopy /> : null
     // A failed arrival credited nobody: say so beside the amount, which never landed.
-    const trapped = r.xcmTrapped ? <span className="badge fail" title="The message failed on Hydration; its assets sit in the asset trap and were not credited">trapped</span> : null
+    const trapped = r.xcmTrapped ? <span className="badge fail" title="The transfer failed on Hydration and nobody was credited">trapped</span> : null
     return <span className="asset-flow">{origin} → <HydrationBadge />{recipient}<AssetAmount asset={r.asset} raw={r.amount} />{trapped}{!headed && <JourneyChips r={r} />}</span>
   }
   if ((r.type === 'transfer' || r.type === 'xcm') && r.asset) {
@@ -521,7 +521,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
     const chain = chainName
       ? (r.xcswapDestTxUrl
         ? <a href={r.xcswapDestTxUrl} target="_blank" rel="noopener" data-no-hover="true"
-             title={`Settling transaction on ${chainName}`}><ChainBadge chain={chainName} /></a>
+             title={`Payout transaction on ${chainName}`}><ChainBadge chain={chainName} /></a>
         : <ChainBadge chain={chainName} />)
       : null
     const delivered = r.xcswapDestSymbol
@@ -574,7 +574,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
     // the whole budget and the asset it buys — there is no single limit to state.
     const limit = r.intentKind === 'dca'
       ? <><AssetAmount asset={r.assetIn} raw={r.amountIn} /> → <AssetChip asset={r.assetOut} /></>
-      : <>sell <AssetAmount asset={r.assetIn} raw={r.amountIn} /> for ≥ <AssetAmount asset={r.assetOut} raw={r.amountOut} /></>
+      : <>sell <AssetAmount asset={r.assetIn} raw={r.amountIn} /> for at least <AssetAmount asset={r.assetOut} raw={r.amountOut} /></>
     return <span className="asset-flow">{limit}
       {!headed && r.intentPartial && <span className="muted">partial fills</span>}
       {!headed && r.intentDeadline && <IntentDeadline iso={r.intentDeadline} now={now} />}
@@ -675,10 +675,10 @@ const TableRow = memo(function TableRow({ r, noActor, fresh, dcaExecutionLinks }
   const unfinalized = r.finalized === false && !mempool && !inFlight
   const nav = aid && !mempool ? rowNav(activityHref(r, aid)) : null
   const className = [nav?.className, dim ? 'dim' : null, fresh ? 'row-new' : null, unfinalized ? 'unfinalized' : null, inFlight ? 'in-flight' : null, mempool ? 'mempool' : null].filter(Boolean).join(' ') || undefined
-  const title = mempool ? 'In the transaction pool — the outcome shown is a dry-run projection, not yet in any block'
+  const title = mempool ? 'Waiting to be put in a block. The result shown is an estimate.'
     : inFlight ? r.journey?.status === 'delivered' ? 'Arrived in a block that is not final yet'
       : r.xcmDir === 'out' ? 'Sent from Hydration, not arrived on its destination yet' : 'Sent on its origin chain, not arrived on Hydration yet'
-    : unfinalized ? 'Awaiting finality — may still reorganize' : undefined
+    : unfinalized ? 'Not final yet, this can still change' : undefined
   const showExt = slug !== 'swap' && slug !== 'dca' && r.extrinsicIndex != null && !mempool
   return (
     <tr {...(nav ?? {})} className={className} title={title} {...(aid && !mempool && !inFlight ? { 'data-activity': `${slug}/${aid}` } : {})} {...(showExt ? { 'data-ext': `${r.blockHeight}-${r.extrinsicIndex}` } : {})}>
@@ -712,7 +712,7 @@ export function ActivityTable({ rows, noActor, now, live, anchorRef, loading, pe
   const fresh = useNewRows(keys, !!live)
   return (
     <RowClock.Provider value={now}><div className="panel"><LiveAnchor anchorRef={anchorRef} /><table className="tbl">
-      <thead><tr><th>Type</th>{!noActor && <th>Account</th>}<th>Activity</th><th className="r" title="Protocol Revenue — what this extrinsic paid to the protocol">P. Revenue</th><th className="r">Value</th><th className="r">Time</th></tr></thead>
+      <thead><tr><th>Type</th>{!noActor && <th>Account</th>}<th>Activity</th><th className="r" title="Protocol Revenue: what Hydration earned from this transaction">P. Revenue</th><th className="r">Value</th><th className="r">Time</th></tr></thead>
       <tbody {...pendingRows(pending)}>
         {loading && !rows.length ? <TableSkeleton cols={cols} rows={pageSize} />
           : error && !rows.length ? <ErrorRow cols={cols} title="Couldn’t load activity" error={error} onRetry={onRetry} />

@@ -24,11 +24,14 @@ export function journeyWaitsFor(j: Pick<JourneyDetail, 'status' | 'steps' | 'to'
   switch (j.status) {
     case 'sent':
       if (sent && !sent.finalized) return `Waiting for ${sent.chain} to finalize the transaction`
-      return j.guardians ? 'Waiting for the guardians to sign' : `On its way to ${j.to.chain}`
-    case 'signing': return `Waiting for ${Math.max(0, (j.guardians?.quorum ?? 0) - (j.guardians?.signed ?? 0))} more signatures`
-    case 'signed': return `Signed. Waiting to be redeemed on ${j.to.chain}`
+      return j.guardians ? 'Waiting for the bridge to sign' : `On its way to ${j.to.chain}`
+    case 'signing': {
+      const missing = Math.max(0, (j.guardians?.quorum ?? 0) - (j.guardians?.signed ?? 0))
+      return `Waiting for ${missing} more ${missing === 1 ? 'signature' : 'signatures'}`
+    }
+    case 'signed': return `Signed. Waiting to be paid out on ${j.to.chain}`
     case 'forwarded': return `Left ${last?.chain ?? 'the bridge'}, on its way to ${j.to.chain}`
-    case 'dropped': return `${sent?.chain ?? 'The origin chain'} dropped the transaction: its block was reorganized away`
+    case 'dropped': return `${sent?.chain ?? 'The origin chain'} dropped the transaction before it became final`
     case 'failed': return `Failed on ${last?.chain ?? 'the way'}`
     case 'unconfirmed': return `No arrival seen on ${j.to.chain}`
     case 'delivered': return `Delivered on ${j.to.chain}`
@@ -36,7 +39,7 @@ export function journeyWaitsFor(j: Pick<JourneyDetail, 'status' | 'steps' | 'to'
 }
 
 /** Of a transfer that goes on after the chain it is delivered to: how far it is seen. */
-export const onwardNote = (onward: string, delivered: string): string => `our view ends on ${delivered}; the payout on ${onward} is not tracked`
+export const onwardNote = (onward: string, delivered: string): string => `We can follow it to ${delivered} only, not the payout on ${onward}.`
 
 /** A message id short enough for a title: a VAA's sequence, or a topic's ends. */
 export function shortMessageId(id: string): string {

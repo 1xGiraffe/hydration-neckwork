@@ -609,7 +609,7 @@ export const ACTIVITY_PAGES: Record<string, { label: string; about: string }> = 
   'juicer-claim-surplus': { label: 'Juicer surplus claimed', about: 'the HOLLAR a finished withdrawal\'s later loop proceeds paid its owner' },
   'juicer-harvest': { label: 'Juicer harvest', about: 'the yield harvested from the PRIME loop and compounded into the vault, and the protocol share' },
   'juicer-rebalance': { label: 'Juicer rebalance', about: 'the vault\'s money-market LTV before and after, and the HOLLAR put into the PRIME loop' },
-  'juicer-delever': { label: 'Juicer de-lever', about: 'the PRIME loop\'s health factor before and after the keepers reduced its exposure' },
+  'juicer-delever': { label: 'Juicer debt repaid', about: 'the PRIME loop\'s health factor before and after the keepers reduced its exposure' },
   'juicer-lever': { label: 'Juicer loop levered', about: 'the HOLLAR the PRIME loop borrowed and the ICE intent that swaps it into PRIME' },
   'juicer-unlever': { label: 'Juicer loop unlevered', about: 'the PRIME the loop withdrew and the ICE intent that swaps it back to HOLLAR to repay' },
   'bil-deposit': { label: 'BIL deposit', about: 'the HOLLAR deposited into the Brazilian Invoice Loans vault, the BIL it minted and the depositor' },

@@ -56,7 +56,7 @@ function dashboard(over: Partial<BondDashboard> = {}): BondDashboard {
     ],
     totals: { issued: '1369715' + E18, soldForMoney: '843012' + E18, rolledOver: '241813' + E18, redeemed: '451847' + E18, outstanding: '917868' + E18, publicOutstanding: '631660' + E18, publicUsd: 624_831, holders: 65, buyers: 84, fills: 153 },
     pot: { account: acct('0x6d6f646c706c74626f6e64730000000000000000000000000000000000000000'), balance: '917868' + E18, outstanding: '917868' + E18, reconciled: true },
-    accounts: [{ role: 'Issuer — issued the bonds against its own underlying', account: TREASURY }],
+    accounts: [{ role: 'Issuer of the bonds', account: TREASURY }],
     ...over,
   }
 }
@@ -84,7 +84,7 @@ describe('the HOLLAR Bonds page', () => {
   it('has one h1 and the section outline under it', () => {
     const html = render(dashboard())
     expect(html.match(/<h1/g)?.length).toBe(1)
-    for (const t of ['Rounds', 'Implied yield', 'Sales per day', 'Redemption timeline', 'Holders', 'Activity', 'Accounts']) expect(html).toContain(t)
+    for (const t of ['Rounds', 'APR by purchase day', 'Sales per day', 'Redemptions per day', 'Holders', 'Activity', 'Accounts']) expect(html).toContain(t)
     // One page-level round selector, not one per section.
     expect(html.match(/aria-label="Round shown below"/g)?.length).toBe(1)
     expect(html).toMatch(/<h2[^>]*>Rounds/)
@@ -97,7 +97,7 @@ describe('the HOLLAR Bonds page', () => {
     // The fixed yield is the headline, its APR beside it, counted from the sale's opening.
     expect(html).toContain('2.0164%')
     expect(html).toContain('7.80% APR')
-    expect(html).toContain('face held outside the Treasury')
+    expect(html).toContain('outside the Treasury')
     expect(html).toContain('Owed to holders')
     expect(html).toContain('The Treasury’s own')
     expect(html).toContain('rolled')
@@ -105,11 +105,11 @@ describe('the HOLLAR Bonds page', () => {
 
   it('withholds the public split when the holders do not reconcile, rather than guessing', () => {
     const html = render(dashboard({ rounds: [round(1, 1_001_351, { publicOutstanding: null, issuerHeld: null })] }))
-    expect(html).toContain('the split is withheld')
+    expect(html).toContain('the split is not shown')
   })
 
   it('says when the pot does not hold the outstanding supply', () => {
-    expect(render(dashboard())).toContain('exactly the')
+    expect(render(dashboard())).toContain('exactly what is owed')
     expect(render(dashboard({ pot: { ...dashboard().pot, reconciled: false } }))).toContain('do <b>not</b> match')
   })
 })
@@ -141,7 +141,7 @@ describe('the Strategies tab bonds card', () => {
     expect(html).toContain('24 Nov 2026')
     expect(html).toContain('0.9965 of face')
     expect(html).toContain('8.10% APR')
-    expect(html).toMatch(/face 1(\.00)?k HOLLAR/)
+    expect(html).toMatch(/pays out 1(\.00)?k HOLLAR/)
     expect(renderToStaticMarkup(<BondPositions bonds={{ asOfBlock: 1, positions: [] }} />)).toBe('')
   })
 })
@@ -197,9 +197,8 @@ describe('the HDX Bonds page (LBP sales)', () => {
     const html = render(hdxDashboard(), 'hdx')
     expect(html.match(/<h1/g)?.length).toBe(1)
     expect(html).toContain('liquidity bootstrapping pool')
-    expect(html).toContain('15% → 60% DOT')
     expect(html).toContain('at the moment of each purchase')
-    expect(html).not.toContain('OTC fee of 0.1%')
+    expect(html).not.toContain('0.1% fee')
     // No Open-in-app link: the app no longer lists these.
     expect(html).not.toContain('Open in the Hydration app')
   })
@@ -207,8 +206,8 @@ describe('the HDX Bonds page (LBP sales)', () => {
   it('states each round by its discount, average price, APR as bought and what went unsold', () => {
     const html = render(hdxDashboard(), 'hdx')
     expect(html).toContain('28.00%')
-    expect(html).toContain('0.7200 HDX paid per bond on average')
-    expect(html).toContain('40.27% APR as bought')
+    expect(html).toContain('0.7200 HDX per bond on average')
+    expect(html).toContain('40.27% APR')
     expect(html).toContain('Unsold')
     expect(html).toContain('5 Nov 2023')
     expect(html).toContain('2% issue fee')
@@ -222,11 +221,11 @@ describe('the HDX Bonds page (LBP sales)', () => {
     expect(html).toContain('LBP sales')
     expect(html).toMatch(/<path d="M[^"]+"/)
     expect(html.match(/<circle /g)?.length).toBe(2)
-    expect(html).toContain('face · 1 HDX')
-    expect(html).not.toContain('Implied yield')
+    expect(html).toContain('paid back · 1 HDX')
+    expect(html).not.toContain('APR by purchase day')
     // A curve whose replay does not reconcile is withheld, never drawn.
     const off = render(hdxDashboard({ rounds: [hdxRound({ sales: [lbpSale({ lbp: { ...lbpSale().lbp!, reconciled: false } })] })] }), 'hdx')
-    expect(off).toContain('price curve is withheld')
+    expect(off).toContain('price line is not shown')
     expect(off).not.toMatch(/<path d="M/)
   })
 
@@ -235,12 +234,12 @@ describe('the HDX Bonds page (LBP sales)', () => {
     expect(html).toContain('Buyers')
     expect(html).toContain('86.3%')
     expect(html).toContain('47.61%')
-    expect(html).toContain('Sells back')
+    expect(html).toContain('<option value="sellbacks">Sold back')
     expect(html).not.toContain('Rollovers')
     expect(html).toContain('Bonds kept')
     // An OTC family has no sell-back and states bonds bought.
     const otc = render(dashboard())
-    expect(otc).not.toContain('Sells back')
+    expect(otc).not.toContain('value="sellbacks"')
     expect(otc).not.toContain('Bonds kept')
     expect(otc).not.toContain('sold some back')
     expect(otc).toContain('Bonds bought')

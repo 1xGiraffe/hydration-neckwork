@@ -97,13 +97,13 @@ describe('Protocol Revenue page (/revenue/protocol)', () => {
       { range: '30d', bucketSeconds: DAY, series: [], totals: { hdx: 0, usd: 0 }, allTime: { hdx: 0, usd: 0 } },
     )
     expect(empty).toContain('No protocol revenue recorded in this range yet.')
-    expect(empty).toContain('No attributable payers in this range yet.')
-    expect(empty).toContain('No staker distributions in this range yet.')
+    expect(empty).toContain('No payers in this range yet.')
+    expect(empty).toContain('Nothing shared with stakers in this range yet.')
   })
 
   it('renders the staker distributions with the recent month by default', () => {
     const html = render(fixture())
-    expect(html).toContain('Staker distributions')
+    expect(html).toContain('Shared with stakers')
     // Defaults to the 30d range: the four-cell ribbon carries the window pair
     // AND the all-time pair.
     expect(html).toContain('last 30 days')
@@ -116,7 +116,7 @@ describe('Protocol Revenue page (/revenue/protocol)', () => {
       expect(html).toContain(label)
     }
     // The section explains the boundary: incentive programmes are not fee revenue.
-    expect(html).toContain('Treasury incentive programmes')
+    expect(html).toContain('Treasury reward')
   })
 
   it('keeps one color per stream across every surface', () => {

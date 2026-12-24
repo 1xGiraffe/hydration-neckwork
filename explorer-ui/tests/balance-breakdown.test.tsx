@@ -62,14 +62,14 @@ describe('BalanceBreakdown', () => {
     expect(html).toContain('while voting/delegating')
     // statics lead with the reason, no product labels or "static" word
     expect(html).toContain('OTC')
-    expect(html).toContain('until pulled')
+    expect(html).toContain('until filled')
     expect(html).toContain('deposits')
-    expect(html).toContain('until cleared')
+    expect(html).toContain('until released')
     expect(html).not.toContain('OTC order')
     expect(html).not.toContain('static')
     // order: transferable ("free") → releasable → clearable statics →
     // still-cast votes → hard dated locks ascending
-    const order = ['free', 'unstake to free', 'until pulled', 'until cleared', 'while voting/delegating', 'if unstaked now']
+    const order = ['free', 'unstake to free', 'until filled', 'until released', 'while voting/delegating', 'if unstaked now']
     const idx = order.map(t => html.indexOf(t))
     expect(idx.every(i => i >= 0)).toBe(true)
     expect([...idx].sort((a, b) => a - b)).toEqual(idx)
@@ -87,7 +87,7 @@ describe('BalanceBreakdown', () => {
     expect(html).toContain('claim to free')
     expect(html).toMatch(/in \d+d/)
     expect(html).not.toMatch(/Mar 2027/)
-    expect(html).toContain('vests linearly')
+    expect(html).toContain('vests bit by bit')
     expect(html).toContain('linear-gradient')
   })
 
@@ -137,14 +137,14 @@ describe('BalanceBreakdown', () => {
         { kind: 'deposit', source: 'identity', amount: raw(30) },
       ],
     }))
-    expect(html).toContain('ICE intent')
+    expect(html).toContain('open orders')
     expect(html).toContain('until filled')
     expect(html).toContain('deposits')
     expect(html).not.toContain('ICE_int#')
     // Never the bare source string as a cause label.
     expect(html).not.toContain('>intent<')
     // Reading order: the order before the merged deposits.
-    expect(html.indexOf('ICE intent')).toBeLessThan(html.indexOf('deposits'))
+    expect(html.indexOf('open orders')).toBeLessThan(html.indexOf('deposits'))
   })
 })
 

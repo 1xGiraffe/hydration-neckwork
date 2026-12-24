@@ -17,7 +17,6 @@ import { gridRefine, payloadRefine } from '../utils/chartRefine'
 import { ChartTooltipRow as TipRow, DashboardAsOf, DashboardSectionTitle } from '../components/DashboardPrimitives'
 import type { ComponentProps } from 'react'
 import { monthDayLabel as mdLabel, monthLabel as monLabel } from '../utils/dashboardDates'
-import { useMediaQuery } from '../hooks/useMediaQuery'
 
 // Section titles are the page outline's h2s under its h1.
 const SecTitle = (p: Omit<ComponentProps<typeof DashboardSectionTitle>, 'as'>) => <DashboardSectionTitle {...p} as="h2" />
@@ -27,7 +26,10 @@ const SecTitle = (p: Omit<ComponentProps<typeof DashboardSectionTitle>, 'as'>) =
 // an unmapped one): without it those slices would be dropped from the chart while
 // still counting toward the envelope, so the bar would not sum to its own total.
 const UNLOCK_KEYS = ['gigahdx', 'vesting', 'vote', 'other'] as const
-const LOCK_LABELS: Record<string, string> = { vote: 'Vote', staking: 'Staking', gigahdx: 'GIGAHDX', vesting: 'Vesting', other: 'Other' }
+const LOCK_LABELS: Record<string, string> = { vote: 'Vote', staking: 'Legacy staking', gigahdx: 'GIGAHDX', vesting: 'Vesting', other: 'Other' }
+// The unlock series has no key of its own for legacy staking: it files it under `other`.
+const UNLOCK_LABELS: Record<string, string> = { ...LOCK_LABELS, other: 'Legacy staking & other' }
+const countOf = (n: number, noun: string) => `${F.int(n)} ${noun}${n === 1 ? '' : 's'}`
 // Sum of the first 4 weekly unlock buckets across all lock types (≤28 days out).
 // Folded over UNLOCK_KEYS rather than named one by one, so a cause added to the
 // series reaches this figure too instead of quietly dropping out of it.
@@ -53,12 +55,10 @@ const exactHdx = (raw: string | null | undefined, v: number) =>
 
 // What the ribbon's total is, and the chain's own counter beside it.
 function supplyTitle(s: HdxDashboard['supply']): string {
-  const total = `Total: every account's HDX (free + reserved) summed, ${exactHdx(s.totalRaw, s.totalHdx)} HDX.`
+  const total = `All HDX held by accounts: ${exactHdx(s.totalRaw, s.totalHdx)} HDX.`
   if (s.issuanceHdx == null) return total
   const at = s.issuanceBlock != null ? ` at block ${F.int(s.issuanceBlock)}` : ''
-  return `${total} The chain's TotalIssuance counter reads ${exactHdx(s.issuanceRaw, s.issuanceHdx)} HDX${at}. `
-    + 'It runs below the accounts\' sum by the dust of every account reaped since runtime 205: the runtime pays that dust '
-    + 'to the Treasury and also takes it off the counter.'
+  return `${total} The chain's own counter shows ${exactHdx(s.issuanceRaw, s.issuanceHdx)} HDX${at}; it leaves out tiny remainders of closed accounts.`
 }
 
 // 1. stat ribbon
@@ -74,7 +74,7 @@ function Ribbon({ d }: { d: HdxDashboard }) {
     { k: 'User-held supply', v: <Num v={d.supply.userHdx} />, s: <span title={supplyTitle(d.supply)}>of <Num v={d.supply.totalHdx} /> total</span> },
     { k: 'Locked', v: <Num v={d.locks.totalLockedHdx} />, s: `${d.locks.lockedPctOfUser.toFixed(1)}% of user-held` },
     { k: 'GIGAHDX locked', v: giga ? <Num v={giga.totalHdx} /> : '—' },
-    { k: 'Unlocking ≤28d', v: <Num v={near28d(d)} /> },
+    { k: 'Unlocking in 28 days', v: <Num v={near28d(d)} /> },
   ]
   return (
     <div className="ribbon standalone">
@@ -94,9 +94,11 @@ function Ribbon({ d }: { d: HdxDashboard }) {
 function GigaMarketSection({ d }: { d: HdxDashboard }) {
   const rows = d.gigaMarket
   if (!rows?.length) return null
+  // How far the market price is from the smoothed one liquidation uses (negative = below it).
+  const spotGapPct = d.gigaLiquidations ? (d.gigaLiquidations.spotPrice / d.gigaLiquidations.currentPrice - 1) * 100 : 0
   return (
     <>
-      <SecTitle title="GIGAHDX money market" subtitle="lend & borrow against staked HDX" />
+      <SecTitle title="GIGAHDX money market" subtitle="borrow against staked HDX" />
       <div className="pf-card">
         <div className="hdx-cards">
           {rows.map(r => {
@@ -113,14 +115,14 @@ function GigaMarketSection({ d }: { d: HdxDashboard }) {
                 <div className="hdx-card">
                   <div className="hk"><AssetIcon assetId={r.asset.assetId} iconAssetId={iconId} symbol={sym} size={16} parachainId={r.asset.parachainId} origin={r.asset.origin} /> {sym} supplied</div>
                   <div className="hv"><Num v={r.supplied} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>{sym}</span></div>
-                  <div className="hs">{r.suppliedUsd != null ? <Usd v={r.suppliedUsd} /> : '—'} · {F.int(r.suppliers)} suppliers</div>
+                  <div className="hs">{r.suppliedUsd != null ? <Usd v={r.suppliedUsd} /> : '—'} · {countOf(r.suppliers, 'supplier')}</div>
                 </div>
               )}
               {r.debt > 0 && (
                 <div className="hdx-card">
                   <div className="hk"><AssetIcon assetId={r.asset.assetId} iconAssetId={iconId} symbol={sym} size={16} parachainId={r.asset.parachainId} origin={r.asset.origin} /> {sym} borrowed</div>
                   <div className="hv"><Num v={r.debt} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>{sym}</span></div>
-                  <div className="hs">{r.debtUsd != null ? <Usd v={r.debtUsd} /> : '—'} · {F.int(r.borrowers)} borrowers</div>
+                  <div className="hs">{r.debtUsd != null ? <Usd v={r.debtUsd} /> : '—'} · {countOf(r.borrowers, 'borrower')}</div>
                 </div>
               )}
             </span>
@@ -130,17 +132,19 @@ function GigaMarketSection({ d }: { d: HdxDashboard }) {
         {d.gigaLiquidations && (
           <div style={{ marginTop: 18 }}>
             <div className="sec-title" style={{ marginBottom: 6 }}>Liquidation levels <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>
-              · <Num v={d.gigaLiquidations.points.reduce((a, p) => a + p.stHdx, 0)} /> GIGAHDX at risk across {d.gigaLiquidations.points.length} borrowers — how much becomes liquidatable as the HDX price falls
+              · collateral that can be liquidated as the HDX price falls, <Num v={d.gigaLiquidations.points.reduce((a, p) => a + p.stHdx, 0)} /> GIGAHDX from {countOf(d.gigaLiquidations.points.length, 'borrower')}
             </span></div>
             {/* The axis is stated against the money market's own price, because
                 that is the one liquidation is decided on. It is smoothed, so it
-                trails a sharp move — while it is above spot these positions
+                trails a sharp move: while it is above spot these positions
                 keep approaching liquidation with the market standing still, and
                 naming both prices is the only way that shows. */}
             <div className="hdx-note">
-              Levels are the money market's own price, which is what liquidation is decided on — now {fmtLiqPrice(d.gigaLiquidations.currentPrice)}.
-              {Math.abs(1 - d.gigaLiquidations.spotPrice / d.gigaLiquidations.currentPrice) >= 0.005 && (
-                <> Omnipool trades at {fmtLiqPrice(d.gigaLiquidations.spotPrice)}, {((1 - d.gigaLiquidations.spotPrice / d.gigaLiquidations.currentPrice) * 100).toFixed(1)}% lower: the oracle is smoothed and still catching up, so these positions keep closing on liquidation even if the market goes nowhere.</>
+              Liquidation uses the money market’s smoothed price, now {fmtLiqPrice(d.gigaLiquidations.currentPrice)}.
+              {Math.abs(spotGapPct) >= 0.5 && (
+                <> The market price is {fmtLiqPrice(d.gigaLiquidations.spotPrice)}, {Math.abs(spotGapPct).toFixed(1)}% {spotGapPct < 0
+                  ? 'lower, so the smoothed price can keep falling and bring liquidations closer even if the market stands still.'
+                  : 'higher.'}</>
               )}
             </div>
             <GigaLiquidationChart currentPrice={d.gigaLiquidations.currentPrice} points={d.gigaLiquidations.points} />
@@ -167,7 +171,7 @@ function HolderSection({ d }: { d: HdxDashboard }) {
   }))
   return (
     <>
-      <SecTitle title="Holder distribution" />
+      <SecTitle title="Holder distribution" subtitle="user accounts by size, share of user-held HDX" />
       <div className="pf-card">
         <ChartLegend items={segs.map(s => ({ label: s.label, color: s.color }))} />
         <ShareBar segments={segs} />
@@ -176,16 +180,16 @@ function HolderSection({ d }: { d: HdxDashboard }) {
             <div className="hdx-card" key={c.key}>
               <div className="hk">
                 <i style={{ background: cohortColor(c.key) }} />{c.label}
-                <span className="cohort-threshold" title={c.minPct > 0 ? `> ${compactAmount(c.minHdx)} HDX at current supply` : i > 0 ? `≤ ${compactAmount(d.cohorts[i - 1].minHdx)} HDX at current supply` : undefined}>
-                  {c.minPct > 0 ? `> ${c.minPct}% of supply` : i > 0 ? `≤ ${d.cohorts[i - 1].minPct}%` : ''}
+                <span className="cohort-threshold" title={c.minPct > 0 ? `More than ${c.minPct}% of total supply` : i > 0 ? `Up to ${d.cohorts[i - 1].minPct}% of total supply` : undefined}>
+                  {c.minPct > 0 ? `> ${compactAmount(c.minHdx)} HDX` : i > 0 ? `≤ ${compactAmount(d.cohorts[i - 1].minHdx)} HDX` : ''}
                 </span>
               </div>
               <div className="hv"><Num v={c.totalHdx} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HDX</span></div>
-              <div className="hs">{F.int(c.accounts)} accounts · {(c.totalHdx / user * 100).toFixed(1)}% share</div>
+              <div className="hs">{countOf(c.accounts, 'account')} · {(c.totalHdx / user * 100).toFixed(1)}% share</div>
             </div>
           ))}
         </div>
-        <div className="hdx-note">Protocol accounts (treasury, omnipool, staking pot) hold <Num v={d.supply.protocolHdx} /> — excluded from cohorts. The HDX locked in the Bonds pot for the <Link to={paths.bonds('hdx')}>HDX bonds</Link> still outstanding counts as their holders’ — each bond is owed 1 HDX.</div>
+        <div className="hdx-note">Protocol accounts (Treasury, Omnipool, staking pot) hold another <Num v={d.supply.protocolHdx} /> HDX, not shown here. HDX set aside for <Link to={paths.bonds('hdx')}>HDX bonds</Link> counts as the bond holders’.</div>
       </div>
     </>
   )
@@ -210,7 +214,7 @@ function LocksSection({ d }: { d: HdxDashboard }) {
         <span className="t-d">{lockLabel(t)}</span>
         <TipRow label="Accounts" value={F.int(t.accounts)} />
         <TipRow label="HDX" value={compactAmount(t.totalHdx)} />
-        <TipRow label="Of locked" value={(t.totalHdx / sum * 100).toFixed(1) + '%'} />
+        <TipRow label="Of all locks" value={(t.totalHdx / sum * 100).toFixed(1) + '%'} />
       </>
     ),
   }))
@@ -225,13 +229,13 @@ function LocksSection({ d }: { d: HdxDashboard }) {
             <div className="hdx-card" key={t.key}>
               <div className="hk"><i style={{ background: lockColor(t.key) }} />{lockLabel(t)}</div>
               <div className="hv"><Num v={t.totalHdx} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HDX</span></div>
-              <div className="hs">{F.int(t.accounts)} accounts</div>
+              <div className="hs">{countOf(t.accounts, 'account')}</div>
             </div>
           ))}
         </div>
         <div className="hdx-note">
-          Locks overlap on the same balance — net locked is <Num v={d.locks.totalLockedHdx} /> ({d.locks.lockedPctOfUser.toFixed(1)}% of user-held HDX).
-          {d.locks.vestedUnclaimedHdx > 0 && <> Vesting counts only HDX still on schedule — another <Num v={d.locks.vestedUnclaimedHdx} /> is vested but unclaimed and not counted.</>}
+          The same HDX can have several locks, so these add up to more than the <Num v={d.locks.totalLockedHdx} /> HDX locked in total.
+          {d.locks.vestedUnclaimedHdx > 0 && <> Another <Num v={d.locks.vestedUnclaimedHdx} /> HDX is vested but unclaimed, and not counted.</>}
         </div>
       </div>
     </>
@@ -259,11 +263,11 @@ function UnlocksSection({ d }: { d: HdxDashboard }) {
     return {
       key: `${b.fromTs}-${i}`,
       label: i > 0 && monthLabels[i] === monthLabels[i - 1] ? '' : monthLabels[i],
-      segments: keys.map(k => ({ key: k, label: LOCK_LABELS[k], color: lockColor(k), value: b[k] })),
+      segments: keys.map(k => ({ key: k, label: UNLOCK_LABELS[k], color: lockColor(k), value: b[k] })),
       tip: (
         <>
           <span className="t-d">{mdLabel(b.fromTs)} – {mdLabel(b.toTs)}</span>
-          {keys.map(k => <TipRow key={k} color={lockColor(k)} label={LOCK_LABELS[k]} value={compactAmount(b[k]) + ' HDX'} />)}
+          {keys.map(k => <TipRow key={k} color={lockColor(k)} label={UNLOCK_LABELS[k]} value={compactAmount(b[k]) + ' HDX'} />)}
           <TipRow label="Total" value={compactAmount(keys.reduce((s, k) => s + b[k], 0)) + ' HDX'} />
         </>
       ),
@@ -284,11 +288,11 @@ function UnlocksSection({ d }: { d: HdxDashboard }) {
   columns.push({
     key: 'later',
     label: 'later',
-    segments: NON_GIGA_KEYS.map(k => ({ key: k, label: LOCK_LABELS[k], color: lockColor(k), value: laterHdx[k] ?? 0 })),
+    segments: NON_GIGA_KEYS.map(k => ({ key: k, label: UNLOCK_LABELS[k], color: lockColor(k), value: laterHdx[k] ?? 0 })),
     tip: (
       <>
         <span className="t-d">Later{buckets.length ? ` (after ${mdLabel(buckets[buckets.length - 1].toTs)})` : ''}</span>
-        {NON_GIGA_KEYS.map(k => <TipRow key={k} color={lockColor(k)} label={LOCK_LABELS[k]} value={compactAmount(laterHdx[k] ?? 0) + ' HDX'} />)}
+        {NON_GIGA_KEYS.map(k => <TipRow key={k} color={lockColor(k)} label={UNLOCK_LABELS[k]} value={compactAmount(laterHdx[k] ?? 0) + ' HDX'} />)}
         <TipRow label="Total" value={compactAmount(NON_GIGA_KEYS.reduce((s, k) => s + (laterHdx[k] ?? 0), 0)) + ' HDX'} />
       </>
     ),
@@ -304,7 +308,7 @@ function UnlocksSection({ d }: { d: HdxDashboard }) {
           // the separator between units stays outside the nowrap span: inside
           // it the whole run was one line, 45px past a 390px viewport.
           <div className="hdx-note" style={{ marginTop: 0, marginBottom: 10 }}>
-            Claimable now, an unlock or claim call away —{' '}
+            Claimable now, once the owner unlocks, unstakes or claims:{' '}
             {nowKeys.map((k, i) => (
               <Fragment key={k}>
                 {i > 0 && ' · '}
@@ -313,20 +317,20 @@ function UnlocksSection({ d }: { d: HdxDashboard }) {
                     display: 'inline-block', width: 6, height: 6, borderRadius: '50%',
                     background: lockColor(k), marginRight: 5, verticalAlign: 'middle',
                   }} />
-                  {LOCK_LABELS[k]} <Num v={nowHdx[k] ?? 0} />
+                  {UNLOCK_LABELS[k]} <Num v={nowHdx[k] ?? 0} />
                 </span>
               </Fragment>
             ))}
             {nowKeys.length > 1 && <> (<Num v={nowTotal} /> total)</>}
           </div>
         )}
-        <ChartLegend items={UNLOCK_KEYS.map(k => ({ label: LOCK_LABELS[k], color: lockColor(k) }))} />
+        <ChartLegend items={UNLOCK_KEYS.map(k => ({ label: UNLOCK_LABELS[k], color: lockColor(k) }))} />
         <StackedColumnChart columns={columns} h={200} separatorAt={weeklyN} separatorCaption="weekly → monthly" />
         {gigaPending.count > 0 && (
           <div className="hdx-note">
-            GIGAHDX: {F.int(gigaPending.count)} pending unstakes · <Num v={gigaPending.totalHdx} /> HDX
-            {gigaPending.maturedCount > 0 ? <> · {F.int(gigaPending.maturedCount)} matured (<Num v={gigaPending.maturedHdx} /> HDX claimable)</> : ''}
-            {gigaPending.nextUnlockTs ? ` · next ${mdLabel(gigaPending.nextUnlockTs)}` : ''}
+            {countOf(gigaPending.count, 'GIGAHDX unstake')} not claimed yet (<Num v={gigaPending.totalHdx} /> HDX)
+            {gigaPending.maturedCount > 0 ? <> · {F.int(gigaPending.maturedCount)} ready to claim (<Num v={gigaPending.maturedHdx} /> HDX)</> : ''}
+            {gigaPending.nextUnlockTs ? ` · next unlock ${mdLabel(gigaPending.nextUnlockTs)}` : ''}
           </div>
         )}
       </div>
@@ -376,17 +380,17 @@ function FlowsSection({ d }: { d: HdxDashboard }) {
           <div className="mm-stat">
             <span className="k">Scheduled DCA buys</span>
             <span className="v">≈ <Num v={buy.hdxPerDay} />/day</span>
-            <span className="s"><Link className="hash" to={`${paths.asset(0)}?tab=dcas&side=buys`} title="The ongoing DCA orders buying HDX">{F.int(buy.orders)} orders</Link></span>
+            <span className="s"><Link className="hash" to={`${paths.asset(0)}?tab=dcas&side=buys`} title="The ongoing DCA orders buying HDX">{countOf(buy.orders, 'order')}</Link></span>
           </div>
           <div className="mm-stat">
             <span className="k">Scheduled DCA sells</span>
             <span className="v">≈ <Num v={sell.hdxPerDay} />/day</span>
-            <span className="s"><Link className="hash" to={`${paths.asset(0)}?tab=dcas&side=sells`} title="The ongoing DCA orders selling HDX">{F.int(sell.orders)} orders</Link></span>
+            <span className="s"><Link className="hash" to={`${paths.asset(0)}?tab=dcas&side=sells`} title="The ongoing DCA orders selling HDX">{countOf(sell.orders, 'order')}</Link></span>
           </div>
           <div className="mm-stat">
-            <span className="k">Potential unlock overhang (28d)</span>
+            <span className="k">Unlocking in 28 days</span>
             <span className="v"><Num v={near28d(d)} /></span>
-            <span className="s">weekly unlock buckets 1–4, all lock types</span>
+            <span className="s">HDX that becomes free to move</span>
           </div>
         </div>
       </div>
@@ -405,7 +409,7 @@ function yearAgo<T>(a: T[]): T | null { return a.length > 52 ? a[a.length - 53] 
 function deltaPp(now: number, then: number | null): string | null {
   if (then == null) return null
   const d = now - then
-  return `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}pp vs 12M ago`
+  return `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)} points vs 12M ago`
 }
 
 const OWNERSHIP_BANDS: { key: keyof HdxStructure['ownership']; label: string }[] = [
@@ -444,12 +448,12 @@ function OwnershipSection({ s }: { s: HdxStructure }) {
             <div className="hs">{deltaPp(t10Now, yearAgo(top10Share) ?? null) ?? '—'}</div>
           </div>
           <div className="hdx-card">
-            <div className="hk">Effective holders</div>
-            <div className="hv">{F.int(effNow)}</div>
-            <div className="hs">equal-size equivalent (1/HHI){effThen != null ? ` · ${effNow >= effThen ? '+' : '−'}${F.int(Math.abs(effNow - effThen))} vs 12M ago` : ''}</div>
+            <div className="hk">As concentrated as</div>
+            <div className="hv">{F.int(effNow)} <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>equal holders</span></div>
+            <div className="hs">{effThen != null ? `${effNow >= effThen ? '+' : '−'}${F.int(Math.abs(effNow - effThen))} vs 12M ago` : '—'}</div>
           </div>
           <div className="hdx-card">
-            <div className="hk"><i style={{ background: OWNERSHIP_COLORS.kraken }} />Kraken custody</div>
+            <div className="hk"><i style={{ background: OWNERSHIP_COLORS.kraken }} />Held by Kraken</div>
             <div className="hv"><Num v={last(o.kraken)} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HDX</span></div>
             <div className="hs">{pct1(last(o.kraken) / last(totalNow) * 100)} of total supply</div>
           </div>
@@ -460,11 +464,9 @@ function OwnershipSection({ s }: { s: HdxStructure }) {
           </div>
         </div>
         <div className="hdx-note">
-          Tranches rank user accounts only — the Treasury, module &amp; pool accounts and Kraken's tagged custody wallets are carved out above.
-          Kraken and pool accounts carry today's tags across the whole history.
-          Drag across the chart to zoom: a few days refine to hourly balances. Since June 2026 every account is re-observed daily, so a
-          zoom there refines only while its window stays within about a week of hourly rows; longer windows keep the weekly closes.
-          {s.backfilledAllocationHdx > 0 && <> Allocations minted later (<Num v={s.backfilledAllocationHdx} /> — growth pots, completed vesting) are counted in their band from the start, so realizing them on-chain doesn't read as new supply.</>}
+          Top 10 to smaller holders are user accounts only. Accounts known today as Kraken’s or as pools count as such for all years.
+          {s.backfilledAllocationHdx > 0 && <> <Num v={s.backfilledAllocationHdx} /> HDX created later (growth pots, completed vesting) is included from the start.</>}
+          {' '}Drag across a history chart to zoom in; a few days show hourly data.
         </div>
       </div>
     </>
@@ -489,27 +491,27 @@ const lastNum = (a: (number | null)[]): number | null => {
   return null
 }
 
-// 6b. supply sinks: staked HDX and the liquid float it leaves
+// 6b. user-held HDX: staked, and what is not (still under vote and vesting locks)
 function SupplySinksSection({ s }: { s: HdxStructure }) {
   const t = s.trends
   const staked: AreaSeries[] = [
-    { key: 'classic', label: 'Staking', color: 'var(--cat-stake)', values: t.stakedClassic.map(nonZero) },
+    { key: 'classic', label: LOCK_LABELS.staking, color: 'var(--cat-stake)', values: t.stakedClassic.map(nonZero) },
     { key: 'giga', label: 'GIGAHDX', color: lockColor('gigahdx'), values: t.stakedGiga.map(nonZero), hatch: true },
   ]
   const float: AreaSeries[] = [
-    { key: 'float', label: 'Liquid float', color: 'var(--cat-liquidity)', values: t.liquidFloat },
+    { key: 'float', label: 'Not staked', color: 'var(--cat-liquidity)', values: t.liquidFloat },
   ]
   const stakedNow = (lastNum(t.stakedClassic) ?? 0) + (lastNum(t.stakedGiga) ?? 0)
   const floatNow = lastNum(t.liquidFloat) ?? 0
   const floatStart = t.liquidFloat.find(v => v != null) ?? 0
   return (
     <>
-      <SecTitle title="Supply sinks" subtitle="staked HDX and the liquid float it leaves" />
+      <SecTitle title="Staked vs not staked" subtitle="of the HDX users hold" />
       <div className="pf-card">
-        <div className="sec-title" style={{ marginBottom: 6 }}>Staked HDX{trendSub('classic staking handed off to GIGAHDX in July 2026')}</div>
+        <div className="sec-title" style={{ marginBottom: 6 }}>Staked HDX{trendSub('GIGAHDX started in July 2026')}</div>
         <ChartLegend items={staked.map(x => ({ label: x.label, color: x.color }))} />
         <StackedAreaChart buckets={t.months} series={staked} h={190} zoomKey="zstk" refine={gridRefine(hdxWindow('staked'), staked, nonZero)} />
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Liquid float{trendSub('user-held HDX not locked in staking')}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Not staked{trendSub('can still be locked by votes or vesting')}</div>
         <StackedAreaChart buckets={t.months} series={float} h={160} showShare={false} zoomKey="zflt" refine={gridRefine(hdxWindow('float'), float)} />
         <div className="hdx-cards" style={{ marginTop: 14 }}>
           <div className="hdx-card">
@@ -518,14 +520,11 @@ function SupplySinksSection({ s }: { s: HdxStructure }) {
             <div className="hs">{(stakedNow / (stakedNow + floatNow) * 100).toFixed(1)}% of user-held supply</div>
           </div>
           <div className="hdx-card">
-            <div className="hk"><i style={{ background: 'var(--cat-liquidity)' }} />Liquid float</div>
+            <div className="hk"><i style={{ background: 'var(--cat-liquidity)' }} />Not staked</div>
             <div className="hv"><Num v={floatNow} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HDX</span></div>
             <div className="hs">{floatStart > 0 ? `−${((1 - floatNow / floatStart) * 100).toFixed(0)}% since ${monthYearShort(t.months[0])}` : '—'}</div>
           </div>
         </div>
-        <div className="hdx-note">Staked HDX stays in its owner's wallet under a lock, so both series live inside user-held supply.
-          The float still carries vote and vesting locks — this is the unstaked share, not free-to-sell supply. Monthly points read the
-          float at the close of the week holding the month's last day; drag across either chart to zoom, down to hourly.</div>
       </div>
     </>
   )
@@ -534,8 +533,6 @@ function SupplySinksSection({ s }: { s: HdxStructure }) {
 // 6c. cost basis & accumulation
 function CostBasisSection({ s }: { s: HdxStructure }) {
   const t = s.trends
-  // "Treasury bought back" wraps the card badge at 390px — shorten on phones.
-  const narrow = useMediaQuery('(max-width: 720px)')
   const priceLines: AreaSeries[] = [
     { key: 'market', label: 'Market price', color: 'var(--accent)', values: t.marketPrice },
     { key: 'realized', label: 'Cost basis', color: 'var(--neutral-cool)', values: t.realizedPrice },
@@ -546,50 +543,47 @@ function CostBasisSection({ s }: { s: HdxStructure }) {
     { key: 'buyback', label: 'Bought back', color: 'var(--green-text)', values: t.buybackHdx },
   ]
   const whaleLine: AreaSeries[] = [
-    { key: 'top100', label: 'Top-100 share', color: cohortColor('whale'), values: t.top100Share },
+    { key: 'top100', label: 'Top 100 share', color: cohortColor('whale'), values: t.top100Share },
   ]
   const kraken: AreaSeries[] = [
-    { key: 'kraken', label: 'Kraken custody', color: OWNERSHIP_COLORS.kraken, values: t.krakenHdx.map(nonZero) },
+    { key: 'kraken', label: 'Kraken', color: OWNERSHIP_COLORS.kraken, values: t.krakenHdx.map(nonZero) },
   ]
   const buybackNow = lastNum(t.buybackHdx) ?? 0
   const krakenNow = lastNum(t.krakenHdx) ?? 0
   const krakenPeak = Math.max(...t.krakenHdx.map(v => v ?? 0))
   return (
     <>
-      <SecTitle title="Cost basis & accumulation" subtitle="what holders paid, and who is soaking up supply" />
+      <SecTitle title="Cost basis & large holders" subtitle="what holders paid, and what the largest accounts hold" />
       <div className="pf-card">
-        <div className="sec-title" style={{ marginBottom: 6 }}>Price vs cost basis{trendSub('the aggregate price user-held HDX was acquired at')}</div>
+        <div className="sec-title" style={{ marginBottom: 6 }}>Price vs cost basis{trendSub('estimated average price holders paid')}</div>
         <ChartLegend items={priceLines.map(x => ({ label: x.label, color: x.color }))} />
         <MultiLineChart buckets={t.months} series={priceLines} h={190} yFmt={v => `$${v.toFixed(4)}`} floorZero zoomKey="zpvc"
           refine={gridRefine(hdxWindow('priceCost'), priceLines)} />
         <div className="hdx-cards" style={{ marginTop: 14 }}>
           <div className="hdx-card">
-            <div className="hk"><i style={{ background: 'var(--accent)' }} />Price / cost basis</div>
+            <div className="hk"><i style={{ background: 'var(--accent)' }} />Price ÷ cost basis</div>
             <div className="hv">{mvrv != null ? mvrv.toFixed(2) : '—'}</div>
-            <div className="hs">{mvrv != null ? (mvrv >= 1 ? `holders are ${((mvrv - 1) * 100).toFixed(0)}% in profit in aggregate` : `holders are ${((1 - mvrv) * 100).toFixed(0)}% underwater in aggregate`) : ''}</div>
+            <div className="hs">{mvrv != null ? (mvrv >= 1 ? `price is ${((mvrv - 1) * 100).toFixed(0)}% above what holders paid` : `price is ${((1 - mvrv) * 100).toFixed(0)}% below what holders paid`) : ''}</div>
           </div>
           <div className="hdx-card">
-            <div className="hk"><i style={{ background: 'var(--green)' }} />{narrow ? 'Treasury BB' : 'Treasury bought back'}</div>
+            <div className="hk"><i style={{ background: 'var(--green)' }} />Treasury buyback</div>
             <div className="hv"><Num v={buybackNow} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HDX</span></div>
-            <div className="hs">protocol revenue recycled into HDX since Oct 2024</div>
+            <div className="hs">bought with protocol revenue since Oct 2024</div>
           </div>
           <div className="hdx-card">
-            <div className="hk"><i style={{ background: OWNERSHIP_COLORS.kraken }} />Kraken custody</div>
+            <div className="hk"><i style={{ background: OWNERSHIP_COLORS.kraken }} />Held by Kraken</div>
             <div className="hv"><Num v={krakenNow} /> <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>HDX</span></div>
             <div className="hs">−{krakenPeak > 0 ? ((1 - krakenNow / krakenPeak) * 100).toFixed(0) : 0}% from its <Num v={krakenPeak} /> peak</div>
           </div>
         </div>
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Treasury buyback{trendSub('cumulative HDX the protocol bought with protocol revenue')}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Treasury buyback{trendSub('total HDX bought with protocol revenue')}</div>
         <StackedAreaChart buckets={t.months} series={buyback} h={160} showShare={false} zoomKey="zbb" refine={gridRefine(hdxWindow('buyback'), buyback)} />
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Top-100 share of user supply{trendSub('whales have re-accumulated since the 2025 trough')}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Top 100 holders{trendSub('their share of user-held HDX')}</div>
         <MultiLineChart buckets={t.months} series={whaleLine} h={160} yFmt={v => `${v.toFixed(1)}%`} zoomKey="zt100" refine={gridRefine(hdxWindow('top100'), whaleLine)} />
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Kraken custody{trendSub('HDX on the tagged exchange wallets — halved from the 2024 peak')}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Held by Kraken{trendSub('in its known accounts on Hydration')}</div>
         <StackedAreaChart buckets={t.months} series={kraken} h={160} showShare={false} zoomKey="zkr" refine={gridRefine(hdxWindow('kraken'), kraken, nonZero)} />
-        <div className="hdx-note">Cost basis is account-level: balance increases are booked at that week's close (pre-price-era holdings at the
-          first known close), decreases release cost proportionally — wallet moves therefore re-book at current prices.
-          Kraken custody counts the tagged hot wallets on Hydration, not the exchange's global books.
-          Drag across any chart to zoom, down to hourly. The cost basis is booked at each week's close, so a zoom shows it stepping
-          weekly under the finer market price rather than inventing a basis between closes.</div>
+        <div className="hdx-note">Cost basis is an estimate: HDX an account receives counts at that week’s market price (HDX from before the first known
+          price, at that price). Moving HDX between your own accounts therefore resets it.</div>
       </div>
     </>
   )
@@ -601,11 +595,11 @@ function ParticipationSection({ s }: { s: HdxStructure }) {
   const govCols: StackColumn[] = t.gov.quarters.map((q, i) => ({
     key: q,
     label: i % 2 === 0 ? quarterLabel(q) : '',
-    segments: [{ key: 'gov', label: 'Capital voting', color: 'var(--cat-vote)', value: t.gov.capital[i] }],
+    segments: [{ key: 'gov', label: 'HDX voting', color: 'var(--cat-vote)', value: t.gov.capital[i] }],
     tip: (
       <>
         <span className="t-d">{quarterLabel(q)}</span>
-        <TipRow color="var(--cat-vote)" label="Capital voting" value={compactAmount(t.gov.capital[i]) + ' HDX'} />
+        <TipRow color="var(--cat-vote)" label="HDX voting" value={compactAmount(t.gov.capital[i]) + ' HDX'} />
         <TipRow label="Voters" value={F.int(t.gov.voters[i])} />
       </>
     ),
@@ -618,20 +612,18 @@ function ParticipationSection({ s }: { s: HdxStructure }) {
     tip: (
       <>
         <span className="t-d">{monthYearShort(m)}</span>
-        <TipRow color="var(--neutral-cool)" label="Unique traders" value={F.int(t.traders[i] ?? 0)} />
+        <TipRow color="var(--neutral-cool)" label="Traders" value={F.int(t.traders[i] ?? 0)} />
       </>
     ),
   }))
   return (
     <>
-      <SecTitle title="Participation" subtitle="who shows up — capital in governance, wallets on the market" />
+      <SecTitle title="Participation" subtitle="voting and trading" />
       <div className="pf-card">
-        <div className="sec-title" style={{ marginBottom: 6 }}>Capital in governance{trendSub('each voter counted once per quarter at their largest vote')}</div>
+        <div className="sec-title" style={{ marginBottom: 6 }}>HDX used to vote{trendSub('per quarter, each voter counted once at their largest vote')}</div>
         <StackedColumnChart columns={govCols} h={180} />
-        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Monthly active traders{trendSub('unique wallets trading HDX — activity has concentrated into fewer, larger hands')}</div>
+        <div className="sec-title" style={{ margin: '18px 0 6px' }}>Monthly traders{trendSub('accounts that traded HDX, without protocol accounts')}</div>
         <StackedColumnChart columns={traderCols} h={160} yFmt={v => F.int(Math.round(v))} />
-        <div className="hdx-note">Trader counts exclude module accounts. Governance capital spans Democracy and OpenGov;
-          the same capital voting on many referenda in a quarter is counted once, at its largest single vote.</div>
       </div>
     </>
   )
@@ -655,9 +647,7 @@ function LoyaltySection({ s }: { s: HdxStructure }) {
       <div className="pf-card">
         <ChartLegend items={series.map(b => ({ label: b.label, color: b.color }))} />
         <StackedAreaChart buckets={s.weeks} series={series} h={220} zoomKey="zhodl" refine={gridRefine(hdxWindow('loyalty'), series, positive)} />
-        <div className="hdx-note">Age counts from an account's first nonzero HDX balance — an account that exits and returns keeps its
-          original age, and a wallet that empties into a single fresh wallet passes its age on, so moving between own wallets counts as continuous holding.
-          Ages are counted in whole weeks, so a zoom refines the balances while a band boundary still moves at a Monday.</div>
+        <div className="hdx-note">Counted from when an account first held HDX. Selling everything and coming back keeps the age, and so does moving it all to one new account.</div>
       </div>
     </>
   )
@@ -691,7 +681,6 @@ function ChurnSection({ churn }: { churn: NonNullable<HdxDashboard['churn']> }) 
       <div className="pf-card">
         <ChartLegend items={[{ label: 'New', color: 'var(--green-text)' }, { label: 'Exited', color: 'var(--red-text)' }]} />
         <MirroredBarChart data={bars} h={160} xTicks={ticks} zoomKey="zchurn" refine={refineChurn} />
-        <div className="hdx-note">Drag across this chart or the buys and sells above to zoom; a few days refine to hourly bars.</div>
       </div>
     </>
   )
@@ -726,8 +715,8 @@ function MoversSection({ d }: { d: HdxDashboard }) {
     <>
       <SecTitle title="Top movers" subtitle="last 7 days" />
       <div className="cols hdx-movers">
-        <MoversPanel title="Accumulators" rows={d.topMovers.accumulators} />
-        <MoversPanel title="Distributors" rows={d.topMovers.distributors} />
+        <MoversPanel title="Largest net buyers" rows={d.topMovers.accumulators} />
+        <MoversPanel title="Largest net sellers" rows={d.topMovers.distributors} />
       </div>
     </>
   )
@@ -744,16 +733,16 @@ function HdxSkeleton() {
   return (
     <>
       <ChartSkeleton h={78} />
-      <SecTitle title="Holder distribution" /><ChartSkeleton h={230} />
+      <SecTitle title="Holder distribution" subtitle="user accounts by size, share of user-held HDX" /><ChartSkeleton h={230} />
       <SecTitle title="Who holds HDX" subtitle="weekly since Jul 2022" /><ChartSkeleton h={480} />
-      <SecTitle title="Supply sinks" subtitle="staked HDX and the liquid float it leaves" /><ChartSkeleton h={430} />
+      <SecTitle title="Staked vs not staked" subtitle="of the HDX users hold" /><ChartSkeleton h={430} />
       <SecTitle title="Locks" /><ChartSkeleton h={230} />
       <SecTitle title="Upcoming unlocks" /><ChartSkeleton h={280} />
       <SecTitle title="Buys vs sells" subtitle="last 60 days" /><ChartSkeleton h={250} />
       <SecTitle title="New vs exited holders" subtitle="weekly" /><ChartSkeleton h={210} />
       <SecTitle title="Holder loyalty" subtitle="how long user-held HDX has been held" /><ChartSkeleton h={280} />
-      <SecTitle title="Cost basis & accumulation" subtitle="what holders paid, and who is soaking up supply" /><ChartSkeleton h={640} />
-      <SecTitle title="Participation" subtitle="who shows up — capital in governance, wallets on the market" /><ChartSkeleton h={400} />
+      <SecTitle title="Cost basis & large holders" subtitle="what holders paid, and what the largest accounts hold" /><ChartSkeleton h={640} />
+      <SecTitle title="Participation" subtitle="voting and trading" /><ChartSkeleton h={400} />
       <SecTitle title="Top movers" subtitle="last 7 days" /><ChartSkeleton h={240} />
     </>
   )
@@ -766,7 +755,7 @@ export function Hdx() {
     <div className="wrap">
       <div className="page-head">
         <Crumbs items={[{ label: 'Home', to: paths.dashboard() }, { label: 'HDX' }]} />
-        <h1 className="page-title">HDX <span className="sub">native token · supply, locks, unlocks & flow</span></h1>
+        <h1 className="page-title">HDX <span className="sub">native token · supply, holders, locks & trading</span></h1>
       </div>
       <AssetFamilyNav />
       {isError
@@ -779,7 +768,7 @@ export function Hdx() {
             {data.structure ? <>
               <OwnershipSection s={data.structure} />
               <SupplySinksSection s={data.structure} />
-            </> : <HistoryPending titles={[['Who holds HDX', 480], ['Supply sinks', 430]]} />}
+            </> : <HistoryPending titles={[['Who holds HDX', 480], ['Staked vs not staked', 430]]} />}
             <LocksSection d={data} />
             <UnlocksSection d={data} />
             <GigaMarketSection d={data} />
@@ -789,7 +778,7 @@ export function Hdx() {
               <LoyaltySection s={data.structure} />
               <CostBasisSection s={data.structure} />
               <ParticipationSection s={data.structure} />
-            </> : <HistoryPending titles={[['Holder loyalty', 280], ['Cost basis & accumulation', 640], ['Participation', 400]]} />}
+            </> : <HistoryPending titles={[['Holder loyalty', 280], ['Cost basis & large holders', 640], ['Participation', 400]]} />}
             <MoversSection d={data} />
           </>
         )}

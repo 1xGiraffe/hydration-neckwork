@@ -18,7 +18,7 @@ describe('limitBinding', () => {
   it('names a ceiling far above market as not binding, and says what is', () => {
     const b = limitBinding(670)
     expect(b?.kind).toBe('not-binding')
-    expect(b?.label).toBe('not binding')
+    expect(b?.label).toBe('no effect now')
     expect(b?.title).toContain('670×')
     // The point of the flag: it must name the real constraint, not just the fact.
     expect(b?.title).toContain('slippage')

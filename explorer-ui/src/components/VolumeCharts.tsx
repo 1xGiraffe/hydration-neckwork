@@ -68,11 +68,11 @@ function SecTitle({ title, sub }: { title: string; sub?: ReactNode }) {
 
 /** The window's volume over the mean value pooled across it, explained on hover. */
 function volumeTvlTitle(label: string, days: number, meanTvlUsd: number | null | undefined): string {
-  if (days === 1) return `${label} volume over the current TVL`
+  if (days === 1) return `${label} volume as a share of the current TVL`
   const span = days === 365 ? '12 months' : `${days} days`
   return meanTvlUsd != null
-    ? `${label} volume over the mean TVL across the ${span} (${F.usd(meanTvlUsd)})`
-    : `${label} volume over the mean TVL across the ${span}`
+    ? `${label} volume as a share of the average TVL over ${span} (${F.usd(meanTvlUsd)})`
+    : `${label} volume as a share of the average TVL over ${span}`
 }
 
 // ── asset page ────────────────────────────────────────────────────────────────
@@ -83,7 +83,7 @@ function volumeTvlTitle(label: string, days: number, meanTvlUsd: number | null |
  * page counts aDOT). Headline all time, the strip the window totals, one neutral
  * bar per bucket whose hover splits it by venue. Hidden when the asset never traded.
  */
-export function AssetVolumeSection({ assetId, symbol }: { assetId: number; symbol: string }) {
+export function AssetVolumeSection({ assetId, symbol, inLending }: { assetId: number; symbol: string; inLending?: boolean }) {
   const q = useAssetVolume(assetId)
   const d = q.data
   const bands = useMemo(() => (d ? venueBands(d.chart) : []), [d])
@@ -103,7 +103,7 @@ export function AssetVolumeSection({ assetId, symbol }: { assetId: number; symbo
         ]} />
         <StackedBarChart bare fill={VOLUME_BAR_COLOR} buckets={d.chart.buckets} series={bands} yFmt={F.usd} zoomKey="zvol" refine={refine}
           tipLabel={volumeTipLabelAt(d.asOf)} totalLabel="All venues" />
-        <div className="hdx-note">Counts both sides of every swap {symbol} is in; aToken wraps are not volume.</div>
+        <div className="hdx-note">All {symbol} bought and sold in swaps.{inLending && ' Moving it in or out of lending is not counted.'}</div>
       </div>
     </>
   )
@@ -171,7 +171,6 @@ export function PoolVolumeSection({ poolId }: { poolId: number }) {
       <div className="pf-card">
         <PoolVolumeHead allTimeUsd={d.allTime.volumeUsd} kpis={d.kpis} />
         <AreaChart bars data={data} dates={d.chart.buckets} h={180} floor={0} color={VOLUME_BAR_COLOR} zoomKey={POOL_ZOOM_KEY} refine={refine} />
-        <div className="hdx-note">Every swap in this pool counts once; a route through two pools counts in both.</div>
       </div>
     </>
   )
@@ -199,9 +198,7 @@ export function OmnipoolVolumeSection() {
         <ChartLegend items={bands.map(b => ({ label: b.label, color: b.color }))} />
         <StackedBarChart bare buckets={d.chart.buckets} series={bands} yFmt={F.usd} zoomKey={POOL_ZOOM_KEY} refine={refine}
           tipLabel={volumeTipLabelAt(d.asOf)} totalLabel="Omnipool volume" />
-        <div className="hdx-note" title="Its two hub hops are one swap; the bands split each bar by the assets' share of the value bought and sold in it.">
-          Each swap counts once, at the value it bought; a route through another pool also counts there.
-        </div>
+        <div className="hdx-note">Each swap counts once, split between the assets bought and sold.</div>
       </div>
     </>
   )
@@ -235,7 +232,7 @@ export function VolumeTvlSection({ d, points: pointsProp, refine: refineProp, fe
   const mean: Record<WindowKey, number | null> = { d1: d.tvlUsd, d7: d.meanTvl7dUsd, d30: d.meanTvl30dUsd, d365: d.meanTvl365dUsd }
   return (
     <>
-      <SecTitle title="Volume / TVL" sub="each bucket's volume over the TVL at its end, never annualised" />
+      <SecTitle title="Volume / TVL" sub="100% means the pool traded as much as it holds" />
       <div className="pf-card">
         <FigureHead now={fmtVolumeTvl(d.volumeTvl.d7)} nowTitle={volumeTvlTitle('7D', 7, d.meanTvl7dUsd)} items={WINDOWS.map(w => ({
           label: w.label, value: fmtVolumeTvl(d.volumeTvl[w.key]), title: volumeTvlTitle(w.label, w.days, mean[w.key]),

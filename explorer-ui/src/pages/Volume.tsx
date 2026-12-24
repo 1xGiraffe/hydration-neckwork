@@ -24,6 +24,8 @@ const RANGES: { key: VolumeRange; label: string; caption: string; param: string 
   { key: '1y', label: '12M', caption: 'last 12 months, weekly', param: '12m' },
   { key: 'all', label: 'All', caption: 'all time, fortnightly', param: 'all' },
 ]
+// What the short venue names stand for, beside them in the table.
+const VENUE_NOTE: Record<string, string> = { xyk: 'isolated pools', otc: 'direct offers', hsm: 'HOLLAR Stability Module' }
 const rangeOfParam = (raw: string): VolumeRange => (raw === '12m' || raw === '1y' ? '1y' : raw === 'all' ? 'all' : '30d')
 
 function Card({ k, v, s }: { k: string; v: ReactNode; s?: ReactNode }) {
@@ -113,24 +115,24 @@ export function Volume() {
 
       <div className="hdx-cards" style={{ marginTop: 0 }}>
         {d ? <>
-          <Card k="Routed volume · 24H" v={<Usd v={d.routed.d1.volumeUsd} />} s={<ChangeLine s={d.routed.d1} tail={<> · {F.int(d.routedTrades.d1)} trades</>} />} />
-          <Card k="Routed volume · 7D" v={<Usd v={d.routed.d7.volumeUsd} />} s={<ChangeLine s={d.routed.d7} tail={<> · {F.int(d.routedTrades.d7)} trades</>} />} />
-          <Card k="Routed volume · 30D" v={<Usd v={d.routed.d30.volumeUsd} />} s={<ChangeLine s={d.routed.d30} tail={<> · {F.int(d.routedTrades.d30)} trades</>} />} />
-          <Card k="Venue volume · 24H" v={<Usd v={d.venueTotal.d1.volumeUsd} />} s={<>every swap in every pool it touched · 7D <Usd v={d.venueTotal.d7.volumeUsd} /></>} />
+          <Card k="Trading volume · 24H" v={<Usd v={d.routed.d1.volumeUsd} />} s={<ChangeLine s={d.routed.d1} tail={<> · {F.int(d.routedTrades.d1)} trades</>} />} />
+          <Card k="Trading volume · 7D" v={<Usd v={d.routed.d7.volumeUsd} />} s={<ChangeLine s={d.routed.d7} tail={<> · {F.int(d.routedTrades.d7)} trades</>} />} />
+          <Card k="Trading volume · 30D" v={<Usd v={d.routed.d30.volumeUsd} />} s={<ChangeLine s={d.routed.d30} tail={<> · {F.int(d.routedTrades.d30)} trades</>} />} />
+          <Card k="Pool volume · 24H" v={<Usd v={d.venueTotal.d1.volumeUsd} />} s={<>a trade through two pools counts in both · 7D <Usd v={d.venueTotal.d7.volumeUsd} /></>} />
         </> : [0, 1, 2, 3].map(i => <div key={i} className="hdx-card"><ChartSkeleton h={56} /></div>)}
       </div>
 
-      <SecTitle title="By venue" subtitle="venue volume, last 7 days" />
+      <SecTitle title="By pool type" subtitle="pool volume, last 7 days" />
       <div className="pf-card">
         {!d ? <ChartSkeleton h={60} /> : segments.length === 0 ? <div className="rev-empty">Nothing traded in the last 7 days.</div> : <>
           <ChartLegend items={segments.map(s => ({ label: s.label, color: s.color }))} />
           <ShareBar segments={segments} h={30} />
           <table className="tbl vol-venue-tbl" style={{ marginTop: 14 }}>
-            <thead><tr><th>Venue</th><th className="r">24H</th><th className="r">7D</th><th className="r">30D</th><th className="r">12M</th><th className="r">7D change</th></tr></thead>
+            <thead><tr><th>Pool type</th><th className="r">24H</th><th className="r">7D</th><th className="r">30D</th><th className="r">12M</th><th className="r">7D change</th></tr></thead>
             <tbody>
               {venues.filter(v => v.kpis.d365.volumeUsd > 0).map(v => (
                 <tr key={v.venue}>
-                  <td data-label="Venue"><span className="rev-dot" style={{ background: venueColor(v.venue), marginRight: 8 }} />{venueLabel(v.venue)}</td>
+                  <td data-label="Pool type"><span className="rev-dot" style={{ background: venueColor(v.venue), marginRight: 8 }} />{venueLabel(v.venue)}{VENUE_NOTE[v.venue] && <span className="muted"> · {VENUE_NOTE[v.venue]}</span>}</td>
                   <td data-label="24H" className="r mono"><Usd v={v.kpis.d1.volumeUsd} /></td>
                   <td data-label="7D" className="r mono"><Usd v={v.kpis.d7.volumeUsd} /></td>
                   <td data-label="30D" className="r mono"><Usd v={v.kpis.d30.volumeUsd} /></td>
@@ -144,7 +146,7 @@ export function Volume() {
       </div>
 
       <div className="sec-title-row">
-        <SecTitle title="History" subtitle={`venue volume, ${caption}`} />
+        <SecTitle title="History" subtitle={`pool volume, ${caption}`} />
         <div className="tabs" role="tablist" aria-label="Timeframe">
           {RANGES.map(r => (
             <button key={r.key} role="tab" aria-selected={range === r.key} className={range === r.key ? 'tab active' : 'tab'}
@@ -158,17 +160,17 @@ export function Volume() {
         {!d ? <ChartSkeleton h={220} /> : bands.length === 0 ? <div className="rev-empty">Nothing traded in this range.</div> : <>
           <ChartLegend items={bands.map(b => ({ label: b.label, color: b.color }))} />
           <StackedBarChart bare key={range} buckets={d.chart.buckets} series={bands} yFmt={F.usd} zoomKey="zvolp"
-            refine={refine} tipLabel={volumeTipLabelAt(d.asOf)} totalLabel="Venue volume" />
-          <div className="hdx-note" title="Venue volume counts every swap once in each pool it executed in. Routed volume, in the cards above, counts each trade once, netted across its route. Drag across the chart to zoom; a few days refine to hourly bars.">
-            A route counts in every pool it touched, so the bars stand taller than routed volume.
+            refine={refine} tipLabel={volumeTipLabelAt(d.asOf)} totalLabel="Pool volume" />
+          <div className="hdx-note" title="Trading volume, in the cards above, counts each trade once. Drag across the chart to zoom in.">
+            A trade through two pools counts in both, so this is higher than trading volume.
           </div>
         </>}
       </div>
 
-      <SecTitle title="Top pools" subtitle="venue volume, last 7 days" />
+      <SecTitle title="Top pools" subtitle="pool volume, last 7 days" />
       <div className="panel">
         <table className="tbl vol-pools-tbl">
-          <thead><tr><th style={{ width: 40 }}>#</th><th>Pool</th><th className="r">7D volume</th><th className="r">TVL</th><th className="r" title="7-day volume over the pool's mean TVL across the 7 days">7D volume / TVL</th></tr></thead>
+          <thead><tr><th style={{ width: 40 }}>#</th><th>Pool</th><th className="r">7D volume</th><th className="r">TVL</th><th className="r" title="7-day volume as a share of the pool's average TVL over those days">7D volume / TVL</th></tr></thead>
           <tbody>
             {!d ? <TableSkeleton cols={5} rows={10} /> : !d.topPools.length ? <EmptyRow cols={5}>No pool traded in the last 7 days</EmptyRow> : d.topPools.map((p, i) => {
               const to = poolHref(p)
@@ -188,10 +190,10 @@ export function Volume() {
 
       <div className="rev-grid">
         <div>
-          <SecTitle title="Top assets" subtitle="asset volume, last 7 days" />
+          <SecTitle title="Top assets" subtitle="bought and sold, last 7 days" />
           <div className="panel">
             <table className="tbl">
-              <thead><tr><th>Asset</th><th className="r">7D volume</th><th className="r" title="Share of the 7D venue volume (all venues) in which the asset was one of the two sides. Every swap has two assets, so the shares add up to about 200 %; an asset in every swap would be at 100 %.">Share</th></tr></thead>
+              <thead><tr><th>Asset</th><th className="r">7D volume</th><th className="r" title="How much of all pool volume had this asset on one side">Share</th></tr></thead>
               <tbody>
                 {!d ? <TableSkeleton cols={3} rows={10} /> : !d.topAssets.length ? <EmptyRow cols={3}>No asset traded in the last 7 days</EmptyRow> : d.topAssets.map(a => (
                   <tr key={a.asset.assetId} {...rowNav(paths.asset(a.asset.assetId))}>
@@ -205,7 +207,7 @@ export function Volume() {
           </div>
         </div>
         <div>
-          <SecTitle title="Top traders" subtitle="netted trading volume, last 7 days" />
+          <SecTitle title="Top traders" subtitle="each trade counted once, last 7 days" />
           <div className="panel">
             <table className="tbl">
               <thead><tr><th>Account</th><th className="r">7D volume</th><th className="r">Trades</th></tr></thead>
@@ -223,9 +225,9 @@ export function Volume() {
         </div>
       </div>
 
-      <p className="rev-note" title="An asset's money-market aToken counts with it (DOT includes aDOT). Asset volumes sum to twice the venue volume, so each share is of the venue volume and the shares add up to about 200 %. A trader's volume is netted per trade across its route; protocol pools, pots and pallet accounts are left out. Every figure is valued at the hourly price closed when the trade happened.">
-        Asset volume counts both sides of a swap, so an asset's share is of the venue volume and the shares add up to about
-        200 %; trader volume counts each trade once; aToken wraps are never volume.
+      <p className="rev-note" title="Values use the hourly price at the time of each trade">
+        Every swap has two assets, so asset shares add up to about 200%. An asset includes its lending version (DOT includes
+        aDOT), but moving tokens in or out of lending is not volume. Pools and system accounts are not listed as traders.
       </p>
     </div>
   )

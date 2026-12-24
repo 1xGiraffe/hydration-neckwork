@@ -9,12 +9,12 @@ export function validateStandardJson(text: string): { ok: true; value: { languag
   try {
     parsed = JSON.parse(text)
   } catch {
-    return { ok: false, error: 'Not valid JSON — export the compiler standard-json input (forge: build_info, hardhat: artifacts/build-info)' }
+    return { ok: false, error: 'This is not valid JSON. Use the compiler’s standard JSON input (Foundry: build-info, Hardhat: artifacts/build-info).' }
   }
   const v = parsed as { language?: unknown; sources?: unknown }
-  if (typeof v?.language !== 'string' || !v.language) return { ok: false, error: 'Standard JSON needs a "language" field (e.g. "Solidity")' }
+  if (typeof v?.language !== 'string' || !v.language) return { ok: false, error: 'The file needs a "language" field, e.g. "Solidity"' }
   if (!v.sources || typeof v.sources !== 'object' || Array.isArray(v.sources) || !Object.keys(v.sources).length) {
-    return { ok: false, error: 'Standard JSON needs a non-empty "sources" map' }
+    return { ok: false, error: 'The file needs a "sources" list with at least one file' }
   }
   return { ok: true, value: v as { language: string; sources: Record<string, unknown> } }
 }
