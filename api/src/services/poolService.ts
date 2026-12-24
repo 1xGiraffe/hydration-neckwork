@@ -1,4 +1,5 @@
 import type { ClickHouseClient } from '../db/client.ts'
+import { POOL_VOLUME_HOURLY_TABLE } from './volumeHourly.ts'
 import { DAILY_GRAIN, keySeconds, type HistoryGrain } from './historyGrain.ts'
 import { cachedSwr, peekCached } from './cache.ts'
 import {
@@ -1796,6 +1797,26 @@ function sidedUsd(prices: Map<number, PriceInfo>, asset0: number, raw0: string, 
   return u0 ?? u1
 }
 
+/** What a v3 pool traded and paid its LPs over its whole life, each swap at its own moment's prices. */
+export interface V3PoolLife { volumeUsd: number; lpFeeUsd: number }
+
+/**
+ * The hourly volume model's totals for one pool: the figures the pool's volume section
+ * states as "all time". Lifetime token amounts at today's prices are not that — a pool
+ * whose token fell since reads as having traded less than it did. Null before the
+ * model holds the pool.
+ */
+export async function v3PoolLife(ch: Pick<ClickHouseClient, 'query'>, pool: string): Promise<V3PoolLife | null> {
+  const res = await ch.query({
+    query: `SELECT toString(sum(volume_usd)) AS v, toString(sum(lp_fee_usd)) AS lp, toString(sum(fills)) AS f
+            FROM ${POOL_VOLUME_HOURLY_TABLE}
+            WHERE venue = 'uniswapv3' AND pool_key = {pool:String}`,
+    query_params: { pool }, format: 'JSONEachRow',
+  })
+  const [r] = await res.json<{ v: string; lp: string; f: string }>()
+  return r && Number(r.f) > 0 ? { volumeUsd: Number(r.v), lpFeeUsd: Number(r.lp) } : null
+}
+
 function v3PoolAccount(address: string): AccountRef {
   return accountRef(ethPrefixedAccountId(address) ?? address)
 }
@@ -1853,7 +1874,10 @@ export async function getUniswapV3PoolDetail(address: string): Promise<UniswapV3
     const registry = await v3Registry()
     const pool = registry.pools.get(addr)
     if (!pool || pool.asset0 == null || pool.asset1 == null) return null
-    const [prices, stats, positions, points] = await Promise.all([ensurePrices(), v3PoolStats(pool.address), v3ManagerPositions(registry, pool.address), v3PricePoints(pool.address)])
+    const [prices, stats, positions, points, life] = await Promise.all([
+      ensurePrices(), v3PoolStats(pool.address), v3ManagerPositions(registry, pool.address), v3PricePoints(pool.address),
+      v3PoolLife(client, pool.address).catch(() => null),
+    ])
     if (!stats) return null
     const a0 = asset(pool.asset0), a1 = asset(pool.asset1)
     const priceOfSqrt = (sqrt: string | null) => sqrt && sqrt !== '0' ? sqrtPriceX96ToPrice(BigInt(sqrt), a0.decimals, a1.decimals) : null
@@ -1864,7 +1888,7 @@ export async function getUniswapV3PoolDetail(address: string): Promise<UniswapV3
       { assetId: pool.asset0, raw: nonNegative(stats.balance0) },
       { assetId: pool.asset1, raw: nonNegative(stats.balance1) },
     ])
-    const allUsd = sidedUsd(prices, pool.asset0, stats.volume0, pool.asset1, stats.volume1)
+    const allUsd = life?.volumeUsd ?? sidedUsd(prices, pool.asset0, stats.volume0, pool.asset1, stats.volume1)
     const dayUsd = sidedUsd(prices, pool.asset0, stats.volume24h0, pool.asset1, stats.volume24h1)
     const feeRate = pool.fee / 1_000_000
     // Uniswap semantics: feeProtocol n means 1/n of the swap fee goes to the protocol,
@@ -1923,7 +1947,7 @@ export async function getUniswapV3PoolDetail(address: string): Promise<UniswapV3
       protocolFee: { feeProtocol0: stats.feeProtocol0, feeProtocol1: stats.feeProtocol1, sharePct: protocolSharePct },
       volume: {
         all0: stats.volume0, all1: stats.volume1, allUsd, day0: stats.volume24h0, day1: stats.volume24h1, dayUsd,
-        feesAllUsd: allUsd != null ? allUsd * feeRate * lpShare : null, feesDayUsd: dayUsd != null ? dayUsd * feeRate * lpShare : null,
+        feesAllUsd: life?.lpFeeUsd ?? (allUsd != null ? allUsd * feeRate * lpShare : null), feesDayUsd: dayUsd != null ? dayUsd * feeRate * lpShare : null,
       },
       feesCollected: { amount0: stats.fees0, amount1: stats.fees1, usd: feesCollectedUsd },
       firstSwapAt: stats.firstSwapAt, lastSwapAt: stats.lastSwapAt, lastSwapBlock: stats.lastSwapBlock,

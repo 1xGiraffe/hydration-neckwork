@@ -508,7 +508,7 @@ function renderV3Detail(d: UniswapV3PoolDetail, ctx: ToolContext, includes: Set<
     ['Active liquidity', d.liquidity === '0' ? '0 — nothing is in range at the current tick' : `${liquidityL(d.liquidity)} (L, a sqrt-price liquidity unit, not a token amount)`],
     ['Swaps', `${formatCount(d.swaps)}${d.lastSwapAt ? ` · last ${relativeAge(d.lastSwapAt)}` : ''}`],
     ['Volume', d.volume ? `${formatUsd(d.volume.allUsd)} all time · ${formatUsd(d.volume.dayUsd)} in 24H` : null],
-    // `feesAllUsd` is `volume × feeRate × lpShare` (poolService.ts) — the LPs'
+    // `feesAllUsd` is the volume model's LP fee total (poolService.ts) — the LPs'
     // share AFTER the protocol cut, which is what the explorer's own pool page
     // calls "Fees to LPs". "Swap fees" would read as the gross fee.
     ['Fees to LPs', d.volume ? `${formatUsd(d.volume.feesAllUsd)} all time · ${formatUsd(d.volume.feesDayUsd)} in 24H (the LPs' share, after the protocol cut below)` : null],
