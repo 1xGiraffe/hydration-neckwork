@@ -20,6 +20,12 @@ interface WeightedObservation {
 
 export interface ResolvePriceOptions {
   minGraphPathLiquidityUsd?: number | bigint
+  /**
+   * What a two-asset market pool (XYK, or a Uniswap v3 pool at its depth) must hold, both
+   * sides together, to price anything. Stableswap pools are exempt: their curve keeps a
+   * thin pool's price near its peg, where a dust XYK pool's is whatever its last trade left.
+   */
+  minMarketPoolUsd?: number | bigint
   maxObservationsPerAsset?: number
   lpEquivalences?: Map<number, number> | ReadonlyArray<readonly [number, number]>
   /** Concentrated-liquidity pools at their current price, as virtual-reserve constant-product edges. */
@@ -433,6 +439,7 @@ export function resolveGraphPricesByWeightedMedian(
   maxHops: number = MAX_HOPS,
 ): Map<number, { priceBigint: bigint; hopCount: number; pathLiquidityUsd: bigint }> {
   const minPathLiquidityUsd = usdThresholdTo18(options.minGraphPathLiquidityUsd);
+  const minMarketPoolUsd = usdThresholdTo18(options.minMarketPoolUsd);
   const maxObservationsPerAsset = Math.max(1, options.maxObservationsPerAsset ?? DEFAULT_MAX_OBSERVATIONS_PER_ASSET);
   const observations = new Map<number, PricePathObservation[]>();
   const observationKeys = new Map<number, Map<string, PricePathObservation>>();
@@ -508,6 +515,9 @@ export function resolveGraphPricesByWeightedMedian(
       const edgeLiquidityUsd = edge.computeLiquidityUsd
         ? edge.computeLiquidityUsd(entry.priceBigint, nextPrice)
         : UNBOUNDED_PATH_LIQUIDITY;
+      // A constant-product pool's two sides are worth the same at its own price, so the
+      // pool holds twice the side the edge reports.
+      if ((edge.kind === 'xyk' || edge.kind === 'uniswapv3') && 2n * edgeLiquidityUsd < minMarketPoolUsd) continue;
       const nextPathLiquidityUsd = minBigint(entry.pathLiquidityUsd, edgeLiquidityUsd);
       if (nextPathLiquidityUsd < minPathLiquidityUsd) continue;
 

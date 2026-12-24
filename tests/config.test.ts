@@ -9,6 +9,7 @@ const ENV_KEYS = [
   'SNAPSHOT_INTERVAL_MINUTES',
   'RPC_HEAD_POLL_MS',
   'GRAPH_MIN_PATH_LIQUIDITY_USD',
+  'GRAPH_MIN_MARKET_POOL_USD',
   'IDENTITY_CHAINS',
 ] as const
 const originalEnv = new Map(ENV_KEYS.map(key => [key, process.env[key]]))
@@ -59,6 +60,15 @@ describe('indexer numeric configuration', () => {
     const { config } = await import('../src/config.ts')
 
     expect(config.GRAPH_MIN_PATH_LIQUIDITY_USD).toBe(0)
+  })
+
+  it('keeps dust pools from pricing an asset by default, and zero turns that off', async () => {
+    delete process.env.GRAPH_MIN_MARKET_POOL_USD
+    expect((await import('../src/config.ts')).config.GRAPH_MIN_MARKET_POOL_USD).toBe(1_000)
+
+    vi.resetModules()
+    process.env.GRAPH_MIN_MARKET_POOL_USD = '0'
+    expect((await import('../src/config.ts')).config.GRAPH_MIN_MARKET_POOL_USD).toBe(0)
   })
 
   it('does not accept empty service endpoints', async () => {

@@ -1843,3 +1843,32 @@ describe('Uniswap v3 edge as the only market for a wrapper', () => {
     expect(hopCounts.get(222)).toBe(1);
   });
 });
+
+describe('the market-pool floor', () => {
+  const omni = (hubReserve: bigint, reserve: bigint): OmnipoolAssetState => ({ hubReserve, reserve, shares: 0n, protocolShares: 0n, cap: 0n, tradable: 0 });
+  // USDT (10) at $1 is the only seed; every token has 6 decimals.
+  const omnipoolAssets = new Map([[10, omni(1_000_000_000_000n, 1_000_000n)]]);
+  const decimals: AssetDecimals = new Map([10, 25, 77, 100, 21].map(id => [id, 6]));
+  const usd = (n: number) => BigInt(n) * 1_000_000n;
+  const resolve = (xyk: XYKPool[], stable: StableswapPool[] = [], minMarketPoolUsd = 1_000) =>
+    resolvePrices(omnipoolAssets, xyk, stable, decimals, 10, 1, [10], [], new Map(), [[10]], { minMarketPoolUsd }).prices;
+
+  it('judges what the pool holds on both sides, the bound itself included', () => {
+    expect(resolve([{ assetA: 10, assetB: 25, reserveA: usd(500), reserveB: usd(2_000) }]).get(25)).toBe('0.250000000000');
+    expect(resolve([{ assetA: 10, assetB: 25, reserveA: usd(499), reserveB: usd(1_996) }]).has(25)).toBe(false);
+  });
+
+  it('drops an asset reachable only through a dust pool behind a real market', () => {
+    const market = { assetA: 10, assetB: 25, reserveA: usd(1_068), reserveB: usd(4_272) };
+    const dust = { assetA: 25, assetB: 77, reserveA: usd(4), reserveB: usd(1) };
+    const floored = resolve([market, dust]);
+    expect(floored.get(25)).toBe('0.250000000000');
+    expect(floored.has(77)).toBe(false);
+    expect(resolve([market, dust], [], 0).get(77)).toBe('1.000000000000');
+  });
+
+  it('keeps a thin stableswap pool pricing its legs', () => {
+    const pool: StableswapPool = { poolId: 100, assets: [10, 21], reserves: [usd(180), usd(200)], amplification: 320n, fee: 200, totalIssuance: usd(380) };
+    expect(Number(resolve([], [pool]).get(21))).toBeCloseTo(1, 2);
+  });
+});

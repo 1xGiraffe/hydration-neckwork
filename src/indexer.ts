@@ -874,6 +874,7 @@ export async function run(options: RunOptions = {}): Promise<void> {
         config.USD_REFERENCE_BASKETS,
         {
           minGraphPathLiquidityUsd: config.GRAPH_MIN_PATH_LIQUIDITY_USD,
+          minMarketPoolUsd: config.GRAPH_MIN_MARKET_POOL_USD,
           lpEquivalences: currentLpEquivalences,
           uniswapV3Pools: uniswapV3Edges,
         },

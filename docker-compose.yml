@@ -186,6 +186,7 @@ services:
       - SNAPSHOT_INTERVAL_MINUTES=${SNAPSHOT_INTERVAL_MINUTES:-}
       - BATCH_SIZE=${INDEXER_BATCH_SIZE:-10000}
       - GRAPH_MIN_PATH_LIQUIDITY_USD=${GRAPH_MIN_PATH_LIQUIDITY_USD:-}
+      - GRAPH_MIN_MARKET_POOL_USD=${GRAPH_MIN_MARKET_POOL_USD:-}
       # A backfill range holds large batches: today's heap (see the resource ceilings).
       - NODE_OPTIONS=--max-old-space-size=4096
 
@@ -466,6 +467,7 @@ services:
       - RPC_HEAD_POLL_MS=${RPC_HEAD_POLL_MS:-}
       - SNAPSHOT_INTERVAL_MINUTES=${SNAPSHOT_INTERVAL_MINUTES:-}
       - GRAPH_MIN_PATH_LIQUIDITY_USD=${GRAPH_MIN_PATH_LIQUIDITY_USD:-}
+      - GRAPH_MIN_MARKET_POOL_USD=${GRAPH_MIN_MARKET_POOL_USD:-}
       - RAW_BATCH_SIZE=${RAW_BATCH_SIZE:-}
     volumes:
       # The raw Docker socket is full control of the Docker daemon, which is root on

@@ -46,6 +46,8 @@ export interface Config {
   USD_REFERENCE_BASKETS: number[][]
   // Minimum bottleneck liquidity for non-Omnipool graph paths to be used as price observations.
   GRAPH_MIN_PATH_LIQUIDITY_USD: number
+  // What a two-asset market pool must hold (both sides) to price an asset.
+  GRAPH_MIN_MARKET_POOL_USD: number
 }
 
 export const config: Config = {
@@ -112,14 +114,14 @@ export const config: Config = {
   // from launch until USDT joined, and is thinly traded today, so it must never
   // carry a $1 seed while USDT/USDC are present.
   USD_REFERENCE_BASKETS: [[10, 22], [2]],
-  // 0 (no gate) on purpose: any positive floor permanently unprices every asset
-  // whose only venue is an isolated pool below it (PEN, NEURO, UNQ, SUB, NODL, …
-  // were dark for five weeks under the previous 12 000), and the surfaces that
-  // read those prices — the official-UI API, preis, account valuations — treat
-  // "no price" as "does not exist". The gate is also not what protects deep
-  // assets: Omnipool prices are authoritative and the weighted median prefers
-  // the deepest path, so a dust pool can only ever price an asset that has no
-  // deeper venue — for which its actual on-chain marginal price is the best
-  // available truth.
+  // 0 (no gate) on purpose: this one judges every kind of pool on the path, so a floor
+  // here also unprices assets whose real market is shallow (PEN, NEURO, UNQ) and the older
+  // bridged USDC and USDT, which a thin stableswap pool prices at their dollar. Dust
+  // markets are the next floor's job.
   GRAPH_MIN_PATH_LIQUIDITY_USD: integerFromEnvironment('GRAPH_MIN_PATH_LIQUIDITY_USD', 0, { min: 0 }),
+  // A pool holding a few dollars prices nothing: its rate is whatever its last trade
+  // left, which can be far off the market. An asset with no market above the floor has
+  // no price, which every surface shows as such. Low enough to keep each asset that has
+  // a market of its own.
+  GRAPH_MIN_MARKET_POOL_USD: integerFromEnvironment('GRAPH_MIN_MARKET_POOL_USD', 1_000, { min: 0 }),
 }
