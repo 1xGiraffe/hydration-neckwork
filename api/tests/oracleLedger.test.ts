@@ -126,6 +126,33 @@ describe('market overlay subject', () => {
   })
 })
 
+// The HUSDS and HUSDe pegs read a DIA key whose contract logs no updates here: it has no
+// feed page to link, and its age comes from the time it reports.
+describe('a DIA source without indexed updates', () => {
+  const adapter = `0x${'4b'.repeat(20)}`, oracle = `0x${'dd'.repeat(20)}`
+  const source = { dia: { oracle, key: 'sUSDS/USD' }, answer: '112183024', decimals: 8, round: { roundId: '9', answer: '112183024', updatedAt: 900 }, ema: null }
+  const ctx = (feedRows: Map<string, unknown>) => ({ nowSec: 1_000, snap: { block: 9, sources: new Map([[adapter, source]]) }, feedRows, view: { feeds: new Map() }, emaRows: new Map() }) as never
+
+  it('names no feed page and states the age it reports', () => {
+    const ref = __testing.sourceRef(adapter, ctx(new Map()))
+    expect(ref).toMatchObject({ kind: 'dia', label: 'sUSDS/USD', feedId: null, ageSec: 100, status: 'unknown' })
+  })
+
+  it('links the feed and takes its age when updates are indexed', () => {
+    const id = svc.diaFeedId(oracle, 'sUSDS/USD')
+    const row = { updatedAt: '1970-01-01T00:16:00.000Z', ageSec: 40, status: 'live' }
+    expect(__testing.sourceRef(adapter, ctx(new Map([[id, row]])))).toMatchObject({ feedId: id, ageSec: 40, status: 'live' })
+  })
+})
+
+// The Core market lists the Juicer's synthetic token, which no registry asset stands for.
+describe('a reserve outside the asset registry', () => {
+  it('is named by its contract, never as asset 0', () => {
+    expect(__testing.reserveAsset('0xb94025f14fdc01f8e3b0c34311bcbae0febd1a4a', null)).toMatchObject({ assetId: -1, symbol: 'Juicer synthetic' })
+    expect(__testing.reserveAsset(`0x${'ab'.repeat(20)}`, null).symbol).toMatch(/^0xab/)
+  })
+})
+
 describe('EMA adapter labels', () => {
   const info = (a: number, b: number, source = 'bifrosto') => ({ period: 'TenMinutes' as const, source, assetA: a, assetB: b })
   it('states an orientation only when the adapter’s answer verifies it one way', () => {
@@ -142,5 +169,48 @@ describe('EMA adapter labels', () => {
   it('names the all-zero source by its id', () => {
     expect(svc.emaSourceLabel('')).toBe('Source 0x0000000000000000')
     expect(adapterEmaLabel(info(10, 0, ''), '0.0073', null)).toBe('Source 0x0000000000000000 #10–#0 · TenMinutes')
+  })
+})
+
+describe('DIA push receiver feeds', () => {
+  const receiver = '0x944b7c9a5dea567b1c76133a8ba2f474ae5477ed', dia = '0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5'
+  const topic = '0x2650c7785ae31a8c40f6045aea9d3b47c04ec29b96698e93579310b65a3622cf'
+  const susds = '0xd7e775230f1cf5ad8ca217b351d4d45fc019e453fd38fe46fa21fa85446cee84'
+  const word = (v: bigint | number) => v.toString(16).padStart(64, '0')
+  const log = (block_height: number, hash: string) => ({
+    block_height, event_index: 1, extrinsic_index: 2, t: 1_800_000_000, contract_address: receiver, topic0: topic,
+    topics: [topic, '0x' + word(1), hash, '0x' + word(2)], data: '0x' + word(1_121_830_246_546_976_000n) + word(1_799_999_990),
+  })
+  const spelled = {
+    block_height: 5, event_index: 0, extrinsic_index: 1, t: 1_700_000_000, contract_address: dia,
+    topic0: '0xa7fc99ed7617309ee23f63ae90196a1e490d362e6f6a547a59bc809ee2291782', topics: [],
+    data: '0x' + word(96) + word(112_000_000) + word(1_700_000_000) + word(9) + Buffer.from('sUSDS/USD').toString('hex').padEnd(64, '0'),
+  }
+  it('names a key from its hash once some log spells it out, and keeps 18 decimals', () => {
+    __testing.addLogRow(log(10, susds))
+    __testing.addLogRow(spelled)
+    const f = __testing.buildView().feeds.get(`dia:${receiver}:sUSDS/USD`)!
+    expect(f).toMatchObject({ kind: 'dia', key: 'sUSDS/USD', decimals: 18, b: [10], reported: [1_799_999_990] })
+    expect(__testing.buildView().feeds.get(`dia:${dia}:sUSDS/USD`)).toMatchObject({ decimals: 8 })
+  })
+  it('links an adapter behind the decimals converter to the delivery it answers, and only to that', () => {
+    __testing.addLogRow(log(10, susds))
+    const unnamed = { view: __testing.buildView(), feedRows: new Map() }
+    const adapter = (answer: string, updatedAt: number, key = 'sUSDS/USD') =>
+      ({ decimals: 8, dia: { oracle: '0xdd917bd698afaffc4d72365d54e281c483f8c57a', key }, round: { roundId: '1', answer, updatedAt } }) as never
+    __testing.reset()
+    __testing.addLogRow(log(10, susds))
+    __testing.addLogRow(spelled)
+    const named = { view: __testing.buildView(), feedRows: new Map() }
+    expect(__testing.diaFeedOf(adapter('112183024', 1_799_999_990), named)).toBe(`dia:${receiver}:sUSDS/USD`)
+    expect(__testing.diaFeedOf(adapter('112183025', 1_799_999_990), named)).toBeNull()
+    expect(__testing.diaFeedOf(adapter('112183024', 1_799_999_991), named)).toBeNull()
+    expect(__testing.diaFeedOf(adapter('112183024', 1_799_999_990, 'sUSDe/USD'), named)).toBeNull()
+    // Before anything spells the key out, the feed has no name to match.
+    expect(__testing.diaFeedOf(adapter('112183024', 1_799_999_990), unnamed)).toBeNull()
+  })
+  it('keeps an unknown key apart, under the start of its hash', () => {
+    __testing.addLogRow(log(11, '0x' + 'ab'.repeat(32)))
+    expect([...__testing.buildView().feeds.keys()]).toEqual([`dia:${receiver}:0xabababab`])
   })
 })

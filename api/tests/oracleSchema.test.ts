@@ -41,7 +41,7 @@ describe('oracle_feed_logs_mv', () => {
     expect(table('oracle_feed_logs')).toContain('ORDER BY (block_height, event_index)')
   })
   it('selects exactly the four oracle topics the service decodes', () => {
-    for (const t of Object.values(ORACLE_TOPICS)) expect(sel).toContain(`'${t}'`)
+    for (const [name, t] of Object.entries(ORACLE_TOPICS)) if (name !== 'intentUpdate') expect(sel).toContain(`'${t}'`)
     expect(sel.match(/'0x[0-9a-f]{64}'/g)).toHaveLength(4)
     expect(sel).toContain("WHERE ifNull(topic0, '') IN (")
   })
@@ -55,6 +55,20 @@ describe('oracle_feed_logs_mv', () => {
       expect(wrapped || nullableTarget, `${c} is Nullable in raw_evm_logs`).toBe(true)
     }
     expect(sel).not.toMatch(/CAST\(|::|toUInt\d+\(|toInt\d+\(|toFloat\d+\(/)
+  })
+})
+
+describe('oracle_intent_logs_mv', () => {
+  const s = mv('oracle_intent_logs_mv')
+  const sel = selectOf(s)
+  it('adds the push receiver\'s updates to oracle_feed_logs, and nothing the other view keeps', () => {
+    expect(s).toContain('TO price_data.oracle_feed_logs ')
+    expect(sel.match(/'0x[0-9a-f]{64}'/g)).toEqual([`'${ORACLE_TOPICS.intentUpdate}'`])
+    expect(columns(s)).toEqual(columns(mv('oracle_feed_logs_mv')))
+  })
+  it('never lets a NULL of raw_evm_logs reach an ordinary column', () => {
+    expect(sel).toContain("ifNull(raw_evm_logs.topic0, '') AS topic0")
+    expect(sel).not.toMatch(/event_name|CAST\(|::|toUInt\d+\(/)
   })
 })
 

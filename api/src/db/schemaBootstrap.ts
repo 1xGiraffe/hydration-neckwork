@@ -517,6 +517,15 @@ export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
     select: "JSONExtractString(args_json, 'who') AS account, block_height, event_index, extrinsic_index, block_timestamp, event_name, '' AS signer, toUInt32(greatest(0, JSONExtractInt(args_json, 'assetIn'))) AS asset_in, toUInt32(greatest(0, JSONExtractInt(args_json, 'assetOut'))) AS asset_out, JSONExtractString(args_json, 'amountIn') AS amount_in, JSONExtractString(args_json, 'amountOut') AS amount_out, ingested_at",
   },
   {
+    // The DIA push receiver's updates (oracle_intent_logs_mv), the first at block
+    // 16,091,941; the table's other rows are oracle_feed_logs_mv's.
+    table: 'price_data.oracle_feed_logs',
+    source: 'raw_evm_logs',
+    where: "raw_evm_logs.topic0 = '0x2650c7785ae31a8c40f6045aea9d3b47c04ec29b96698e93579310b65a3622cf'",
+    fromBlock: 16_000_000,
+    select: "lower(raw_evm_logs.contract_address) AS contract_address, block_height, event_index, extrinsic_index, block_timestamp, ifNull(raw_evm_logs.topic0, '') AS topic0, topics, data, ingested_at",
+  },
+  {
     table: 'price_data.gigahdx_reward_records',
     source: 'raw_events',
     where: "raw_events.event_name = 'GigaHdxRewards.UserRewardRecorded'",

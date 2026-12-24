@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  decodeIntentUpdate,
   CADENCE_SPAN_SEC, DAY_SEC, FALLBACK_HEARTBEAT_SEC, ORACLE_TOPICS,
   bytecodeIsConstant, cadenceStats, countSince, decodeAssetSourceUpdated, decodeOracleAdapterAddress,
   decodeEmaPeriods, decodeOracleUpdate, decodePriceUpdated, decodeUpdaterAddressChange, emaPriceDecimal, feedStatus,
@@ -52,6 +53,19 @@ describe('AaveOracle AssetSourceUpdated and DIA UpdaterAddressChange', () => {
   })
   it('reads the new updater from the data word', () => {
     expect(decodeUpdaterAddressChange('0x000000000000000000000000e15fe4fe12389f8335ed679fc5e6e0b69eef460d')).toBe('0xe15fe4fe12389f8335ed679fc5e6e0b69eef460d')
+  })
+})
+
+describe('DIA push receiver update', () => {
+  const susds = '0xd7e775230f1cf5ad8ca217b351d4d45fc019e453fd38fe46fa21fa85446cee84' // keccak-256 of "sUSDS/USD"
+  const data = '0x' + (1_121_830_246_546_976_000n).toString(16).padStart(64, '0') + (0x6b2354cd).toString(16).padStart(64, '0')
+  it('takes the key hash from topic 2 and the value and its time from the data', () => {
+    expect(decodeIntentUpdate([ORACLE_TOPICS.intentUpdate, '0x' + '11'.repeat(32), susds, '0x' + '22'.repeat(32)], data))
+      .toEqual({ keyHash: susds, value: 1_121_830_246_546_976_000n, timestamp: 0x6b2354cd })
+  })
+  it('refuses a log without the key or with truncated data', () => {
+    expect(decodeIntentUpdate([ORACLE_TOPICS.intentUpdate], data)).toBeNull()
+    expect(decodeIntentUpdate([ORACLE_TOPICS.intentUpdate, '0x' + '11'.repeat(32), susds], data.slice(0, 66))).toBeNull()
   })
 })
 

@@ -16,6 +16,9 @@ export const ORACLE_TOPICS = {
   assetSourceUpdated: '0x22c5b7b2d8561d39f7f210b6b326a1aa69f15311163082308ac4877db6339dc1',
   // DIA UpdaterAddressChange(address newUpdater) — nothing indexed.
   updaterAddressChange: '0x121e958a4cadf7f8dadefa22cc019700365240223668418faebed197da07089f',
+  // DIA's push receiver: (bytes32 indexed intent, string indexed key, uint256 value,
+  // uint256 timestamp, address indexed signer). The key is on chain only as its hash.
+  intentUpdate: '0x2650c7785ae31a8c40f6045aea9d3b47c04ec29b96698e93579310b65a3622cf',
 } as const
 
 const hexBody = (hex: string): string => (hex.startsWith('0x') || hex.startsWith('0X') ? hex.slice(2) : hex)
@@ -67,6 +70,19 @@ export function decodeOracleUpdate(data: string): DiaUpdate | null {
   const ts = abiWord(data, 2)
   if (key == null || !key.length || value == null || ts == null) return null
   return { key, value, timestamp: Number(ts) }
+}
+
+/** The push receiver publishes 18-decimal values, unlike an `OracleUpdate`'s 8. */
+export const INTENT_UPDATE_DECIMALS = 18
+
+export interface IntentUpdate { keyHash: string; value: bigint; timestamp: number }
+/** The push receiver's update: the key's keccak-256 is topic 2, the value and its timestamp are the data. */
+export function decodeIntentUpdate(topics: readonly string[], data: string): IntentUpdate | null {
+  const keyHash = topics[2]?.toLowerCase()
+  const value = abiWord(data, 0)
+  const ts = abiWord(data, 1)
+  if (!keyHash || !/^0x[0-9a-f]{64}$/.test(keyHash) || value == null || ts == null) return null
+  return { keyHash, value, timestamp: Number(ts) }
 }
 
 export interface PushUpdate { roundId: bigint | null; answer: bigint; timestamp: number }

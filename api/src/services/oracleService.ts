@@ -2,11 +2,13 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { cached, cachedSwr } from './cache.ts'
 import { MM_MARKETS, assetIdFromMmAddress, currentPriceAssetId, currentPriceOf, displayDescriptor, type ExplorerAsset } from './explorerAssets.ts'
 import { accountRef, cutoffHeightForWindow, ensurePriceState, indexedRawHead, priceIsOracleFallback, type AccountRef, type PriceState } from './explorerService.ts'
+import { keccakAsHex } from '@polkadot/util-crypto'
 import { iso } from './isoTimestamp.ts'
 
 /** A unix-seconds instant on the wire (isoS() takes milliseconds). */
 const isoS = (sec: number): string => iso(sec * 1000)
 import { makeGrain } from './historyGrain.ts'
+import { isJuicerSynthetic } from './juicer.ts'
 import { queryOHLCV, type OHLCVInterval } from './ohlcvService.ts'
 import { decodePegSource } from './poolService.ts'
 import { currentStableswapShareState } from './stableswapSharePools.ts'
@@ -16,7 +18,7 @@ import {
   CADENCE_SPAN_SEC, DAY_SEC, EMA_PERIODS, ORACLE_TOPICS, RETIRED_AFTER_SEC,
   abiWord, bytecodeIsConstant, cadenceStats, countSince, decodeAssetSourceUpdated, decodeEmaPeriods, sourceAscii,
   decodeOracleAdapterAddress, decodeOracleUpdate, decodePriceUpdated, decodeUpdaterAddressChange, emaPriceDecimal,
-  feedStatus, ratioDecimal, staleAfterSec, toInt256, unitsDecimal, wordAddress,
+  decodeIntentUpdate, feedStatus, INTENT_UPDATE_DECIMALS, ratioDecimal, staleAfterSec, toInt256, unitsDecimal, wordAddress,
   type CadenceStats, type EmaPeriod, type EmaRatio, type FeedStatus,
 } from './oracleDecode.ts'
 
@@ -33,8 +35,8 @@ import {
 //    into memory and never on a request path.
 //  * DELIVERY HISTORY — every DIA `OracleUpdate`, Chainlink-style `PriceUpdated`,
 //    AaveOracle `AssetSourceUpdated` and DIA `UpdaterAddressChange` log, from the
-//    MV-fed `oracle_feed_logs` (clickhouse/schema 001/003: those four topic0s, any
-//    contract, block-keyed). The whole history is a few tens of MiB, read once in
+//    MV-fed `oracle_feed_logs` (clickhouse/schema 001/003: those four topic0s and the
+//    DIA push receiver's update, any contract, block-keyed). The whole history is a few tens of MiB, read once in
 //    LOG_WINDOW_BLOCKS windows into an in-process ledger, then only the tail above
 //    a settled floor.
 //  * EMA ORACLE — `EmaOracle.OracleUpdated`, from the MV-fed `ema_oracle_updates`
@@ -374,7 +376,7 @@ export function currentOracleSnapshot(nowMs = Date.now()): OracleSnapshot | null
 interface LogRow {
   b: number; e: number; x: number | null; t: number; c: string
   topic: string
-  key?: string; value?: bigint; reportedAt?: number; round?: bigint | null
+  key?: string; keyHash?: string; value?: bigint; reportedAt?: number; round?: bigint | null
   asset?: string; source?: string; updater?: string
 }
 
@@ -399,6 +401,10 @@ function addLogRow(r: { block_height: number; event_index: number; extrinsic_ind
     const d = decodeOracleUpdate(r.data)
     if (!d) return
     Object.assign(base, { key: d.key, value: d.value, reportedAt: d.timestamp })
+  } else if (r.topic0 === ORACLE_TOPICS.intentUpdate) {
+    const d = decodeIntentUpdate(r.topics ?? [], r.data)
+    if (!d) return
+    Object.assign(base, { keyHash: d.keyHash, value: d.value, reportedAt: d.timestamp })
   } else if (r.topic0 === ORACLE_TOPICS.priceUpdated) {
     const d = decodePriceUpdated(r.topics ?? [], r.data)
     if (!d) return
@@ -468,24 +474,50 @@ export interface FeedSeries {
   kind: 'dia' | 'push'
   contract: string
   key: string | null
+  /** Set where the event fixes its value's decimals (DIA); a push feed's are read off its contract. */
+  decimals: number | null
   /** Ascending by (block, event). */
   b: number[]; e: number[]; x: (number | null)[]; t: number[]; v: bigint[]; reported: number[]
 }
 
 let viewMemo: LedgerView | null = null
+let viewSnapshotBlock = 0
+
+const keyHashes = new Map<string, string>()
+function keyHashOf(key: string): string {
+  let h = keyHashes.get(key)
+  if (!h) keyHashes.set(key, h = keccakAsHex(key))
+  return h
+}
+/**
+ * The DIA keys by their hash: every key an OracleUpdate spelled out and every key a
+ * live-read adapter names. The push receiver's updates carry only the hash.
+ */
+function diaKeyNames(): Map<string, string> {
+  const keys = new Set<string>()
+  for (const r of ledger.rows.values()) if (r.key != null) keys.add(r.key)
+  for (const s of snapshot?.sources.values() ?? []) if (s.dia) keys.add(s.dia.key)
+  return new Map([...keys].map(k => [keyHashOf(k), k]))
+}
 
 function buildView(): LedgerView {
-  if (viewMemo && viewMemo.version === ledger.version && viewMemo.historyComplete === ledger.historyComplete) return viewMemo
+  // The live read can name a key no log has spelled out, so a new one rebuilds the view.
+  const snapshotBlock = snapshot?.block ?? 0
+  if (viewMemo && viewMemo.version === ledger.version && viewMemo.historyComplete === ledger.historyComplete && viewSnapshotBlock === snapshotBlock) return viewMemo
+  const names = diaKeyNames()
   const rows = [...ledger.rows.values()].sort((a, b) => a.b - b.b || a.e - b.e)
   const feeds = new Map<string, FeedSeries>()
   const sourceChanges: LedgerView['sourceChanges'] = []
   const updaterChanges: LedgerView['updaterChanges'] = []
   for (const r of rows) {
-    if (r.topic === ORACLE_TOPICS.oracleUpdate || r.topic === ORACLE_TOPICS.priceUpdated) {
-      const dia = r.topic === ORACLE_TOPICS.oracleUpdate
-      const id = dia ? diaFeedId(r.c, r.key!) : r.c
+    if (r.topic === ORACLE_TOPICS.oracleUpdate || r.topic === ORACLE_TOPICS.intentUpdate || r.topic === ORACLE_TOPICS.priceUpdated) {
+      const intent = r.topic === ORACLE_TOPICS.intentUpdate
+      const dia = intent || r.topic === ORACLE_TOPICS.oracleUpdate
+      // A key nothing names yet goes by the start of its hash.
+      const key = intent ? names.get(r.keyHash!) ?? r.keyHash!.slice(0, 10) : dia ? r.key! : null
+      const id = key != null ? diaFeedId(r.c, key) : r.c
       let f = feeds.get(id)
-      if (!f) feeds.set(id, f = { feedId: id, kind: dia ? 'dia' : 'push', contract: r.c, key: dia ? r.key! : null, b: [], e: [], x: [], t: [], v: [], reported: [] })
+      if (!f) feeds.set(id, f = { feedId: id, kind: dia ? 'dia' : 'push', contract: r.c, key, decimals: intent ? INTENT_UPDATE_DECIMALS : dia ? 8 : null, b: [], e: [], x: [], t: [], v: [], reported: [] })
       f.b.push(r.b); f.e.push(r.e); f.x.push(r.x); f.t.push(r.t); f.v.push(r.value!); f.reported.push(r.reportedAt ?? r.t)
     } else if (r.topic === ORACLE_TOPICS.assetSourceUpdated) {
       sourceChanges.push({ oracle: r.c, asset: r.asset!, source: r.source!, b: r.b, e: r.e, x: r.x, t: r.t })
@@ -494,6 +526,7 @@ function buildView(): LedgerView {
     }
   }
   const pushContracts = [...feeds.values()].filter(f => f.kind === 'push').map(f => f.contract)
+  viewSnapshotBlock = snapshotBlock
   viewMemo = { version: ledger.version, historyComplete: ledger.historyComplete, feeds, pushContracts, sourceChanges, updaterChanges }
   return viewMemo
 }
@@ -1152,7 +1185,7 @@ function feedCadence(times: number[], nowSec: number): { stats: CadenceStats; ca
 }
 
 function feedDecimals(contract: string, snap: OracleSnapshot | null): number {
-  // DIA keys and every aggregator on Hydration publish 8 decimals; a live read of the feed's own decimals() wins.
+  // Every aggregator on Hydration publishes 8 decimals; a live read of the feed's own decimals() wins.
   return snap?.sources.get(contract)?.decimals ?? 8
 }
 
@@ -1160,7 +1193,7 @@ function buildFeedRow(f: FeedSeries, ctx: Ctx): OracleFeedRow {
   const n = f.t.length
   const { cadence } = feedCadence(f.t, ctx.nowSec)
   const prov = provenanceOf(f, ctx.tx)
-  const decimals = f.kind === 'dia' ? 8 : feedDecimals(f.contract, ctx.snap)
+  const decimals = f.decimals ?? feedDecimals(f.contract, ctx.snap)
   const last = n ? n - 1 : -1
   const description = f.kind === 'push' ? ctx.snap?.sources.get(f.contract)?.description ?? null : null
   return {
@@ -1229,6 +1262,28 @@ function emaPrice(row: EmaRow | null, a: number, b: number, period: EmaPeriod = 
   return emaPriceDecimal(r, displayDescriptor(a).decimals, displayDescriptor(b).decimals, 12)
 }
 
+/**
+ * The feed a DIA adapter answers. Its oracle's own deliveries, or — where that oracle is
+ * DIA's decimals converter, which emits nothing and names no source — the push receiver's
+ * feed of the same key that delivered exactly what the adapter answers: the same reported
+ * time, and the same value once cut to the adapter's decimals.
+ */
+function diaFeedOf(s: SourceRead, ctx: Pick<Ctx, 'view' | 'feedRows'>): string | null {
+  if (!s.dia) return null
+  const own = diaFeedId(s.dia.oracle, s.dia.key)
+  if (ctx.feedRows.has(own)) return own
+  if (!s.round) return null
+  const cut = 10n ** BigInt(Math.max(0, INTENT_UPDATE_DECIMALS - (s.decimals ?? 8)))
+  for (const f of ctx.view.feeds.values()) {
+    if (f.key !== s.dia.key || f.decimals !== INTENT_UPDATE_DECIMALS) continue
+    // The live read can be a few deliveries behind the log.
+    for (let i = f.t.length - 1; i >= Math.max(0, f.t.length - 50); i--) {
+      if (f.reported[i] === s.round.updatedAt && f.v[i] / cut === BigInt(s.round.answer)) return f.feedId
+    }
+  }
+  return null
+}
+
 /** Resolve a source address to what it is, recursively for its inputs. */
 function sourceRef(address: string, ctx: Ctx, depth = 0): OracleSourceRef {
   const a = lc(address)
@@ -1251,13 +1306,16 @@ function sourceRef(address: string, ctx: Ctx, depth = 0): OracleSourceRef {
   }
   if (!s) return { ...base, kind: 'unknown', label: shortAddr(a), feedId: null, provider: null, updatedAt: null, ageSec: null, status: 'unknown', note: 'Not read yet.' }
   if (s.dia) {
-    const id = diaFeedId(s.dia.oracle, s.dia.key)
-    const fr = ctx.feedRows.get(id)
+    const id = diaFeedOf(s, ctx)
+    const fr = id ? ctx.feedRows.get(id) : undefined
+    // No delivery matches its answer: no feed page to link, and its age from the timestamp it reports.
+    const reported = s.round && s.round.updatedAt > 0 ? s.round.updatedAt : null
     return {
-      ...base, kind: 'dia', label: s.dia.key, feedId: id, provider: 'DIA',
-      updatedAt: fr?.updatedAt ?? (s.round ? isoS(s.round.updatedAt) : null), ageSec: fr?.ageSec ?? null,
+      ...base, kind: 'dia', label: s.dia.key, feedId: fr ? id : null, provider: 'DIA',
+      updatedAt: fr?.updatedAt ?? (reported != null ? isoS(reported) : null),
+      ageSec: fr ? fr.ageSec : reported != null ? Math.max(0, ctx.nowSec - reported) : null,
       status: fr?.status ?? 'unknown',
-      note: 'Reads the DIA key on every call: its round is the current block, its updatedAt the key’s last DIA update.',
+      note: fr ? 'Always gives DIA’s latest value.' : 'Always gives DIA’s latest value. How often it updates is not known here.',
     }
   }
   if (s.mmOracle && depth < 3) {
@@ -1277,7 +1335,7 @@ function sourceRef(address: string, ctx: Ctx, depth = 0): OracleSourceRef {
     return {
       ...base, kind: 'composite', label: `${comps[0].label} × ${comps[1].label}`, feedId: null, provider: null,
       updatedAt: oldest?.updatedAt ?? null, ageSec: oldest?.ageSec ?? null, status: worst,
-      note: s.composite.verified ? 'Answers the product of its two inputs (re-checked at the read block); no rounds of its own.' : 'Names two inputs, but its answer did not re-check as their product at the read block.',
+      note: s.composite.verified ? 'Two sources multiplied.' : 'Names two inputs, but its answer did not re-check as their product at the read block.',
       components: comps,
     }
   }
@@ -1377,6 +1435,16 @@ export async function getOraclesOverview(): Promise<OraclesOverview> {
   return value
 }
 
+/** A reserve's asset. One the registry does not list (the Juicer's synthetic) is named by its contract with id -1, never as asset 0. */
+function reserveAsset(address: string, assetId: number | null): ExplorerAsset {
+  if (assetId != null) return displayDescriptor(assetId)
+  const synthetic = isJuicerSynthetic(address)
+  return {
+    assetId: -1, iconAssetId: -1, symbol: synthetic ? 'Juicer synthetic' : shortAddr(address),
+    name: synthetic ? 'Juicer Synthetic HOLLAR' : null, decimals: 18, parachainId: null, origin: null,
+  }
+}
+
 function oraclesOverviewBase(): Promise<OraclesOverview> {
   // Fresh 30 s, then served stale while one rebuild replaces it: every input is
   // in memory, so a rebuild is ~0.5 s of CPU a reader never waits on.
@@ -1401,7 +1469,7 @@ function oraclesOverviewBase(): Promise<OraclesOverview> {
     const markets: OracleMarket[] = (ctx.snap?.markets ?? MM_MARKETS.map(m => ({ key: m.key, label: m.label, pool: m.poolProxy, oracle: null, fallbackOracle: null, baseUnit: null, reserves: [] }))).map(m => {
       const usd = m.baseUnit === '100000000'
       const reserves: OracleReserveRow[] = m.reserves.map(r => {
-        const asset = displayDescriptor(r.assetId ?? 0)
+        const asset = reserveAsset(r.address, r.assetId ?? null)
         const src = r.source ? sourceRef(r.source, ctx) : { address: '', kind: 'unknown' as const, label: '—', feedId: null, provider: null, value: null, updatedAt: null, ageSec: null, status: 'unknown' as const, note: 'No source set.' }
         const oraclePrice = usd && r.price != null ? unitsDecimal(BigInt(r.price), 8) : null
         for (const { feedId, via, depth } of feedIdsOf(src)) addConsumer(feedId, { kind: 'reserve', market: m.key, marketLabel: m.label, asset, via, depth })
@@ -1810,7 +1878,7 @@ async function buildOracleFeed(parsed: NonNullable<ReturnType<typeof parseFeedPa
   else {
     const s = ctx.snap?.sources.get(parsed.address)
     if (ctx.feedRows.has(parsed.address)) feedId = parsed.address
-    else if (s?.dia) feedId = diaFeedId(s.dia.oracle, s.dia.key)
+    else if (s && diaFeedOf(s, ctx)) feedId = diaFeedOf(s, ctx)
     else if (s || decodeOracleAdapterAddress(parsed.address)) sourceOnly = sourceRef(parsed.address, ctx)
     else return null
   }
@@ -1893,6 +1961,9 @@ export const __testing = {
   addEmaRow,
   trimEma,
   buildView,
+  sourceRef,
+  diaFeedOf,
+  reserveAsset,
   emaBuckets,
   setClient(c: ClickHouseClient): void { client = tagged(c) },
   emaInit: () => emaInit,
