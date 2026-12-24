@@ -11411,16 +11411,32 @@ export interface ActivityRevenue {
   streams: { stream: string; usd: number }[]
 }
 
-export const revenueKey = (blockHeight: number, extrinsicIndex: number | null): string =>
-  `${blockHeight}:${extrinsicIndex ?? 'b'}`
+export const revenueKey = (blockHeight: number, extrinsicIndex: number | null, dcaExec = 0): string =>
+  `${blockHeight}:${extrinsicIndex ?? (dcaExec ? `d${dcaExec}` : 'b')}`
+
+// Which act each event of the chosen blocks belongs to. DCA executions run in the block
+// hook, several in one block, each from its ExecutionStarted to its TradeExecuted or
+// TradeFailed: `dca_exec` is the index of that closing event, 0 for everything else.
+const REVENUE_ACTS_SQL = `
+        SELECT block_height, event_index, extrinsic_index,
+               if(extrinsic_index IS NULL AND closing > 0 AND (next_start = 0 OR next_start > closing), closing, 0) AS dca_exec
+        FROM (
+          SELECT block_height, event_index, extrinsic_index,
+                 minIf(event_index, event_name IN ('DCA.TradeExecuted', 'DCA.TradeFailed'))
+                   OVER (PARTITION BY block_height, isNull(extrinsic_index) ORDER BY event_index ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS closing,
+                 minIf(event_index, event_name = 'DCA.ExecutionStarted')
+                   OVER (PARTITION BY block_height, isNull(extrinsic_index) ORDER BY event_index ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS next_start
+          FROM price_data.raw_events
+          WHERE block_height IN ({blocks:Array(UInt32)})
+        )`
 
 /**
  * Revenue for a page of rows in ONE query. `revenue_events` is
  * ORDER BY (block_height, event_index, …) and partitioned by month, so scoping
  * to the page's blocks prunes on the primary key; the join to `raw_events` maps
  * each revenue event to the extrinsic that caused it. Events with no extrinsic
- * (on-initialize hooks) are the BLOCK's revenue and are keyed separately, never
- * folded into an extrinsic that did not earn them.
+ * (on-initialize hooks) are a DCA execution's, or the BLOCK's, and are keyed
+ * separately, never folded into an extrinsic that did not earn them.
  */
 export async function revenueByExtrinsic(
   keys: readonly { blockHeight: number; extrinsicIndex: number | null }[],
@@ -11432,17 +11448,14 @@ export async function revenueByExtrinsic(
   // split one extrinsic's sums.
   const chunks = await mapParamChunks(blocks, async blocks => { const res = await client.query({
     query: `
-      SELECT r.block_height AS block_height, e.extrinsic_index AS extrinsic_index, r.stream AS stream,
+      SELECT r.block_height AS block_height, e.extrinsic_index AS extrinsic_index, e.dca_exec AS dca_exec, r.stream AS stream,
              toFloat64(sumIf(r.amount_usd, ${PROTOCOL_REVENUE_PREDICATE_SQL})) AS protocol_usd,
              toFloat64(sumIf(r.amount_usd, r.dest = 'lp')) AS lp_usd
       FROM price_data.revenue_events AS r
-      INNER JOIN (
-        SELECT block_height, event_index, extrinsic_index
-        FROM price_data.raw_events
-        WHERE block_height IN ({blocks:Array(UInt32)})
+      INNER JOIN (${REVENUE_ACTS_SQL}
       ) AS e ON e.block_height = r.block_height AND e.event_index = r.event_index
       WHERE r.block_height IN ({blocks:Array(UInt32)})
-      GROUP BY block_height, extrinsic_index, stream`,
+      GROUP BY block_height, extrinsic_index, dca_exec, stream`,
     query_params: { blocks },
     format: 'JSONEachRow',
   })
@@ -11454,6 +11467,7 @@ export async function revenueByExtrinsic(
 interface RevenueSumRow {
   block_height: number
   extrinsic_index: number | null
+  dca_exec: number
   stream: string
   protocol_usd: number
   lp_usd: number
@@ -11463,7 +11477,7 @@ interface RevenueSumRow {
 // booked read and the recomputed tail can never disagree on shape or ordering.
 function collectRevenueRows(out: Map<string, ActivityRevenue>, rows: readonly RevenueSumRow[]): void {
   for (const row of rows) {
-    const key = revenueKey(Number(row.block_height), row.extrinsic_index == null ? null : Number(row.extrinsic_index))
+    const key = revenueKey(Number(row.block_height), row.extrinsic_index == null ? null : Number(row.extrinsic_index), Number(row.dca_exec))
     const entry = out.get(key) ?? { protocolUsd: 0, lpUsd: 0, streams: [] }
     entry.protocolUsd += Number(row.protocol_usd) || 0
     entry.lpUsd += Number(row.lp_usd) || 0
@@ -11535,6 +11549,10 @@ export interface RevenueBearing {
   // carries both, a detail page its actor alone.
   type?: string
   who?: AccountRef | null
+  // A DCA execution, whose `eventIndex` is then its TradeExecuted or TradeFailed event:
+  // an activity row says so with `dca`, the execution's own page with its schedule.
+  dca?: boolean
+  scheduleId?: number
 }
 
 // The ICE pot's AMM trade inside a solution is how a fill was produced, not what a
@@ -11565,7 +11583,7 @@ export function attachRevenue(
   const rank = (r: RevenueBearing) => isIcePotSettlementRow(r) ? 1 : 0
   for (const row of rows) {
     if (row.blockHeight > bookedThrough) continue
-    const key = revenueKey(row.blockHeight, row.extrinsicIndex)
+    const key = revenueKey(row.blockHeight, row.extrinsicIndex, row.dca || row.scheduleId != null ? row.eventIndex ?? 0 : 0)
     const held = owner.get(key)
     if (!held || rank(row) < rank(held)
       || (rank(row) === rank(held) && (row.eventIndex ?? Infinity) < (held.eventIndex ?? Infinity))) owner.set(key, row)
@@ -11644,16 +11662,13 @@ async function revenueTailByExtrinsic(blocks: readonly number[]): Promise<Map<st
   const perStream = await Promise.all(EVENTFUL_REVENUE_STREAMS.map(async stream => {
     const res = await client.query({
       query: `
-        SELECT r.block_height AS block_height, e.extrinsic_index AS extrinsic_index, r.stream AS stream,
+        SELECT r.block_height AS block_height, e.extrinsic_index AS extrinsic_index, e.dca_exec AS dca_exec, r.stream AS stream,
                toFloat64(sumIf(r.amount_usd, ${PROTOCOL_REVENUE_PREDICATE_SQL})) AS protocol_usd,
                toFloat64(sumIf(r.amount_usd, r.dest = 'lp')) AS lp_usd
         FROM (${buildRevenueEventRowsSql(stream, 'block_height IN ({blocks:Array(UInt32)})')}) AS r
-        INNER JOIN (
-          SELECT block_height, event_index, extrinsic_index
-          FROM price_data.raw_events
-          WHERE block_height IN ({blocks:Array(UInt32)})
+        INNER JOIN (${REVENUE_ACTS_SQL}
         ) AS e ON e.block_height = r.block_height AND e.event_index = r.event_index
-        GROUP BY block_height, extrinsic_index, stream`,
+        GROUP BY block_height, extrinsic_index, dca_exec, stream`,
       query_params,
       format: 'JSONEachRow',
     })
@@ -12971,7 +12986,13 @@ export async function getTradeDetailByEvent(height: number, eventIndex: number):
     await attachHookSwapActors([detail])
     await Promise.all([
       applyEventTimeUsd([detail], tradeDetailValuePick),
-      applyActivityRevenue([detail]),
+      // This page is opened by the swap's own event; an execution's revenue is keyed on
+      // the event that closed it.
+      (async () => {
+        const bearer: RevenueBearing = { blockHeight: height, extrinsicIndex: null, eventIndex: dca ? Number(dca.event_index) : eventIndex, dca: !!dca }
+        await applyActivityRevenue([bearer])
+        detail.revenue = bearer.revenue
+      })(),
     ])
     return detail
   })

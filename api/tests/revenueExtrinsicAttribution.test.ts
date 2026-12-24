@@ -74,6 +74,22 @@ describe('revenue on an extrinsic with several activity rows', () => {
     expect(rows[0].revenue?.protocolUsd).toBe(0.34)
   })
 
+  // Several DCA executions run in one block hook; each reports what it earned itself, a
+  // failed one nothing, and what no execution earned stays the block's.
+  it('gives each DCA execution of a block its own figure', () => {
+    const hook = new Map([[revenueKey(100, null, 23), rev(2)], [revenueKey(100, null, 41), rev(5)], [revenueKey(100, null), rev(0.34)]])
+    const rows: RevenueBearing[] = [
+      { blockHeight: 100, extrinsicIndex: null, eventIndex: 41, dca: true },
+      { blockHeight: 100, extrinsicIndex: null, eventIndex: 33, dca: true },
+      { blockHeight: 100, extrinsicIndex: null, eventIndex: 23, scheduleId: 7 },
+      { blockHeight: 100, extrinsicIndex: null, eventIndex: 12, type: 'trade' },
+    ]
+
+    attachRevenue(rows, hook, 200)
+
+    expect(rows.map(r => r.revenue?.protocolUsd)).toEqual([5, 0, 2, 0.34])
+  })
+
   // A single row is the earliest row of its own extrinsic, so a detail page still
   // reports what the extrinsic earned.
   it('reports on a lone row, as a detail page shows', () => {
