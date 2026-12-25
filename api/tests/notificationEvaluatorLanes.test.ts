@@ -19,6 +19,7 @@ const scopeLogComment = (): string | undefined =>
 const activityCalls: ActivityCall[] = []
 let activityRows: Record<string, unknown>[] = []
 let failAddress: string | null = null
+let failRecent: ((filters: Record<string, unknown>) => boolean) | null = null
 // The batched activity check, for the tests that drive it: the addresses it names as
 // holding something, or null for the real one (which vouches for nothing here).
 let scopesAbove: ((addresses: string[], floor: number) => string[]) | null = null
@@ -40,6 +41,7 @@ vi.mock('../src/services/explorerService.ts', async importOriginal => {
     },
     getRecentActivity: async (_limit: number, from?: string, to?: string, _offset = 0, type = 'all', filters: Record<string, unknown> = {}, _action?: string, opts: Record<string, unknown> = {}) => {
       activityCalls.push({ kind: 'recent', type, filters, opts, from, to, logComment: scopeLogComment() })
+      if (failRecent?.(filters)) throw new Error('too broad')
       return activityRows
     },
     getMarketHealthFactor: async (address: string, market: string) => {
@@ -112,6 +114,7 @@ beforeEach(async () => {
   activityCalls.length = 0
   activityRows = []
   scopesAbove = null
+  failRecent = null
   checkedFloors.length = 0
   healthFactorCalls.length = 0
   healthFactors.clear()
@@ -254,12 +257,12 @@ describe('activity source fan-out', () => {
     expect(byRule.get(big.ruleId)).toBe(1)
   })
 
-  it('fetches once per ASSET at the lowest floor, plus one chain-wide group', async () => {
-    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 5_000, assetId: 0 } })
-    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 100_000, assetId: 0 } })
-    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 250, assetId: 10 } })
-    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 1_000 } })
-    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 9_000 } })
+  it('fetches transfers once per ASSET at the lowest floor, plus one chain-wide group', async () => {
+    await createRule(OWNER, { kind: 'large-transfer', params: { minUsd: 5_000, assetId: 0 } })
+    await createRule(OWNER, { kind: 'large-transfer', params: { minUsd: 100_000, assetId: 0 } })
+    await createRule(OWNER, { kind: 'large-transfer', params: { minUsd: 250, assetId: 10 } })
+    await createRule(OWNER, { kind: 'large-transfer', params: { minUsd: 1_000 } })
+    await createRule(OWNER, { kind: 'large-transfer', params: { minUsd: 9_000 } })
     await runEvaluatorTick()
     setHead(1_010)
     activityCalls.length = 0
@@ -270,6 +273,52 @@ describe('activity source fan-out', () => {
       { min: 1_000, unit: 'usd' },
       { min: 5_000, unit: 'usd', token: '0' },
     ])
+  })
+
+  // Every group's trades are in one chain-wide page as long as it reaches past the window,
+  // and the matcher gives each rule what its own page would have.
+  const watchTrades = async () => {
+    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 5_000, assetId: 0 } })
+    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 250, assetId: 5 } })
+    await createRule(OWNER, { kind: 'large-trade', params: { minUsd: 9_000 } })
+    await runEvaluatorTick()
+    setHead(1_010)
+    activityCalls.length = 0
+  }
+  const tradeFilters = () => activityCalls.map(c => c.filters)
+  const perAsset = [{ min: 9_000, unit: 'usd' }, { min: 5_000, unit: 'usd', token: '0' }, { min: 250, unit: 'usd', token: '5' }]
+
+  it('reads the trades of every asset from one page at the lowest floor', async () => {
+    await watchTrades()
+    activityRows = [
+      trade(1_009, 1, 5_000), trade(1_008, 2, 4_999.99), // asset 0, on its floor and under it
+      trade(1_007, 3, 250, 5), trade(1_006, 4, 300, 7),   // asset 5 on its floor; nobody watches 7
+      trade(1_005, 5, 9_000, 7),                          // the chain-wide rule alone
+    ]
+    await runEvaluatorTick()
+    expect(tradeFilters()).toEqual([{ min: 250, unit: 'usd' }])
+    // A pool trade has no block, so on a full page it would pass for one below the window.
+    expect(activityCalls[0].opts).toMatchObject({ finalizedOnly: true })
+    expect(inbox().map(r => r.block_height).sort()).toEqual([1_005, 1_007, 1_009])
+    expect(evaluatorCursors()['large-trade']).toBe(1_010)
+  })
+
+  it('asks for each asset when the shared page is too full to cover the window', async () => {
+    await watchTrades()
+    activityRows = Array.from({ length: 250 }, (_, i) => trade(1_009, i, 300, 7))
+    await runEvaluatorTick()
+    expect(tradeFilters().slice(0, 2)).toEqual([{ min: 250, unit: 'usd' }, { min: 250, unit: 'usd' }])
+    for (const filters of perAsset) expect(tradeFilters().slice(2)).toContainEqual(filters)
+  })
+
+  it('asks for each asset when the shared page cannot be read', async () => {
+    await watchTrades()
+    failRecent = filters => filters.token == null && filters.min === 250
+    activityRows = [trade(1_009, 1, 5_000)]
+    await runEvaluatorTick()
+    expect(tradeFilters()).toEqual(expect.arrayContaining(perAsset))
+    expect(inbox().map(r => r.block_height)).toEqual([1_009])
+    expect(evaluatorCounters().failedGroups).toBe(0)
   })
 
   // The loop runs outside any request, so its reads carry no route: each lane names

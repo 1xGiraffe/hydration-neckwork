@@ -2389,6 +2389,12 @@ async function quietActivityGroups(groups: ReadonlyMap<string, NotificationRule[
 // a higher floor is re-applied by the matcher. The rules that name no asset are
 // their own chain-wide group, likewise at their lowest floor.
 //
+// Trades take one step more: with several groups, one chain-wide page at the lowest floor
+// of all of them is asked first. When it reaches back past the window it holds every
+// trade any group could match, and the matcher applies each rule's own asset and floor to
+// it exactly as to a page of its own. A page too full to reach that far, or one that
+// cannot be read, answers for nobody: each group then fetches as described above.
+//
 // The two value-floor kinds read the same feed under different `type`s, and each
 // gets its OWN groups, rotation and fetch budget: a large-trade rule on HDX and
 // a large-transfer rule on HDX ask the feed two different questions, so they
@@ -2423,10 +2429,22 @@ async function largeValueMatches(
   // evaluateLargeValue either way. A missing floor (block not in the blocks
   // table yet) falls back to the unbounded fetch rather than skipping the tick.
   const floor = await windowBlockFloor(window)
+  const lowestMin = (of: readonly NotificationRule[]): number => Math.min(...of.map(r => (r.params as RuleParams['large-trade']).minUsd))
+  if (kind === 'large-trade' && groups.size > 1 && budget.left > 0) {
+    const min = lowestMin(rules)
+    // Finalized rows only: without a floor the feed leads with pool trades, whose block is
+    // 0, and one of those would make a full page look as if it reached past the window.
+    const rows = await wholeActivityPage(limit => getRecentActivity(limit, floor, undefined, 0, feedType, { min, unit: 'usd' }, undefined, { ...FORWARD_ONLY_PAGE, finalizedOnly: true }), window)
+    if (rows) {
+      budget.left--
+      counters.sourceFetches++
+      const keys = [...groups.keys()].sort()
+      return { matches: keys.flatMap(key => evaluateLargeValue(rows, groups.get(key)!, window)), groups: { all: keys, visited: keys } }
+    }
+  }
   return visitGroups(kind, groups, budget, async group => {
-    const params = group.map(r => r.params as RuleParams['large-trade'])
-    const min = Math.min(...params.map(p => p.minUsd))
-    const assetId = params[0].assetId
+    const min = lowestMin(group)
+    const assetId = (group[0].params as RuleParams['large-trade']).assetId
     const filters = { min, unit: 'usd' as const, ...(assetId == null ? {} : { token: String(assetId) }) }
     // No large-value rule reads revenue, so this lane must not pay for attaching it.
     const rows = await fetchActivityPage(limit => getRecentActivity(limit, floor, undefined, 0, feedType, filters, undefined, FORWARD_ONLY_PAGE), window)
@@ -2539,6 +2557,17 @@ async function visitGroups(
   counters.deferredGroups += due.length - take
   counters.quietGroups += quiet.size
   return { matches, groups: { all: keys, visited } }
+}
+
+// The page when it certainly holds every row of the window, otherwise null.
+async function wholeActivityPage(fetch: (limit: number) => Promise<ActivityRow[]>, window: BlockWindow): Promise<ActivityRow[] | null> {
+  try {
+    for (const limit of [ACTIVITY_PAGE, ACTIVITY_PAGE_WIDE]) {
+      const rows = await fetch(limit)
+      if (!pageMissedRows(rows, window, limit)) return rows
+    }
+  } catch { /* each group asks for itself, and a failure there is counted */ }
+  return null
 }
 
 // One page, widened once if it turns out to start above the cursor. A page that
