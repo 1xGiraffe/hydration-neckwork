@@ -1426,7 +1426,8 @@ describe('xcm_arrivals', () => {
     it('compares the raw ingest clock against the derived publication clock', () => {
       expect(sql).toContain('max(ingested_at) AS src_ingest')
       expect(sql).toContain('max(computed_at) AS der_computed')
-      expect(sql).toContain('src.src_ingest > der.der_computed')
+      // Within the settle margin: a row can become visible after a pass stamped later than it.
+      expect(sql).toContain('src.src_ingest > der.der_computed - INTERVAL 300 SECOND')
     })
 
     it('reads no block-height bound on either side', () => {

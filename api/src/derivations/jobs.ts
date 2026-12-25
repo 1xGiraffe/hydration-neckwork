@@ -1082,7 +1082,8 @@ const rebuiltFromWatermark = new Map<string, string>()
 
 async function sourceWatermark(client: ClickHouseClient, table: string): Promise<string> {
   const res = await client.query({
-    query: `SELECT toString(max(ingested_at)) AS w FROM ${table}`,
+    // The row count tells two batches of the same second apart.
+    query: `SELECT concat(toString(max(ingested_at)), '|', toString(count())) AS w FROM ${table}`,
     format: 'JSONEachRow',
   })
   return String((await res.json<{ w: string | null }>())[0]?.w ?? '')
@@ -1389,7 +1390,7 @@ export const XYK_POOLS_PER_PARTITION = 100
 // decodes shareToken with the same expression an inline decode here would, so the
 // two sets are equal by construction — and the registry is 729 rows against a
 // 302M-row raw_events scan the event-name index barely prunes.
-const XYK_SHARE_TOKENS_SQL = 'SELECT DISTINCT lp_asset_id AS lp FROM price_data.xyk_pool_registry FINAL'
+export const XYK_SHARE_TOKENS_SQL = 'SELECT DISTINCT lp_asset_id AS lp FROM price_data.xyk_pool_registry FINAL'
 
 // Guard on the superset claim. A share token below the floor would simply never
 // reach the projection, and its pool would silently vanish from the model, so
@@ -2358,7 +2359,8 @@ export const XCM_ARRIVALS_INGEST_OVERLAP_SECONDS = 3_600
 
 export function xcmArrivalsStaleMonthsSql(): string {
   return `
-    SELECT toString(src.p) AS p, toString(src.src_ingest) AS src_ingest, toString(der.der_computed) AS der_computed
+    SELECT toString(src.p) AS p, toString(src.src_ingest) AS src_ingest, toString(der.der_computed) AS der_computed,
+           src.src_ingest <= now() - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND AS settled
     FROM (
       SELECT toYYYYMM(block_timestamp) AS p, max(ingested_at) AS src_ingest
       FROM price_data.raw_xcm_activity
@@ -2372,7 +2374,9 @@ export function xcmArrivalsStaleMonthsSql(): string {
     ) AS der ON src.p = der.p
     -- Same non-nullable LEFT JOIN rule as staleBucketsSql above: an absent
     -- derived month carries the DateTime epoch, never NULL.
-    WHERE der.der_computed = toDateTime(0) OR src.src_ingest > der.der_computed
+    -- Within the settle margin, not only after it: a row can become visible after a
+    -- pass that is stamped later than it.
+    WHERE der.der_computed = toDateTime(0) OR src.src_ingest > der.der_computed - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND
     ORDER BY src.p`
 }
 
@@ -2395,7 +2399,7 @@ export function xcmArrivalsPendingBlocksSql(): string {
 // partitionsNeedingRebuild above.
 const xcmArrivalsRebuilt = new Map<string, string>()
 
-interface XcmArrivalsPartition { p: string; src_ingest: string; der_computed: string }
+interface XcmArrivalsPartition { p: string; src_ingest: string; der_computed: string; settled: number }
 
 export async function runXcmArrivals(client: ClickHouseClient): Promise<DerivationResult> {
   const model = 'xcm_arrivals'
@@ -2414,9 +2418,10 @@ export async function runXcmArrivals(client: ClickHouseClient): Promise<Derivati
       await insertXcmArrivals(client, credits)
       written += credits.length
     }
-    // Only once the whole month walked: a chunk that threw leaves the month a
-    // candidate, and the next cycle re-walks it from the same watermark.
-    xcmArrivalsRebuilt.set(candidate.p, candidate.src_ingest)
+    // Only once the whole month walked — a chunk that threw leaves the month a
+    // candidate, and the next cycle re-walks it from the same watermark — and only
+    // once settled, so its newest second is walked again after its rows stop landing.
+    if (Number(candidate.settled)) xcmArrivalsRebuilt.set(candidate.p, candidate.src_ingest)
   }
   return { model, rows: written }
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ClickHouseClient } from '../db/client.ts'
-import { DEFAULT_POLL_SECONDS, parsePollSeconds, runCycle, type DerivationJob } from './runner.ts'
+import { DEFAULT_POLL_SECONDS, JOBS, LIVE_POLL_MS, LiveSchedule, oneStatementAtATime, parsePollSeconds, runCycle, runLanes, type DerivationJob } from './runner.ts'
+import { liveMarks } from './liveSources.ts'
 
 // A fake client only needs `close()` — the fake jobs below never touch the
 // client argument, so no other ClickHouseClient method is exercised.
@@ -126,5 +127,212 @@ describe('parsePollSeconds', () => {
   it('uses the parsed value for well-formed positive input', () => {
     expect(parsePollSeconds('120')).toBe(120)
     expect(parsePollSeconds('  45 ')).toBe(45)
+  })
+})
+
+describe('runLanes', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const cursor = { block: 0, time: 0 }
+  /** Both lanes on fake time; `mark` is the live job's input. */
+  function lanes(jobs: DerivationJob[], over: { loadAssets?: () => Promise<void>; pollMs?: number } = {}) {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const state = { mark: 'a', stop: false, readFails: false }
+    const done = runLanes({
+      jobs, pollMs: over.pollMs ?? 120_000,
+      loadAssets: over.loadAssets ?? (async () => {}),
+      makeClient: () => makeFakeClient().asClient,
+      readCursor: async () => cursor,
+      readSources: async () => {
+        if (state.readFails) throw new Error('down')
+        return { marks: new Map(jobs.filter(j => j.lane === 'live').map(j => [j.model, state.mark])), next: cursor }
+      },
+      stopped: () => state.stop,
+    })
+    const lines = () => log.mock.calls.map(c => String(c[0])).filter(l => l.includes('cycle complete:'))
+    return { state, done, lines }
+  }
+
+  it('runs a live job as soon as its input moves, while a heavy job is still busy', async () => {
+    const live = vi.fn(async () => ({ model: 'live', rows: 1 }))
+    let finish: () => void = () => {}
+    const heavy = vi.fn(() => new Promise<{ model: string; rows: number }>(resolve => { finish = () => resolve({ model: 'heavy', rows: 9 }) }))
+    const { state, done, lines } = lanes([{ model: 'live', run: live, lane: 'live' }, { model: 'heavy', run: heavy }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(live).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_MS * 3)
+    expect(live).toHaveBeenCalledTimes(1)
+    state.mark = 'b'
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_MS)
+    expect(live).toHaveBeenCalledTimes(2)
+    // The health signal names every job, so it waits for the heavy lane's first cycle.
+    expect(lines()).toEqual([])
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lines()).toEqual(['[derivations] cycle complete: live=2 heavy=9'])
+    state.stop = true
+    await vi.advanceTimersByTimeAsync(240_000)
+    await done
+  })
+
+  it('checks every live job in full at least every poll interval, its sources readable or not', async () => {
+    const at: number[] = []
+    const live = vi.fn(async () => { at.push(Date.now()); return { model: 'live', rows: 0 } })
+    const { state, done } = lanes([{ model: 'live', run: live, lane: 'live' }])
+    await vi.advanceTimersByTimeAsync(300_000)
+    state.readFails = true
+    await vi.advanceTimersByTimeAsync(600_000)
+    for (let i = 1; i < at.length; i++) expect(at[i] - at[i - 1]).toBeLessThanOrEqual(120_000)
+    expect(at.length).toBeGreaterThanOrEqual(8)
+    state.stop = true
+    await vi.advanceTimersByTimeAsync(240_000)
+    await done
+  })
+
+  it('never reloads the registry under a live job', async () => {
+    let running = false
+    let overlaps = 0
+    let loads = 0
+    const live = async () => {
+      running = true
+      await new Promise(r => setTimeout(r, 7_000))
+      running = false
+      return { model: 'live', rows: 0 }
+    }
+    const { state, done } = lanes([{ model: 'live', run: live, lane: 'live' }], {
+      pollMs: 20_000,
+      loadAssets: async () => { loads++; if (running) overlaps++; await new Promise(r => setTimeout(r, 500)); if (running) overlaps++ },
+    })
+    await vi.advanceTimersByTimeAsync(400_000)
+    expect(loads).toBeGreaterThan(5)
+    expect(overlaps).toBe(0)
+    state.stop = true
+    await vi.advanceTimersByTimeAsync(100_000)
+    await done
+  })
+
+  it('skips a valued live job that waited for a reload which then failed', async () => {
+    let loads = 0
+    let down = false
+    const ranWhileDown: string[] = []
+    // Slow enough that reloads land between the lane's own jobs.
+    const job = (model: string): DerivationJob => ({
+      model, lane: 'live', needsAssets: true,
+      run: async () => {
+        if (down) ranWhileDown.push(model)
+        await new Promise(resolve => setTimeout(resolve, 7_000))
+        return { model, rows: 0 }
+      },
+    })
+    const { state, done, lines } = lanes([job('v1'), job('v2'), job('v3')], {
+      pollMs: 13_000,
+      loadAssets: async () => {
+        await new Promise(resolve => setTimeout(resolve, 500))
+        if (++loads > 1) { down = true; throw new Error('registry down') }
+      },
+    })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(down).toBe(true)
+    expect(ranWhileDown).toEqual([])
+    expect(lines().at(-1)).toContain('v1=SKIPPED v2=SKIPPED v3=SKIPPED')
+    state.stop = true
+    await vi.advanceTimersByTimeAsync(120_000)
+    await done
+  })
+
+  it('keeps a failure in the first line however often the job ran after it, and skips valued jobs in both lanes on a failed registry', async () => {
+    let calls = 0
+    const live = async () => { if (++calls === 1) throw new Error('boom'); return { model: 'live', rows: 1 } }
+    let finish: () => void = () => {}
+    const heavy = () => new Promise<{ model: string; rows: number }>(resolve => { finish = () => resolve({ model: 'heavy', rows: 1 }) })
+    const valued = vi.fn(async () => ({ model: 'valued', rows: 1 }))
+    const { state, done, lines } = lanes([
+      { model: 'live', run: live, lane: 'live' }, { model: 'valued_live', run: valued, lane: 'live', needsAssets: true },
+      { model: 'valued', run: valued, needsAssets: true }, { model: 'heavy', run: heavy },
+    ], { loadAssets: async () => { throw new Error('registry down') } })
+    await vi.advanceTimersByTimeAsync(0)
+    state.mark = 'b'
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_MS)
+    expect(calls).toBe(2)
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lines()).toEqual(['[derivations] cycle complete: live=FAILED valued_live=SKIPPED valued=SKIPPED heavy=1'])
+    expect(valued).not.toHaveBeenCalled()
+    state.stop = true
+    await vi.advanceTimersByTimeAsync(240_000)
+    finish()
+    await vi.advanceTimersByTimeAsync(240_000)
+    await done
+  })
+})
+
+describe('LiveSchedule', () => {
+  const job = (model: string): DerivationJob => ({ model, run: async () => ({ model, rows: 0 }), lane: 'live' })
+  const names = (jobs: DerivationJob[]) => jobs.map(j => j.model)
+
+  it('runs a job whose input cannot be computed yet only on a full check, and again once it can', () => {
+    const s = new LiveSchedule([job('a'), job('b')], 120_000)
+    expect(names(s.due(0, new Map([['a', '1']])))).toEqual(['a', 'b'])
+    expect(names(s.due(5_000, new Map([['a', '1']])))).toEqual([])
+    expect(names(s.due(10_000, new Map([['a', '1'], ['b', '1']])))).toEqual(['b'])
+    expect(names(s.due(15_000, new Map([['a', '2'], ['b', '1']])))).toEqual(['a'])
+    expect(names(s.due(115_000, new Map()))).toEqual(['a', 'b'])
+  })
+
+  it('rests as long as a slow pass took, but not into the next full check', () => {
+    const s = new LiveSchedule([job('a')], 120_000)
+    s.due(0, new Map())
+    expect(s.rest(1_000, 1_000)).toBe(LIVE_POLL_MS)
+    expect(s.rest(20_000, 20_000)).toBe(20_000)
+    expect(s.rest(100_000, 100_000)).toBe(15_000)
+    expect(s.rest(300_000, 300_000)).toBe(LIVE_POLL_MS)
+  })
+})
+
+describe('liveMarks', () => {
+  const row = {
+    raw_head: 100, priced_head: 100, head_time: 1, trades_ingest: 't', trades_block: 99,
+    v3_ingest: 'v', v3_rows: '1', v3_block: 98, hop_ingest: 'h', lp_ingest: 'l', lp_rows: '1', lp_block: 97,
+    xcm_ingest: 'x', xcm_rows: '1', xcm_block: 96, shares_ingest: 's',
+    legs_hour: '2026-12-25 12:00:00', block_hour: '2026-12-25 12:00:00', candle_hour: '2026-12-25 11:00:00',
+  }
+
+  it('marks every job of the live lane', () => {
+    expect([...liveMarks(row).keys()].sort()).toEqual(JOBS.filter(j => j.lane === 'live').map(j => j.model).sort())
+  })
+
+  it('marks nothing while a raw batch is landing, and no trade volume before its block is priced', () => {
+    expect(liveMarks({ ...row, v3_block: 101 }).size).toBe(0)
+    const unpriced = liveMarks({ ...row, priced_head: 98 })
+    expect(unpriced.has('account_trade_volume')).toBe(false)
+    expect(unpriced.has('uniswap_v3_legs')).toBe(true)
+  })
+
+  it('moves the valued folds with the oldest of the legs, the blocks and the candles', () => {
+    expect(liveMarks(row).get('pool_volume_hourly')).toBe('2026-12-25 11:00:00')
+    expect(liveMarks(row).get('pool_swap_hourly')).toBe('2026-12-25 12:00:00')
+  })
+})
+
+describe('oneStatementAtATime', () => {
+  it('starts a statement only once the one before it is done, and carries on past a failed one', async () => {
+    let active = 0
+    let most = 0
+    const fn = (fail: boolean) => async () => {
+      most = Math.max(most, ++active)
+      await new Promise(r => setTimeout(r, 1))
+      active--
+      if (fail) throw new Error('boom')
+      return 'ok'
+    }
+    const client = oneStatementAtATime({ query: fn(false), command: fn(true), insert: fn(false) } as unknown as ClickHouseClient)
+    const got = await Promise.allSettled([client.query({ query: '' }), client.command({ query: '' }), client.query({ query: '' }), client.insert({ table: '', values: [] })])
+    expect(got.map(g => g.status)).toEqual(['fulfilled', 'rejected', 'fulfilled', 'fulfilled'])
+    expect(most).toBe(1)
   })
 })
