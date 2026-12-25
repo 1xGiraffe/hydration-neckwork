@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Readable } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { createClient, ResultSet, type ClickHouseClient } from '@clickhouse/client'
 import { config } from '../config.ts'
 import { assertQueryParamsFit } from './queryParams.ts'
@@ -126,6 +127,22 @@ export function withLogComment<P extends { query: string; query_params?: unknown
   return { ...params, clickhouse_settings: { ...params.clickhouse_settings, log_comment: comment } }
 }
 
+//
+// A large body of rows goes to the parser in slices with a turn of the event loop between
+// them, so a result of many megabytes does not hold up every other request while it is
+// parsed; the parser joins a row cut by a slice. One that ends in an exception (a carriage
+// return before a line's end, which JSON always escapes) goes whole: the exception is read
+// from the chunk that carries it.
+const BODY_SLICE_BYTES = 256 * 1024
+async function* bodySlices(text: string): AsyncGenerator<Buffer> {
+  const body = Buffer.from(text, 'utf8')
+  const step = text.includes('\r\n') ? Math.max(body.length, 1) : BODY_SLICE_BYTES
+  yield body.subarray(0, step)
+  for (let at = step; at < body.length; at += step) {
+    await nextTurn()
+    yield body.subarray(at, at + step)
+  }
+}
 export function drainQueryResponses(client: ClickHouseClient): ClickHouseClient {
   const query = client.query.bind(client)
   client.query = (async (params: Parameters<ClickHouseClient['query']>[0]) => {
@@ -142,7 +159,7 @@ export function drainQueryResponses(client: ClickHouseClient): ClickHouseClient 
       release?.()
     }
     return ResultSet.instance({
-      stream: Readable.from([Buffer.from(text, 'utf8')]),
+      stream: Readable.from(params.format === 'JSONEachRow' ? bodySlices(text) : [Buffer.from(text, 'utf8')]),
       format: params.format ?? 'JSON',
       query_id: live.query_id,
       response_headers: live.response_headers,

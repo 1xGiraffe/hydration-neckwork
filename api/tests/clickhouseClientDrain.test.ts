@@ -47,6 +47,44 @@ describe('drainQueryResponses', () => {
   })
 })
 
+// A body of rows is handed to the library's parser in slices with a turn of the event loop
+// between them: the rows, their order and a failed body must read as they do whole.
+describe('a large body of rows', () => {
+  const large = Array.from({ length: 30_000 }, (_, i) => ({ i, name: `zażółć 漢字 🌊\r\n"${i}"`, amount: String(10n ** 30n + BigInt(i)) }))
+  const text = large.map(r => JSON.stringify(r)).join('\n') + '\n'
+  const over = (sent: string, headers: Record<string, string> = {}) => {
+    const set = () => ResultSet.instance({ stream: Readable.from([Buffer.from(sent)]), format: 'JSONEachRow', query_id: 'q-1', log_error: () => {}, response_headers: headers })
+    const drained = drainQueryResponses({ query: async () => set() } as unknown as ClickHouseClient)
+    return { whole: () => set().json(), sliced: async () => (await drained.query({ query: 'SELECT 1', format: 'JSONEachRow' })) }
+  }
+
+  it('parses to the same rows, letting other work run meanwhile', async () => {
+    const result = await over(text).sliced()
+    let turns = 0, done = false
+    const other = () => { turns++; if (!done) setImmediate(other) }
+    setImmediate(other)
+    const got = await result.json()
+    done = true
+    expect(got).toEqual(large)
+    expect(turns).toBeGreaterThan(5)
+    await expect(result.json()).rejects.toThrow('already consumed')
+  })
+
+  it('reads as text byte for byte, and drops an unfinished last row as the library does', async () => {
+    expect(await (await over(text).sliced()).text()).toBe(text)
+    const cut = text.slice(0, -5)
+    expect(await (await over(cut).sliced()).json()).toEqual(await over(cut).whole())
+  })
+
+  it('raises an exception the server wrote behind the rows', async () => {
+    const tag = 'abcdefghijklmnop', message = 'Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)\n'
+    const failed = over(`${text}\r\n__exception__\r\n${tag}\n${message}${message.length} ${tag}\r\n__exception__\r\n`, { 'x-clickhouse-exception-tag': tag })
+    const whole = await failed.whole().catch((e: Error) => e) as Error
+    expect(whole).toBeInstanceOf(Error)
+    await expect((await failed.sliced()).json()).rejects.toThrow(whole.message)
+  })
+})
+
 describe('the param byte guard on commands', () => {
   it('refuses an oversized bound parameter before a command is sent, naming it', async () => {
     const sent: unknown[] = []
