@@ -27,6 +27,7 @@
 // holder's legs never exceeds the vault's totals.
 
 import type { ClickHouseClient } from '../db/client.ts'
+import { VenueParticipants, venueMarkSql } from './venueParticipants.ts'
 
 // ---------------------------------------------------------------------------
 // pure math
@@ -337,6 +338,21 @@ export function v3AccountPositionsRawAt(history: V3AccountHistoryRaw, atBlock = 
   return { positions, vaults, tokenAssets: history.tokenAssets }
 }
 
+// Every address loadV3AccountHistory's reads can match an account by: a position NFT's
+// holders and both parties of a vault share Transfer.
+const v3Participants = new WeakMap<ClickHouseClient, VenueParticipants>()
+async function v3VenueMayName(client: ClickHouseClient, accounts: readonly string[]): Promise<boolean> {
+  let participants = v3Participants.get(client)
+  if (!participants) v3Participants.set(client, participants = new VenueParticipants())
+  if (participants.named(accounts)) return true
+  const [row] = await rows<{ m: string }>(client, `-- lp:v3-venue-mark
+        SELECT (${venueMarkSql('uniswap_v3_events')}) AS m`, {}).catch(() => [])
+  return participants.mayName(row?.m, accounts, async () => (await rows<{ who: string }>(client, `-- lp:v3-venue-parties
+        SELECT DISTINCT arrayJoin(if(kind = 'vault', [actor, counterparty], [counterparty])) AS who
+        FROM price_data.uniswap_v3_events
+        WHERE kind IN ('manager', 'vault') AND event_name = 'Transfer'`, {})).map(r => r.who))
+}
+
 /**
  * The venue history behind v3AccountPositionsRawAt, for the H160s an account (or
  * a tag's members) acts through. Account-first and tiny: the venue's whole history
@@ -345,7 +361,7 @@ export function v3AccountPositionsRawAt(history: V3AccountHistoryRaw, atBlock = 
 export async function loadV3AccountHistory(client: ClickHouseClient, accountsH160: readonly string[]): Promise<V3AccountHistoryRaw> {
   const accounts = h160List(accountsH160)
   const empty: V3AccountHistoryRaw = { accounts, managerEvents: [], ranges: [], shareEvents: [], vaultFlows: [], vaults: [], tokenAssets: new Map() }
-  if (!accounts.length) return empty
+  if (!accounts.length || !(await v3VenueMayName(client, accounts))) return empty
   // A manager is any contract that ever emitted IncreaseLiquidity, so an ERC-721
   // collection that merely transfers 4-topic Transfers (the projection admits
   // them) cannot pose as a position.

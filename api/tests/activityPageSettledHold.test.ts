@@ -60,7 +60,7 @@ describe('every source of a scoped page moves its watermark', () => {
     const used = new Set(Object.values(ACTIVITY_PAGE_MARK_COVERAGE).flat())
     for (const arm of used) for (const read of reads[arm]) expect(mark, arm).toContain(read)
     // The arms are maxed into the one mark the page key carries.
-    expect(mark).toContain('return Math.max(0, ...marks, ...erc20Mark, ...strategyMarks, trappedMark)')
+    expect(mark).toContain('return Math.max(0, ...marks.map(m => m.w), ...erc20Mark, ...strategyMarks, trappedMark)')
   })
 
   // The one source measured outside every indexed arm: a trapped inbound XCM credited

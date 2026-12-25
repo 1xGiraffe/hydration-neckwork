@@ -90,6 +90,7 @@ import { buildMempoolActivities, buildPendingActivities, type PendingActivity, t
 import { ethPrefixedAccountId, feeTierLabel, loadV3Registry, v3ActOnVenue, v3ActivitiesAt, v3FeedActivities, v3PoolForHop, v3PoolName, v3SwapAt, v3UnnamedActExtrinsics, v3VenueSet, v3VenuesInScope, type V3Activity, type V3Pool, type V3Registry } from './uniswapV3Service.ts'
 import { uncollateralisedValue, type SupplySeries } from './uncollateralisedSupply.ts'
 import { loadV3AccountPositions, v3AccountPositions, v3VaultTotals } from './uniswapV3Positions.ts'
+import { VenueParticipants, venueMarkSql } from './venueParticipants.ts'
 import { loadMmIncentiveProgrammeRows, scaledSeriesFromBuckets } from './mmIncentiveHistory.ts'
 import { loadCurrentCollateralFlags, loadHolderCollateralBits, loadMmIncentiveHistory, loadMmReserveMap, loadMoneyMarketHistory, mmHistoryStart, mmMarketCompare, mmObservationOrderSql, type MmHistoryInterest, type MmIncentiveHistory, type MmObservation } from './moneyMarketHistory.ts'
 import { loadMmIncentiveClaims } from './mmIncentiveClaims.ts'
@@ -19399,6 +19400,10 @@ interface StrategyFamily {
   dailyPredicate(action: string | undefined, tokenIds: readonly number[] | null): string
   /** SQL: the newest block of a row an account set ({h160s:Array(String)}) is BY, or lists as a venue. */
   watermarkSql(h160s: readonly string[]): string
+  /** SQL: every H160 (`who`) watermarkSql can find a row by, `watermarkVenues` aside. */
+  participantsSql: string
+  /** The contracts whose own scope lists rows that name no party. */
+  watermarkVenues: readonly string[]
   /** The swept `activity` mark source (ACTIVITY_SOURCE_TABLES). */
   markSource: ActivitySourceTable
 }
@@ -19429,6 +19434,8 @@ const JUICER_FAMILY: StrategyFamily = {
                        AND (contract_address, topics[2]) IN (
                          SELECT contract_address, topics[2] FROM price_data.juicer_logs
                          WHERE topic0 = '${JUICER_TOPIC.RedeemRequested}' AND party IN {h160s:Array(String)}))`,
+  participantsSql: `SELECT DISTINCT party AS who FROM price_data.juicer_logs`,
+  watermarkVenues: [],
   // The rows an account is BY, keyed by its H160; an unwind, a settlement and a claim name
   // their owner only through the request, resolved here at read time — the rows'
   // attribution, so a keeper-signed step moves its owner's mark.
@@ -19465,6 +19472,9 @@ const BIL_FAMILY: StrategyFamily = {
                    OR (topic0 = '${BIL_TOPIC.RedemptionCancelled}'
                        AND topics[2] IN (SELECT topics[4] FROM price_data.bil_logs
                                          WHERE topic0 = '${BIL_TOPIC.RedeemRequest}' AND lower(concat('0x', substring(topics[2], 27, 40))) IN {h160s:Array(String)}))`}`,
+  participantsSql: `SELECT DISTINCT arrayJoin(if(topic0 = '${BIL_TOPIC.RedeemRequest}', [party, lower(concat('0x', substring(topics[2], 27, 40)))], [party])) AS who
+                FROM price_data.bil_logs`,
+  watermarkVenues: BIL_CONTRACTS,
   // A cancellation names only its request: its controller is resolved here from the
   // request's own log — the rows' attribution (bilRowsAll).
   markSource: { table: 'price_data.bil_logs', column: 'party', idsOf: accounts => [...strategyScopeH160s(accounts)], where: "party != ''",
@@ -31324,6 +31334,8 @@ export function trappedArrivalMark(arrivals: readonly TrappedArrival[], accounts
   return mark
 }
 
+// The H160s each strategy's logs can name, one set per family (venueParticipants.ts).
+const strategyParticipants = STRATEGY_FAMILIES.map(() => new VenueParticipants())
 async function accountActivityWatermark(accounts: string[]): Promise<number> {
   if (!accounts.length) return 0
   // Briefly cached: one page asks for several lists at once, and they should
@@ -31354,17 +31366,26 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
                     indexed,
                     (SELECT max(block_height) FROM price_data.dca_events_by_account
                      WHERE who IN {accounts:Array(String)} AND block_height > indexed)
-                  ) AS w`,
+                  ) AS w,
+                  [${STRATEGY_FAMILIES.map(f => `(${venueMarkSql(f.logsTable)})`).join(', ')}] AS venues`,
           query_params: { accounts: chunk }, format: 'JSONEachRow',
         })
-        return Number((await res.json<{ w: number | null }>())[0]?.w ?? 0)
+        const row = (await res.json<{ w: number | null; venues?: string[] }>())[0]
+        return { w: Number(row?.w ?? 0), venues: row?.venues }
       }, { concurrency: CHUNK_QUERY_CONCURRENCY })
       // The strategy rows the accounts are BY, or list as a strategy contract's venue
       // (each family's watermarkSql: a keeper-signed step is its request owner's).
       const strategyH160s = [...strategyScopeH160s(accounts)]
-      const strategyMarksP = strategyH160s.length ? Promise.all(STRATEGY_FAMILIES.map(f => client.query({
-        query: f.watermarkSql(strategyH160s), query_params: { h160s: strategyH160s }, format: 'JSONEachRow',
-      }).then(async res => Number((await res.json<{ w: number | null }>())[0]?.w ?? 0)))) : Promise.resolve([] as number[])
+      // Asked only when the family's logs can name one of them: the change marks come with
+      // the indexed read, so a set older than this answer is never what excludes a scope.
+      const strategyMarksP = strategyH160s.length ? Promise.all(STRATEGY_FAMILIES.map(async (f, i) => {
+        const participants = strategyParticipants[i]
+        const venue = f.watermarkVenues.some(c => strategyH160s.includes(c))
+        if (!venue && !participants.named(strategyH160s) && !(await participants.mayName((await marksP)[0]?.venues?.[i], strategyH160s,
+          async () => (await (await client.query({ query: f.participantsSql, format: 'JSONEachRow' })).json<{ who: string }>()).map(r => r.who)))) return 0
+        const res = await client.query({ query: f.watermarkSql(strategyH160s), query_params: { h160s: strategyH160s }, format: 'JSONEachRow' })
+        return Number((await res.json<{ w: number | null }>())[0]?.w ?? 0)
+      })) : Promise.resolve([] as number[])
       // A trapped inbound XCM arrival credited nobody, so no indexed row names its
       // beneficiary (measured: the one trap among 800 sampled cross-chain rows sat 714
       // blocks above its account's indexed mark). Its row comes from the in-memory trap
@@ -31374,7 +31395,7 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
       // the set is the one that waits, so a page built meanwhile holds MORE than its mark says.
       const trappedMark = trappedArrivalMark(trappedArrivalsKnown(client), accounts)
       const [marks, erc20Mark, strategyMarks] = await Promise.all([marksP, erc20MarkP, strategyMarksP])
-      return Math.max(0, ...marks, ...erc20Mark, ...strategyMarks, trappedMark)
+      return Math.max(0, ...marks.map(m => m.w), ...erc20Mark, ...strategyMarks, trappedMark)
     } catch {
       // A failed watermark must not serve a stale page: fall back to a value
       // that changes every block, which restores the old rebuild-always
