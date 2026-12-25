@@ -35,7 +35,8 @@ import {
   toClickHouseDateTime,
   toJsonString,
 } from './json.js'
-import { assertMoneyMarketPositionConfig, extractMoneyMarketRows, moneyMarketDefinitions, moneyMarketEthCallBatch, snapshotMoneyMarketCollateralFlags, snapshotMoneyMarketPositions } from './moneyMarket.js'
+import { assertMoneyMarketPositionConfig, extractMoneyMarketRows, moneyMarketDefinitions, moneyMarketEthCallBatch, readMoneyMarketThrough, snapshotMoneyMarketCollateralFlags, snapshotMoneyMarketPositions } from './moneyMarket.js'
+import { MoneyMarketQueue } from './moneyMarketQueue.js'
 import { openPositionKey, trackOpenPositions } from './moneyMarketSnapshot.js'
 import { priceStepThresholdFromEnvironment } from './moneyMarketPrices.js'
 import { cadenceFromEnvironment, loadExactHolderSeed, loadSupersetHolderSeed, MoneyMarketTriggerPhase, readPairs, type TriggerBlock } from './moneyMarketTriggerPhase.js'
@@ -431,6 +432,14 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
     }
   }
 
+  // The live follower asks the node for everything through one client, and RPC_CAPACITY is
+  // the number of requests it may have open: an RPC endpoint limits a client by those. A
+  // rate on top would count each member of a batch and split batches by it. Backfill
+  // workers run side by side on one endpoint and keep their rate.
+  if (boundedRange == null) {
+    rawProcessor.setRpcEndpoint({ url: config.RPC_URL, capacity: config.RPC_CAPACITY })
+  }
+
   rawProcessor.setBlockRange({
     from: startBlock,
     to: options.toBlock,
@@ -517,7 +526,14 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
   let snapshotsRefreshed = 0
   let snapshotsReused = 0
 
+  let mmQueue: MoneyMarketQueue | null = null
+
   rawProcessor.run(database, async (ctx) => {
+    if (boundedRange == null && mmQueue == null) {
+      mmQueue = new MoneyMarketQueue(ctx._chain.rpc, config.RPC_CAPACITY)
+      readMoneyMarketThrough(mmQueue)
+      console.log(`[Raw] One RPC queue: ${config.RPC_CAPACITY} requests at once, at most ${mmQueue.slots} of them Money Market reads`)
+    }
     const firstHeight = ctx.blocks[0]?.header.height
     if (firstHeight != null && previousBlockHeight != null) {
       if (firstHeight <= previousBlockHeight) {

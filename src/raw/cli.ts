@@ -40,8 +40,11 @@ Options:
 Environment Variables:
   RPC_URL                       HTTP(S) or WebSocket RPC endpoint. Money Market
                                 position reads need HTTP(S) with historical eth_call support
-  RPC_RATE_LIMIT                RPC request rate limit (Docker Compose default: 50)
-  RPC_CAPACITY                  Max concurrent RPC requests (default: 20; Docker Compose uses 10)
+  RPC_RATE_LIMIT                RPC request rate limit of a bounded range (Docker Compose
+                                default: 50). A live follower is bound by RPC_CAPACITY alone
+  RPC_CAPACITY                  Max concurrent RPC requests (default: 20; Docker Compose uses 10,
+                                and 4 for raw-live). Keep it within what the endpoint
+                                allows one client: a refusal pauses the whole client
   CLICKHOUSE_HOST               ClickHouse HTTP endpoint
   CLICKHOUSE_PASSWORD           ClickHouse password (default: empty; Docker Compose uses dev)
   RAW_PIPELINE_ID               Raw ingestion checkpoint id (default: raw-main)

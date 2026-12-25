@@ -230,8 +230,9 @@ services:
         condition: service_completed_successfully
     environment:
       <<: *raw-env
-      RPC_RATE_LIMIT: "${RAW_LIVE_RPC_RATE_LIMIT:-50}"
-      RPC_CAPACITY: "${RAW_LIVE_RPC_CAPACITY:-10}"
+      # Every request of the live follower, Money Market reads included, counts against
+      # this. Above what the RPC endpoint allows one client, refusals pause the follower.
+      RPC_CAPACITY: "${RAW_LIVE_RPC_CAPACITY:-4}"
       BATCH_SIZE: "${RAW_LIVE_BATCH_SIZE:-50000}"
       RAW_PIPELINE_ID: "raw-live"
     command: ["src/raw/cli.ts", "--pipeline-id=raw-live"]

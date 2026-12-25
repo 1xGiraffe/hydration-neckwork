@@ -12,6 +12,7 @@ import type {
 import { chunk, forEachConcurrent } from '../util/collections.js'
 import { DEFAULT_RPC_URL } from '../config.js'
 import { isZeroPosition, openPositionKey } from './moneyMarketSnapshot.js'
+import type { MoneyMarketQueue, MoneyMarketRequest, MoneyMarketResponse } from './moneyMarketQueue.js'
 
 const POOL_IMPLEMENTATION_PROXY = '0x1b02e051683b5cfac5929c25e84adb26ecf87b38'
 const ATOKEN = '0xc0df4c545bafa1788a4ee55f79704d12fc2c7b5c'
@@ -404,12 +405,22 @@ const BUSY_RETRY_BASE_MS = 250
 const BUSY_RETRY_MAX_MS = 4_000
 const BUSY_RETRY_FOR_MS = 60_000
 
-async function fetchMoneyMarketRpc(rpcUrl: string, body: unknown): Promise<unknown> {
-  const giveUpAt = performance.now() + BUSY_RETRY_FOR_MS
+// Set for the live follower, whose reads share its block client's slots; a backfill worker
+// asks on its own connections.
+let followerQueue: MoneyMarketQueue | null = null
+
+export function readMoneyMarketThrough(queue: MoneyMarketQueue | null): void {
+  followerQueue = queue
+}
+
+async function fetchMoneyMarketRpc(rpcUrl: string, body: MoneyMarketRequest | MoneyMarketRequest[]): Promise<unknown> {
+  // Counted from the first time the read is sent: waiting for a slot is not a refusal.
+  let sentAt = Infinity
+  const onSend = () => { sentAt = Math.min(sentAt, performance.now()) }
   for (let attempt = 0; ; attempt++) {
-    const response = await postMoneyMarketRpc(rpcUrl, body)
+    const response = await postMoneyMarketRpc(rpcUrl, body, onSend)
     if (response.ok) return response.json()
-    if (response.status !== 429 || performance.now() >= giveUpAt) {
+    if (response.status !== 429 || performance.now() >= sentAt + BUSY_RETRY_FOR_MS) {
       throw new Error(`Money Market eth_call failed with HTTP ${response.status} ${response.statusText}`)
     }
     await response.body?.cancel().catch(() => {})
@@ -418,9 +429,15 @@ async function fetchMoneyMarketRpc(rpcUrl: string, body: unknown): Promise<unkno
   }
 }
 
-async function postMoneyMarketRpc(rpcUrl: string, body: unknown): Promise<Response> {
+async function postMoneyMarketRpc(
+  rpcUrl: string,
+  body: MoneyMarketRequest | MoneyMarketRequest[],
+  onSend: () => void,
+): Promise<MoneyMarketResponse> {
   const timeoutMs = moneyMarketEthCallTimeoutMs()
   try {
+    if (followerQueue != null) return await followerQueue.post(body, timeoutMs, onSend)
+    onSend()
     return await fetch(rpcUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
