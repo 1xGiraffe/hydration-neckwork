@@ -6,6 +6,11 @@ import { assertQueryParamsFit } from './queryParams.ts'
 import { queryTag } from '../services/queryTag.ts'
 import { currentRequestLimiter, currentRouteTag } from './admission.ts'
 
+// Every insert the api sends holds the whole batch it has to write and waits for it, so
+// the server's insert queue has nothing to add to it: it would only hold the rows back
+// until its flush timer runs out. `async_insert: 0` writes them at once.
+const INSERT_SETTINGS = { async_insert: 0 } as const
+
 // The per-query settings every API read runs under. Exported so a test can pin
 // the limits the request paths depend on.
 export const API_CLICKHOUSE_SETTINGS = {
@@ -23,6 +28,18 @@ export const API_CLICKHOUSE_SETTINGS = {
   // several copies per statement; the 730-member xyk-pools tag ran past the 256 KiB
   // default and answered 500. The ceiling only sizes the parser buffer.
   max_query_size: '1048576',
+  ...INSERT_SETTINGS,
+} as const
+
+/** The settings of the maintenance client (createLongOpClickHouseClient). */
+export const LONG_OP_CLICKHOUSE_SETTINGS = {
+  max_threads: 4,
+  max_insert_threads: '2',
+  max_memory_usage: '3000000000',
+  max_bytes_before_external_group_by: '1000000000',
+  max_bytes_before_external_sort: '1000000000',
+  max_execution_time: 3600,
+  ...INSERT_SETTINGS,
 } as const
 
 export function createClickHouseClient() {
@@ -47,14 +64,7 @@ export function createLongOpClickHouseClient() {
     username: config.clickhouse.user,
     password: config.clickhouse.password,
     request_timeout: 3_600_000,
-    clickhouse_settings: {
-      max_threads: 4,
-      max_insert_threads: '2',
-      max_memory_usage: '3000000000',
-      max_bytes_before_external_group_by: '1000000000',
-      max_bytes_before_external_sort: '1000000000',
-      max_execution_time: 3600,
-    },
+    clickhouse_settings: { ...LONG_OP_CLICKHOUSE_SETTINGS },
   }))
 }
 
