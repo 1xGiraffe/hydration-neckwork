@@ -194,3 +194,26 @@ describe('the CSP', () => {
     }
   })
 })
+
+describe('the short lock wait of the pushed lists', () => {
+  // The routes the api answers for every identical request from one read. One it does
+  // not join (an asset's page counts its liquidity sources per request) would run its
+  // reads once per waiting tab.
+  const lists = ['stats', 'blocks', 'extrinsics', 'events', 'activity', 'assets']
+  const short = all.filter(l => /proxy_cache_lock_timeout 50ms;/.test(code(l.body)) && l.pattern !== '/api/')
+
+  it('covers exactly the lists the api joins', () => {
+    expect(short).toHaveLength(1)
+    const re = new RegExp(short[0].pattern)
+    for (const list of lists) expect(re.test(`/api/explorer/${list}`), list).toBe(true)
+    for (const other of ['asset/5', 'holders/5', 'activity/count', 'address/x/activity', 'stats/x']) expect(re.test(`/api/explorer/${other}`), other).toBe(false)
+  })
+
+  it('proxies as the /api/ location around it does: neither directive is inherited', () => {
+    const outer = code(byPattern('/api/').body)
+    for (const line of ['rewrite ^/api/(.*)$ /$1 break;', 'proxy_pass http://$api_upstream;']) {
+      expect(outer).toContain(line)
+      expect(code(short[0].body)).toContain(line)
+    }
+  })
+})

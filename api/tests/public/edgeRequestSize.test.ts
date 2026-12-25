@@ -105,3 +105,15 @@ describe('public edge request-size limits', () => {
     expect(explorerApi).not.toContain('max-http-header-size')
   })
 })
+
+describe('public edge cache lock', () => {
+  it('waits 50 ms only for the routes the app joins, proxied as every other route', () => {
+    const nested = [...nginxConf.matchAll(/location ~ (\S+) \{([^{}]*proxy_cache_lock_timeout 50ms;[^{}]*)\}/g)]
+    expect(nested).toHaveLength(1)
+    // A nested location does not inherit proxy_pass.
+    expect(nested[0]![2]).toContain('proxy_pass http://$public_api_upstream;')
+    const re = new RegExp(nested[0]![1]!)
+    for (const joined of ['/v1/status', '/v1/prices/pair', '/coingecko/v1/tickers']) expect(re.test(joined), joined).toBe(true)
+    for (const other of ['/v1/prices/ohlcv', '/v1/prices/pair/x', '/v1/accounts/balances']) expect(re.test(other), other).toBe(false)
+  })
+})
