@@ -1,8 +1,9 @@
 import { SubstrateBatchProcessor } from '@subsquid/substrate-processor'
 import { config } from './config.js'
 import { UNISWAP_V3_POOL_TOPIC0S } from './price/uniswapV3.js'
+import { withRememberedHeaders } from './rpc/headerMemo.js'
 
-export const processor = new SubstrateBatchProcessor()
+export const processor = withRememberedHeaders(new SubstrateBatchProcessor())
   .setGateway({
     url: config.SQD_GATEWAY,
     apiKey: config.SQD_GATEWAY_API_KEY,

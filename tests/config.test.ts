@@ -45,13 +45,13 @@ describe('indexer numeric configuration', () => {
     expect(config.SNAPSHOT_INTERVAL_MINUTES).toBe(240)
   })
 
-  // At a 2s block time a 2000ms head poll is exactly one poll per block, so any
-  // jitter costs a whole block of lag. The default has to stay well inside a block.
+  // Half the interval is what a new head waits on average before it is seen, on
+  // top of finality, so the default stays a small part of a 2s block.
   it('polls for a new head several times per block at any planned cadence', async () => {
     const { config } = await import('../src/config.ts')
 
-    expect(config.RPC_HEAD_POLL_MS).toBe(750)
-    expect(config.RPC_HEAD_POLL_MS).toBeLessThan(2_000 / 2)
+    expect(config.RPC_HEAD_POLL_MS).toBe(250)
+    expect(config.RPC_HEAD_POLL_MS).toBeLessThanOrEqual(2_000 / 8)
   })
 
   it('allows zero only for the optional graph liquidity threshold', async () => {

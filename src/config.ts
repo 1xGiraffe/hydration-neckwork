@@ -60,18 +60,12 @@ export const config: Config = {
   RPC_URL: stringFromEnvironment('RPC_URL', DEFAULT_RPC_URL),
   RPC_RATE_LIMIT: integerFromEnvironment('RPC_RATE_LIMIT', 100), // requests per second
   RPC_CAPACITY: integerFromEnvironment('RPC_CAPACITY', 20), // max concurrent RPC requests
-  // How often the SQD live follower polls the chain for a new head (the RPC
-  // endpoints are HTTPS, so heads arrive by polling, not subscription). The
-  // upstream default of 5000ms was the single largest controllable slice of
-  // block-to-explorer latency; a chain_getHeader every 750ms is trivial load on
-  // an RPC that runs on the same host (measured: 0 errors/retries in 6h at 2000ms,
-  // and the poll does not appear in raw-live's cost at all — its per-block wall
-  // time is ClickHouse insert round-trips).
-  // 750ms rather than 2000ms because the poll interval has to stay well under a
-  // block: at a 2s block time 2000ms is exactly one poll per block, so any jitter
-  // costs a full block of lag and a missed poll is invisible. At the 6s the chain
-  // ran before runtime 440 it oversampled 8:1; at ~2s it still samples ~3:1.
-  RPC_HEAD_POLL_MS: integerFromEnvironment('RPC_HEAD_POLL_MS', 750),
+  // How often a live follower asks for the finalized head (the RPC endpoints are
+  // HTTPS, so heads arrive by polling, not subscription). A new head waits half an
+  // interval on average before it is seen, so the interval is kept to a small part
+  // of a 2s block. A poll that finds the head unchanged costs one small request:
+  // the header of a hash already seen comes from memory (rpc/headerMemo.ts).
+  RPC_HEAD_POLL_MS: integerFromEnvironment('RPC_HEAD_POLL_MS', 250),
 
   // Identity sources beyond Hydration, in falling display priority. The People
   // chains are where Polkadot and Kusama identities actually live — both relay
