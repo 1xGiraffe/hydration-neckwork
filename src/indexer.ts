@@ -3,20 +3,17 @@ import { Database } from './db/database.js'
 import { AssetRegistryTracker } from './registry/tracker.js'
 import { AtokenReserveMap } from './registry/atokenReserves.js'
 import { PoolCompositionCache } from './pool/compositionCache.js'
+import { readPoolState } from './pool/poolState.js'
 import { resolvePrices } from './price/graph.js'
 import { UniswapV3PoolTracker } from './price/uniswapV3.js'
 import { config } from './config.js'
 import { validateBlockRange } from './blockRange.js'
-import { deriveOmnipoolAccount, deriveStableswapPoolAccount } from './util/account.js'
-import { u8aToHex } from '@polkadot/util'
 import type { OmnipoolAssetState, XYKPool, StableswapPool } from './price/types.ts'
-import type { Block } from './types/support.ts'
-import * as storage from './types/storage.ts'
 import { hasAssetRegistryMetadataEvent } from './registry/events.js'
 import { isSwapEvent } from './registry/swapEvents.js'
 import { extractTradeVolumeFromSwaps, extractVolumeFromSwaps, mergePriceAndVolumeRows } from './blocks/extractVolume.js'
 import { ICE_SOLUTION_CALL } from './blocks/icePotSettlement.js'
-import { readErc20Balances, isKnownErc20, updateErc20Registry, type AtokenReserveRef } from './evm/balances.js'
+import { updateErc20Registry, type AtokenReserveRef } from './evm/balances.js'
 import {
   ClickHouseSnapshotReader,
   diffAssetRows,
@@ -32,9 +29,8 @@ import { toClickHouseBlockTime } from './db/timestamp.js'
 import { fetchChainHead } from './rpc/head.js'
 import {
   detectPoolAffectingSetStorage,
-  readXYKState as readSnapshotXykState,
-  stableswapAmplificationAt,
-  withStoredStableswapParams,
+  getOmnipoolAccount,
+  getStableswapPoolAccount,
 } from './raw/snapshot.js'
 import { createSnapshotRpcClient, loadRuntimeAt } from './scripts/snapshotRuntime.js'
 import { extractRuntimeErrorNames } from './raw/runtimeErrorNames.js'
@@ -99,23 +95,6 @@ function getHistoricalSnapshotEntry(
   return result.value
 }
 
-// Derive and cache the Omnipool sovereign account (constant across all blocks)
-// Convert to hex string for SQD storage API compatibility (Bytes = string)
-const omnipoolAccount = u8aToHex(deriveOmnipoolAccount())
-
-// Cache for Stableswap pool sovereign accounts (derived from pool IDs)
-// Key: pool ID, Value: hex-encoded AccountId32
-const stableswapAccountCache = new Map<number, string>()
-
-function getStableswapPoolAccount(poolId: number): string {
-  let account = stableswapAccountCache.get(poolId)
-  if (!account) {
-    account = u8aToHex(deriveStableswapPoolAccount(poolId))
-    stableswapAccountCache.set(poolId, account)
-  }
-  return account
-}
-
 function syncRegistryPricingState(
   registry: AssetRegistryTracker,
   atokenUnderlyings: Map<string, number>,
@@ -139,269 +118,6 @@ function syncRegistryPricingState(
   uniswapV3Pools.setErc20Contracts(erc20Contracts)
 
   return { atokenEquivalences, atokenIds, lpEquivalences }
-}
-
-/**
- * Read Omnipool asset states from chain storage using cached asset IDs
- *
- * Reads real token reserves from Tokens.Accounts storage for the Omnipool sovereign account.
- * Fails closed when a required storage codec/read is unavailable so an unknown
- * runtime cannot be checkpointed with plausible-looking fallback reserves.
- */
-async function readOmnipoolState(block: Block, assetIds: number[]): Promise<Map<number, OmnipoolAssetState>> {
-  const omnipoolAssets = new Map<number, OmnipoolAssetState>()
-
-  if (!storage.omnipool.assets.v115.is(block)) {
-    throw new Error(`Unsupported Omnipool.Assets storage at block ${block.height}`)
-  }
-
-  try {
-    // Use getMany to batch-read asset states for known assets
-    const assetStates = await storage.omnipool.assets.v115.getMany(block, assetIds)
-
-    // Batch-read all Tokens.Accounts reserves in one call
-    let balances: Awaited<ReturnType<typeof storage.tokens.accounts.v108.getMany>> | undefined
-    if (!storage.tokens.accounts.v108.is(block)) {
-      throw new Error(`Unsupported Tokens.Accounts storage at block ${block.height}`)
-    }
-    try {
-      const keys = assetIds.map(id => [omnipoolAccount, id] as [string, number])
-      balances = await storage.tokens.accounts.v108.getMany(block, keys)
-    } catch (error) {
-      throw new Error(`Tokens.Accounts reserve read failed at block ${block.height}`, { cause: error })
-    }
-
-    // Collect ERC20 assets that need EVM balance reads
-    const erc20Gaps: Array<{ idx: number; assetId: number }> = []
-
-    for (let i = 0; i < assetIds.length; i++) {
-      const assetId = assetIds[i]
-      const assetState = assetStates[i]
-      if (!assetState) continue
-
-      // For ERC20 assets, Tokens.Accounts is stale/empty — always read from EVM.
-      // For native assets, use Tokens.Accounts balance or fall back to shares.
-      let reserve = assetState.shares
-      if (isKnownErc20(assetId)) {
-        erc20Gaps.push({ idx: i, assetId })
-      } else if (balances && balances[i] && balances[i]!.free > 0n) {
-        reserve = balances[i]!.free
-      }
-
-      omnipoolAssets.set(assetId, {
-        hubReserve: assetState.hubReserve,
-        reserve,
-        shares: assetState.shares,
-        protocolShares: assetState.protocolShares,
-        cap: assetState.cap,
-        tradable: assetState.tradable.bits,
-      })
-    }
-
-    // HDX (asset 0) is the native token — its balance lives in System.Account,
-    // not Tokens.Accounts. Read it separately to get the correct reserve.
-    const hdxState = omnipoolAssets.get(0)
-    if (hdxState) {
-      try {
-        let hdxFree: bigint | undefined
-        if (storage.system.account.v205.is(block)) {
-          const acct = await storage.system.account.v205.get(block, omnipoolAccount)
-          hdxFree = acct?.data.free
-        } else if (storage.system.account.v100.is(block)) {
-          const acct = await storage.system.account.v100.get(block, omnipoolAccount)
-          hdxFree = acct?.data.free
-        } else {
-          throw new Error(`Unsupported System.Account storage at block ${block.height}`)
-        }
-        if (hdxFree && hdxFree > 0n) {
-          hdxState.reserve = hdxFree
-        }
-      } catch (error) {
-        throw new Error(`System.Account HDX reserve read failed at block ${block.height}`, { cause: error })
-      }
-    }
-
-    // Fill ERC20 gaps from EVM storage
-    if (erc20Gaps.length > 0) {
-      const erc20AssetIds = erc20Gaps.map(g => g.assetId)
-      const evmBalances = await readErc20Balances(block, erc20AssetIds, omnipoolAccount)
-      for (let g = 0; g < erc20Gaps.length; g++) {
-        if (evmBalances[g] > 0n) {
-          const state = omnipoolAssets.get(erc20Gaps[g].assetId)
-          if (state) {
-            state.reserve = evmBalances[g]
-          }
-        }
-      }
-    }
-  } catch (error) {
-    throw new Error(`Failed to read Omnipool state at block ${block.height}`, { cause: error })
-  }
-
-  return omnipoolAssets
-}
-
-/**
- * Read XYK pool states from chain storage using cached pool entries — the raw
- * snapshot's reader (`raw/snapshot.ts`), which takes each side from where its asset
- * lives (System.Account for HDX, EVM storage for Erc20 assets, Tokens otherwise).
- */
-async function readXYKState(
-  block: Block,
-  pools: Array<{ poolAccount: string; assetA: number; assetB: number }>
-): Promise<XYKPool[]> {
-  try {
-    const states = await readSnapshotXykState(block, pools)
-    return states.map(state => ({
-      assetA: state.asset_a,
-      assetB: state.asset_b,
-      reserveA: BigInt(state.reserve_a),
-      reserveB: BigInt(state.reserve_b),
-    }))
-  } catch (error) {
-    throw new Error(`Failed to read XYK state at block ${block.height}`, { cause: error })
-  }
-}
-
-let stableswapPegStorageSeen = false
-
-/**
- * Read Stableswap pool states from chain storage using cached pool entries
- *
- * Takes the pool set and assets from the composition cache; the amplification
- * ramp and fee come from `Stableswap.Pools` at the block, like the raw snapshot's,
- * because the cache's event-maintained copy drifts from storage.
- *
- * Reserves are read from the pool's sovereign account via Tokens.Accounts.
- * Each pool's sovereign account is derived from PalletId("stblpool") + pool_id sub-account.
- */
-async function readStableswapState(
-  block: Block,
-  cachedPools: Array<{
-    poolId: number
-    assets: number[]
-    initialAmplification: number
-    finalAmplification: number
-    initialBlock: number
-    finalBlock: number
-    fee: number
-  }>
-): Promise<{ pools: StableswapPool[]; totalIssuances: Map<number, bigint> }> {
-  const stableswapPools: StableswapPool[] = []
-  let totalIssuances = new Map<number, bigint>()
-
-  if (!storage.tokens.accounts.v108.is(block)) {
-    throw new Error(`Unsupported Tokens.Accounts storage for Stableswap pools at block ${block.height}`)
-  }
-
-  try {
-    const pools = await withStoredStableswapParams(block, cachedPools)
-
-    // Batch-read all pool reserves across all pools in one call
-    const keys: [string, number][] = []
-    const poolOffsets: number[] = []  // Track starting index for each pool
-
-    for (const poolEntry of pools) {
-      poolOffsets.push(keys.length)  // Current pool starts at this index
-      const poolAccount = getStableswapPoolAccount(poolEntry.poolId)
-      for (const assetId of poolEntry.assets) {
-        keys.push([poolAccount, assetId])
-      }
-    }
-
-    const balances = await storage.tokens.accounts.v108.getMany(block, keys)
-
-    // Batch-read TotalIssuance for each pool's LP token (LP assetId == poolId)
-    if (!storage.tokens.totalIssuance.v108.is(block)) {
-      throw new Error(`Unsupported Tokens.TotalIssuance storage at block ${block.height}`)
-    }
-    const lpAssetIds = pools.map(p => p.poolId)
-    const issuances = await storage.tokens.totalIssuance.v108.getMany(block, lpAssetIds)
-    for (let i = 0; i < lpAssetIds.length; i++) {
-      const val = issuances[i]
-      if (val !== undefined && val > 0n) {
-        totalIssuances.set(lpAssetIds[i], val)
-      }
-    }
-
-    // Map results back to per-pool reserves using offsets
-    for (let i = 0; i < pools.length; i++) {
-      const poolEntry = pools[i]
-
-      const amplification = stableswapAmplificationAt(poolEntry, block.height)
-
-      // Extract reserves for this pool using offset.
-      // For ERC20 assets (aTokens, HOLLAR), Tokens.Accounts returns null —
-      // fall back to reading EVM.AccountStorages via SQD.
-      const startIdx = poolOffsets[i]
-      const reserves: bigint[] = []
-      let hasErc20Gap = false
-
-      for (let j = 0; j < poolEntry.assets.length; j++) {
-        const balance = balances[startIdx + j]
-        if (balance && balance.free > 0n) {
-          reserves.push(balance.free)
-        } else {
-          reserves.push(0n)
-          if (isKnownErc20(poolEntry.assets[j])) {
-            hasErc20Gap = true
-          }
-        }
-      }
-
-      // Fill ERC20 gaps from EVM storage
-      if (hasErc20Gap) {
-        const poolAccount = getStableswapPoolAccount(poolEntry.poolId)
-        const evmBalances = await readErc20Balances(block, poolEntry.assets, poolAccount)
-        for (let j = 0; j < reserves.length; j++) {
-          if (reserves[j] === 0n && evmBalances[j] > 0n) {
-            reserves[j] = evmBalances[j]
-          }
-        }
-      }
-
-      // Read peg info if available (drifting peg pools like GDOT, GETH, GSOL)
-      let pegMultipliers: [bigint, bigint][] | undefined
-      try {
-        let peg: { current?: Array<[bigint, bigint]> } | undefined
-        let pegStorageSupported = false
-        if (storage.stableswap.poolPegs.v378.is(block)) {
-          pegStorageSupported = true
-          peg = await storage.stableswap.poolPegs.v378.get(block, poolEntry.poolId)
-        } else if (storage.stableswap.poolPegs.v323.is(block)) {
-          pegStorageSupported = true
-          peg = await storage.stableswap.poolPegs.v323.get(block, poolEntry.poolId)
-        } else if (storage.stableswap.poolPegs.v305.is(block)) {
-          pegStorageSupported = true
-          peg = await storage.stableswap.poolPegs.v305.get(block, poolEntry.poolId)
-        }
-        if (!pegStorageSupported && stableswapPegStorageSeen) {
-          throw new Error(`Unsupported Stableswap.PoolPegs storage at block ${block.height}`)
-        }
-        stableswapPegStorageSeen ||= pegStorageSupported
-        const currentPeg = peg?.current
-        if (currentPeg != null && currentPeg.length > 0) {
-          pegMultipliers = currentPeg
-        }
-      } catch (error) {
-        throw new Error(`Failed to read stableswap peg at block ${block.height} for pool ${poolEntry.poolId}`, { cause: error })
-      }
-
-      stableswapPools.push({
-        poolId: poolEntry.poolId,
-        assets: poolEntry.assets,
-        reserves,
-        amplification,
-        fee: poolEntry.fee,
-        totalIssuance: totalIssuances.get(poolEntry.poolId),
-        pegMultipliers,
-      })
-    }
-  } catch (error) {
-    throw new Error(`Failed to read Stableswap state at block ${block.height}`, { cause: error })
-  }
-
-  return { pools: stableswapPools, totalIssuances }
 }
 
 export async function run(options: RunOptions = {}): Promise<void> {
@@ -781,7 +497,7 @@ export async function run(options: RunOptions = {}): Promise<void> {
 
         // Build set of known pool accounts for transfer event filtering
         const poolAccounts = new Set<string>()
-        poolAccounts.add(omnipoolAccount)
+        poolAccounts.add(getOmnipoolAccount())
 
         if (xykPoolEntries) {
           for (const pool of xykPoolEntries) {
@@ -814,20 +530,11 @@ export async function run(options: RunOptions = {}): Promise<void> {
           shouldProcess = false
         } else {
           try {
-            let stableswapResult: { pools: StableswapPool[]; totalIssuances: Map<number, bigint> }
-            ;[omnipoolAssets, xykPools, stableswapResult] = await Promise.all([
-              omnipoolAssetIds
-                ? readOmnipoolState(block.header, omnipoolAssetIds)
-                : Promise.resolve(new Map()),
-              xykPoolEntries
-                ? readXYKState(block.header, xykPoolEntries)
-                : Promise.resolve([]),
-              stableswapPoolEntries
-                ? readStableswapState(block.header, stableswapPoolEntries)
-                : Promise.resolve({ pools: [], totalIssuances: new Map() }),
-            ])
-            stableswapPools = stableswapResult.pools
-            totalIssuances = stableswapResult.totalIssuances
+            ;({ omnipoolAssets, xykPools, stableswapPools, totalIssuances } = await readPoolState(block.header, {
+              omnipoolAssetIds,
+              xykPools: xykPoolEntries,
+              stableswapPools: stableswapPoolEntries,
+            }))
           } catch (error) {
             throw new Error(
               `[Runtime] Storage read failed at block ${blockHeight} (spec_version: ${specVersion})`,
