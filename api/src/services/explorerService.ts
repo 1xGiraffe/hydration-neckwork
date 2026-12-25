@@ -19,7 +19,7 @@ import { OMNI_FIXED, omnipoolRemoveLiquidity, xykReserveAssets, xykShareLegs, ty
 import { currentLmRewardGenerationSql, lmCountedClaimable, lmCountedRewardRowsSql, loadLmRewards, type LmRewardRow } from './lmRewardSnapshot.ts'
 import { headSingleFlight } from './headSingleFlight.ts'
 import { cached, cachedFor, cachedFound, cachedSwr, cacheExpiry, cacheFreshUntil, cacheInstall, cacheRefresh, peekCached, seedStale } from './cache.ts'
-import { asBackground, createLimiter, currentRequestLimiter, inQueryLane } from '../db/admission.ts'
+import { asBackground, createLimiter, currentRequestLimiter, inQueryLane, withReadsCapped } from '../db/admission.ts'
 import { enumeratedFingerprint, locateInView, resolveScopeViewShared, retireScopeStore, scopeFamily, scopeGkey, sha256Hex, shadowRate, viewTotal, type ScopeResolution, type ScopeSource, type ScopeStoreTables, type ScopeView } from './activityScopeStore.ts'
 import { noteActivityWindowRead } from './activityWindowWarmup.ts'
 import { allocateFundingPools } from './dcaFunding.ts'
@@ -5395,6 +5395,18 @@ export async function resolveRelatedAccounts(addressInput: string): Promise<Rela
   return { norm, related: [...related], aliasRows }
 }
 
+// The reads of one account page or history in flight at once: enough for its
+// independent reads to overlap, with room left on the request lane for other readers.
+const ACCOUNT_PAGE_READS = 3
+/**
+ * A read started before the step that needs it. A failure is thrown where the result is
+ * awaited, so the first step to fail names the error however many reads are running.
+ */
+function ahead<T>(read: Promise<T>): Promise<T> {
+  read.catch(() => {})
+  return read
+}
+
 export async function getAddress(addressInput: string, opts: { summary?: boolean } = {}): Promise<AddressDetail | null> {
   const resolved = await resolveRelatedAccounts(addressInput)
   if (!resolved) return null
@@ -5413,7 +5425,7 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
   // for the account — is rebuilt in the background on the revalidation lane, the next
   // poll carrying it. An unchanged account is rebuilt at most once a minute.
   const mark = await accountActivityWatermark(resolved.related)
-  return withAccountValuePrices(pricing => cachedSwr(`explorer:address:${norm.accountId}${summary ? ':summary' : ''}`, ADDRESS_FRESH_MS, ADDRESS_STALE_MS, async () => {
+  return withAccountValuePrices(pricing => cachedSwr(`explorer:address:${norm.accountId}${summary ? ':summary' : ''}`, ADDRESS_FRESH_MS, ADDRESS_STALE_MS, () => withReadsCapped(ACCOUNT_PAGE_READS, async () => {
     // 1. Aliases — discover all account_ids belonging to the same entity.
     const related = new Set<string>(resolved.related)
     const list = sqlAccountList([...related])
@@ -5421,7 +5433,7 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     // its full AccountId, so the stored-position fallback must look them up there.
     const mmList = sqlAccountList([...new Set([...related].map(evmAccountForm).filter(Boolean) as string[])])
 
-    const [balanceRows, lockBreakdowns, mmRes, prices] = await Promise.all([
+    const openingReads = ahead(Promise.all([
       queryAggregatedBalances(list),
       summary ? Promise.resolve(new Map<number, AssetLockBreakdown>()) : queryLockBreakdownsSafe(list),
       // Alone among the current-state readers this one collapses every related
@@ -5444,8 +5456,33 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
         format: 'JSONEachRow',
       }),
       ensureAccountValuePrices(),
-    ])
+    ]))
+    // Every read that needs none of the others' rows starts here, at the price
+    // generation this build is pinned to, and is awaited where its rows are used.
+    const mmH160 = norm.evmAddress ?? '0x' + norm.accountId.slice(2, 42)
+    const mmH160s = moneyMarketIdentities([...related], norm).h160s
+    const volumeAccounts = tradingVolumeAccountSet([...related])
+    const positionReads = ahead(getMoneyMarketPositions(mmH160))
+    const reserveReads = ahead(Promise.all([getMoneyMarketReserves(mmH160), getMoneyMarketUnstatedReserves(mmH160)]))
+    const erc20Reads = ahead(erc20WalletHoldings(mmH160))
+    const figureReads = ahead(Promise.all([
+      tradingVolumeUsdOf(volumeAccounts),
+      liquidationVolumeByAccount(volumeAccounts).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
+      revenueByAccount(volumeAccounts).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
+      userRevenueStatOf(volumeAccounts, [norm.accountId]),
+    ]))
+    const lpReads = ahead(Promise.all([
+      getOmnipoolPositions([...related]),
+      getFarmingPositions([...related]),
+      getUniswapV3Positions([...related]),
+      summary ? Promise.resolve([]) : getActiveDcas([...related]),
+      summary ? Promise.resolve([]) : getOpenLimitOrders([...related]),
+    ]))
+    // getUnclaimedRewards below reads both snapshots through the same entries.
+    void ahead(farmRewardSnapshot([...related]))
+    void ahead(mmIncentiveSnapshot(mmH160s))
 
+    const [balanceRows, lockBreakdowns, mmRes, prices] = await openingReads
     const rawBalances = valueAccountBalances(balanceRows, prices)
     // Wallet-held pool shares double as LP display rows (see stableswapLpPositions) —
     // captured before the fold below hides them behind their underlying.
@@ -5470,9 +5507,8 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     // Money-market positions live on the EVM side and never hit substrate balances.
     // Query the indexed H160 form as well as the account-id form above: explicit for
     // EVM accounts, or Hydration's first-20-byte mapping for substrate accounts.
-    const mmH160 = norm.evmAddress ?? '0x' + norm.accountId.slice(2, 42)
     const indexedByMarket = new Map<string, MoneyMarketPosition>()
-    for (const position of await getMoneyMarketPositions(mmH160)) indexedByMarket.set(position.marketKey, position)
+    for (const position of await positionReads) indexedByMarket.set(position.marketKey, position)
     // Merge the freshest indexed result over the account-scoped fallback, per market.
     const byMarket = new Map<string, MoneyMarketPosition>(storedByMarket)
     for (const [marketKey, position] of indexedByMarket) byMarket.set(marketKey, position)
@@ -5482,7 +5518,7 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     // market with a position and an unstated reserve but no reserve row (GDOT that
     // reached the holder Substrate-side) is attached too, so the position names it.
     const reservesByMarket = new Map<string, MmReserve[]>()
-    const [reserveRows, unstatedReserves] = await Promise.all([getMoneyMarketReserves(mmH160), getMoneyMarketUnstatedReserves(mmH160)])
+    const [reserveRows, unstatedReserves] = await reserveReads
     for (const r of reserveRows) {
       const k = r.marketKey ?? 'core'
       ;(reservesByMarket.get(k) ?? reservesByMarket.set(k, []).get(k)!).push(r)
@@ -5514,7 +5550,7 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     balances = foldShareBalances(balances)
     // ERC-20-side wallet holdings: read from the bounded snapshot and
     // summed onto any Tokens-side balance — the two pots are separate on-chain.
-    balances = mergeErc20Balances(balances, await erc20WalletHoldings(mmH160), prices, custodyAccount)
+    balances = mergeErc20Balances(balances, await erc20Reads, prices, custodyAccount)
     // Attach the lock/reserve components once the display rows are final.
     balances = attachLockBreakdowns(balances, lockBreakdowns)
     // Fold each market's borrow-position display the same way (2-Pool-GETH → GETH);
@@ -5526,13 +5562,9 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     // exactly the HDX the account holds and the HDX LP it owns — nothing else.
     const balancesExHdxUsd = balances.reduce((s, b) => s + (b.asset.assetId === HDX_ASSET_ID ? 0 : b.valueUsd ?? 0), 0)
       + unstatedMmUsd
-    const volumeAccounts = tradingVolumeAccountSet([...related])
-    const [tradingVolumeUsd, liquidationVolumeUsd, revenueUsd, userRevenueStat] = await Promise.all([
-      tradingVolumeUsdOf(volumeAccounts),
-      liquidationVolumeByAccount(volumeAccounts).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
-      revenueByAccount(volumeAccounts).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
-      userRevenueStatOf(volumeAccounts, [norm.accountId]),
-    ])
+    // The pool shares among the finished balances are what this read values.
+    const xykReads = ahead(getXykPositions([...related], balances))
+    const [tradingVolumeUsd, liquidationVolumeUsd, revenueUsd, userRevenueStat] = await figureReads
 
     const tag = tagForAccount(norm.accountId)
     const onchainId = identityForAccount(norm.accountId)
@@ -5541,14 +5573,8 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     // LP positions stay even in summary — they count toward the displayed value, so
     // dropping them would make the hover's value disagree with the detail page. Only
     // DCA/proxy/multisig (below), which the card never shows, are skipped.
-    const [bareLp, farmLp, xykLp, v3Lp, activeDcas, openLimitOrders] = await Promise.all([
-      getOmnipoolPositions([...related]),
-      getFarmingPositions([...related]),
-      getXykPositions([...related], balances),
-      getUniswapV3Positions([...related]),
-      summary ? Promise.resolve([]) : getActiveDcas([...related]),
-      summary ? Promise.resolve([]) : getOpenLimitOrders([...related]),
-    ])
+    const [bareLp, farmLp, v3Lp, activeDcas, openLimitOrders] = await lpReads
+    const xykLp = await xykReads
     // Proxy & multisig relations (in-memory indexes refreshed by the
     // proxyMultisigService; pending ops come from indexed events).
     const toProxyRel = (r: ProxyRelation): ProxyRelationDisplay => ({ account: accountRef(r.accountId), proxyType: r.proxyType, delay: r.delay })
@@ -5589,7 +5615,6 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     // Claimable lending incentives count the same way, for every EVM identity of
     // the related set (moneyMarketIdentities — the holders the value chart's
     // incentive series sums, so its pinned last point and its interior agree).
-    const mmH160s = moneyMarketIdentities([...related], norm).h160s
     const [{ farmRewards, moneyMarketRewards, lpPositions: lpShown }, rewardsProgram] = await Promise.all([
       getUnclaimedRewards([...related], mmH160s, lpPositions),
       getAccountRewardsProgram(mmH160s).catch(err => {
@@ -5634,7 +5659,7 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
       multisigMemberships,
       contract,
     }
-  }, addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark, resolved.norm.evmAddress ? contractRevision(resolved.norm.evmAddress) : 0)))
+  }), addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark, resolved.norm.evmAddress ? contractRevision(resolved.norm.evmAddress) : 0)))
 }
 
 // Freshness budget: an account payload may be served up to about a minute behind
@@ -8993,17 +9018,25 @@ async function getUnclaimedRewards(accounts: string[], h160s: Array<string | nul
   return { farmRewards: farm.farmRewards, moneyMarketRewards, lpPositions: farm.lpPositions }
 }
 
+const incentiveHolders = (h160s: readonly string[]): string[] =>
+  [...new Set(h160s.map(h => h.toLowerCase()))].filter(h => /^0x[0-9a-f]{40}$/.test(h)).sort()
+/** The holders' claimable incentives at the newest snapshot, briefly held. */
+async function mmIncentiveSnapshot(h160s: readonly string[]): Promise<MmIncentiveSnapshotView | undefined> {
+  const hs = incentiveHolders(h160s)
+  return hs.length ? cached(`explorer:mm-incentives:${hs.join(',')}`, 15_000, () => loadMmIncentives(client, hs)) : undefined
+}
+
 // A failed snapshot read leaves the incentives absent (and out of the value), as
 // before the first snapshot or once it goes stale — never a failed page.
 async function getMoneyMarketRewards(h160s: string[]): Promise<MoneyMarketRewards | undefined> {
-  const hs = [...new Set(h160s.map(h => h.toLowerCase()))].filter(h => /^0x[0-9a-f]{40}$/.test(h)).sort()
-  if (!hs.length) return undefined
+  if (!incentiveHolders(h160s).length) return undefined
   try {
     const [snapshot, prices, reserveMap] = await Promise.all([
-      cached(`explorer:mm-incentives:${hs.join(',')}`, 15_000, () => loadMmIncentives(client, hs)),
+      mmIncentiveSnapshot(h160s),
       ensureAccountValuePrices(),
       loadMmReserveMap(client),
     ])
+    if (!snapshot) return undefined
     const byAtoken = new Map(reserveMap.reserves.map(r => [r.atoken, r]))
     return assembleMoneyMarketRewards(snapshot,
       (assetId, raw) => usdValue(prices, assetId, raw.toString(), asset(assetId).decimals),
@@ -9019,15 +9052,19 @@ async function getMoneyMarketRewards(h160s: string[]): Promise<MoneyMarketReward
   }
 }
 
+// Briefly cached per account set: the snapshot republishes every ~2 minutes,
+// and the hover cards (account and tag) read it for their value too.
+function farmRewardSnapshot(accounts: string[]): ReturnType<typeof loadLmRewards> {
+  return cached(`explorer:lm-rewards:${accountSetFingerprint(accounts)}`, 15_000, () => loadLmRewards(client, accounts))
+}
+
 // A failed snapshot read leaves the figure absent — the page renders without
 // it (and without it in the value), as it does before the first snapshot is
 // published or once it goes stale — rather than failing the account page.
 async function getFarmRewards(accounts: string[], lpPositions: LpPosition[]): Promise<{ farmRewards: FarmRewards | undefined; lpPositions: LpPosition[] }> {
   try {
-    // Briefly cached per account set: the snapshot republishes every ~2 minutes,
-    // and the hover cards (account and tag) now read it for their value too.
     const [snapshot, prices] = await Promise.all([
-      cached(`explorer:lm-rewards:${accountSetFingerprint(accounts)}`, 15_000, () => loadLmRewards(client, accounts)),
+      farmRewardSnapshot(accounts),
       ensureAccountValuePrices(),
     ])
     return assembleFarmRewards(snapshot.asOfBlock, snapshot.rows, lpPositions,

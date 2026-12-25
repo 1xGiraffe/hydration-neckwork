@@ -91,6 +91,34 @@ export function inQueryLane<T>(lane: Limiter, fn: () => T): T {
 }
 
 /**
+ * Runs `fn` with at most `max` of its reads in flight at once, each still taking its
+ * slot from the lane the caller runs in: for one page built from many independent
+ * reads, which started together would take every slot other readers wait on. A read
+ * waiting for its turn here holds no slot and does not count towards that lane's wait.
+ */
+export function withReadsCapped<T>(max: number, fn: () => T): T {
+  return scope.run(cappedLimiter(max, scope.getStore()), fn)
+}
+
+function cappedLimiter(max: number, lane: Limiter | undefined): Limiter {
+  const own = createLimiter(max, 2 ** 31 - 1, Infinity)
+  return {
+    get active() { return own.active },
+    get waiting() { return own.waiting },
+    async acquire() {
+      const releaseOwn = await own.acquire()
+      try {
+        const releaseLane = await lane?.acquire()
+        return () => { releaseLane?.(); releaseOwn() }
+      } catch (err) {
+        releaseOwn()
+        throw err
+      }
+    },
+  }
+}
+
+/**
  * A sibling service's reads (the public API fetching explorer pages for its own
  * clients) take their own slots: one of its clients paging deep history would
  * otherwise hold every slot the explorer's readers wait on. Matched by the user agent
