@@ -41,6 +41,8 @@ const USD_UNIT = 10n ** BigInt(USD_DECIMALS)
 // against `blocks` at query time (see currentPrices), so the read still prunes on
 // `prices`' primary key.
 const CURRENT_PRICE_WINDOW_HOURS = 12
+// How far below the chain head the newest price is looked for before the whole table is.
+const PRICE_HEAD_SEARCH_BLOCKS = 100_000
 
 // How far back a bucketed history looks for the candle that prices a bucket is the
 // house staleness rule (valuation.ts PRICE_LOOKBACK_DAYS / priceIsFresh). Past it,
@@ -335,6 +337,12 @@ export function currentPrices(client: ClickHouseClient): Promise<PriceMap> {
       // cutoff is `min(block_height)` over a timestamp range that prunes `blocks`
       // to one or two month partitions (MEASURED together: 8 ms, 185 k rows).
       //
+      // The price head is searched among the last blocks first: `max(block_height)`
+      // over the whole of `prices` is a scan, because a part holding deleted rows
+      // cannot answer it from its metadata. `recent_head` is 0 when none of those
+      // blocks has a price (an index lagging further, a fresh database), and the same
+      // lookup from block 0 then finds the head wherever it is.
+      //
       // The window is anchored on the PRICE head's time, not on wall clock, so an
       // indexing lag holds the window still instead of shrinking it to nothing.
       // The fallback covers a head the block table has not recorded yet; a
@@ -342,7 +350,10 @@ export function currentPrices(client: ClickHouseClient): Promise<PriceMap> {
       // everything — the same degradation the old `head > window` guard had on a
       // fresh database.
       query: `
-          WITH (SELECT max(block_height) FROM price_data.prices) AS head,
+          WITH (SELECT max(block_height) FROM price_data.blocks) AS chain_head,
+               (SELECT max(block_height) FROM price_data.prices
+                WHERE block_height >= chain_head - least(chain_head, ${PRICE_HEAD_SEARCH_BLOCKS})) AS recent_head,
+               (SELECT max(block_height) FROM price_data.prices WHERE block_height >= recent_head) AS head,
                (SELECT max(block_timestamp) FROM price_data.blocks WHERE block_height = head) AS head_probe,
                if(head_probe > toDateTime(0), head_probe,
                   (SELECT max(block_timestamp) FROM price_data.blocks)) AS head_time,

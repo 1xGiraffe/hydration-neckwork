@@ -1183,6 +1183,11 @@ describe('GET /v1/accounts/balances', () => {
     // Anchored on the price head's own time, never on wall clock: an indexing lag
     // must hold the window still, not shrink it toward nothing.
     expect(prices.query).toContain('SELECT max(block_height) FROM price_data.prices')
+    // The head is searched near the chain head first; `recent_head` is 0 when that finds
+    // nothing, which makes the second lookup cover the whole table.
+    const sql = prices.query.replace(/\s+/g, ' ')
+    expect(sql).toContain('WHERE block_height >= chain_head - least(chain_head, 100000)) AS recent_head')
+    expect(sql).toContain('(SELECT max(block_height) FROM price_data.prices WHERE block_height >= recent_head) AS head')
     expect(prices.query).toContain('WHERE block_height = head')
   })
 
