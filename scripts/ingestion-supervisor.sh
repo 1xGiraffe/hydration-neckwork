@@ -75,6 +75,9 @@ cd "$ROOT_DIR"
 
 # $SECONDS at the last start of the live price worker; an existing one counts as old
 LIVE_MAIN_STARTED_AT=$((SECONDS - POLL_SECONDS))
+# The live price container last found between two states, and $SECONDS when that began
+LIVE_MAIN_CHANGING_ID=""
+LIVE_MAIN_CHANGING_SINCE=0
 RAW_BACKFILL_COMPLETE_LOGGED=false
 MAIN_BACKFILL_COMPLETE_LOGGED=false
 
@@ -128,12 +131,6 @@ range_to_name() {
 container_exists() {
   local name="$1"
   docker ps -a --format '{{.Names}}' | grep -Fxq "$name"
-}
-
-container_status() {
-  local name="$1"
-  docker ps -a --format '{{.Names}}\t{{.Status}}' |
-    awk -F '\t' -v name="$name" '$1 == name { print $2; found = 1 } END { if (!found) exit 1 }'
 }
 
 remove_container() {
@@ -570,17 +567,47 @@ cleanup_stopped_main() {
     done
 }
 
+# Id and status of the live price container, tab-separated; nothing when there is none.
+live_main_container() {
+  docker ps -a --format '{{.ID}}\t{{.Names}}\t{{.Status}}' |
+    awk -F '\t' -v name="$LIVE_MAIN_NAME" '$2 == name { print $1 "\t" $3 }'
+}
+
+# True while a container is between two states: someone may be putting it in place or
+# taking it away right now. One that stays there for a whole poll interval is stuck.
+live_main_is_changing() {
+  local id="$1"
+  local status="$2"
+  case "$status" in
+    Created* | Restarting* | Removal*) ;;
+    *)
+      LIVE_MAIN_CHANGING_ID=""
+      return 1
+      ;;
+  esac
+
+  if [[ "$id" != "$LIVE_MAIN_CHANGING_ID" ]]; then
+    LIVE_MAIN_CHANGING_ID="$id"
+    LIVE_MAIN_CHANGING_SINCE=$SECONDS
+  fi
+  (( SECONDS - LIVE_MAIN_CHANGING_SINCE < POLL_SECONDS ))
+}
+
 cleanup_live_main() {
   if [[ "$LIVE_MAIN_ENABLED" != "true" ]]; then
     return 0
   fi
 
-  if ! container_exists "$LIVE_MAIN_NAME"; then
+  local container
+  container="$(live_main_container)" || return 0
+  if [[ -z "$container" ]]; then
     return 0
   fi
 
-  local status
-  status="$(container_status "$LIVE_MAIN_NAME")"
+  local status="${container#*$'\t'}"
+  if live_main_is_changing "${container%%$'\t'*}" "$status"; then
+    return 0
+  fi
   if [[ "$status" != Up* ]]; then
     log "live main container $LIVE_MAIN_NAME is not running (status '$status'); restarting"
     remove_container "$LIVE_MAIN_NAME"
@@ -600,15 +627,17 @@ ensure_live_main() {
   start_live_main
 }
 
-# True only when Docker answered and the live price worker is not up: a listing that
-# failed says nothing about the worker.
+# True only when Docker answered and the live price worker is gone or stopped: a listing
+# that failed says nothing about the worker.
 live_main_is_down() {
   [[ "$LIVE_MAIN_ENABLED" == "true" ]] || return 1
 
-  local listing
-  listing="$(docker ps --format '{{.Names}}\t{{.Status}}')" || return 1
-  ! awk -F '\t' -v name="$LIVE_MAIN_NAME" \
-    '$1 == name && $2 ~ /^Up/ { found = 1 } END { exit !found }' <<<"$listing"
+  local container
+  container="$(live_main_container)" || return 1
+  [[ -n "$container" ]] || return 0
+
+  local status="${container#*$'\t'}"
+  ! live_main_is_changing "${container%%$'\t'*}" "$status" && [[ "$status" != Up* ]]
 }
 
 # The pause between two passes. It ends early when the live price worker is down, so
