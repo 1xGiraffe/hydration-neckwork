@@ -7289,6 +7289,16 @@ export function buildMoneyMarketAccountValueClaims(
     holderMarkets.add(key)
   }
 
+  // Grouped once: a scan of every reserve per (holder, market) is quadratic in the
+  // holders, and this runs on the thread that answers requests.
+  const reservesByHolderMarket = new Map<string, [string, ReserveClaim][]>()
+  for (const entry of reserves) {
+    const holderMarket = entry[0].slice(0, entry[0].lastIndexOf('|'))
+    const own = reservesByHolderMarket.get(holderMarket)
+    if (own) own.push(entry)
+    else reservesByHolderMarket.set(holderMarket, [entry])
+  }
+
   const claims: MoneyMarketAccountValueClaim[] = []
   const sortedHolderMarkets = [...holderMarkets].sort()
   for (const holderMarket of sortedHolderMarkets) {
@@ -7313,7 +7323,7 @@ export function buildMoneyMarketAccountValueClaims(
     })
     const prefix = `${holderMarket}|`
     const suppliedAssets = new Set<number>()
-    for (const [key, reserve] of [...reserves.entries()].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [key, reserve] of (reservesByHolderMarket.get(holderMarket) ?? []).sort(([a], [b]) => a.localeCompare(b))) {
       const assetId = Number(key.slice(prefix.length))
       if (reserve.supplied > 0n) suppliedAssets.add(assetId)
       claims.push({

@@ -96,6 +96,28 @@ describe('buildMoneyMarketAccountValueClaims',()=>{
     expect(buildMoneyMarketAccountValueClaims([],[token],indices,[],on)).toHaveLength(0)
   })
 
+  it('gives each holder and market its own reserves only, in key order',()=>{
+    const otherHolder=`0x${'13'.repeat(20)}`
+    const otherPool=`0x${'35'.repeat(20)}`
+    const reserve=(assetId:number,byte:string,poolProxy:string,marketKey:string): MmReserveToken=>({
+      asset:mmReserveAddressForAsset(assetId)[0],aToken:`0x${byte.repeat(20)}`,vDebt:`0x${byte.split('').reverse().join('').repeat(20)}`,poolProxy,marketKey,
+    })
+    const tokens=[reserve(5,'a1',pool,'core'),reserve(10,'a2',pool,'core'),reserve(5,'a3',otherPool,'other')]
+    const holdings=[
+      {holder:otherHolder,contract:tokens[2].aToken,scaled:4n},
+      {holder,contract:tokens[0].aToken,scaled:1n},
+      {holder:otherHolder,contract:tokens[0].aToken,scaled:3n},
+      {holder,contract:tokens[1].aToken,scaled:2n},
+    ]
+    const indices=new Map(tokens.map(t=>[`${t.poolProxy}:${t.asset}`,{liq:RAY,vbi:RAY}]))
+    const claims=buildMoneyMarketAccountValueClaims(holdings,tokens,indices,[aggregate])
+    expect(claims.map(c=>[c.holder,c.poolAddress,c.assetId,c.supplied])).toEqual([
+      [holder,pool,0,0n],[holder,pool,10,2n],[holder,pool,5,1n],
+      [otherHolder,pool,0,0n],[otherHolder,pool,5,3n],
+      [otherHolder,otherPool,0,0n],[otherHolder,otherPool,5,4n],
+    ])
+  })
+
   it('rejects duplicate logical scaled holdings before aggregation',()=>{
     const duplicate={holder,contract:aToken,scaled:1_000n}
     expect(()=>buildMoneyMarketAccountValueClaims(
