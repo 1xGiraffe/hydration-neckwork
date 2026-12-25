@@ -1376,6 +1376,53 @@ export async function alterViewQuery(client: ClickHouseClient, name: string, new
   throw new Error(`[schema-bootstrap] ${name}: its SELECT was not replaced (${why}); ${live == null ? 'the view is ABSENT' : 'the old definition is still live and no rows were missed'} — re-run the bootstrap`)
 }
 
+/**
+ * Projections the schema files add to a table that a fold publishes from a `_staging`
+ * twin. `ADD PROJECTION` covers new parts only; these are the ones worth building for the
+ * parts an existing database already holds.
+ */
+export interface ProjectionUpgrade { table: string; projection: string }
+export const PROJECTION_UPGRADES: ReadonlyArray<ProjectionUpgrade> = [
+  { table: 'price_data.account_trade_volume', projection: 'by_account' },
+]
+
+async function partsLackingProjection(client: ClickHouseClient, u: ProjectionUpgrade): Promise<number> {
+  const res = await client.query({
+    query: `SELECT toString(count()) AS n FROM system.parts
+            WHERE active AND rows > 0 AND concat(database, '.', table) = {qname:String} AND NOT has(projections, {projection:String})`,
+    query_params: { qname: u.table, projection: u.projection }, format: 'JSONEachRow',
+  })
+  return Number((await res.json<{ n: string }>())[0]?.n ?? 0)
+}
+
+/**
+ * Builds each PROJECTION_UPGRADES projection for the parts that lack it. Idempotent, and
+ * a no-op once every part holds it. A read is right with or without a projection, so a
+ * build that does not finish fails nothing and the next run carries on. A part can still
+ * lack it after a build, when a fold published one written before the projection was
+ * added; the second round covers that.
+ */
+export async function applyProjectionUpgrades(client: ClickHouseClient, upgrades: ReadonlyArray<ProjectionUpgrade> = PROJECTION_UPGRADES): Promise<number> {
+  let statements = 0
+  for (const u of upgrades) {
+    let lacking = await partsLackingProjection(client, u)
+    for (let round = 0; lacking > 0 && round < 2; round++) {
+      console.log(`[schema-bootstrap] ${u.table}: building projection ${u.projection} for ${lacking} parts`)
+      try {
+        await client.command({ query: `ALTER TABLE ${u.table} MATERIALIZE PROJECTION ${u.projection}`, clickhouse_settings: { mutations_sync: '1' } })
+        statements++
+      } catch (error) {
+        console.warn(`[schema-bootstrap] ${u.table}: building ${u.projection} reported ${error instanceof Error ? error.message : String(error)}`)
+      }
+      lacking = await partsLackingProjection(client, u)
+    }
+    if (lacking > 0) {
+      console.warn(`[schema-bootstrap] ${u.table}: ${lacking} parts still lack ${u.projection}; reads stay correct and the next run builds the rest`)
+    }
+  }
+  return statements
+}
+
 /** Every object the schema files declare, by qualified name. */
 export function declaredObjects(statements: readonly string[]): string[] {
   const out: string[] = []
@@ -1597,6 +1644,7 @@ export async function applySchema(
     console.log(`[schema-bootstrap] altering ${name} in place: live definition predates the schema`)
     statements += await alterViewQuery(client, name, create, MV_QUERY_UPGRADES.find(u => u.name === name)!.marker)
   }
+  statements += await applyProjectionUpgrades(client)
   // Data upgrades (DATA_UPGRADES): after the views exist, so the MV is already
   // catching new rows while the missing tail is replayed below it.
   statements += await applyDataUpgrades(client)

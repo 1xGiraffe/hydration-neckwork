@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import {
   AGGREGATED_UPGRADE_SETTINGS, DATA_UPGRADES, DATA_UPGRADE_CHECKS_TABLE, DATA_UPGRADE_CHUNK_BLOCKS, HOUR_MARGIN_BLOCKS, RAW_CHANGE_MARGIN_SECONDS, RAW_ROW_KEY,
   applyDataUpgrades, applySchema, dataUpgradeChunks, dataUpgradeFingerprint, dataUpgradeState, declaredObjects, mergeRanges, replayRanges,
-  MV_QUERY_UPGRADES, TABLE_CHUNKS_SETTINGS, alterViewQuery, createStatementFor, mvQueryUpgradePlan, selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql, viewQuery,
+  MV_QUERY_UPGRADES, PROJECTION_UPGRADES, TABLE_CHUNKS_SETTINGS, alterViewQuery, applyProjectionUpgrades, createStatementFor, mvQueryUpgradePlan, selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql, viewQuery,
 } from '../src/db/schemaBootstrap.ts'
 import { HOUR_CLOSE_SQL } from '../src/services/hourCloses.ts'
 
@@ -498,6 +498,67 @@ describe('MV query upgrade in place', () => {
       expect(mvQueryUpgradePlan(new Map([[name, create!.replace(marker, 'ARRAY JOIN arrayEnumerate(legs) AS')]]))).toEqual([name])
     }
     expect(mvQueryUpgradePlan(new Map())).toEqual([])
+  })
+})
+
+// A projection added to a table a fold publishes by REPLACE PARTITION, built for the parts
+// an existing database already holds.
+describe('projection upgrades', () => {
+  const U = { table: 'price_data.t', projection: 'p_new' }
+  const BUILD = 'ALTER TABLE price_data.t MATERIALIZE PROJECTION p_new'
+  /** `lacking`: what each successive count of parts without the projection answers. */
+  const db = (lacking: number[], { refuse = false } = {}) => {
+    const commands: Array<{ query: string; settings?: unknown }> = []
+    let at = 0
+    const client = {
+      command: async ({ query, clickhouse_settings }: { query: string; clickhouse_settings?: unknown }) => {
+        commands.push({ query, settings: clickhouse_settings })
+        if (refuse) throw new Error('Timeout error.')
+      },
+      query: async () => ({ json: async () => [{ n: String(lacking[Math.min(at++, lacking.length - 1)]) }] }),
+    } as unknown as ClickHouseClient
+    return { client, commands, sent: () => commands.map(c => c.query) }
+  }
+
+  it('builds the projection for the parts that lack it, and waits for it', async () => {
+    const d = db([3, 0])
+    expect(await applyProjectionUpgrades(d.client, [U])).toBe(1)
+    expect(d.commands).toEqual([{ query: BUILD, settings: { mutations_sync: '1' } }])
+  })
+
+  it('sends nothing once every part holds it', async () => {
+    const d = db([0])
+    expect(await applyProjectionUpgrades(d.client, [U])).toBe(0)
+    expect(d.sent()).toEqual([])
+  })
+
+  it('builds again for a part published without it meanwhile', async () => {
+    const d = db([3, 1, 0])
+    await applyProjectionUpgrades(d.client, [U])
+    expect(d.sent()).toEqual([BUILD, BUILD])
+  })
+
+  it('does not fail the bootstrap while a part lacks it', async () => {
+    expect(await applyProjectionUpgrades(db([3], { refuse: true }).client, [U])).toBe(0)
+  })
+
+  // A twin may lack a projection its live table has, never the reverse: a fold's REPLACE
+  // PARTITION between the two statements would be refused.
+  it('declares each on the live table and its twin, the live one altered first', () => {
+    const statements = selectSchemaFiles(readdirSync(dir)).flatMap(f => splitSqlStatements(readFileSync(new URL(f, dir), 'utf8')))
+      .map(q => q.replace(/^[ \t]*--.*$/gm, '').trim())
+    for (const u of PROJECTION_UPGRADES) {
+      const definitions = [u.table, `${u.table}_staging`].map(table => {
+        const create = statements.find(q => q.startsWith(`CREATE TABLE IF NOT EXISTS ${table} `))!
+        const at = statements.findIndex(q => q.startsWith(`ALTER TABLE ${table} ADD PROJECTION IF NOT EXISTS ${u.projection} `))
+        expect(at, table).toBeGreaterThan(statements.indexOf(create))
+        const definition = statements[at].split('ADD PROJECTION IF NOT EXISTS ')[1]
+        expect(create, table).toContain(`PROJECTION ${definition}`)
+        return { at, definition }
+      })
+      expect(definitions[0].at).toBeLessThan(definitions[1].at)
+      expect(definitions[1].definition).toBe(definitions[0].definition)
+    }
   })
 })
 
