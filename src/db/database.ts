@@ -1,6 +1,6 @@
 import type { FinalDatabase, FinalTxInfo, HashAndHeight } from '@subsquid/util-internal-processor-tools'
 import type { ClickHouseStore } from '../store/clickhouseStore.js'
-import { createClickHouseClient } from './client.js'
+import { createClickHouseClient, LONE_WRITER_SETTINGS } from './client.js'
 import { ClickHouseStore as Store } from '../store/clickhouseStore.js'
 import { config } from '../config.js'
 
@@ -27,7 +27,9 @@ export class Database implements FinalDatabase<ClickHouseStore> {
   }
 
   async connect(): Promise<HashAndHeight> {
-    const client = createClickHouseClient()
+    // The live follower is one writer whose inserts run one after another. Backfill
+    // ranges, which publish deferred, run several workers at once.
+    const client = createClickHouseClient(this.deferPublication ? {} : LONE_WRITER_SETTINGS)
     this.store = new Store(client, config.BATCH_SIZE, this.checkpointId, {
       deferPublication: this.deferPublication,
     })
