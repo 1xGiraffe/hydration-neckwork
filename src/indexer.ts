@@ -26,7 +26,7 @@ import {
   nativeAssetInfoToRow,
 } from './nativeAsset.js'
 import { toClickHouseBlockTime } from './db/timestamp.js'
-import { fetchChainHead } from './rpc/head.js'
+import { fetchChainHead, waitForFinalityAbove } from './rpc/head.js'
 import {
   detectPoolAffectingSetStorage,
   getOmnipoolAccount,
@@ -223,6 +223,9 @@ export async function run(options: RunOptions = {}): Promise<void> {
   let blocksSkipped = 0
   let blocksProcessed = 0
   let swapEventsProcessed = 0
+
+  // Only a run without an end follows the head; a bounded one stops below it.
+  if (options.toBlock == null) await waitForFinalityAbove(config.RPC_URL, lastProcessedBlock, '[Main]')
 
   await processor.run(database, async (ctx) => {
     // Preserve continuity across sequential batches. A retry/backward replay

@@ -63,3 +63,32 @@ export async function fetchFinalizedHead(rpcUrl: string): Promise<number | null>
     return null
   }
 }
+
+const FINALITY_WAIT_POLL_MS = 1_000
+
+/**
+ * Return once the finalized head is above `checkpoint`.
+ *
+ * The block processor follows finalized blocks only when the head is above its
+ * checkpoint at start. Level with it, it turns to unfinalized blocks, which a
+ * database that stores finalized blocks alone cannot take, and the process exits.
+ * Once following, it waits for finality by itself.
+ *
+ * A head that cannot be read ends the wait: the processor then asks for it with its
+ * own retries.
+ */
+export async function waitForFinalityAbove(rpcUrl: string, checkpoint: number, label: string): Promise<void> {
+  let waited = false
+  for (;;) {
+    const finalizedHead = await fetchFinalizedHead(rpcUrl)
+    if (finalizedHead == null || finalizedHead > checkpoint) {
+      if (waited) console.log(`${label} Finalized head is now ${finalizedHead ?? 'unknown'}; following`)
+      return
+    }
+    if (!waited) {
+      console.log(`${label} Checkpoint ${checkpoint} is level with the finalized head ${finalizedHead}; waiting for the next finalized block`)
+      waited = true
+    }
+    await new Promise<void>(resolve => setTimeout(resolve, FINALITY_WAIT_POLL_MS))
+  }
+}
