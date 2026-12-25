@@ -2,9 +2,9 @@ import { createClient } from '@clickhouse/client'
 import { config } from '../config.js'
 
 /**
- * For a lone writer whose inserts run one after another, each already a whole batch:
- * the server's async-insert buffer (on by default) finds nothing to merge them with and
- * only holds each for its busy timeout (about 50 ms) before writing the same part. The
+ * For a lone writer that never has two inserts into one table open, each already a whole
+ * batch: the server's async-insert buffer (on by default) finds nothing to merge them with
+ * and only holds each for its busy timeout (about 50 ms) before writing the same part. The
  * acknowledgement means the same either way: the rows are written.
  */
 export const LONE_WRITER_SETTINGS = { async_insert: 0 } as const
