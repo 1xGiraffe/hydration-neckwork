@@ -14,6 +14,7 @@
 // key at the range's first block as the baseline. Measured: one hour (1,800 blocks)
 // extracts in ~0.1 s and ships a few thousand rows.
 
+import { createHash } from 'node:crypto'
 import type { ClickHouseClient } from '../db/client.ts'
 import { V3_TOKEN_ASSETS_CTE, v3TokenAssetSql } from './revenueStreams.ts'
 import { activeLiquidity, applyRangeDeltas, big, type V3RangeBook } from './uniswapV3Ranges.ts'
@@ -487,6 +488,45 @@ export interface FoldHourInputs {
    * only folds that differ in nothing else may share one.
    */
   graphs?: Map<number, { graph: RouteGraph; finder: RouteFinder }>
+  /** What `fees` was built from, as text: a fold is resumed only between inputs whose text is the same. */
+  feeKey?: string
+}
+
+/**
+ * A fold stopped where its last 5-minute bucket starts: everything the rest of the
+ * hour needs from the closed buckets before it. State values are never changed in
+ * place (copyRouteState), so the maps are copies and their values shared.
+ */
+interface FoldCheckpoint {
+  /** Digest of every input the closed buckets were folded from (prefixDigest). */
+  digest: string
+  /** The open bucket's first block. */
+  block: number
+  state: RouteState
+  atokenEq: Array<[number, number]>
+  lpEq: Array<[number, number]>
+  /** The closed buckets' 5-minute rows. */
+  rows: PairRouteRow[]
+  inForce: Array<[string, { hops: Hop[]; label: string }]>
+  hourUsed: Array<[string, string[]]>
+  bucketsWithBlocks: number
+  pairsSearched: number
+}
+
+/**
+ * Lets one caller refold a growing hour from where its last bucket starts instead of
+ * from its first block. foldHour checks the held checkpoint against the inputs it is
+ * given — every block and state change below it, the priced set, notionals, fees,
+ * decimals, reserve pairs and seed — and folds the whole hour when anything differs,
+ * so its rows are the whole fold's either way.
+ */
+export class FoldResume {
+  checkpoint: FoldCheckpoint | null = null
+  /** The block the last fold resumed at; 0 when it folded the whole hour. */
+  resumedAt = 0
+
+  /** `decimalsKey` is the text of everything `decimals` answers from. */
+  constructor(public decimalsKey = '') {}
 }
 
 /**
@@ -517,6 +557,34 @@ export function ratioProduct(ratios: readonly Ratio[]): bigint {
   return den > 0n ? (num * SCALE) / den : 0n
 }
 
+const bucketOf = (blk: FoldBlock): number => Math.floor(blk.t / BUCKET_SECONDS) * BUCKET_SECONDS
+
+/**
+ * For each block of `at`, the digest of every input the fold of the blocks BELOW it
+ * reads: the inputs that hold for the whole hour, then each earlier block with the
+ * removals and changes applied at it, in order. '' for a block the range does not hold.
+ */
+function prefixDigests(
+  inp: FoldHourInputs, decimalsKey: string, byBlock: ReadonlyMap<number, StateChange[]>, removals: ReadonlyMap<number, string[]>, at: readonly number[],
+): string[] {
+  const out = at.map(() => '')
+  const hash = createHash('sha256')
+  const pairs = (m: Iterable<readonly [unknown, unknown]>) => [...m].map(([k, v]) => `${k}=${v}`).sort()
+  hash.update(JSON.stringify([
+    inp.hour, inp.switchMargin ?? null, [...inp.priced].sort((a, b) => a - b), pairs(inp.usd), inp.feeKey, decimalsKey,
+    [...inp.reservePairs].sort(), pairs(inp.seed ?? []),
+  ]))
+  const last = Math.max(...at)
+  for (const blk of inp.blocks) {
+    at.forEach((b, i) => { if (b === blk.b) out[i] = hash.copy().digest('hex') })
+    if (blk.b >= last) break
+    hash.update(`\n@${blk.b}:${blk.t}`)
+    for (const k of removals.get(blk.b) ?? []) hash.update(`\n-${k}`)
+    for (const c of byBlock.get(blk.b) ?? []) hash.update(`\n${c.k}=${c.v}`)
+  }
+  return out
+}
+
 const ratioFloat = (r: Ratio): number => Number(r.num) / Number(r.den)
 
 /**
@@ -525,9 +593,10 @@ const ratioFloat = (r: Ratio): number => Number(r.num) / Number(r.den)
  * block where one of their pools changed they are re-rated and the route in force
  * gives way only to a candidate better by the switch margin, and the route in
  * force's spot is re-evaluated. The route in force carries from bucket to bucket
- * within the hour.
+ * within the hour. With `resume`, the buckets an earlier call closed are not folded
+ * again (FoldResume); the rows are the same.
  */
-export function foldHour(inp: FoldHourInputs): FoldHourResult {
+export function foldHour(inp: FoldHourInputs, resume?: FoldResume): FoldHourResult {
   const state: RouteState = emptyRouteState()
   let atokenEq: Array<[number, number]> = []
   let lpEq: Array<[number, number]> = []
@@ -721,11 +790,51 @@ export function foldHour(inp: FoldHourInputs): FoldHourResult {
     agg.broken = true
   }
 
-  for (const blk of inp.blocks) {
+  // Where the hour's last bucket starts, and the digest of what comes before it: the next call's checkpoint.
+  let openAt = inp.blocks.length - 1
+  while (openAt > 0 && bucketOf(inp.blocks[openAt - 1]!) === bucketOf(inp.blocks[openAt]!)) openAt--
+  let start = 0
+  let openDigest = ''
+  if (resume) {
+    const held = resume.checkpoint
+    const digests = inp.feeKey == null ? null : prefixDigests(inp, resume.decimalsKey, byBlock, removals, [held?.block ?? -1, inp.blocks[openAt]?.b ?? -1])
+    openDigest = digests?.[1] ?? ''
+    const at = held ? blockIndex.get(held.block) ?? -1 : -1
+    if (held && at > 0 && digests && digests[0] === held.digest) {
+      start = at
+      Object.assign(state, copyRouteState(held.state))
+      atokenEq = held.atokenEq
+      lpEq = held.lpEq
+      bucketsWithBlocks = held.bucketsWithBlocks
+      pairsSearched = held.pairsSearched
+      for (const [key, c] of held.inForce) inForce.set(key, { ...c, ids: c.hops.map(hopId) })
+      for (const [key, used] of held.hourUsed) hourUsed.set(key, new Set(used))
+      for (const old of held.rows) {
+        const row = { ...old, computed_at: inp.computedAt }
+        rows.push(row)
+        const key = `${row.asset_lo}:${row.asset_hi}`
+        const list = hourRows.get(key)
+        if (list) list.push(row)
+        else hourRows.set(key, [row])
+      }
+    }
+    resume.resumedAt = start > 0 ? inp.blocks[start]!.b : 0
+  }
+
+  for (let bi = start; bi < inp.blocks.length; bi++) {
+    const blk = inp.blocks[bi]!
     const changed = new Set<string>()
-    const b5 = Math.floor(blk.t / BUCKET_SECONDS) * BUCKET_SECONDS
+    const b5 = bucketOf(blk)
     // The bucket closes before the next one's first block is applied.
     if (b5 !== bucket && bucket >= 0) finalize()
+    if (resume && bi === openAt) {
+      resume.checkpoint = !openDigest || openAt === 0 ? null : {
+        digest: openDigest, block: blk.b, state: copyRouteState(state), atokenEq, lpEq, rows: [...rows],
+        inForce: [...inForce].map(([key, c]) => [key, { hops: c.hops, label: c.label }]),
+        hourUsed: [...hourUsed].map(([key, used]) => [key, [...used]]),
+        bucketsWithBlocks, pairsSearched,
+      }
+    }
     const set = (k: string, v: string) => {
       if (k === 'a:') { atokenEq = v ? parseAtokenValue(v) : []; changed.add('a:') }
       else if (k === 'l:') { lpEq = v ? parseAtokenValue(v) : []; changed.add('a:') }
@@ -865,8 +974,10 @@ export async function loadFoldHourInputs(
   if (v3Rows) changes.push(...v3RouteChanges(v3Rows, hour.minb))
   changes.push(...slipFeeChanges(slipRows, hour.minb))
   changes.push(...slipLevelChanges(levelRows, hour.minb))
-  const fees = feeModelFrom(await feeRes.json<{ side: string; asset: number; rate: number }>())
-  return { hour: hour.hour, blocks, changes, priced: ids, usd: shared.usd, fees, decimals: shared.decimals, reservePairs: shared.reservePairs, computedAt: shared.computedAt }
+  const feeRates = await feeRes.json<{ side: string; asset: number; rate: number }>()
+  const fees = feeModelFrom(feeRates)
+  const feeKey = feeRates.map(r => `${r.side}:${r.asset}:${r.rate}`).sort().join(' ')
+  return { hour: hour.hour, blocks, changes, priced: ids, usd: shared.usd, fees, feeKey, decimals: shared.decimals, reservePairs: shared.reservePairs, computedAt: shared.computedAt }
 }
 
 /**

@@ -64,9 +64,11 @@ import { valuationRegistryFingerprintSql } from '../services/valuation.ts'
 import { allExplorerAssets, assetDescriptor } from '../services/explorerAssets.ts'
 import { chTimestamp } from '../services/clickhouseTime.ts'
 import {
+  FoldResume,
   PAIR_ROUTE_RESERVE_PAIRS_SQL,
   PAIR_ROUTE_TABLES,
   PAIR_ROUTE_WATERMARKS_TABLE,
+  V3EventLog,
   foldHour,
   loadFoldHourInputs,
   pairRouteBlocksSql,
@@ -74,6 +76,7 @@ import {
   pairRouteLatestSql,
   pairRoutePricedSql,
   type PairRouteRow,
+  type V3EventRow,
 } from '../services/pairRouteFold.ts'
 import { ROUTE_RULE_BASE, ROUTE_RULE_OMNI_SLIP, ROUTE_RULE_V3 } from '../services/pairRoutes.ts'
 import { PAIR_VOLUME_5MIN_TABLE, pairVolume5minInsertSql } from '../services/pairVolume.ts'
@@ -2478,9 +2481,15 @@ async function insertXcmArrivals(client: ClickHouseClient, credits: XcmInboundCr
 //  * Publication. A recomputed hour is ONE insert per table of its rows plus an
 //    is_deleted row for each key the hour held and no longer does, into
 //    ReplacingMergeTree(computed_at, is_deleted): a recomputed hour equals a fresh
-//    build of it, the insert is atomic (one part), and a cycle writes exactly the
-//    hours it recomputed. A day touched is then re-aggregated from its hourly rows
-//    the same way. Readers read FINAL on one pair's primary-key prefix.
+//    build of it, the insert is atomic (one part), and a cycle writes only in the
+//    hours it recomputed. A row this process already wrote with the same content,
+//    and that the table still holds under the stamp it wrote it with, is left as it
+//    is (publishPairRouteWindow); a new process writes a window whole. A day
+//    touched is then re-aggregated from its hourly rows the same way. Readers read
+//    FINAL on one pair's primary-key prefix.
+//  * The filling hour is folded on from its last closed 5 minutes while the inputs
+//    before that point are the ones already folded, and from its start otherwise
+//    (FoldResume) — the same rows either way.
 //  * A cycle folds at most PAIR_ROUTE_HOURS_PER_CYCLE stale hours, newest first:
 //    the head stays fresh while a history refold proceeds a slice per cycle.
 //  * The v3 pools. A pool's state at an hour replays every log of it before the
@@ -2634,38 +2643,80 @@ type StoredInterval = keyof typeof PAIR_ROUTE_TABLES
  */
 export function pairRouteHeldSql(iv: StoredInterval): string {
   return `-- pair-route:held
-      SELECT asset_lo, asset_hi, toUnixTimestamp(t_start) AS t, ${iv === '5min' ? "'' AS v_route" : 'v_route'}
-      FROM (${pairRouteLatestSql(PAIR_ROUTE_TABLES[iv], iv === '5min' ? [] : ['route'])})`
+      SELECT asset_lo, asset_hi, toUnixTimestamp(t_start) AS t, toString(v_computed_at) AS v_at, ${iv === '5min' ? "'' AS v_route" : 'v_route'}
+      FROM (${pairRouteLatestSql(PAIR_ROUTE_TABLES[iv], iv === '5min' ? ['computed_at'] : ['computed_at', 'route'])})`
 }
 
-async function heldKeys(client: ClickHouseClient, iv: StoredInterval, from: number, to: number): Promise<Map<string, string>> {
+/** A held key's newest version: when it was computed, and its route (the 1h and 1d tables'). */
+interface HeldRow { at: string; route: string }
+
+async function heldKeys(client: ClickHouseClient, iv: StoredInterval, from: number, to: number): Promise<Map<string, HeldRow>> {
   const res = await client.query({
     query: pairRouteHeldSql(iv),
     query_params: { from: chTimestamp(from), to: chTimestamp(to) },
     format: 'JSONEachRow',
   })
-  return new Map((await res.json<{ asset_lo: number; asset_hi: number; t: number; v_route: string }>()).map(r => [`${r.asset_lo}:${r.asset_hi}:${r.t}`, r.v_route]))
+  return new Map((await res.json<{ asset_lo: number; asset_hi: number; t: number; v_at: string; v_route: string }>())
+    .map(r => [`${r.asset_lo}:${r.asset_hi}:${r.t}`, { at: r.v_at, route: r.v_route }]))
 }
 
 /** Per `lo:hi`, the route in force at the close of the hour starting at `hour` (its stored 1h rows). */
 async function closingRoutes(client: ClickHouseClient, hour: number): Promise<Map<string, string>> {
   const held = await heldKeys(client, '1h', hour, hour + 3_600)
-  return new Map([...held].map(([k, route]) => [k.split(':').slice(0, 2).join(':'), route]))
+  return new Map([...held].map(([k, { route }]) => [k.split(':').slice(0, 2).join(':'), route]))
 }
 
 const rowKey = (r: { asset_lo: number; asset_hi: number; interval_start: string }) =>
   `${r.asset_lo}:${r.asset_hi}:${chTimestampSeconds(r.interval_start)}`
 
 /**
- * Publishes one window of one table: its recomputed rows and an is_deleted row for
- * every key the window held that the recomputation no longer has — one insert.
+ * What this process last wrote of the windows it recomputes while they fill, per key:
+ * the row's content and the computed_at it was written under. A recomputed row equal to
+ * it, that the table still holds under that same stamp, is already published and is not
+ * written again. In memory: a new process writes a window whole the first time, and so
+ * does any key another writer replaced or a hand dropped.
  */
-async function publishWindow(
+const pairRoutePublished = new Map<string, Map<string, { at: string; content: string }>>()
+/** Windows remembered: the filling hour's two and its day's, and the ones before them while they settle. */
+const PAIR_ROUTE_PUBLISHED_WINDOWS = 6
+
+const rowContent = ({ computed_at: _at, ...r }: PairRouteRow): string => JSON.stringify(r)
+
+/** Test seam: forget what was published, as a new process starts. */
+export function resetPairRouteMemory(): void {
+  pairRoutePublished.clear()
+  pairRouteResumes.clear()
+}
+
+/**
+ * Publishes one window of one table: its recomputed rows that are not already there,
+ * and an is_deleted row for every key the window held that the recomputation no longer
+ * has — one insert.
+ */
+export async function publishPairRouteWindow(
   client: ClickHouseClient, iv: StoredInterval, from: number, to: number, rows: readonly PairRouteRow[], computedAt: string,
 ): Promise<number> {
   const held = await heldKeys(client, iv, from, to)
   const now = new Set(rows.map(rowKey))
-  const values: Array<Record<string, unknown>> = rows.map(({ iv: _iv, ...r }) => ({ ...r, is_deleted: 0 }))
+  const window = `${iv}@${from}`
+  const before = pairRoutePublished.get(window)
+  const after = new Map<string, { at: string; content: string }>()
+  const values: Array<Record<string, unknown>> = []
+  for (const row of rows) {
+    const key = rowKey(row)
+    const content = rowContent(row)
+    const last = before?.get(key)
+    if (last && last.content === content && held.get(key)?.at === last.at) { after.set(key, last); continue }
+    after.set(key, { at: computedAt, content })
+    const { iv: _iv, ...r } = row
+    values.push({ ...r, is_deleted: 0 })
+  }
+  // Forgotten until the insert has landed: a failed one leaves the table's state unknown.
+  pairRoutePublished.delete(window)
+  const remember = () => {
+    pairRoutePublished.set(window, after)
+    for (const k of pairRoutePublished.keys()) { if (pairRoutePublished.size <= PAIR_ROUTE_PUBLISHED_WINDOWS) break; pairRoutePublished.delete(k) }
+  }
   for (const k of held.keys()) {
     if (now.has(k)) continue
     const [lo, hi, t] = k.split(':').map(Number) as [number, number, number]
@@ -2674,10 +2725,20 @@ async function publishWindow(
       fee_ppm: 0, buckets: 0, complete: 0, first_block: 0, last_block: 0, computed_at: computedAt, is_deleted: 1,
     })
   }
-  if (!values.length) return 0
-  await client.insert({ table: PAIR_ROUTE_TABLES[iv], values, format: 'JSONEachRow' })
+  if (values.length) await client.insert({ table: PAIR_ROUTE_TABLES[iv], values, format: 'JSONEachRow' })
+  remember()
   return values.length
 }
+
+/**
+ * The folds of the hours a cycle recomputes again and again — the filling one and the
+ * one before it while it settles — kept so the next cycle goes on from the last closed
+ * 5 minutes (FoldResume). Hour start → its fold.
+ */
+const pairRouteResumes = new Map<number, FoldResume>()
+const PAIR_ROUTE_RESUMED_HOURS = 2
+/** The v3 pools' logs, held so a cycle reads the new ones only (V3EventLog: the statement's own answer). */
+const pairRouteV3Log = new V3EventLog()
 
 /**
  * Folds stale hours and publishes them (each hour, then each day it touched, then
@@ -2691,6 +2752,15 @@ export async function foldPairRouteHours(client: ClickHouseClient, hours: readon
   const decimals = (id: number) => assetDescriptor(id).decimals
   const days = new Set<number>()
   const inRun = new Set(hours.map(h => chTimestampSeconds(h.bucket)))
+  const resumes = new Map([...inRun].sort((a, b) => b - a).slice(0, PAIR_ROUTE_RESUMED_HOURS)
+    .map(hour => [hour, pairRouteResumes.get(hour) ?? new FoldResume()]))
+  const decimalsKey = allExplorerAssets().map(a => `${a.assetId}:${a.decimals}`).sort().join(' ')
+  for (const [hour, resume] of resumes) { resume.decimalsKey = decimalsKey; pairRouteResumes.set(hour, resume) }
+  for (const hour of [...pairRouteResumes.keys()].sort((a, b) => b - a).slice(PAIR_ROUTE_RESUMED_HOURS)) pairRouteResumes.delete(hour)
+  // Their v3 logs, read once up to the newest block of the run: an earlier hour's are the ones at or below its own.
+  const newestBlock = Math.max(...hours.map(h => Number(h.maxb)))
+  let logs: Promise<V3EventRow[]> | null = null
+  const v3 = async (b1: number) => (await (logs ??= pairRouteV3Log.upTo(client, newestBlock))).filter(r => Number(r.b) <= b1)
   let written = 0
   for (const h of hours) {
     const hour = chTimestampSeconds(h.bucket)
@@ -2701,10 +2771,10 @@ export async function foldPairRouteHours(client: ClickHouseClient, hours: readon
       const inputs = await loadFoldHourInputs(client, { hour, minb: Number(h.minb), maxb: Number(h.maxb) }, {
         priced: pricedHour.ids, usd: pricedHour.usd, decimals, reservePairs: shared.reservePairs, computedAt,
         v3: Number(h.maxb) >= shared.v3From,
-      })
+      }, resumes.has(hour) ? { v3 } : {})
       // The hour starts on the routes the previous hour closed on, so a route held
       // by the switch margin carries across the hour boundary as it does across buckets.
-      const out = foldHour({ ...inputs, seed: await closingRoutes(client, hour - 3_600) })
+      const out = foldHour({ ...inputs, seed: await closingRoutes(client, hour - 3_600) }, resumes.get(hour))
       rows = out.rows
       lastBlock = out.lastBlock
       lastTs = out.lastTs
@@ -2716,9 +2786,9 @@ export async function foldPairRouteHours(client: ClickHouseClient, hours: readon
       lastBlock = Number(last?.b ?? 0)
       lastTs = Number(last?.t ?? 0)
     }
-    written += await publishWindow(client, '5min', hour, hour + 3_600, rows.filter(r => r.iv === '5min'), computedAt)
+    written += await publishPairRouteWindow(client, '5min', hour, hour + 3_600, rows.filter(r => r.iv === '5min'), computedAt)
     const before = await closingRoutes(client, hour)
-    written += await publishWindow(client, '1h', hour, hour + 3_600, rows.filter(r => r.iv === '1h'), computedAt)
+    written += await publishPairRouteWindow(client, '1h', hour, hour + 3_600, rows.filter(r => r.iv === '1h'), computedAt)
     // The next hour started on this hour's closing routes: when they changed, it is
     // stale (unless this run folds it next). The cascade stops at the first hour
     // whose closing routes come out the same.
@@ -2748,7 +2818,7 @@ export async function foldPairRouteHours(client: ClickHouseClient, hours: readon
       route: String(r.d_route), routes: Number(r.d_routes), fee_ppm: Number(r.d_fee), buckets: Number(r.d_buckets),
       complete: Number(r.d_complete), first_block: Number(r.d_first), last_block: Number(r.d_last), computed_at: computedAt,
     }))
-    written += await publishWindow(client, '1d', day, day + 86_400, daily, computedAt)
+    written += await publishPairRouteWindow(client, '1d', day, day + 86_400, daily, computedAt)
   }
   return written
 }

@@ -26,8 +26,8 @@ import {
 } from '../src/services/pairRoutes.ts'
 import { getSqrtRatioAtTick, getTickAtSqrtRatio, tickTableFromRanges, v3QuoteExactIn } from '../src/services/uniswapV3Math.ts'
 import { readFileSync, readdirSync } from 'node:fs'
-import { pairRouteHeldSql, pairRouteStaleHoursSql } from '../src/derivations/jobs.ts'
-import { foldHour, pairRouteDailyRowsSql, pairRouteFeesSql, pairRouteLatestSql, ratioProduct, scaledToText, slipFeeChanges, slipLevelChanges, v3RouteChanges, type StateChange, type V3EventRow } from '../src/services/pairRouteFold.ts'
+import { pairRouteHeldSql, pairRouteStaleHoursSql, publishPairRouteWindow, resetPairRouteMemory } from '../src/derivations/jobs.ts'
+import { foldHour, FoldResume, pairRouteDailyRowsSql, pairRouteFeesSql, pairRouteLatestSql, ratioProduct, scaledToText, slipFeeChanges, slipLevelChanges, v3RouteChanges, type PairRouteRow, type StateChange, type V3EventRow } from '../src/services/pairRouteFold.ts'
 import {
   groupRouteRows,
   mergeCoverage,
@@ -326,6 +326,49 @@ describe('the route in force', () => {
     expect(rows[1]!.open).toBe(rows[0]!.close)
   })
 
+  it('goes on from the last closed bucket with the rows of a whole fold, and folds whole when anything before it changed', () => {
+    const more = [...blocks, { b: 9_000_106, t: HOUR + 610 }, { b: 9_000_107, t: HOUR + 700 }]
+    // Pool 7611 is gone after 9,000,105: known only once a later block is there.
+    const all = changes.map(c => (c.k === 's:7611' ? c : { ...c, lastb: 9_000_107 }))
+    const at = (n: number, over: Partial<Parameters<typeof foldHour>[0]> = {}) => {
+      const last = more[n - 1]!.b
+      return {
+        hour: HOUR, blocks: more.slice(0, n), changes: all.filter(c => c.b <= last).map(c => ({ ...c, lastb: Math.min(c.lastb, last) })),
+        priced: [7600, 7601], usd: new Map([[7600, 1], [7601, 1]]), fees: FLOOR_FEES, feeKey: 'floors',
+        decimals: () => 12, reservePairs: new Set<string>(), computedAt: `t${n}`, ...over,
+      }
+    }
+    const resume = new FoldResume('12')
+    const resumedAt: number[] = []
+    for (let n = 1; n <= more.length; n++) {
+      expect(foldHour(at(n), resume)).toEqual(foldHour(at(n)))
+      resumedAt.push(resume.resumedAt)
+    }
+    expect(resumedAt).toEqual([0, 0, 0, 0, 9_000_104, 9_000_104, 9_000_106])
+    const n = more.length
+    const changed: Array<Partial<Parameters<typeof foldHour>[0]>> = [
+      { changes: at(n).changes.map(c => (c.b === 9_000_103 ? { ...c, v: pool(7611, '1000', '1200') } : c)) },
+      { blocks: at(n).blocks.filter(b => b.b !== 9_000_101) },
+      { usd: new Map([[7600, 2], [7601, 1]]) },
+      { priced: [7600] },
+      { feeKey: 'other' },
+      { reservePairs: new Set(['1:2']) },
+      { seed: new Map([['7600:7601', 'ss:7611:7600>7601']]) },
+      { switchMargin: 1 },
+    ]
+    for (const over of changed) {
+      const held = new FoldResume('12')
+      foldHour(at(n), held)
+      expect(foldHour(at(n, over), held)).toEqual(foldHour(at(n, over)))
+      expect(held.resumedAt).toBe(0)
+    }
+    const decimals = new FoldResume('12')
+    foldHour(at(n), decimals)
+    decimals.decimalsKey = '10'
+    foldHour(at(n), decimals)
+    expect(decimals.resumedAt).toBe(0)
+  })
+
   it('gives each pair the same rows from shared bucket graphs as from its own, in any order', () => {
     // A second pair no route connects to the first: its fold leaves the first pair's
     // hops unrated, so they are rated after that fold has moved its state on.
@@ -341,6 +384,56 @@ describe('the route in force', () => {
       for (const pair of order) expect(fold(pair, graphs)).toEqual(fold(pair))
       expect([...graphs.keys()]).toEqual([9_000_100, 9_000_104])
     }
+  })
+})
+
+describe('publishing a recomputed window', () => {
+  const HOUR = Date.UTC(2026, 11, 25, 12) / 1000
+  const row = (hi: number, close: string, computed_at: string): PairRouteRow => ({
+    iv: '5min', asset_lo: 5, asset_hi: hi, interval_start: '2026-12-25 12:00:00', open: '1', high: '2', low: '1', close, route: 'r', routes: 1,
+    fee_ppm: 1, buckets: 1, complete: 1, first_block: 1, last_block: 2, computed_at,
+  })
+  /** The table as its newest version per key, and what each publication inserted. */
+  function table() {
+    const held = new Map<string, string>()
+    const state = { fail: false }
+    const client = {
+      query: async () => ({ json: async () => [...held].map(([hi, at]) => ({ asset_lo: 5, asset_hi: Number(hi), t: HOUR, v_at: at, v_route: '' })) }),
+      insert: async ({ values }: { values: Array<Record<string, unknown>> }) => {
+        if (state.fail) throw new Error('down')
+        for (const v of values) { if (v.is_deleted) held.delete(String(v.asset_hi)); else held.set(String(v.asset_hi), String(v.computed_at)) }
+        sent.push(values.map(v => `${v.asset_hi}${v.is_deleted ? '-' : ''}`).join(' '))
+      },
+    }
+    const sent: string[] = []
+    const publish = (at: string, rows: Array<[number, string]>) =>
+      publishPairRouteWindow(client as never, '5min', HOUR, HOUR + 3600, rows.map(([hi, close]) => row(hi, close, at)), at)
+    return { held, sent, state, publish }
+  }
+
+  it('writes only what differs from the table, and everything once the process or the table no longer agrees', async () => {
+    resetPairRouteMemory()
+    const { held, sent, state, publish } = table()
+    await publish('t1', [[10, '1'], [11, '1'], [12, '1']])
+    await publish('t2', [[10, '1'], [11, '2'], [12, '1']])
+    expect(await publish('t3', [[10, '1'], [11, '2'], [12, '1']])).toBe(0)
+    await publish('t4', [[10, '1'], [11, '2']])
+    expect(sent).toEqual(['10 11 12', '11', '12-'])
+    // Another writer replaced one row and a hand dropped the other: both are written again.
+    held.set('10', 'other')
+    held.delete('11')
+    await publish('t5', [[10, '1'], [11, '2']])
+    expect(sent.at(-1)).toBe('10 11')
+    // A failed insert may or may not have landed: the next one writes the whole window.
+    state.fail = true
+    await expect(publish('t6', [[10, '1'], [11, '3']])).rejects.toThrow('down')
+    state.fail = false
+    await publish('t7', [[10, '1'], [11, '3']])
+    expect(sent.at(-1)).toBe('10 11')
+    // A new process remembers nothing.
+    resetPairRouteMemory()
+    await publish('t8', [[10, '1'], [11, '3']])
+    expect(sent.at(-1)).toBe('10 11')
   })
 })
 
@@ -597,7 +690,7 @@ describe('the fold\'s staleness', () => {
   it('reads the hourly route back with the held keys: it is the next hour\'s seed', () => {
     // The outer SELECT must carry the route the inner one aggregates; reading the
     // keys alone left every seed empty, so every hour started unseeded.
-    expect(pairRouteHeldSql('1h')).toMatch(/SELECT asset_lo, asset_hi, toUnixTimestamp\(t_start\) AS t, v_route\s+FROM \(SELECT[\s\S]*argMax\(route, computed_at\) AS v_route/)
+    expect(pairRouteHeldSql('1h')).toMatch(/SELECT asset_lo, asset_hi, toUnixTimestamp\(t_start\) AS t, toString\(v_computed_at\) AS v_at, v_route\s+FROM \(SELECT[\s\S]*argMax\(route, computed_at\) AS v_route/)
     expect(pairRouteHeldSql('5min')).toContain("'' AS v_route")
     expect(pairRouteHeldSql('5min')).not.toContain('argMax(route')
   })
