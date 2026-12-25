@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { LONE_WRITER_SETTINGS } from '../../src/db/client.ts'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { describe, expect, it, vi } from 'vitest'
 import { RawDatabase, rawResumeHead } from '../../src/raw/database.ts'
 
 class FakeRawStore {
@@ -162,10 +162,49 @@ describe('RawDatabase flush accumulation', () => {
 
 describe('RawDatabase insert settings', () => {
   // The live pipeline is the only writer of the raw tables at the head, so the server's
-  // async-insert buffer only delays its rows; parallel range workers keep the default.
-  it('writes the live pipeline past the async-insert buffer, range workers through it', () => {
-    expect(LONE_WRITER_SETTINGS).toEqual({ async_insert: 0 })
-    const source = readFileSync(new URL('../../src/raw/database.ts', import.meta.url), 'utf8')
-    expect(source).toContain('createClickHouseClient(this.finalizeRangeBounds == null ? LONE_WRITER_SETTINGS : {})')
+  // async-insert buffer only delays its rows; parallel range workers keep the default. The
+  // settings are read off the requests themselves, as the client library sends them.
+  it.each([
+    ['live', null],
+    ['range', { fromBlock: 0, toBlock: 1_000 }],
+  ] as const)('sends each insert of the %s pipeline with its settings', async (pipeline, range) => {
+    const inserts = new Map<string, Record<string, string>>()
+    const server = createServer((req, res) => {
+      const params = new URL(req.url!, 'http://localhost').searchParams
+      req.resume().on('end', () => {
+        const table = /^INSERT INTO price_data\.(\w+)/.exec(params.get('query') ?? '')?.[1]
+        if (table != null) {
+          const watched = ['async_insert', 'parallel_view_processing', 'max_threads']
+          inserts.set(table, Object.fromEntries(watched.filter(name => params.has(name)).map(name => [name, params.get(name)!])))
+        }
+        res.end()
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    vi.resetModules()
+    vi.stubEnv('CLICKHOUSE_HOST', `http://127.0.0.1:${(server.address() as AddressInfo).port}`)
+    try {
+      const { RawDatabase } = await import('../../src/raw/database.ts')
+      const database = new RawDatabase('raw-test', range)
+      await database.connect()
+      const row = [{ block_height: 5 }] as never
+      await database.transact({ nextHead: { height: 5, hash: '0x5' }, isOnTop: true } as never, async store => {
+        store.addBlocks(row)
+        store.addEvents(row)
+        store.addBalanceObservations(row)
+        store.addEvmLogs(row)
+      })
+      await (database as unknown as { store: { close(): Promise<void> } }).store.close()
+    } finally {
+      vi.unstubAllEnvs()
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    }
+
+    const usual = pipeline === 'live' ? { async_insert: '0' } : {}
+    const events = pipeline === 'live' ? { ...usual, parallel_view_processing: '1', max_threads: '3' } : usual
+    expect(Object.fromEntries(inserts)).toEqual({
+      raw_blocks: usual, raw_events: events, raw_balance_observations: usual, raw_evm_logs: usual, raw_ingestion_state: usual,
+    })
   })
 })

@@ -1,3 +1,4 @@
+import type { ClickHouseSettings } from '@clickhouse/client'
 import { type ClickHouseClient } from '../db/client.js'
 import { BatchAccumulator } from '../store/batch.js'
 import { integerFromEnvironment } from '../util/env.js'
@@ -27,6 +28,15 @@ import type { LmFarmEntryRow } from './lmFarmEntries.js'
 import type { AccountStateRow } from './accountState.js'
 import type { MoneyMarketOraclePriceRow } from './moneyMarketPrices.js'
 
+/**
+ * For the raw_events insert of the live follower: that one insert fires most of the
+ * schema's views, one after another by default, and each block waits for all of them. The
+ * insert still returns only once every view has written, so what follows it in a flush
+ * finds them complete. Three threads bound what one insert takes from the server's readers.
+ * Range workers run several inserts at once and leave their views in line.
+ */
+export const LIVE_EVENTS_INSERT_SETTINGS = { parallel_view_processing: 1, max_threads: 3 } as const
+
 function chunkSizeForBalanceObservations(): number {
   return Math.min(integerFromEnvironment('RAW_BALANCE_INSERT_CHUNK_SIZE', 5_000), 50_000)
 }
@@ -49,6 +59,7 @@ async function bothLanes(first: () => Promise<void>, second: () => Promise<void>
 
 export class RawClickHouseStore {
   private readonly client: ClickHouseClient
+  private readonly eventsInsertSettings: ClickHouseSettings
   private readonly blocksBatch: BatchAccumulator<RawBlockRow>
   private readonly extrinsicsBatch: BatchAccumulator<RawExtrinsicRow>
   private readonly callsBatch: BatchAccumulator<RawCallRow>
@@ -67,8 +78,9 @@ export class RawClickHouseStore {
   private readonly moneyMarketCollateralAnchorsBatch: BatchAccumulator<RawMoneyMarketCollateralFlagRow>
   private readonly parserWarningsBatch: BatchAccumulator<RawParserWarningRow>
 
-  constructor(client: ClickHouseClient, flushThreshold: number = 10_000) {
+  constructor(client: ClickHouseClient, flushThreshold: number = 10_000, eventsInsertSettings: ClickHouseSettings = {}) {
     this.client = client
+    this.eventsInsertSettings = eventsInsertSettings
     this.blocksBatch = new BatchAccumulator<RawBlockRow>(flushThreshold)
     this.extrinsicsBatch = new BatchAccumulator<RawExtrinsicRow>(flushThreshold)
     this.callsBatch = new BatchAccumulator<RawCallRow>(flushThreshold)
@@ -172,12 +184,15 @@ export class RawClickHouseStore {
   private async flushBatch<T extends { block_height: number }>(
     batch: BatchAccumulator<T>,
     table: string,
+    settings: ClickHouseSettings = {},
   ): Promise<void> {
     for (const rows of batch.flushChunks()) {
       await this.client.insert({
         table,
         values: rows,
         format: 'JSONEachRow',
+        // Added to the client's own settings, not in place of them.
+        clickhouse_settings: settings,
       })
     }
   }
@@ -195,7 +210,7 @@ export class RawClickHouseStore {
   }
 
   async flushEvents(): Promise<void> {
-    await this.flushBatch(this.eventsBatch, 'price_data.raw_events')
+    await this.flushBatch(this.eventsBatch, 'price_data.raw_events', this.eventsInsertSettings)
   }
 
   async flushSnapshots(): Promise<void> {
