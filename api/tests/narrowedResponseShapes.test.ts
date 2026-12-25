@@ -37,7 +37,10 @@ describe('the account history narrows only on an explicit series=1', () => {
 
   it('still shares the one cached walk, so this trims bytes and not query work', () => {
     const history = fn(explorerService, 'getAddressHistory')
-    expect([...history.matchAll(/getAccountHistoryShared\(/g)]).toHaveLength(1)
+    // The second is taken only when the detail names other accounts than the read
+    // started beside it.
+    expect([...history.matchAll(/getAccountHistoryShared\(/g)]).toHaveLength(2)
+    expect(history).toContain('await (sameAccounts ? historyRead : getAccountHistoryShared(')
     // No branch skips the reconstruction: the flag is a projection, not a cheaper path.
     expect(history).not.toMatch(/seriesOnly[^\n]*getAccountHistoryShared/)
   })

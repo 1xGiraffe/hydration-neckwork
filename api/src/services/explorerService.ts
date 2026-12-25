@@ -5679,6 +5679,9 @@ export function addressPayloadGeneration(...parts: number[]): number {
 // halves come out of one cached walk, so this trims transfer and parse bytes, not
 // query work.
 export async function getAddressHistory(addressInput: string, opts: { seriesOnly?: boolean } = {}): Promise<{ portfolioSeries: number[]; portfolioSeriesExHdx: number[]; portfolioDates: string[]; portfolioBlocks: number[]; balanceHistory: AssetBalanceHistory[] } | null> {
+  const resolved = await resolveRelatedAccounts(addressInput)
+  if (!resolved) return null
+  const historyRead = ahead(getAccountHistoryShared(resolved.related, `addr:${resolved.norm.accountId}`))
   const detail = await getAddress(addressInput)
   if (!detail) return null
   // The reconstruction is cached under the same scope key the value-event jump
@@ -5688,7 +5691,10 @@ export async function getAddressHistory(addressInput: string, opts: { seriesOnly
   // (portfolioUsd) the claimable PROJECTED to the snapshot block — so the last
   // point is exact and the step into it also carries the accrual since each
   // active farm's last on-chain sync (its last deposit, claim or withdrawal).
-  const history = await getAccountHistoryShared(detail.relatedAccountIds, `addr:${detail.accountId}`)
+  // It starts beside the detail and is of the detail's own accounts: a detail held from
+  // before an alias was indexed names fewer, and then its set is the one charted.
+  const sameAccounts = detail.accountId === resolved.norm.accountId && detail.relatedAccountIds.join() === resolved.related.join()
+  const history = await (sameAccounts ? historyRead : getAccountHistoryShared(detail.relatedAccountIds, `addr:${detail.accountId}`))
   const debtUsd = detail.moneyMarket.reduce((s, p) => s + Number(p.totalDebtBase) / 1e8, 0)
   const portfolioSeries = history.portfolioSeries.slice()
   if (portfolioSeries.length) portfolioSeries[portfolioSeries.length - 1] = +(detail.portfolioUsd - debtUsd).toFixed(2)
@@ -27357,6 +27363,9 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   const tsAt = (b: number) => formatUtcSeconds(bk.endSec(b))
   const bucketEndHeight = (b: number) => bk.endHeight(b)
   const bucketOfTs = (tsExpr: string) => bk.ofTs(tsExpr)
+  // Money-market identities, and the ONE scaled read the balance tabs and the
+  // settled incentives share (loadHistoryScaledRead).
+  const historyH160s = moneyMarketIdentities(accounts).h160s
 
   // Bucket per (account, asset): for a multi-account tag each account's balance
   // must be forward-filled INDEPENDENTLY and only THEN summed per bucket. A single
@@ -27365,10 +27374,82 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // making the combined series sawtooth as the "winning" account flips bucket to
   // bucket. (For the single-account case this collapses to the original behaviour.)
   // Hourly closes up to the cut, the observations after it (hourCloses.ts).
-  const balRes = await client.query({
+  const balanceReads = ahead(client.query({
     query: balanceBucketsSql(list, bk, rng.maxb, hourCloseCut(clock, rng.maxt, rng.maxb)),
     format: 'JSONEachRow',
-  })
+  }))
+  // Every read that needs none of the others' rows starts here and is awaited where its
+  // rows are folded in; the folding order below is what the output depends on.
+  const scaledReads = ahead(loadHistoryScaledRead(historyH160s, rng.maxb, bk))
+  const mmBalanceReads = ahead(scaledReads.then(async read => {
+    const rows: HistoryBalanceRow[] = []
+    return { rows, availableFrom: await appendMoneyMarketBalanceRows(read, rng.maxb, bk, rows) }
+  }))
+  // The Omnipool and v3 principal and the unclaimed rewards per bucket (folded into both
+  // curves below; see the header) read the bucketing alone; their price ids merge afterwards.
+  const farmRewardReads = ahead(loadFarmRewardHistory(client, accounts, bk))
+  const omnipoolReads = ahead(loadOmnipoolPrincipalHistory(client, accounts, bk))
+  // The accounts' settled money-market incentives per bucket (mmIncentiveHistory),
+  // folded into both curves beside the farm rewards.
+  const incentiveReads = ahead(Promise.all([scaledReads, loadMmReserveMap(client)]).then(([scaledRead, map]) =>
+    loadMmIncentiveHistory(client, historyH160s, bk, map.reserves,
+      scaledRead ? { scaled: incentiveScaledSeries(scaledRead, bk), scaledAnchorBlock: scaledRead.anchorBlock } : {})))
+  // Historical concentrated-liquidity principal, folded per bucket before the price
+  // query so both sides of every pair — a since-closed position's included — are priced.
+  const v3Reads = ahead(v3RegistryAssetResolver().then(resolve => loadV3PrincipalHistory(client, accounts.map(historyH160).filter((x): x is string => x != null), bk, resolve)))
+  // ONE read for every wallet contract (contract IN …, grouped by contract): the table is
+  // holder-first and partitioned by month, so each holder costs a granule per partition
+  // however many contracts are asked about. The holders are bound in byte-bounded chunks,
+  // which partition the rows (each row has one holder).
+  const erc20Reads = ahead((async () => {
+    const walletAssets = await ensureErc20WalletAssets()
+    const h160For = new Map<string, string>()
+    for (const a of accounts) {
+      const h160 = historyH160(a)
+      if (h160) h160For.set(h160, a)
+    }
+    const deltaRows = walletAssets.length && h160For.size
+      ? await mapParamChunks([...h160For.keys()], async ws => (await client.query({
+          query: `-- explorer:history-erc20-deltas
+            SELECT contract_address AS c, holder AS w,
+              ${bucketOfTs('block_timestamp')} AS b,
+              toString(sum(balance_delta)) AS net
+            FROM price_data.erc20_transfer_deltas FINAL
+            WHERE contract_address IN ({cs:Array(String)}) AND holder IN ({ws:Array(String)})
+              AND block_height <= {maxb:UInt32}
+            GROUP BY c, w, b ORDER BY c, w, b`,
+          query_params: { cs: walletAssets.map(ea => ea.contract), ws, maxb: rng.maxb }, format: 'JSONEachRow',
+        })).json<{ c: string; w: string; b: number; net: string }>(), { concurrency: CHUNK_QUERY_CONCURRENCY }).then(parts => parts.flat())
+      : []
+    return { walletAssets, h160For, deltaRows }
+  })())
+  // The lending positions per bucket, and the last one before the window opens. Both read
+  // account_money_market_position_history, raw_money_market_positions reordered
+  // account-first: the raw table is ordered by block, so an account's predicate there
+  // reads every account's rows. Its pool_address is stored lowercased and compared bare,
+  // which keeps the second key column usable.
+  const positionReads = ahead(client.query({
+    query: `SELECT account_id, pool_address AS pool,
+              ${bk.ofHeight('block_height')} AS b,
+              argMax(toFloat64(total_collateral_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS collat,
+              argMax(toFloat64(total_debt_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS debt
+            FROM price_data.account_money_market_position_history
+            WHERE account_id IN (${list}) AND block_height >= ${rng.minb} AND block_height <= ${rng.maxb}
+              AND pool_address IN (${configuredMmPoolsSql()})
+            GROUP BY account_id, pool, b ORDER BY account_id, pool, b`,
+    format: 'JSONEachRow',
+  }))
+  const carryReads = ahead(client.query({
+    query: `SELECT account_id, pool_address AS pool,
+              argMax(toFloat64(total_collateral_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS collat,
+              argMax(toFloat64(total_debt_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS debt
+            FROM price_data.account_money_market_position_history
+            WHERE account_id IN (${list}) AND block_height < ${rng.minb}
+              AND pool_address IN (${configuredMmPoolsSql()})
+            GROUP BY account_id, pool`,
+    format: 'JSONEachRow',
+  }))
+  const balRes = await balanceReads
   // Fold pool-share series into their underlying main asset (2-Pool-GDOT → GDOT),
   // same per-account display rule as foldShareBalances, so no "-Pool" history chart
   // appears and the underlying's series carries the combined balance.
@@ -27386,32 +27467,7 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // Reconstruct per-account cumulative bucket balances from the indexed Transfer
   // logs (verified to reproduce balanceOf exactly) and feed them through the same
   // fold/price/forward-fill pipeline as observed balances.
-  //
-  // ONE read for every wallet contract (contract IN …, grouped by contract): the
-  // table is holder-first and partitioned by month, so each holder costs a granule
-  // per partition however many contracts are asked about. Read one contract at a
-  // time, every history rebuild paid that seven times over (384,801 queries /
-  // 4.07 TiB on 2026-10-04, the instance's largest reader). The holders are bound
-  // in byte-bounded chunks, which partition the rows (each row has one holder).
-  const walletAssets = await ensureErc20WalletAssets()
-  const h160For = new Map<string, string>()
-  for (const a of accounts) {
-    const h160 = historyH160(a)
-    if (h160) h160For.set(h160, a)
-  }
-  const deltaRows = walletAssets.length && h160For.size
-    ? await mapParamChunks([...h160For.keys()], async ws => (await client.query({
-        query: `-- explorer:history-erc20-deltas
-          SELECT contract_address AS c, holder AS w,
-            ${bucketOfTs('block_timestamp')} AS b,
-            toString(sum(balance_delta)) AS net
-          FROM price_data.erc20_transfer_deltas FINAL
-          WHERE contract_address IN ({cs:Array(String)}) AND holder IN ({ws:Array(String)})
-            AND block_height <= {maxb:UInt32}
-          GROUP BY c, w, b ORDER BY c, w, b`,
-        query_params: { cs: walletAssets.map(ea => ea.contract), ws, maxb: rng.maxb }, format: 'JSONEachRow',
-      })).json<{ c: string; w: string; b: number; net: string }>(), { concurrency: CHUNK_QUERY_CONCURRENCY }).then(parts => parts.flat())
-    : []
+  const { walletAssets, h160For, deltaRows } = await erc20Reads
   // No catch: one read covers EVERY wallet contract, so a failed chunk would erase all
   // of them at once and leave a curve short of its ERC-20 holdings. The error fails
   // the build instead — `cached` never stores a rejection — and the next ask rebuilds.
@@ -27433,11 +27489,8 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
       if (accountId) balRows.push({ account_id: `${accountId}#erc20`, asset_id: String(ea.assetId), b: r.b, bal: (cum < 0n ? 0n : cum).toString() })
     }
   }
-  // Money-market identities, and the ONE scaled read the balance tabs and the
-  // settled incentives share (loadHistoryScaledRead).
-  const historyH160s = moneyMarketIdentities(accounts).h160s
-  const scaledRead = await loadHistoryScaledRead(historyH160s, rng.maxb, bk)
-  const mmAvailableFromBucket = await appendMoneyMarketBalanceRows(scaledRead, rng.maxb, bk, balRows)
+  const { rows: mmBalanceRows, availableFrom: mmAvailableFromBucket } = await mmBalanceReads
+  for (const row of mmBalanceRows) balRows.push(row)
   const assetIds = [...new Set(balRows.map(r => r.asset_id))]
   if (!assetIds.length) return { portfolioSeries: [], portfolioSeriesExHdx: [], portfolioDates: [], portfolioBlocks: [], balanceHistory: [] }
   // Open omnipool LP positions (bare + farmed) for the period LP-value reconstruction
@@ -27448,22 +27501,14 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // full history. Loaded before the price query so the assets of historically-owned
   // (incl. since-closed) positions are priced, and before openPositions so the
   // fallback reconstruction query is skipped entirely when the new path is active.
-  // The three principal loaders and the unclaimed farm rewards per bucket (folded
-  // into both curves below; see the header) are independent reads of the same
-  // bucketing, so they run together; their price ids merge afterwards.
   const [omniHist, xykHist, v3Hist, farmRewards, mmIncentives] = await Promise.all([
-    loadOmnipoolPrincipalHistory(client, accounts, bk),
+    omnipoolReads,
     // Historical XYK LP principal (direct wallet shareToken balances + collection-5389 farm
     // deposits) valued at pool NAV. Loaded before the price query so both pool assets are priced.
     loadXykPrincipalHistory(client, accounts, assetIds.map(Number), bk),
-    // Historical concentrated-liquidity principal, folded per bucket before the price
-    // query so both sides of every pair — a since-closed position's included — are priced.
-    v3RegistryAssetResolver().then(resolve => loadV3PrincipalHistory(client, accounts.map(historyH160).filter((x): x is string => x != null), bk, resolve)),
-    loadFarmRewardHistory(client, accounts, bk),
-    // The accounts' settled money-market incentives per bucket (mmIncentiveHistory),
-    // folded into both curves beside the farm rewards.
-    loadMmReserveMap(client).then(map => loadMmIncentiveHistory(client, historyH160s, bk, map.reserves,
-      scaledRead ? { scaled: incentiveScaledSeries(scaledRead, bk), scaledAnchorBlock: scaledRead.anchorBlock } : {})),
+    v3Reads,
+    farmRewardReads,
+    incentiveReads,
   ])
   const omniAssetIds = omniHist ? omniHist.assetIds : []
   // aTokens have no price feed of their own — query the underlying reserve's
@@ -27639,32 +27684,7 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // Bucket per account (not collapsed across the list): each account's MM net must
   // be forward-filled independently then summed, same as balances — otherwise the
   // combined tag series sawtooths.
-  // account_money_market_position_history is raw_money_market_positions reordered
-  // account-first. The raw table is ordered (block_height, user_address, ...), so a
-  // per-account predicate spanning an account's whole life cannot use its primary
-  // index and every bucket pass read the entire table: 6,967,470 rows / 1.25 GiB /
-  // 118 ms / 250 MiB peak per call, and 7.28 TiB across 8,129 calls per 3h — the
-  // largest reader in the instance. Account-first the same call reads 40,960 rows /
-  // 6.57 MiB / 8 ms / 3.54 MiB, byte-identical output.
-  //
-  // The carry-in below reads the account-first twin too. On the raw table `block_height
-  // < minb` prunes only by block, so a window opening late reads every account's rows
-  // below it: ~74 ms CPU and 172 MB a call averaged over a day (33k calls), up to 29.5M
-  // rows / 6.2 GB for the router pot at a recent `minb`. Account-first a call reads its
-  // own accounts' rows: measured on 60 logged calls 0.79 against 8.98 CPU-s and 0.23
-  // against 15.8 GB, and on the router 7.6M against 29.5M rows; identical output (the
-  // twin stores pool_address lowercased, so the key column is compared bare).
-  const mmRes = await client.query({
-    query: `SELECT account_id, pool_address AS pool,
-              ${bk.ofHeight('block_height')} AS b,
-              argMax(toFloat64(total_collateral_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS collat,
-              argMax(toFloat64(total_debt_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS debt
-            FROM price_data.account_money_market_position_history
-            WHERE account_id IN (${list}) AND block_height >= ${rng.minb} AND block_height <= ${rng.maxb}
-              AND pool_address IN (${configuredMmPoolsSql()})
-            GROUP BY account_id, pool, b ORDER BY account_id, pool, b`,
-    format: 'JSONEachRow',
-  })
+  const mmRes = await positionReads
   const mmRows = await mmRes.json<{ account_id: string; pool: string; b: number; collat: number; debt: number }>()
   {
     const mmByPosition = new Map<string, Map<number, { collat: number; debt: number }>>()
@@ -27674,16 +27694,7 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
       mmByPosition.get(key)!.set(r.b, { collat: r.collat, debt: r.debt })
     }
     // Carry-in per account: last position established before the window opens.
-    const carryRes = await client.query({
-      query: `SELECT account_id, pool_address AS pool,
-                argMax(toFloat64(total_collateral_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS collat,
-                argMax(toFloat64(total_debt_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS debt
-              FROM price_data.account_money_market_position_history
-              WHERE account_id IN (${list}) AND block_height < ${rng.minb}
-                AND pool_address IN (${configuredMmPoolsSql()})
-              GROUP BY account_id, pool`,
-      format: 'JSONEachRow',
-    })
+    const carryRes = await carryReads
     const carryByPosition = new Map<string, { pool: string; collat: number; debt: number }>()
     for (const r of await carryRes.json<{ account_id: string; pool: string; collat: number; debt: number }>()) {
       carryByPosition.set(`${r.account_id}:${r.pool}`, { pool: r.pool, collat: r.collat, debt: r.debt })
@@ -27964,7 +27975,7 @@ export async function windowedHistoryTtlMs(toBlock: number): Promise<number> {
  */
 async function getAccountHistoryWindowed(accounts: string[], scopeKey: string, fromBlock: number, toBlock: number): Promise<Awaited<ReturnType<typeof getAccountHistory>>> {
   const key = `explorer:account-history:${scopeKey}:w:${fromBlock}-${toBlock}:${accountSetFingerprint(accounts)}`
-  return cached(key, await windowedHistoryTtlMs(toBlock), () => getAccountHistory(accounts, { fromBlock, toBlock }))
+  return cached(key, await windowedHistoryTtlMs(toBlock), () => withReadsCapped(ACCOUNT_PAGE_READS, () => getAccountHistory(accounts, { fromBlock, toBlock })))
 }
 
 const accountHistorySharedKey = (accounts: string[], scopeKey: string): string =>
@@ -27981,7 +27992,7 @@ export function jitteredAccountHistoryTtlMs(random: () => number = Math.random):
 }
 
 function getAccountHistoryShared(accounts: string[], scopeKey: string): Promise<Awaited<ReturnType<typeof getAccountHistory>>> {
-  return cached(accountHistorySharedKey(accounts, scopeKey), jitteredAccountHistoryTtlMs(), () => getAccountHistory(accounts))
+  return cached(accountHistorySharedKey(accounts, scopeKey), jitteredAccountHistoryTtlMs(), () => withReadsCapped(ACCOUNT_PAGE_READS, () => getAccountHistory(accounts)))
 }
 
 // Per-asset analogue of downsampleDaily: one balance point per calendar day (the

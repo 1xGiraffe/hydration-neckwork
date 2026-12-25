@@ -20,10 +20,7 @@ const mv = materializedViews
 // rows / 1.25 GiB / 118 ms / 250 MiB peak), 7.28 TiB across 8,129 calls per 3h.
 // account-first the same call reads 40,960 rows / 6.57 MiB / 8 ms / 3.54 MiB.
 describe('money-market position history ordering', () => {
-  // Two `mmRes` bindings exist; anchor on the bucket pass's own preamble.
-  const bucketStart = explorerService.indexOf(
-    '  const mmRes = await client.query({',
-    explorerService.indexOf('// account_money_market_position_history is raw_money_market_positions reordered'))
+  const bucketStart = explorerService.indexOf('  const positionReads = ahead(client.query({')
   const bucketQuery = explorerService.slice(
     bucketStart, explorerService.indexOf("format: 'JSONEachRow'", bucketStart))
 
@@ -52,7 +49,7 @@ describe('money-market position history ordering', () => {
   // On the block-first raw table `block_height < minb` prunes by block alone, so a late
   // window read every account's rows below it; account-first a call reads its own.
   it('reads the carry-in from the account-first twin too, on its bare key columns', () => {
-    const carry = explorerService.slice(explorerService.indexOf('const carryRes = await client.query({')).slice(0, 900)
+    const carry = explorerService.slice(explorerService.indexOf('const carryReads = ahead(client.query({')).slice(0, 900)
 
     expect(carry).toContain('FROM price_data.account_money_market_position_history')
     expect(carry).toContain('block_height < ${rng.minb}')

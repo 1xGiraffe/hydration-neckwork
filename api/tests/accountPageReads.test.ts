@@ -3,7 +3,7 @@ import { createLimiter, currentRequestLimiter, inQueryLane, withReadsCapped } fr
 import { drainQueryResponses, type ClickHouseClient } from '../src/db/client.ts'
 import { resetCacheForTests } from '../src/services/cache.ts'
 import { initErc20WalletService } from '../src/services/erc20WalletService.ts'
-import { getAddress, initExplorerService } from '../src/services/explorerService.ts'
+import { getAddress, getAddressHistory, initExplorerService } from '../src/services/explorerService.ts'
 import { initVolumeHistory } from '../src/services/volumeHistory.ts'
 
 // Each test asks for an account of its own: a read started ahead can outlive the page.
@@ -31,6 +31,8 @@ function chain(answer: (query: string) => unknown[] | Error | undefined = () => 
   initErc20WalletService(drained)
   return state
 }
+// The block range of the account's balances, without which it has no history to build.
+const range = (query: string) => query.includes('AS minb') ? [{ minb: 100, maxb: 5_000, mint: 1_700_000_000, maxt: 1_700_050_000 }] : undefined
 
 describe('the reads of one account page', () => {
   beforeEach(() => { resetCacheForTests() })
@@ -40,6 +42,15 @@ describe('the reads of one account page', () => {
     await getAddress(nextAccount())
     expect(page.peak).toBeGreaterThan(1)
     expect(page.peak).toBeLessThanOrEqual(3)
+  })
+
+  it('leaves request slots to other readers while the page and its history load together', async () => {
+    const state = chain(range)
+    const account = nextAccount()
+    const lane = createLimiter(7, 10_000, 400)
+    await inQueryLane(lane, () => Promise.all([getAddress(account), getAddressHistory(account)]))
+    expect(state.peak).toBeLessThan(7)
+    expect([lane.active, lane.waiting]).toEqual([0, 0])
   })
 
   // A read started ahead of the step that uses it fails the page exactly as the step

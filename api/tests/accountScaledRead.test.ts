@@ -25,8 +25,11 @@ describe('the shared scaled read of a history rebuild', () => {
     expect(read).toContain("if(block_height <= {endN:UInt32}, ${bk.ofHeightCarry('block_height')}, toInt32(-2)) AS bh")
     expect(read).toContain('GROUP BY holder, contract, bts, bh')
     const history = body('getAccountHistory')
-    expect(history).toContain('const scaledRead = await loadHistoryScaledRead(historyH160s, rng.maxb, bk)')
-    expect(history).toContain('appendMoneyMarketBalanceRows(scaledRead, rng.maxb, bk, balRows)')
+    expect(history.match(/loadHistoryScaledRead\(/g)).toHaveLength(1)
+    expect(history).toContain('const scaledReads = ahead(loadHistoryScaledRead(historyH160s, rng.maxb, bk))')
+    expect(history).toContain('ahead(scaledReads.then(async read => {')
+    expect(history).toContain('appendMoneyMarketBalanceRows(read, rng.maxb, bk, rows)')
+    expect(history).toContain('Promise.all([scaledReads, loadMmReserveMap(client)])')
     expect(history).toContain('scaledRead ? { scaled: incentiveScaledSeries(scaledRead, bk), scaledAnchorBlock: scaledRead.anchorBlock } : {}')
     // Neither consumer reads the deltas on its own any more.
     expect(body('appendMoneyMarketBalanceRows')).not.toContain('atoken_scaled_deltas')
