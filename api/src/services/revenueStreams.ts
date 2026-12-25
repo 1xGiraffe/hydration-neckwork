@@ -1919,14 +1919,14 @@ export function revenueColdCapPredicateSql(marks: ReadonlyMap<RevenueStream, str
  */
 export const MAX_TAIL_HOURS = 26
 
+/** The hours one stream's arm of the tail reads back from `nowSeconds`: to its own mark and an hour past it. */
+export function streamTailHours(mark: string | undefined, nowSeconds: number): number {
+  const seconds = mark ? Math.floor(Date.parse(`${mark.replace(' ', 'T')}Z`) / 1000) : 0
+  return Math.min(MAX_TAIL_HOURS, Math.max(1, Math.ceil((nowSeconds - seconds) / 3_600) + 1))
+}
+
 export function revenueTailHours(marks: ReadonlyMap<RevenueStream, string>, nowSeconds: number): number {
-  let oldest = nowSeconds
-  for (const stream of EVENTFUL_STREAMS) {
-    const mark = marks.get(stream)
-    const seconds = mark ? Math.floor(Date.parse(`${mark.replace(' ', 'T')}Z`) / 1000) : 0
-    if (seconds < oldest) oldest = seconds
-  }
-  return Math.min(MAX_TAIL_HOURS, Math.max(1, Math.ceil((nowSeconds - oldest) / 3_600) + 1))
+  return Math.max(...EVENTFUL_STREAMS.map(stream => streamTailHours(marks.get(stream), nowSeconds)))
 }
 
 export interface RevenueTailRow {
@@ -1946,20 +1946,28 @@ export interface RevenueTailRow {
 /**
  * The raw tail: every eventful stream's rows past its own cold mark, one UNION
  * query through the shared builders, bounded to `hours` before now and sorted by
- * chain position. Cached briefly (single-flight) so concurrent readers share one
- * execution. The marks are part of the cache identity — a tail built from older
- * marks must never be paired with fresher cold caps (rows between the two mark
- * generations would count twice) or vice versa (counted in neither arm).
+ * chain position. Each arm's own window reaches an hour past its own mark, so a
+ * stream quiet for days does not make the others read those days. That loses no
+ * row: every builder joins its sources by block, so a row newer than the mark comes
+ * from source rows newer than it, and a close is valid for the same time before its
+ * trade whatever the window (valuation.ts freshCloseSql). Cached briefly
+ * (single-flight) so concurrent readers share one execution. The marks are part of
+ * the cache identity — a tail built from older marks must never be paired with
+ * fresher cold caps (rows between the two mark generations would count twice) or
+ * vice versa (counted in neither arm).
  */
 export async function revenueTailRows(client: ClickHouseClient, hours: number, marks: ReadonlyMap<RevenueStream, string>): Promise<RevenueTailRow[]> {
   const marksKey = [...marks].map(([s, m]) => `${s}=${m}`).sort().join(',')
   return cached(`revenue:tail:${hours}:${marksKey}`, 2_000, async () => {
+    const nowSeconds = Math.floor(Date.now() / 1000)
+    const armSql = (stream: EventfulRevenueStream) => buildRevenueEventRowsSql(stream)
+      .replaceAll('{hours:UInt32}', String(Math.min(hours, streamTailHours(marks.get(stream), nowSeconds))))
     const arms = EVENTFUL_STREAMS.map(stream => `SELECT * FROM (
-${buildRevenueEventRowsSql(stream)}
+${armSql(stream)}
 ) WHERE block_timestamp > toDateTime('${marks.get(stream) ?? EPOCH_TS}')`)
     const res = await client.query({
       query: `-- rev:tail\n${arms.join('\nUNION ALL\n')}`,
-      query_params: { anchor: chTimestamp(Math.floor(Date.now() / 1000)), hours },
+      query_params: { anchor: chTimestamp(nowSeconds) },
       format: 'JSONEachRow',
       clickhouse_settings: DECIMAL_STRINGS,
     })
@@ -1976,11 +1984,71 @@ export function revenueTailSeconds(row: RevenueTailRow): number {
 /** One stream's protocol revenue over the trailing windows, in integer 1e-12 USD. */
 export interface ProtocolRevenueWindows { day: bigint; week: bigint; month: bigint; allTime: bigint }
 
+/** One month of revenue_events: the parts it was summed from, and per stream its protocol revenue and newest row. */
+interface ClosedRevenueMonth { parts: string; streams: Map<RevenueStream, { usd: bigint; last: string }> }
+
+const closedRevenueMonthSums = new WeakMap<ClickHouseClient, Map<string, ClosedRevenueMonth>>()
+
+/**
+ * The months (YYYYMM, revenue_events' partitions) that ended at or before
+ * `windowStart` and whose every row passes `marks`' caps, with their sums. Such a
+ * month adds only to all-time, and adds the same until its rows change.
+ *
+ * A sum is held with the names and content hashes of the partition's active parts
+ * and used only while those are what the server lists: a republished month (REPLACE
+ * PARTITION), an insert, a mutation or a merge that collapses replaced rows all change
+ * them, and that month alone is summed again. The parts are listed BEFORE the sums are
+ * read, so a month that changes in between is held under a listing that no longer
+ * matches and is read again next time. A month a cap would cut is left out here, so
+ * the caller reads it with the cap applied.
+ */
+async function closedRevenueMonths(
+  client: ClickHouseClient, marks: ReadonlyMap<RevenueStream, string>, windowStart: number,
+): Promise<Map<string, ClosedRevenueMonth>> {
+  const listed = await client.query({
+    query: `-- rev:month-parts
+SELECT partition_id AS month, toString(cityHash64(arraySort(groupArray((name, hash_of_all_files))))) AS parts
+FROM system.parts
+WHERE database = 'price_data' AND table = 'revenue_events' AND active
+GROUP BY partition_id`,
+    format: 'JSONEachRow',
+  })
+  const closed = (await listed.json<{ month: string; parts: string }>())
+    .filter(({ month }) => /^\d{6}$/.test(month) && Date.UTC(Number(month.slice(0, 4)), Number(month.slice(4)), 1) / 1000 <= windowStart)
+  const held = closedRevenueMonthSums.get(client) ?? new Map<string, ClosedRevenueMonth>()
+  closedRevenueMonthSums.set(client, held)
+  const stale = closed.filter(({ month, parts }) => held.get(month)?.parts !== parts)
+  if (stale.length) {
+    const res = await client.query({
+      query: `-- rev:closed-months
+SELECT _partition_id AS month, stream, toString(sum(amount_usd)) AS usd, toString(max(block_timestamp)) AS last
+FROM price_data.revenue_events
+WHERE _partition_id IN (${stale.map(({ month }) => `'${month}'`).join(', ')}) AND ${PROTOCOL_REVENUE_PREDICATE_SQL}
+GROUP BY month, stream`,
+      format: 'JSONEachRow',
+      clickhouse_settings: DECIMAL_STRINGS,
+    })
+    const read = new Map(stale.map(({ month, parts }): [string, ClosedRevenueMonth] => [month, { parts, streams: new Map() }]))
+    for (const row of await res.json<{ month: string; stream: RevenueStream; usd: string; last: string }>()) {
+      read.get(row.month)?.streams.set(row.stream, { usd: scaledUsd(row.usd), last: row.last })
+    }
+    for (const [month, sums] of read) held.set(month, sums)
+  }
+  const out = new Map<string, ClosedRevenueMonth>()
+  for (const { month, parts } of closed) {
+    const sums = held.get(month)
+    if (sums?.parts !== parts) continue
+    if ([...sums.streams].every(([stream, { last }]) => last <= (marks.get(stream) ?? EPOCH_TS))) out.set(month, sums)
+  }
+  return out
+}
+
 /**
  * Protocol revenue per stream over the trailing 24h / 7d / 30d and all time,
  * in integer 1e-12 USD: the cold sums under PROTOCOL_REVENUE_PREDICATE_SQL and
- * the marks' caps, plus every positive tail row the TS twin admits. `tail` must
- * be built from the SAME `marks` (revenueTailRows); pass it in so a caller that
+ * the marks' caps, plus every positive tail row the TS twin admits. Months that ended
+ * before the 30-day window come from closedRevenueMonths; the rest is read. `tail`
+ * must be built from the SAME `marks` (revenueTailRows); pass it in so a caller that
  * also needs the rows (the dashboard's buckets and payer ranking) reads raw once.
  */
 export async function protocolRevenueWindows(
@@ -1989,6 +2057,7 @@ export async function protocolRevenueWindows(
   tail: readonly RevenueTailRow[],
   nowSeconds: number,
 ): Promise<Map<RevenueStream, ProtocolRevenueWindows>> {
+  const closed = await closedRevenueMonths(client, marks, nowSeconds - 30 * 86_400)
   const res = await client.query({
     query: `-- rev:protocol-revenue-windows
 SELECT stream,
@@ -1997,7 +2066,8 @@ SELECT stream,
        toString(sumIf(amount_usd, block_timestamp > toDateTime('${chTimestamp(nowSeconds - 30 * 86_400)}'))) AS month,
        toString(sum(amount_usd)) AS all_time
 FROM price_data.revenue_events
-WHERE ${PROTOCOL_REVENUE_PREDICATE_SQL} AND ${revenueColdCapPredicateSql(marks)}
+WHERE ${PROTOCOL_REVENUE_PREDICATE_SQL} AND ${revenueColdCapPredicateSql(marks)}${closed.size ? `
+  AND _partition_id NOT IN (${[...closed.keys()].map(m => `'${m}'`).join(', ')})` : ''}
 GROUP BY stream`,
     format: 'JSONEachRow',
     clickhouse_settings: DECIMAL_STRINGS,
@@ -2005,6 +2075,13 @@ GROUP BY stream`,
   const totals = new Map<RevenueStream, ProtocolRevenueWindows>()
   for (const row of await res.json<{ stream: RevenueStream; day: string; week: string; month: string; all_time: string }>()) {
     totals.set(row.stream, { day: scaledUsd(row.day), week: scaledUsd(row.week), month: scaledUsd(row.month), allTime: scaledUsd(row.all_time) })
+  }
+  for (const month of closed.values()) {
+    for (const [stream, { usd }] of month.streams) {
+      const w = totals.get(stream) ?? { day: 0n, week: 0n, month: 0n, allTime: 0n }
+      w.allTime += usd
+      totals.set(stream, w)
+    }
   }
   for (const row of tail) {
     if (!isProtocolRevenue(row.stream, row.dest, row.internal_payer)) continue

@@ -86,6 +86,7 @@ function fakeClient(overrides: Record<string, Row[]> = {}) {
     // …and its HOLLAR-supply and protocol-revenue halves.
     '-- pub:cg:supply:erc20': [{ holders: '1', total: '1' }],
     '-- rev:cold-marks': [],
+    '-- rev:month-parts': [],
     '-- rev:protocol-revenue-windows': [],
     '-- rev:tail': [],
     ...overrides,

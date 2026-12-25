@@ -96,6 +96,7 @@ function fakeClient(byMarker: Record<string, Answer> = {}) {
 // every window; one paid by the protocol's own account (internal_payer) never counts.
 const chTs = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 19).replace('T', ' ')
 const REVENUE_SOURCES: Record<string, Answer> = {
+  '-- rev:month-parts': [],
   '-- rev:cold-marks': [{ stream: 'network_fee', mark: '2026-08-12 18:00:00' }, { stream: 'hollar_borrow', mark: '2026-08-12 18:00:00' }],
   '-- rev:protocol-revenue-windows': [
     { stream: 'network_fee', day: '1.504999999999', week: '10.25', month: '40', all_time: '12345.674999999999' },

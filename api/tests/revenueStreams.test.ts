@@ -17,7 +17,11 @@ import {
   hollarBorrowHourlyRows,
   hollarReserveDebtSql,
   hollarReserveSeedSql,
+  MAX_TAIL_HOURS,
+  protocolRevenueWindows,
+  type RevenueStream,
   siblingSovereignAccountSql,
+  streamTailHours,
 } from '../src/services/revenueStreams.ts'
 import { OMNIPOOL_ACCOUNT } from '../src/services/valuation.ts'
 import { XCM_BARRIER_EVENTS, XCM_EXECUTE_BARRIER_EVENT, XCM_FEE_RUN_EVENTS } from '../src/services/xcmWalkEvents.ts'
@@ -797,5 +801,79 @@ describe('juicer_protocol_fee', () => {
     expect(sql).toContain("substring(tp[2], 27, 40)")
     expect(sql).toMatch(/startsWith\(lower\(concat\('0x', substring\(tp\[3\], 27, 40\)\)\), '0x0000000000000000000000000000000100'\)/)
     expect(sql).toContain('GROUP BY block_height, event_index')
+  })
+})
+
+// The all-time figure adds up months that ended before the 30-day window. Each is held
+// with the parts it was summed from, so a rewritten month is never served from memory.
+describe('protocolRevenueWindows over closed months', () => {
+  const now = Date.parse('2026-09-20T12:00:00Z') / 1000
+  const marks = new Map<RevenueStream, string>([['network_fee', '2026-09-20 11:00:00'], ['asset_reserve', '2026-08-02 00:00:00']])
+  type Closed = { month: string; stream: string; usd: string; last: string }
+
+  function server(state: { parts: Record<string, string>; closed: Closed[] }) {
+    const queries: string[] = []
+    const client = {
+      query: async ({ query }: { query: string }) => {
+        queries.push(query)
+        return {
+          json: async () => {
+            if (query.includes('-- rev:month-parts')) return Object.entries(state.parts).map(([month, parts]) => ({ month, parts }))
+            if (query.includes('-- rev:closed-months')) return state.closed.filter(r => query.includes(`'${r.month}'`))
+            return [{ stream: 'network_fee', day: '1', week: '2', month: '3', all_time: '4' }]
+          },
+        }
+      },
+    } as never
+    const run = async () => { queries.length = 0; return protocolRevenueWindows(client, marks, [], now) }
+    return { run, queries }
+  }
+  const usd = (n: number) => BigInt(n) * 10n ** 12n
+
+  it('sums a closed month once, and again only when its parts change', async () => {
+    const state = {
+      parts: { 202606: 'a', 202607: 'b', 202608: 'c', 202609: 'd' },
+      closed: [
+        { month: '202606', stream: 'network_fee', usd: '10', last: '2026-06-30 23:59:54' },
+        { month: '202607', stream: 'network_fee', usd: '20', last: '2026-07-31 23:59:54' },
+        { month: '202607', stream: 'asset_reserve', usd: '5', last: '2026-07-20 00:00:00' },
+      ],
+    }
+    const { run, queries } = server(state)
+    const first = await run()
+    expect(first.get('network_fee')).toEqual({ day: usd(1), week: usd(2), month: usd(3), allTime: usd(34) })
+    // A stream with no recent row still has its history.
+    expect(first.get('asset_reserve')).toEqual({ day: 0n, week: 0n, month: 0n, allTime: usd(5) })
+    // August reaches into the 30-day window and September is open: both are read.
+    expect(queries.at(-1)).toContain("_partition_id NOT IN ('202606', '202607')")
+
+    expect(await run()).toEqual(first)
+    expect(queries.some(q => q.includes('-- rev:closed-months'))).toBe(false)
+
+    state.parts[202606] = 'a2'
+    state.closed[0].usd = '11'
+    expect((await run()).get('network_fee')?.allTime).toBe(usd(35))
+    expect(queries.find(q => q.includes('-- rev:closed-months'))).toContain("_partition_id IN ('202606')")
+  })
+
+  it('reads a month live while a mark would cut it', async () => {
+    const { run, queries } = server({
+      parts: { 202607: 'b' },
+      closed: [{ month: '202607', stream: 'hsm_revenue', usd: '5', last: '2026-07-20 00:00:00' }],
+    })
+    // hsm_revenue has no mark, so none of its rows may count.
+    expect((await run()).has('hsm_revenue')).toBe(false)
+    expect(queries.at(-1)).not.toContain('NOT IN (\'2026')
+  })
+})
+
+describe('streamTailHours', () => {
+  it('reaches at least an hour past the mark and stays within the tail\'s ceiling', () => {
+    const now = Date.parse('2026-09-20T12:00:00Z') / 1000
+    expect(streamTailHours('2026-09-20 12:00:00', now)).toBe(1)
+    expect(streamTailHours('2026-09-20 11:00:00', now)).toBe(2)
+    expect(streamTailHours('2026-09-20 10:59:59', now)).toBe(3)
+    expect(streamTailHours('2026-09-10 00:00:00', now)).toBe(MAX_TAIL_HOURS)
+    expect(streamTailHours(undefined, now)).toBe(MAX_TAIL_HOURS)
   })
 })
