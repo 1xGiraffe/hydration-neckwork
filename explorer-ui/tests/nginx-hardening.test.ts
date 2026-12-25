@@ -172,6 +172,11 @@ describe('the heavy-read brake', () => {
     expect(conf).toMatch(/limit_conn_zone \$api_live_key zone=explorer_live_conn:\d+m;/)
     expect(code(byPattern('/api/explorer/live').body)).toMatch(/limit_conn explorer_live_conn 8;/)
   })
+
+  it('answers a live stream the api is not there for with a stream that ends, never an error status', () => {
+    expect(code(byPattern('/api/explorer/live').body)).toMatch(/error_page 502 504 = @live_unavailable;/)
+    expect(conf).toMatch(/location @live_unavailable \{\s*default_type text\/event-stream;\s*return 200 "retry: 3000\\n\\n";/)
+  })
 })
 
 describe('the CSP', () => {

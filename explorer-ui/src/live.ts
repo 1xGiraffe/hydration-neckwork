@@ -258,13 +258,32 @@ export function isCrawlerAgent(ua: string): boolean {
   return CRAWLER_UA_RE.test(ua)
 }
 
+// EventSource retries a dropped connection by itself but closes for good on any
+// answer that is not a 200, which is what an api restart behind the proxy looks
+// like. So every error closes the source and opens a new one after this delay: it
+// doubles from 1-2 s up to 5-10 s, the random half keeping the tabs that lost the
+// stream together from coming back together. The first frame after reconnecting
+// carries the current head, which refetches whatever landed meanwhile.
+const RECONNECT_BASE_MS = 2_000
+const RECONNECT_MAX_MS = 10_000
+export function reconnectDelayMs(attempt: number, random = Math.random()): number {
+  return Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** attempt) * (0.5 + random / 2)
+}
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+// Failures since the last frame.
+let failedConnects = 0
+
 function connectHead(): void {
-  if (source || headListeners.size === 0 || typeof EventSource === 'undefined') return
+  if (source || reconnectTimer != null || headListeners.size === 0 || typeof EventSource === 'undefined') return
   if (typeof navigator !== 'undefined' && isCrawlerAgent(navigator.userAgent ?? '')) return
   source = new EventSource('/api/explorer/live')
-  openHeadTagGate()
-  source.addEventListener('open', () => setStreamHealthy(true))
+  // A reconnect holds nothing back: the page is already polling.
+  if (failedConnects === 0) openHeadTagGate()
   source.addEventListener('head', e => {
+    // Healthy from the first frame, not from the open socket: a proxy may answer
+    // for an api that is down.
+    failedConnects = 0
+    setStreamHealthy(true)
     // Released before the dispatch below: the refetches it starts build their
     // URLs at once, with the tags this frame sets.
     releaseHeadTagGate()
@@ -291,17 +310,21 @@ function connectHead(): void {
     poolThrottle.reset()
     dispatchHead(head, false, priceMoved)
   })
-  // Network drops auto-reconnect (server sends `retry:`); a non-200 response
-  // (e.g. the mocked test API) closes the source for good. Either way the
-  // stream is unhealthy until reopened and polling carries the feeds alone.
+  // Unhealthy until the next frame: polling carries the feeds alone.
   source.addEventListener('error', () => {
+    source?.close()
+    source = null
     releaseHeadTagGate()
     setStreamHealthy(false)
+    reconnectTimer ??= setTimeout(() => { reconnectTimer = null; connectHead() }, reconnectDelayMs(failedConnects++))
   })
 }
 function disconnectHead(): void {
   source?.close()
   source = null
+  if (reconnectTimer != null) clearTimeout(reconnectTimer)
+  reconnectTimer = null
+  failedConnects = 0
   releaseHeadTagGate()
   setStreamHealthy(false)
 }

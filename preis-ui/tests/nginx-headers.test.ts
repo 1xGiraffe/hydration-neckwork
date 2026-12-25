@@ -90,6 +90,11 @@ describe('upstream requests', () => {
     const live = locations(conf).find(l => l.pattern === '/api/explorer/live')!
     expect(live.body).toMatch(/limit_conn preis_live_conn 8;/)
   })
+
+  it('answers a live stream the api is not there for with a stream that ends, never an error status', () => {
+    expect(locations(conf).find(l => l.pattern === '/api/explorer/live')!.body).toMatch(/error_page 502 504 = @live_unavailable;/)
+    expect(conf).toMatch(/location @live_unavailable \{\s*default_type text\/event-stream;\s*return 200 "retry: 3000\\n\\n";/)
+  })
 })
 describe('the api surface', () => {
   it('serves only the routes preis calls and refuses the rest of the explorer api', () => {

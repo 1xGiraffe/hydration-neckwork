@@ -90,13 +90,30 @@ if (typeof document !== 'undefined') {
   })
 }
 
+// EventSource retries a dropped connection by itself but closes for good on any
+// answer that is not a 200, which is what an api restart behind the proxy looks
+// like. So every error closes the source and opens a new one after this delay: it
+// doubles from 1-2 s up to 5-10 s, the random half keeping the tabs that lost the
+// stream together from coming back together. The first frame after reconnecting
+// carries the current head, which refetches whatever landed meanwhile.
+const RECONNECT_BASE_MS = 2_000
+const RECONNECT_MAX_MS = 10_000
+export function reconnectDelayMs(attempt: number, random = Math.random()): number {
+  return Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** attempt) * (0.5 + random / 2)
+}
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+// Failures since the last frame.
+let failedConnects = 0
+
 function connectHead(): void {
-  if (source || headListeners.size === 0 || typeof EventSource === 'undefined') return
+  if (source || reconnectTimer != null || headListeners.size === 0 || typeof EventSource === 'undefined') return
   source = new EventSource('/api/explorer/live')
-  source.addEventListener('open', () => { streamOpen = true; publishHealth() })
   source.addEventListener('head', e => {
     // Every frame is proof the socket is alive, including a replayed head that
-    // does not advance and so dispatches nothing.
+    // does not advance and so dispatches nothing. An open socket alone is not: a
+    // proxy may answer for an api that is down.
+    streamOpen = true
+    failedConnects = 0
     lastHeadAt = Date.now()
     publishHealth()
     const head = parseHeadEvent((e as MessageEvent<string>).data, lastHead)
@@ -104,10 +121,14 @@ function connectHead(): void {
     lastHead = head
     dispatchHead(head)
   })
-  // Network drops auto-reconnect (server sends `retry:`); a non-200 response
-  // closes the source for good. Either way the stream is unhealthy until
-  // reopened and the poll timers carry the surfaces alone.
-  source.addEventListener('error', () => { streamOpen = false; publishHealth() })
+  // Unhealthy until the next frame: the poll timers carry the surfaces alone.
+  source.addEventListener('error', () => {
+    source?.close()
+    source = null
+    streamOpen = false
+    publishHealth()
+    reconnectTimer ??= setTimeout(() => { reconnectTimer = null; connectHead() }, reconnectDelayMs(failedConnects++))
+  })
   // Silence never raises an event of its own, so the reactive flag needs a tick
   // to fall on. `headStreamHealthy` does not wait for it.
   watchdogTimer ??= window.setInterval(publishHealth, NOMINAL_BLOCK_MS)
@@ -115,6 +136,9 @@ function connectHead(): void {
 function disconnectHead(): void {
   source?.close()
   source = null
+  if (reconnectTimer != null) clearTimeout(reconnectTimer)
+  reconnectTimer = null
+  failedConnects = 0
   streamOpen = false
   lastHeadAt = 0
   if (watchdogTimer != null) {
