@@ -24,7 +24,9 @@ import {
   hopRoundTrip,
   parseRouteLabel,
   routeCandidates,
+  routeFinder,
   buildRouteGraph,
+  copyRouteState,
   emptyRouteState,
   FLOOR_FEES,
   hopStateKeys,
@@ -42,6 +44,8 @@ import {
   type FeeModel,
   type Hop,
   type Ratio,
+  type RouteFinder,
+  type RouteGraph,
   type RouteState,
   OMNI_BUY_FEE_FLOOR,
   OMNI_SELL_FEE_FLOOR,
@@ -477,6 +481,12 @@ export interface FoldHourInputs {
   switchMargin?: number
   /** Per `lo:hi`, the route in force at the previous hour's close (its stored 1h row's `route`), to start the hour on. */
   seed?: ReadonlyMap<string, string>
+  /**
+   * Bucket graphs by the block they were built at, filled and reused by every fold
+   * given the same map. A graph depends on every input but `priced` and `seed`, so
+   * only folds that differ in nothing else may share one.
+   */
+  graphs?: Map<number, { graph: RouteGraph; finder: RouteFinder }>
 }
 
 /**
@@ -727,10 +737,18 @@ export function foldHour(inp: FoldHourInputs): FoldHourResult {
     if (b5 !== bucket) {
       bucket = b5
       bucketsWithBlocks++
-      const graph = buildRouteGraph(state, inp.decimals, inp.fees, { refUsd: ROUTE_REFERENCE_USD, usd: inp.usd }, routeEraAt(blk.b))
+      let shared = inp.graphs?.get(blk.b)
+      if (!shared) {
+        // A graph rates its hops on first use, so one that outlives this block needs a state that does too.
+        const at = inp.graphs ? copyRouteState(state) : state
+        const built = buildRouteGraph(at, inp.decimals, inp.fees, { refUsd: ROUTE_REFERENCE_USD, usd: inp.usd }, routeEraAt(blk.b))
+        shared = { graph: built, finder: routeFinder(built) }
+        inp.graphs?.set(blk.b, shared)
+      }
+      const graph = shared.graph
       rateUsd = graph.usd
       for (const m of hopRT) m?.clear()
-      const routes = routeCandidates(graph, inp.priced)
+      const routes = routeCandidates(graph, inp.priced, undefined, shared.finder)
       pairsSearched += routes.size
       const seen = new Set<string>()
       for (const [key, list] of routes) {

@@ -462,7 +462,8 @@ async function buildTail(client: ClickHouseClient, keyHead: number): Promise<Tai
     priced: [...usd.keys()], usd, decimals: id => assetDescriptor(id).decimals, reservePairs: new Set(reserves),
     computedAt: chTime(Math.floor(Date.now() / 1000)), v3: true,
   }, await tailHistorySources(client))
-  return { inputs, from, head }
+  // Every pair's fold of this tail (routeTail) shares its bucket graphs.
+  return { inputs: { ...inputs, graphs: new Map() }, from, head }
 }
 
 /** The unfolded tail for one pair: its 5-minute rows (oriented lo/hi) and the tail's own coverage. */

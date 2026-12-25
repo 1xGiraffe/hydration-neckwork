@@ -128,6 +128,13 @@ export interface RouteState {
 export const emptyRouteState = (): RouteState => ({ omni: new Map(), stable: new Map(), xyk: new Map(), v3: new Map(), atokens: [], omniMaxSlipFee: 0, omniSlipLevel: new Map() })
 
 /**
+ * The state as it is now, untouched by later applyStateChange calls: those replace
+ * map entries and never change a stored value, so copying the maps is enough.
+ */
+export const copyRouteState = (s: RouteState): RouteState =>
+  ({ ...s, omni: new Map(s.omni), stable: new Map(s.stable), xyk: new Map(s.xyk), v3: new Map(s.v3), omniSlipLevel: new Map(s.omniSlipLevel) })
+
+/**
  * One side's slip fee inputs at its asset's level — the runtime's
  * apply_slip_fee_level (hydra-dx-math omnipool/slip_fee.rs): a level below 100%
  * treats the asset as deeper, floor(Q₀ · 100 / level), and 0% switches the fee
@@ -896,11 +903,10 @@ export function routeFinder(graph: RouteGraph, maxHops = MAX_ROUTE_HOPS): RouteF
   })
 }
 
-/** The best few routes for every unordered pair of `assets` (keyed `lo:hi`, selling lo for hi), best first. */
-export function routeCandidates(graph: RouteGraph, assets: readonly number[], maxHops = MAX_ROUTE_HOPS): Map<string, RouteChoice[]> {
+/** The best few routes for every unordered pair of `assets` (keyed `lo:hi`, selling lo for hi), best first; `route` reuses a finder over the same graph and its memoised searches. */
+export function routeCandidates(graph: RouteGraph, assets: readonly number[], maxHops = MAX_ROUTE_HOPS, route: RouteFinder = routeFinder(graph, maxHops)): Map<string, RouteChoice[]> {
   const out = new Map<string, RouteChoice[]>()
   const ids = [...new Set(assets)].sort((a, b) => a - b)
-  const route = routeFinder(graph, maxHops)
   for (let i = 0; i < ids.length; i++) {
     for (let j = i + 1; j < ids.length; j++) {
       const list = route.candidates(ids[i]!, ids[j]!)

@@ -325,6 +325,23 @@ describe('the route in force', () => {
     expect(rows.every(r => r.route === 'ss:7610:7600>7601' && r.routes === 1)).toBe(true)
     expect(rows[1]!.open).toBe(rows[0]!.close)
   })
+
+  it('gives each pair the same rows from shared bucket graphs as from its own, in any order', () => {
+    // A second pair no route connects to the first: its fold leaves the first pair's
+    // hops unrated, so they are rated after that fold has moved its state on.
+    const other = { k: 's:7710', b: 9_000_100, v: pool(7710, '5000', '5000').replace('7600,7601', '7700,7701'), lastb: 9_000_105 }
+    const usd = new Map([7600, 7601, 7700, 7701].map(id => [id, 1]))
+    const fold = (priced: number[], graphs?: Parameters<typeof foldHour>[0]['graphs']) => foldHour({
+      hour: HOUR, blocks, changes: [...changes, other], priced, usd, fees: FLOOR_FEES,
+      decimals: () => 12, reservePairs: new Set(), computedAt: '2026-01-01 00:00:00', graphs,
+    })
+    const pairs = [[7700, 7701], [7600, 7601]]
+    for (const order of [pairs, [...pairs].reverse()]) {
+      const graphs = new Map()
+      for (const pair of order) expect(fold(pair, graphs)).toEqual(fold(pair))
+      expect([...graphs.keys()]).toEqual([9_000_100, 9_000_104])
+    }
+  })
 })
 
 describe('route validity, the Omnipool candidate and the hour seed', () => {
