@@ -514,6 +514,7 @@ describe('GET /v1/prices/pair', () => {
 describe('GET /v1/prices/pair open bucket per head', () => {
   // A new head changes the open bucket only: the closed buckets before it are read
   // once and shared until a bucket closes, and the open bucket opens at their last close.
+  // The request that reads them reads the open bucket in the same statements.
   it('re-reads only the open bucket at a new head and carries it from the closed part', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
@@ -531,9 +532,8 @@ describe('GET /v1/prices/pair open bucket per head', () => {
         expect(second.statusCode).toBe(200)
         const starts = probe.seen.filter(s => s.query.includes('min(block_height) AS from_block')).map(s => String(s.params.start_time))
         const open = '2026-08-17 11:55:00'
-        // The closed buckets once (from the carry lookback), the open bucket per head.
-        expect(starts.filter(t => t < open)).toHaveLength(1)
-        expect(starts.filter(t => t === open)).toHaveLength(2)
+        // The whole window once (from the carry lookback), then the open bucket alone.
+        expect(starts).toEqual([expect.stringMatching(/^2026-08-1[0-6] /), open])
       } finally {
         await app2.close()
       }

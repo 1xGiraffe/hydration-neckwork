@@ -148,6 +148,25 @@ describe('queryPairVolume', () => {
     expect(stored.query).toContain('hour >= toStartOfHour(toDateTime({from:UInt32})) AND hour < toDateTime({end:UInt32})')
   })
 
+  it('looks for the fold\'s last hour in the last days, and in the whole history only when they hold none', async () => {
+    const run = async (days: number) => {
+      resetCacheForTests()
+      const head = { block: 99, time: 400 * 86_400 + 600 }
+      const c = client([], [])
+      const query = c.query.getMockImplementation()!
+      c.query.mockImplementation(async (args: { query: string; query_params?: Record<string, unknown> }) => {
+        const since = Number(args.query_params?.since ?? 0)
+        const through = head.time - 600 - days * 86_400
+        const res = await query(args)
+        return args.query.includes('-- pair-volume:stored-through') ? { json: async () => [{ t: through > since ? through : 0 }] } : res
+      })
+      await queryPairVolume(c as never, { baseId: 22, quoteId: 10, interval: '1h', fromSec: 0, toSec: head.time, head })
+      return c.seen.filter(s => s.query.includes('-- pair-volume:stored-through')).map(s => s.params)
+    }
+    expect(await run(0)).toEqual([{ since: 398 * 86_400 + 600 }])
+    expect(await run(30)).toEqual([{ since: 398 * 86_400 + 600 }, {}])
+  })
+
   it('reads the tail for any window reaching the hours the tail covers, closed buckets included, and never for an older one', () => {
     const head = 10 * 3_600 + 600
     expect(reachesPairVolumeTail(6 * 3_600 + 1, head)).toBe(true)

@@ -475,6 +475,18 @@ export async function readCarriedBefore(
 }
 
 /**
+ * readCarriedBefore and the `read(splitSec, endSec)` that follows it, from one read
+ * of the whole window: a caller that needs both parts at once reads the window once.
+ */
+export async function readCarriedAndRest(
+  read: PairSeriesRead, interval: OHLCVInterval, startSec: number, splitSec: number, endSec: number,
+): Promise<{ closed: Awaited<ReturnType<typeof readCarriedBefore>>; rest: Array<Sourced<CrossCandle>> }> {
+  const all = await read(new Date(carryReadStart(interval, startSec) * 1000), new Date(endSec * 1000))
+  const before: PairSeriesRead = async () => all.filter(c => c.intervalStart < splitSec)
+  return { closed: await readCarriedBefore(before, interval, startSec, splitSec), rest: all.filter(c => c.intervalStart >= splitSec) }
+}
+
+/**
  * The raw read behind queryPairCandles: the per-block cross rate, with — in
  * 'route' mode — every bucket the route-priced fold covers taking the route's
  * price. Volumes stay the cross candle's (the base asset's USD volume; '0' for a

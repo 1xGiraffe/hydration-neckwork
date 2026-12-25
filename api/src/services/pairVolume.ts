@@ -192,7 +192,20 @@ export function reachesPairVolumeTail(endSec: number, headTime: number): boolean
   return endSec > headTime - (headTime % 3_600) - LIVE_TAIL_MAX_SECONDS
 }
 
-const STORED_THROUGH_SQL = `SELECT toUnixTimestamp(max(hour)) + 3600 AS t FROM ${PAIR_VOLUME_5MIN_TABLE} WHERE asset_lo = 0 AND asset_hi = 0`
+/** The end of the fold's newest hour, by its marker rows (0 when it has none). */
+const storedThroughSql = (bound: string) => `-- pair-volume:stored-through
+SELECT if(count() = 0, 0, toUnixTimestamp(max(hour)) + 3600) AS t FROM ${PAIR_VOLUME_5MIN_TABLE} WHERE asset_lo = 0 AND asset_hi = 0${bound}`
+
+async function storedThrough(client: ClickHouseClient, headTime: number): Promise<number> {
+  const read = async (bound: string, query_params?: Record<string, number>) => {
+    const res = await client.query({ query: storedThroughSql(bound), query_params, format: 'JSONEachRow' })
+    return Number((await res.json<{ t: number | string }>())[0]?.t ?? 0)
+  }
+  // Any marker of the last days is newer than every older one, so the newest is read
+  // from them alone; only a fold standing still for longer needs the whole history.
+  // `hour` is the partition key, `interval_start` (the same instant) the sort key.
+  return await read(' AND hour >= toDateTime({since:UInt32}) AND interval_start >= toDateTime({since:UInt32})', { since: Math.max(0, headTime - 2 * 86_400) }) || await read('')
+}
 
 /**
  * Every pair's volume past the fold's last hour, up to the head block's time —
@@ -202,9 +215,7 @@ const STORED_THROUGH_SQL = `SELECT toUnixTimestamp(max(hour)) + 3600 AS t FROM $
  */
 function liveTail(client: ClickHouseClient, head: { block: number; time: number }): Promise<LiveTail> {
   return cached(`pair-volume:tail:h${head.block}`, 30_000, async () => {
-    const through = await client.query({ query: `-- pair-volume:stored-through\n${STORED_THROUGH_SQL}`, format: 'JSONEachRow' })
-    const storedThrough = Number((await through.json<{ t: number | string }>())[0]?.t ?? 0)
-    const from = Math.max(storedThrough, head.time - (head.time % 3_600) - LIVE_TAIL_MAX_SECONDS)
+    const from = Math.max(await storedThrough(client, head.time), head.time - (head.time % 3_600) - LIVE_TAIL_MAX_SECONDS)
     if (from > head.time) return { from, rows: [] }
     const res = await client.query({
       query: `-- pair-volume:tail

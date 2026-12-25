@@ -7,7 +7,7 @@ import { assetDescriptor, priceAssetId } from '../../services/explorerAssets.ts'
 import { AMOUNT_SCALE, queryPairVolume, reachesPairVolumeTail, scaledText, type PairVolumeBucket } from '../../services/pairVolume.ts'
 import type { OHLCVInterval } from '../../services/ohlcvService.ts'
 import { carryCandleOpens, queryOHLCV } from '../../services/ohlcvService.ts'
-import { CROSS_SCALE, CrossWindowTooWideError, pairCandlesRead, readCarriedBefore, usdQuotedRouteCandlesRead, type CrossCandle, type PairSeriesRead } from '../../services/crossPair.ts'
+import { CROSS_SCALE, CrossWindowTooWideError, pairCandlesRead, readCarriedAndRest, readCarriedBefore, usdQuotedRouteCandlesRead, type CrossCandle, type PairSeriesRead } from '../../services/crossPair.ts'
 import { lastClosedBucketStart, pairPriceSource, pricePipelineHead, type CandlePriceSource, type Sourced } from '../../services/pairPriceSource.ts'
 import type { OHLCVCandle } from '../../types.ts'
 import { iso, zAssetId, zBucket, zIsoTimestamp } from '../schemas/common.ts'
@@ -460,26 +460,29 @@ export const pricesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
       // and shared 300 s), so they are read and carried once per last-closed bucket
       // and shared by every head until it moves — on the same 60 s bound — while
       // each new head re-reads only the open bucket, carried on from the closed
-      // part's last close. readCarriedBefore states why the two parts concatenated
-      // are the whole window's series candle for candle; the pair volume is per
-      // bucket, so its two parts are too.
+      // part's last close. A request that has to read the closed part reads the open
+      // bucket along with it, in the same statements. readCarriedBefore states why the
+      // two parts concatenated are the whole window's series candle for candle; the
+      // pair volume is per bucket, so its two parts are too.
       return cached(key, 5_000, async () => {
-        const closedPart = cached(`pub:prices-pair-closed:${baseId}:${quoteId}:${bucket}:${fromSeconds}-${openStart}${source === 'route' ? ':route' : ''}`, 60_000, async () => {
-          const [series, volume] = await Promise.all([
-            readCarriedBefore(read, interval, fromSeconds, openStart).catch(tooWide),
-            fromSeconds <= lastClosedStart
-              ? volumeOf(fromSeconds, lastClosedStart, reachesPairVolumeTail(lastClosedStart + seconds, head.time) ? { head } : {})
-              : Promise.resolve(new Map<number, PairVolumeBucket>()),
+        type OpenPart = { candles: Array<Sourced<CrossCandle>>; volume: Map<number, PairVolumeBucket> }
+        // The open bucket at this head, when this request is the one reading the closed part.
+        const along: { open?: Promise<OpenPart> } = {}
+        const closedPart = cached(`pub:prices-pair-closed:${baseId}:${quoteId}:${bucket}:${fromSeconds}-${openStart}${source === 'route' ? ':route' : ''}`, 60_000, () => {
+          const whole = Promise.all([
+            readCarriedAndRest(read, interval, fromSeconds, openStart, openStart + seconds).catch(tooWide),
+            volumeOf(fromSeconds, openStart, { head }),
           ])
-          return { ...series, volume }
+          along.open = whole.then(([series, volume]) => ({ candles: series.rest, volume: new Map([...volume].filter(([t]) => t >= openStart)) }))
+          return whole.then(([series, volume]) => ({ ...series.closed, volume: new Map([...volume].filter(([t]) => t < openStart)) }))
         })
-        const [closed, open, openVolume] = await Promise.all([
-          closedPart,
+        const openPart = along.open ?? Promise.all([
           read(new Date(openStart * 1000), new Date((openStart + seconds) * 1000)).catch(tooWide),
           volumeOf(openStart, openStart, { head }),
-        ])
-        const series = seriesOf([...closed.candles, ...carryCandleOpens(open, closed.lastClose)])
-        return { referenceAsset: series.referenceAsset, items: withPairVolume(series.items, new Map([...closed.volume, ...openVolume])) }
+        ]).then(([candles, volume]): OpenPart => ({ candles, volume }))
+        const [closed, open] = await Promise.all([closedPart, openPart])
+        const series = seriesOf([...closed.candles, ...carryCandleOpens(open.candles, closed.lastClose)])
+        return { referenceAsset: series.referenceAsset, items: withPairVolume(series.items, new Map([...closed.volume, ...open.volume])) }
       })
     }
 
