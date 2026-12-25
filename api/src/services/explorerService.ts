@@ -22613,10 +22613,22 @@ async function mapWithConcurrency<T, R>(
 }
 
 // Candidate blocks, newest first. A plain aggregate with no join — joining raw_events
-// unrestricted is what cost 18s, so the block set is resolved before any join.
+// unrestricted is what cost 18s, so the block set is resolved before any join. It still
+// reads every revenue row, so identical requests share one read and its answer.
+interface RevenueCandidates { blocks: readonly number[]; oldestDay: string | null; newestDay: string | null }
 async function revenueCandidateBlocks(
   minUsd: number, want: number, from?: string, to?: string,
-): Promise<{ blocks: number[]; oldestDay: string | null; newestDay: string | null }> {
+): Promise<RevenueCandidates> {
+  const windowed = Boolean(timeWindow(from, to))
+  return cached(
+    `explorer:revenue-candidates:${await liveFeedTag(windowed, datedWindowIsClosed(to))}:${minUsd}:${want}:${from ?? ''}:${to ?? ''}`,
+    windowed ? 30_000 : LIVE_CACHE_MS,
+    () => readRevenueCandidateBlocks(minUsd, want, from, to))
+}
+
+async function readRevenueCandidateBlocks(
+  minUsd: number, want: number, from?: string, to?: string,
+): Promise<RevenueCandidates> {
   const bounds = [
     from ? 'block_timestamp >= toDateTime({from:String})' : '1',
     to ? 'block_timestamp < toDateTime({to:String}) + INTERVAL 1 DAY' : '1',

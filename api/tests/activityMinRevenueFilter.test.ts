@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { activityRowMatchesFilters, revenueFloorPasses } from '../src/services/explorerService.ts'
+import { describe, expect, it, vi } from 'vitest'
+import { resetCacheForTests } from '../src/services/cache.ts'
+import { activityRowMatchesFilters, getRecentActivity, initExplorerService, revenueFloorPasses } from '../src/services/explorerService.ts'
 import type { ActivityRow } from '../src/services/explorerService.ts'
 
 const row = (over: Partial<ActivityRow> = {}): ActivityRow => ({
@@ -57,5 +58,26 @@ describe('the minimum protocol revenue filter', () => {
     const r = row({ valueUsd: 50, revenue: rev(100) })
     expect(revenueFloorPasses(r, 10)).toBe(true)
     expect(activityRowMatchesFilters(r, { min: 1000, unit: 'usd' })).toBe(false)
+  })
+})
+
+// Finding the candidates reads every revenue row, and the proxy forwards identical
+// requests together, so however many ask at once the read runs once.
+describe('the candidate blocks of a revenue floor', () => {
+  it('are read once for identical requests, and per floor', async () => {
+    resetCacheForTests()
+    const floors: number[] = []
+    initExplorerService({
+      query: vi.fn(async ({ query, query_params }: { query: string; query_params?: { min?: number } }) => {
+        if (query.includes('price_data.revenue_events') && query.includes('HAVING')) floors.push(query_params!.min!)
+        return { json: async () => (query.includes('raw_ingestion_state') ? [{ head: 1_000_000 }] : []) }
+      }),
+    } as never)
+    const ask = (minRevenue: number) => getRecentActivity(24, undefined, undefined, 0, 'all', { minRevenue })
+    expect(await Promise.all([ask(1000), ask(1000), ask(1000)])).toEqual([[], [], []])
+    await ask(1000)
+    expect(floors).toEqual([1000])
+    await ask(10)
+    expect(floors).toEqual([1000, 10])
   })
 })
