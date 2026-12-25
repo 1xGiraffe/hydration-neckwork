@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { ASSET_PAGE_RECENT_WINDOWS, assetPageAboveSql, assetPageHoldable, eventValueAlternativesFilterSql, nextRecentWindow, poolShareFloor, sealedPartitionsBelow } from '../src/services/explorerService.ts'
+import { beforeAll, describe, expect, it } from 'vitest'
+import type { ClickHouseClient } from '@clickhouse/client'
+import { ASSET_PAGE_RECENT_WINDOWS, AssetPageAboveSaturated, assetPageAboveSql, assetPageHoldable, assetPageSwapFloorApplies, eventValueAlternativesFilterSql, initExplorerService, nextRecentWindow, poolShareFloor, recentWindowFirst, sealedPartitionsBelow } from '../src/services/explorerService.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 const evaluator = readFileSync(new URL('../src/notifications/evaluator.ts', import.meta.url), 'utf8')
@@ -178,12 +179,84 @@ describe('asset feed recent window first', () => {
   })
 
   it('returns a window only when it holds the page, else reads whole', () => {
-    const first = body(explorerService, 'async function recentWindowFirst(')
+    const first = body(explorerService, 'async function recentWindowFirst<Row>(')
     expect(first).toContain('const rows = await build({ block, day })')
     expect(first).toContain('if (rows.length >= want) return rows')
     // A saturated source stops the widening; the whole build answers.
     expect(first).toContain('if (!(error instanceof AssetPageAboveSaturated)) throw error')
     expect(first.trimEnd().endsWith('return build()')).toBe(true)
+  })
+
+  describe('the floor its swaps give a thin feed', () => {
+    const HEAD = 20_000_000
+    beforeAll(() => initExplorerService({ query: async () => ({ json: async () => [{ d: '2026-01-01' }] }) } as unknown as ClickHouseClient))
+    // A feed as its rows' blocks, newest first; every read notes the block it was above.
+    const feed = (rows: number[], saturates: (block: number) => boolean = () => false) => {
+      const reads: (number | null)[] = []
+      return {
+        reads,
+        build: async (above?: { block: number }) => {
+          reads.push(above?.block ?? null)
+          if (above && saturates(above.block)) throw new AssetPageAboveSaturated()
+          return rows.filter(block => !above || block > above.block)
+        },
+      }
+    }
+    const every = (n: number, from: number, step: number) => Array.from({ length: n }, (_, i) => from - i * step)
+
+    it('is read after the windows, and answers when it holds a full page', async () => {
+      const rows = every(60, 15_000_000, 100_000)
+      const { reads, build } = feed(rows)
+      const page = await recentWindowFirst(HEAD, 25, build, async want => 15_000_000 - want * 4 * 25_000 - 1)
+      expect(page.slice(0, 25)).toEqual(rows.slice(0, 25))
+      expect(reads.at(-1)).toBe(12_499_999)
+      expect(reads).not.toContain(null)
+      expect(reads.slice(0, -1).every(block => block! > 12_499_999)).toBe(true)
+    })
+
+    it('is not asked for while a window answers', async () => {
+      let asked = 0
+      const { reads, build } = feed(every(60, HEAD - 1, 10))
+      await recentWindowFirst(HEAD, 25, build, async () => { asked++; return 1 })
+      expect([asked, reads.length]).toEqual([0, 1])
+    })
+
+    it('leaves a page it cannot fill, or a source saturates, to the whole build', async () => {
+      const rows = every(60, 15_000_000, 100_000)
+      const short = feed(rows)
+      expect(await recentWindowFirst(HEAD, 25, short.build, async () => 14_000_000)).toEqual(rows)
+      expect(short.reads.slice(-2)).toEqual([14_000_000, null])
+      const full = feed(rows, block => block <= 14_000_000)
+      expect(await recentWindowFirst(HEAD, 25, full.build, async () => 14_000_000)).toEqual(rows)
+      expect(full.reads.slice(-2)).toEqual([14_000_000, null])
+    })
+
+    it('is not read where a window already gave its answer', async () => {
+      // Inside a window that came up short.
+      const thin = feed(every(60, 15_000_000, 100_000))
+      await recentWindowFirst(HEAD, 25, thin.build, async () => HEAD - 1_000)
+      expect(thin.reads).not.toContain(HEAD - 1_000)
+      expect(thin.reads.at(-1)).toBeNull()
+      // Below one a source saturated.
+      const busy = feed([], () => true)
+      await recentWindowFirst(HEAD, 25, busy.build, async () => HEAD - ASSET_PAGE_RECENT_WINDOWS[0])
+      expect(busy.reads).toEqual([HEAD - ASSET_PAGE_RECENT_WINDOWS[0], null])
+      // An asset with too few swaps has none.
+      const quiet = feed([5])
+      await recentWindowFirst(HEAD, 25, quiet.build, async () => null)
+      expect(quiet.reads.filter(block => block == null)).toHaveLength(1)
+    })
+
+    it('stands only for a feed that shows every swap', () => {
+      expect(assetPageSwapFloorApplies('all', undefined, {})).toBe(true)
+      expect(assetPageSwapFloorApplies('trade', undefined, {})).toBe(true)
+      expect(assetPageSwapFloorApplies('all', undefined, { min: undefined, token: '' })).toBe(true)
+      for (const type of ['transfer', 'xcm', 'liquidity', 'mm', 'staking', 'vote', 'otc', 'intent', 'bond']) expect(assetPageSwapFloorApplies(type, undefined, {}), type).toBe(false)
+      expect(assetPageSwapFloorApplies('trade', 'dca', {})).toBe(false)
+      for (const filters of [{ min: 1 }, { token: '5' }, { minRevenue: 1 }, { market: 'core' }, { identity: 'named' as const }]) {
+        expect(assetPageSwapFloorApplies('all', undefined, filters), JSON.stringify(filters)).toBe(false)
+      }
+    })
   })
 
   // A pool page merges its swaps with its share token's feed: once the swaps fill the
@@ -205,7 +278,7 @@ describe('asset feed recent window first', () => {
   })
 
   it('serves the first page, later pages and undated filtered pages, never a dated window', () => {
-    expect(body(explorerService, 'async function heldAssetPageRows(')).toContain('await recentWindowFirst(head, limit, build)')
+    expect(body(explorerService, 'async function heldAssetPageRows(')).toContain('await recentWindowFirst(head, limit, build, swapFloor)')
     const page = body(explorerService, 'async function assetActivityPage(')
     expect(page).toContain('await recentWindowFirst(head, offset + limit, above => assetActivityRows(')
     expect(page).toContain('const rows = tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)')

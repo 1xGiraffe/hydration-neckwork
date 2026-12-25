@@ -25909,7 +25909,8 @@ async function assetActivityPage(assetId: number, type = 'all', limit = 40, offs
   const tw = timeWindow(from, to)
   const key = `explorer:asset-activity:${assetId}:${type}:${limit}:${offset}:${action ?? ''}:${filterKey(filters)}:${from ?? ''}:${to ?? ''}`
   if (!tw && assetPageHoldable(filters)) {
-    if (offset === 0) return heldAssetFirstPage(key, limit, above => assetActivityRows(assetId, type, limit, action, filters, from, to, above))
+    const swapFloor = assetPageSwapFloorApplies(type, action, filters) ? (want: number) => assetSwapLegFloor(assetId, want) : undefined
+    if (offset === 0) return heldAssetFirstPage(key, limit, above => assetActivityRows(assetId, type, limit, action, filters, from, to, above), swapFloor)
     // A later page is built whole at the current head, and that build's own first rows
     // become the held first page of the same size — so the page a reader steps from and
     // the page it steps to come from one build and meet without overlap or gap, whatever
@@ -25917,7 +25918,7 @@ async function assetActivityPage(assetId: number, type = 'all', limit = 40, offs
     const head = await indexedRawHead()
     const firstKey = `explorer:asset-activity:${assetId}:${type}:${limit}:0:${action ?? ''}:${filterKey(filters)}:${from ?? ''}:${to ?? ''}`
     return cached(`${key}:h${head}`, 8000, async () => {
-      const rows = await recentWindowFirst(head, offset + limit, above => assetActivityRows(assetId, type, offset + limit, action, filters, from, to, above))
+      const rows = await recentWindowFirst(head, offset + limit, above => assetActivityRows(assetId, type, offset + limit, action, filters, from, to, above), swapFloor)
       holdAssetFirstPage(firstKey, { head, fullAt: Date.now(), rows: rows.slice(0, limit), short: rows.length < limit })
       return enrichAssetActivityPage(rows.slice(offset, offset + limit))
     })
@@ -26581,7 +26582,9 @@ async function enrichAssetActivityPage(rows: ActivityRow[]): Promise<ActivityRow
 // (assetPageHoldable) builds whole. A later page's whole build replaces the held first
 // page, so consecutive pages always come from one build.
 interface AssetPageAbove { block: number; day: string }
-class AssetPageAboveSaturated extends Error {}
+export class AssetPageAboveSaturated extends Error {}
+// A block likely to have the feed's newest `want` rows above it, null when none is known.
+type AssetPageFloor = (want: number) => Promise<number | null>
 interface HeldAssetPage { head: number; fullAt: number; rows: ActivityRow[]; short: boolean }
 const ASSET_PAGE_MARGIN_BLOCKS = 50
 const ASSET_PAGE_FULL_MS = 600_000
@@ -26601,18 +26604,18 @@ export function assetPageHoldable(filters: ValueListFilters): boolean {
   return filters.min == null && filters.minRevenue == null && filters.identity == null && !filters.viewerTagged?.size
 }
 
-async function heldAssetFirstPage(key: string, limit: number, build: (above?: AssetPageAbove) => Promise<ActivityRow[]>): Promise<ActivityRow[]> {
+async function heldAssetFirstPage(key: string, limit: number, build: (above?: AssetPageAbove) => Promise<ActivityRow[]>, swapFloor?: AssetPageFloor): Promise<ActivityRow[]> {
   const head = await indexedRawHead()
   const flightKey = `${key}:${head}`
   let flight = heldAssetPageFlights.get(flightKey)
   if (!flight) {
-    flight = heldAssetPageRows(key, limit, head, build).finally(() => heldAssetPageFlights.delete(flightKey))
+    flight = heldAssetPageRows(key, limit, head, build, swapFloor).finally(() => heldAssetPageFlights.delete(flightKey))
     heldAssetPageFlights.set(flightKey, flight)
   }
   return enrichAssetActivityPage((await flight).slice(0, limit))
 }
 
-async function heldAssetPageRows(key: string, limit: number, head: number, build: (above?: AssetPageAbove) => Promise<ActivityRow[]>): Promise<ActivityRow[]> {
+async function heldAssetPageRows(key: string, limit: number, head: number, build: (above?: AssetPageAbove) => Promise<ActivityRow[]>, swapFloor?: AssetPageFloor): Promise<ActivityRow[]> {
   const held = heldAssetPages.get(key)
   // A head no newer than the held page's (a request that read the head just before
   // a build for a later one landed) is answered by the held page.
@@ -26641,7 +26644,7 @@ async function heldAssetPageRows(key: string, limit: number, head: number, build
     }
   }
   if (!next) {
-    const rows = (await recentWindowFirst(head, limit, build)).slice(0, limit)
+    const rows = (await recentWindowFirst(head, limit, build, swapFloor)).slice(0, limit)
     next = { head, fullAt: now, rows, short: rows.length < limit }
   }
   holdAssetFirstPage(key, next)
@@ -26668,10 +26671,16 @@ function holdAssetFirstPage(key: string, next: HeldAssetPage): void {
 // longer reads each source's newest thousand candidates across its whole history, and
 // enriches them, to show the few dozen rows of the last hours. A window that comes up
 // short widens, skipping any window its own row rate says cannot hold the page
-// (nextRecentWindow); one a source saturates, or a feed thinner than the widest window,
-// builds whole as before. Only the read is narrowed — the page is the same rows.
-async function recentWindowFirst(head: number, want: number, build: (above?: AssetPageAbove) => Promise<ActivityRow[]>): Promise<ActivityRow[]> {
+// (nextRecentWindow). When no window answers — a source saturated one, or the feed is
+// thinner than the widest — the asset's own swaps say how far back a page of them
+// reaches (`swapFloor`), and one read above that block is taken under the same rule: a
+// thin feed's page otherwise costs every source its whole history. A floor inside a
+// window already known short, or at or below one already known saturated, has its answer
+// and is not read. Failing that, the page builds whole. Only the read is narrowed — the
+// page is the same rows.
+export async function recentWindowFirst<Row>(head: number, want: number, build: (above?: AssetPageAbove) => Promise<Row[]>, swapFloor?: AssetPageFloor): Promise<Row[]> {
   let tried: { span: number; rows: number } | null = null
+  let saturated = 0
   for (;;) {
     const span = nextRecentWindow(want, tried)
     if (span == null) break
@@ -26685,10 +26694,42 @@ async function recentWindowFirst(head: number, want: number, build: (above?: Ass
       tried = { span, rows: rows.length }
     } catch (error) {
       if (!(error instanceof AssetPageAboveSaturated)) throw error
+      saturated = block
       break
     }
   }
+  const block = await swapFloor?.(want)
+  if (block != null && block > saturated && (!tried || block < head - tried.span)) {
+    const day = await blockDay(block)
+    try {
+      const rows = day ? await build({ block, day }) : []
+      if (rows.length >= want) return rows
+    } catch (error) {
+      if (!(error instanceof AssetPageAboveSaturated)) throw error
+    }
+  }
   return build()
+}
+
+// Whether the asset's swaps can say where its page ends: only a feed that shows them,
+// all of them. Under any filter, or on a tab without trades, the page's rows are others.
+export function assetPageSwapFloorApplies(type: string, action: string | undefined, filters: ValueListFilters): boolean {
+  return ['all', 'trade'].includes(normalizeActivityTypeKey(type)) && !action && filterKey(filters) === ''
+}
+
+// The block under the asset's newest `want` × ASSET_PAGE_FLOOR_LEGS swap legs: a route
+// is one row of the feed over several legs, and a few legs are not rows at all. Null
+// when the asset has fewer.
+const ASSET_PAGE_FLOOR_LEGS = 4
+async function assetSwapLegFloor(assetId: number, want: number): Promise<number | null> {
+  const res = await client.query({
+    query: `SELECT block_height FROM price_data.asset_swap_activity
+            WHERE asset_id = {assetId:UInt32} AND who != '${ROUTER_PALLET_ACCT}'
+            ORDER BY block_height DESC LIMIT 1 OFFSET {skip:UInt32}`,
+    query_params: { assetId, skip: want * ASSET_PAGE_FLOOR_LEGS - 1 }, format: 'JSONEachRow',
+  })
+  const leg = (await res.json<{ block_height: number }>())[0]
+  return leg ? leg.block_height - 1 : null
 }
 
 // A pool's recent activity, newest first: the swaps executed in it merged with its share
