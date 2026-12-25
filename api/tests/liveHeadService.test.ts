@@ -1,9 +1,18 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServerResponse } from 'node:http'
+let poolGeneration = 0
+vi.mock('../src/services/pendingHeadService.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/services/pendingHeadService.ts')>(),
+  mempoolGeneration: () => poolGeneration,
+  pendingBestHeight: () => 0,
+}))
+
+import type { ClickHouseClient } from '../src/db/client.ts'
 import {
   MAX_LIVE_STREAMS,
   MAX_LIVE_STREAMS_PER_CLIENT,
   addLiveHeadClient,
+  initLiveHeadService,
   liveHeadClientCount,
   liveHeadStreamAvailable,
   poolPushDue,
@@ -121,5 +130,54 @@ describe('live stream caps', () => {
     stopLiveHeadService()
     expect(liveHeadClientCount('192.0.2.1')).toBe(0)
     expect(liveHeadStreamAvailable('192.0.2.1')).toBe(true)
+  })
+})
+
+// Every head frame makes every open tab refetch its feeds, and some of those reads end at
+// the chain node: looking more often may bring a frame sooner, never more of them.
+describe('the head poller', () => {
+  let row: { head: number; live: number; main: number }
+  let reads: number
+  const heads = (written: string[]) => written.filter(f => f.startsWith('event: head')).map(f => JSON.parse(f.split('data: ')[1]) as { head: number; pool: number })
+  beforeEach(() => {
+    vi.useFakeTimers()
+    row = { head: 100, live: 100, main: 90 }; reads = 0; poolGeneration = 0
+    initLiveHeadService({ query: async () => { reads++; return { json: async () => [{ ...row }] } } } as unknown as ClickHouseClient)
+  })
+  afterEach(() => { stopLiveHeadService(); vi.useRealTimers() })
+
+  it('sends one frame per head, within a quarter of a second of it', async () => {
+    const tab = fakeClient()
+    addLiveHeadClient(tab.res, '192.0.2.1')
+    await vi.advanceTimersByTimeAsync(3_000)
+    const settled = heads(tab.written).length
+    expect(heads(tab.written).at(-1)?.head).toBe(100)
+    row = { head: 101, live: 101, main: 90 }
+    await vi.advanceTimersByTimeAsync(250)
+    expect(heads(tab.written).slice(settled).map(f => f.head)).toEqual([101])
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(heads(tab.written)).toHaveLength(settled + 1)
+  })
+
+  it('does not push a churning pool more often for looking at the head more often', async () => {
+    const tab = fakeClient()
+    addLiveHeadClient(tab.res, '192.0.2.1')
+    await vi.advanceTimersByTimeAsync(1_000)
+    const before = tab.written.length
+    for (let i = 0; i < 100; i++) { poolGeneration++; await vi.advanceTimersByTimeAsync(100) }
+    // Ten seconds: one a second from the head poller and at most one from the pool's timer.
+    expect(tab.written.length - before).toBeLessThanOrEqual(20)
+    const pools = heads(tab.written).map(f => f.pool)
+    expect(pools).toEqual([...pools].sort((a, b) => a - b))
+  })
+
+  it('reads nothing while nobody listens', async () => {
+    const tab = fakeClient()
+    addLiveHeadClient(tab.res, '192.0.2.1')
+    await vi.advanceTimersByTimeAsync(1_000)
+    removeLiveHeadClient(tab.res)
+    const before = reads
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(reads).toBe(before)
   })
 })

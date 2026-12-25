@@ -4,6 +4,7 @@ import { ensurePriceState, publishIndexedRawHead, publishPriceHead } from './exp
 import { mempoolGeneration, pendingBestHeight } from './pendingHeadService.ts'
 import { publishRouteTailHead } from './pairPriceSource.ts'
 import { asBackground } from '../db/admission.ts'
+import { publishLiveCheckpoint } from '../db/accountSwapQueue.ts'
 
 // Server-sent head events: one shared ClickHouse poller fans two watermarks
 // out to every connected tab, so live surfaces refetch the moment their data
@@ -17,12 +18,18 @@ import { asBackground } from '../db/admission.ts'
 //          moves and advanced only when a price actually changed, so the
 //          price-bearing pages refetch exactly when there is a new price to
 //          show (and stamp it on their URLs past the micro-cache).
-// The poller runs only while at least one client is connected (at most one
-// trivial read per second, shared by all viewers), and publishes each raw
-// head into the feed caches' head probe BEFORE broadcasting, so a refetch
-// racing the push is served the pushed head, never the probe's older value.
-
-const POLL_MS = 1_000
+// The poller runs only while at least one client is connected (one trivial
+// read per tick, shared by all viewers), and publishes each raw head into the
+// feed caches' head probe BEFORE broadcasting, so a refetch racing the push is
+// served the pushed head, never the probe's older value. It hands the same read
+// to the account swap filing, which then neither asks for itself nor waits for
+// its own turn.
+//
+// A tab refetches when a watermark MOVES, so the cadence decides how soon it
+// does and not how often. The transaction pool is the exception, whose generation
+// can move on every tick: it is compared here once a second.
+const POLL_MS = 250
+const POOL_POLL_TICKS = 4
 // The transaction pool moves many times between blocks, so it gets its own
 // much faster push — and it needs no ClickHouse read at all: the generation
 // counter lives in memory, and the heads it rides along with are the ones the
@@ -64,6 +71,7 @@ let pollTimer: NodeJS.Timeout | null = null
 let poolTimer: NodeJS.Timeout | null = null
 let keepaliveTimer: NodeJS.Timeout | null = null
 let polling = false
+let polls = 0
 
 export function sseHeadFrame(head: number, main: number, best = 0, pool = 0, price = 0): string {
   // best — the newest UNFINALIZED block the pending layer can show; clients
@@ -83,14 +91,15 @@ async function pollOnce(): Promise<void> {
     const res = await client.query({
       query: `SELECT
                 (SELECT max(last_block) FROM price_data.raw_ingestion_state) AS head,
+                (SELECT max(last_block) FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live') AS live,
                 (SELECT max(block_height) FROM price_data.blocks) AS main`,
       format: 'JSONEachRow',
     })
-    const row = (await res.json<{ head: number | null; main: number | null }>())[0]
+    const row = (await res.json<{ head: number | null; live: number | null; main: number | null }>())[0]
     const head = Number(row?.head ?? 0)
     const main = Number(row?.main ?? 0)
-    const best = pendingBestHeight()
-    const pool = mempoolGeneration()
+    publishLiveCheckpoint(Number(row?.live ?? 0))
+    const poolTick = polls++ % POOL_POLL_TICKS === 0
     // A moved price head recomposes the price map before anything is pushed
     // (one ~2 ms read; requests at this head then hit it), so the frame
     // carries the generation the refetch it triggers will be served.
@@ -101,7 +110,11 @@ async function pollOnce(): Promise<void> {
     // 1 s head probe).
     if (main > lastMain) publishPriceHead(main)
     const price = (await ensurePriceState().catch(() => null))?.gen || lastPrice
-    if (head > lastHead || main > lastMain || best > lastBest || pool !== lastPool || price !== lastPrice) {
+    // Read after the waits above: the memory timer pushes meanwhile, and a frame must not
+    // step back behind what it sent.
+    const best = pendingBestHeight()
+    const pool = mempoolGeneration()
+    if (head > lastHead || main > lastMain || best > lastBest || (poolTick && pool !== lastPool) || price !== lastPrice) {
       if (pool !== lastPool) lastPoolPushMs = Date.now()
       lastHead = Math.max(lastHead, head)
       lastMain = Math.max(lastMain, main)
@@ -129,9 +142,9 @@ export function poolPushDue(now: number, lastPushMs: number, minIntervalMs = POO
 
 // The in-memory watermarks: the transaction-pool generation and the newest
 // UNFINALIZED block. Neither needs a read, so both ride this fast timer rather
-// than the 1s ClickHouse poller — which matters most at the handoff, where a
+// than the ClickHouse poller — which matters most at the handoff, where a
 // transaction leaves the pool the instant its block is imported and would
-// otherwise wait out that second before its unfinalized row could be pushed.
+// otherwise wait out a tick and its read before its unfinalized row could be pushed.
 function pushMemoryWatermarks(): void {
   const pool = mempoolGeneration()
   const best = pendingBestHeight()
@@ -207,4 +220,5 @@ export function stopLiveHeadService(): void {
   for (const c of clients.keys()) { try { c.end() } catch { /* already closing */ } }
   clients.clear()
   streamsPerClient.clear()
+  polls = 0
 }

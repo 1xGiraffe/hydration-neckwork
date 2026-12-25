@@ -318,6 +318,25 @@ let filedTo = 0
 /** Whether every swap of this block is known to be filed. False says nothing: the queue itself knows. */
 export function liveSwapsFiled(block: number): boolean { return block > filedFrom && block <= filedTo }
 
+// The raw-live checkpoint as another reader last saw it, used while it is recent.
+const CHECKPOINT_FRESH_MS = 1_000
+let published = { block: 0, at: -Infinity }
+async function liveCheckpoint(client: ClickHouseClient): Promise<number> {
+  if (performance.now() - published.at < CHECKPOINT_FRESH_MS) return published.block
+  const head = await client.query({
+    query: `SELECT max(last_block) AS head FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live'`,
+    format: 'JSONEachRow',
+  })
+  return Number((await head.json<{ head: number | null }>())[0]?.head ?? 0)
+}
+
+/** Takes the raw-live checkpoint a poller has just read, and files the swaps of a block it is the first to name. */
+export function publishLiveCheckpoint(block: number): void {
+  if (block <= 0) return
+  published = { block, at: performance.now() }
+  if (block > filedTo) fileNow?.()
+}
+
 /**
  * Files the queued swaps of the blocks between the last pass and the raw-live checkpoint.
  * For a caller that has just drained the settled rows: with a backlog behind the cursor
@@ -325,11 +344,7 @@ export function liveSwapsFiled(block: number): boolean { return block > filedFro
  */
 export async function fileLiveSwaps(client: ClickHouseClient): Promise<number> {
   // Read before the queue: every row of a block it names is visible to the reads below.
-  const head = await client.query({
-    query: `SELECT max(last_block) AS head FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live'`,
-    format: 'JSONEachRow',
-  })
-  const checkpoint = Number((await head.json<{ head: number | null }>())[0]?.head ?? 0)
+  const checkpoint = await liveCheckpoint(client)
   if (checkpoint <= filedTo) return filedTo
   const after = Math.max(0, checkpoint - LIVE_SWAP_BLOCKS)
   const cursor = await queueCursor(client)
@@ -375,6 +390,7 @@ export function resetLiveSwapsForTests(): void {
   filedAhead.clear()
   filedFrom = 0
   filedTo = 0
+  published = { block: 0, at: -Infinity }
 }
 
 const DRAIN_BATCHES = 5
@@ -382,6 +398,8 @@ const DRAIN_BATCH_ROWS = 2_000
 
 let drainTimer: NodeJS.Timeout | undefined
 let drainRunning = false
+// Files now instead of at the next tick; unset while the drain is not running or is behind.
+let fileNow: (() => void) | undefined
 let drainClient: ClickHouseClient | undefined
 
 // The drain is a batch job on a one-second tick, not a request: each cycle
@@ -391,18 +409,23 @@ let drainClient: ClickHouseClient | undefined
 export function startAccountSwapActivityQueueDrain(): void {
   if (drainTimer) return
   const client = drainClient ?? (drainClient = createLongOpClickHouseClient())
-  const run = async () => {
+  const alone = async (work: () => Promise<void>) => {
     if (drainRunning) return
     drainRunning = true
     try {
-      const settled = await drainAccountSwapActivityQueue(client, { batchSize: DRAIN_BATCH_ROWS, maxBatches: DRAIN_BATCHES })
-      if (settled < DRAIN_BATCHES * DRAIN_BATCH_ROWS) await fileLiveSwaps(client)
+      await work()
     } catch (error) {
       console.error('[API] account swap queue drain failed', error)
     } finally {
       drainRunning = false
     }
   }
+  const file = () => { void alone(async () => { await fileLiveSwaps(client) }) }
+  const run = () => alone(async () => {
+    const settled = await drainAccountSwapActivityQueue(client, { batchSize: DRAIN_BATCH_ROWS, maxBatches: DRAIN_BATCHES })
+    fileNow = drainTimer && settled < DRAIN_BATCHES * DRAIN_BATCH_ROWS ? file : undefined
+    if (fileNow) await fileLiveSwaps(client)
+  })
   drainTimer = setInterval(() => { void run() }, 1_000)
   drainTimer.unref()
   void run()
@@ -411,6 +434,7 @@ export function startAccountSwapActivityQueueDrain(): void {
 export async function stopAccountSwapActivityQueueDrain(): Promise<void> {
   if (drainTimer) clearInterval(drainTimer)
   drainTimer = undefined
+  fileNow = undefined
   const closing = drainClient
   drainClient = undefined
   if (closing) await closing.close().catch(() => {})

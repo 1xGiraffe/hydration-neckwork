@@ -6,7 +6,7 @@ vi.mock('../src/services/xcmTrappedArrivals.ts', async importOriginal => ({
 }))
 
 import type { ClickHouseClient } from '../src/db/client.ts'
-import { drainAccountSwapActivityQueue, fileLiveSwaps, liveSwapsFiled, resetLiveSwapsForTests } from '../src/db/accountSwapQueue.ts'
+import { drainAccountSwapActivityQueue, fileLiveSwaps, liveSwapsFiled, publishLiveCheckpoint, resetLiveSwapsForTests } from '../src/db/accountSwapQueue.ts'
 import { getAddressActivityMark, initExplorerService } from '../src/services/explorerService.ts'
 
 // The queue drain over a stand-in for its tables: the predicates that decide which rows a
@@ -126,6 +126,20 @@ describe('filing the live chain\'s swaps ahead of the settled cursor', () => {
     checkpoint = 60_000
     await fileLiveSwaps(client)
     expect([50_100, 59_400, 59_401].map(liveSwapsFiled)).toEqual([false, false, true])
+  })
+
+  it('files to a checkpoint another poller has just read, and reads its own once that is old', async () => {
+    queue = [swap(100, 5), swap(101, 6)]
+    signers.set('100:2', 'alice').set('101:2', 'bob')
+    checkpoint = 101
+    publishLiveCheckpoint(100)
+    expect(await fileLiveSwaps(client)).toBe(100)
+    expect(accounts()).toEqual(['alice@100'])
+    const later = performance.now() + 1_000
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(later)
+    expect(await fileLiveSwaps(client)).toBe(101)
+    clock.mockRestore()
+    expect(accounts()).toEqual(['alice@100', 'bob@101'])
   })
 
   it('claims nothing it could not write or finish', async () => {
