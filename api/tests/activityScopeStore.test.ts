@@ -301,6 +301,41 @@ describe('locating ranks over a stored gen and its live delta', () => {
     await expect(locateInView(tables, scope.gkey, scope.family, view!, 0, 40)).rejects.toThrow(/changed under its view/)
   })
 
+  it('answers a page the delta only partly fills when the stored gen holds no rows', async () => {
+    const { tables, scope } = setup([])
+    await resolveScopeView(scope, tables, opts)
+    scope.head = 1_300
+    for (const [block, rows] of [[990, 2], [1_100, 1]] as Array<[number, number]>) scope.chain.set(block, rows)
+    const { view, resolution } = await resolveScopeView(scope, tables, opts)
+    expect(resolution).toBe('hit')
+    expect(view!.stored).toEqual({ blocks: 0, total: 0 })
+    for (const [offset, limit] of [[0, 25], [0, 3], [2, 25], [3, 25]]) {
+      expect(await locateInView(tables, scope.gkey, scope.family, view!, offset, limit), `${offset}+${limit}`).toEqual(walkPerBlock([...scope.chain], offset, limit))
+    }
+  })
+
+  it('refuses a stored gen that lost every row its view counted, with and without a delta', async () => {
+    const { tables, scope } = setup(history)
+    await resolveScopeView(scope, tables, opts)
+    scope.head = 1_300
+    for (const delta of [[], [[1_100, 2]]] as Array<Array<[number, number]>>) {
+      for (const [block, rows] of delta) scope.chain.set(block, rows)
+      const { view, resolution } = await resolveScopeView(scope, tables, opts)
+      expect(resolution).toBe('hit')
+      const kept = tables.blocks
+      tables.blocks = []
+      await expect(locateInView(tables, scope.gkey, scope.family, view!, 0, 40)).rejects.toThrow(/changed under its view/)
+      tables.blocks = kept
+    }
+  })
+
+  it('does not take a gen for empty when its header says so and rows are there', async () => {
+    const { tables, scope } = setup([])
+    const { view } = await resolveScopeView(scope, tables, opts)
+    tables.insertBlocks(scope.gkey, scope.family, view!.gen, [[400, 3]])
+    expect((await resolveScopeView(scope, tables, opts)).resolution).toBe('miss-partial')
+  })
+
   it('places a window across the head without the stored walk when the delta covers it', () => {
     const delta: Array<[number, number]> = [[1_100, 6], [990, 1]]
     expect(locateAcross(delta, 22, [], 2, 3)).toEqual({ total: 29, blocks: [1_100], perBlock: new Map([[1_100, 6]]), above: 0 })

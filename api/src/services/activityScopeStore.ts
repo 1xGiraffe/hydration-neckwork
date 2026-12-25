@@ -283,14 +283,15 @@ export interface ScopeLocation { total: number; blocks: number[]; perBlock: Map<
 /**
  * Ranks [offset, offset + limit) of a view: the live delta's blocks first (they are
  * all newer than the stored head), then the stored gen's, walked newest first. The
- * stored walk is asked only for the ranks the delta does not cover, and checked
- * against the view's own count and sum, so a gen damaged since it was validated is an
- * integrity error (the caller locates directly) rather than a shifted page.
+ * stored walk is asked only for the ranks the delta does not cover — never of a gen
+ * that holds no rows, which has none to give — and checked against the view's own
+ * count and sum, so a gen damaged since it was validated is an integrity error (the
+ * caller locates directly) rather than a shifted page.
  */
 export async function locateInView(tables: ScopeStoreTables, gkey: string, family: string, view: ScopeView, offset: number, limit: number): Promise<ScopeLocation> {
   const end = offset + limit
   let walk: StoredWalk = { rows: [], total: null, blocks: null }
-  if (end > view.deltaTotal && offset < view.deltaTotal + view.stored.total) {
+  if (view.stored.total > 0 && end > view.deltaTotal && offset < view.deltaTotal + view.stored.total) {
     const from = Math.max(0, offset - view.deltaTotal)
     walk = await tables.walk(gkey, family, view.gen, view.head, from, end - Math.max(offset, view.deltaTotal))
     // Ranks inside the stored part always overlap a stored block, so an empty walk is
