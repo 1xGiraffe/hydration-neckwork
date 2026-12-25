@@ -128,7 +128,10 @@ describe('a pushed refetch', () => {
   })
 })
 
-it('every feed a head push refetches is wrapped', () => {
+it('every feed a head push or a moved mark refetches is wrapped', () => {
   const hooks = readFileSync(new URL('../src/hooks/useExplorerData.ts', import.meta.url), 'utf8')
-  expect(hooks.match(/queryFn: pushed\(/g)).toHaveLength(LIVE_PUSH_KEYS.length + FINAL_PUSH_KEYS.length)
+  // A mark-driven list reads its newest page under newestStamp; a viewer's list names it twice.
+  const markDriven = new Set(hooks.split('export function ').filter(h => h.includes('newestStamp(offset, markFeed)')).map(h => h.slice(0, h.indexOf('('))))
+  expect(markDriven.size).toBe(6)
+  expect(hooks.match(/queryFn: pushed\(/g)).toHaveLength(LIVE_PUSH_KEYS.length + FINAL_PUSH_KEYS.length + markDriven.size)
 })

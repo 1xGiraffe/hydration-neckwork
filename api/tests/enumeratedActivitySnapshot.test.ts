@@ -111,7 +111,7 @@ describe('the snapshot is refreshed behind the reader, not in front of it', () =
     // The owning pass installs the generation a reader asks for. Installing none would make
     // every subsequent read find the entry superseded and start a refresh it does not need.
     expect(body('async function refreshEnumeratedActivitySnapshot'))
-      .toContain('const generation = await enumeratedActivityGeneration(accounts)')
+      .toContain('const generation = await enumeratedActivityGeneration(accounts, to)')
   })
 
   // What the generation actually buys, against the cache itself: inside the fresh window a
@@ -170,9 +170,11 @@ describe('the snapshot is refreshed behind the reader, not in front of it', () =
   it('refreshes the key the reader reads', () => {
     expect(sites(/cacheRefresh\(enumeratedActivityKey\(/g)).toBe(1)
     const refresh = body('function refreshEnumeratedActivitySnapshot')
-    expect(refresh).toContain("enumeratedActivityKey(accounts, 'all')")
+    // The set the background pass keeps warm is the one it asks for by default.
+    expect(refresh).toContain("type = 'all'")
+    expect(refresh).toContain('enumeratedActivityKey(accounts, type, from, to)')
     expect(refresh).toContain('ENUMERATED_SOURCE_CACHE_MS, ENUMERATED_SOURCE_STALE_MS')
-    expect(refresh).toContain("readEnumeratedActivitySnapshot(accounts, 'all', undefined, undefined, generation)")
+    expect(refresh).toContain('readEnumeratedActivitySnapshot(accounts, type, from, to, generation)')
   })
 })
 

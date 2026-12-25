@@ -44,6 +44,7 @@ import { FLOW_CURSOR_RE, REVENUE_RANGES, getRevenueDashboard, getRevenueFlow, ge
 import { withAssetVolume24h } from '../services/volumeHistory.ts'
 import { HOLLAR_WINDOW_CHARTS, getHollarChartWindow, getHollarDashboard } from '../services/hollarService.ts'
 import { DEFAULT_WINDOW_POINTS, windowSchema } from './windowQuery.ts'
+import { markUnfinishedShared } from './unfinishedPage.ts'
 import { getExplorerYields } from '../services/positionYield.ts'
 import { getAccountJuicerPositions, getJuicerDashboard } from '../services/juicerService.ts'
 import { getAccountBilPositions, getBilDashboard } from '../services/bilService.ts'
@@ -986,7 +987,7 @@ export async function explorerRoutes(fastify: FastifyInstance) {
     const offset = boundedActivityOffset(q, maxOffset)
     if (offset == null) return reply.status(400).send({ error: `Activity offset must be between 0 and ${maxOffset}` })
     const page = { limit: limitParam(q, 40), offset, type: activityType, action: textParam(q, 'action', 32), filters: valueFilters(q), from: dateParam(q, 'from'), to: dateParam(q, 'to') }
-    const rows = await getTagActivity(params.data.tagId, page.type, page.limit, offset, page.action, page.filters, page.from, page.to)
+    const rows = await getTagActivity(params.data.tagId, page.type, page.limit, offset, page.action, page.filters, page.from, page.to, { onUnfinished: () => markUnfinishedShared(reply) })
     if (!rows) return reply.status(404).send({ error: 'Tag not found' })
     return withFlights(rows, page, () => tagFlightScope(params.data.tagId))
   })
@@ -1208,7 +1209,7 @@ export async function explorerRoutes(fastify: FastifyInstance) {
     const offset = boundedActivityOffset(q, maxOffset)
     if (offset == null) return reply.status(400).send({ error: `Activity offset must be between 0 and ${maxOffset}` })
     const page = { limit: limitParam(q, 40), offset, type: activityType, action: textParam(q, 'action', 32), filters: valueFilters(q), from: dateParam(q, 'from'), to: dateParam(q, 'to') }
-    const rows = await getAddressActivity(params.data.address, page.type, page.limit, offset, page.action, page.filters, page.from, page.to)
+    const rows = await getAddressActivity(params.data.address, page.type, page.limit, offset, page.action, page.filters, page.from, page.to, { onUnfinished: () => markUnfinishedShared(reply) })
     if (!rows) return reply.status(404).send({ error: 'Address not recognized' })
     return withFlights(rows, page, () => accountFlightScope(params.data.address))
   })

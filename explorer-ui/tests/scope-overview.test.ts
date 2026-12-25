@@ -12,6 +12,7 @@ vi.mock('../src/api/explorer', async importOriginal => {
 })
 const { viaOverview, overviewListPart, OVERVIEW_REUSE_MS } = await import('../src/hooks/scopeOverview')
 const { markDrivenPolling } = await import('../src/hooks/useExplorerData')
+const { unfinishedInterval } = await import('../src/hooks/useActivityMark')
 const { invalidateMarkFeed, markFeedOf } = await import('../src/hooks/useActivityMark')
 const { activityListCount, voteListCount, extrinsicListCount } = await import('../src/utils/activityPaging')
 
@@ -102,7 +103,7 @@ describe('scope overview on a page load', () => {
 
 describe('activity mark refresh', () => {
   it('stops polling a newest page that has a mark feed, and keeps polling one without', () => {
-    expect(markDrivenPolling(0, 6000, 'account:x')).toEqual({ refetchInterval: false, meta: { markFeed: 'account:x' } })
+    expect(markDrivenPolling(0, 6000, 'account:x')).toEqual({ refetchInterval: unfinishedInterval, meta: { markFeed: 'account:x' } })
     expect(markDrivenPolling(0, 6000)).toEqual({ refetchInterval: 6000 })
     // A deeper page never polls, with or without one.
     expect(markDrivenPolling(25, 6000, 'account:x')).toEqual({ refetchInterval: false })

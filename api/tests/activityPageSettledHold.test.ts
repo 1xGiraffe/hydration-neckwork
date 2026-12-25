@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  ACTIVITY_PAGE_MARK_COVERAGE, SETTLED_ACTIVITY_PAGE_MS, scopedActivityPageTtlMs, trappedArrivalMark,
+  ACTIVITY_PAGE_MARK_COVERAGE, SETTLED_ACTIVITY_PAGE_MS, UNFINISHED_ACTIVITY_PAGE_MS, scopedActivityPageTtlMs, trappedArrivalMark,
   type ActivityMarkArm, type ActivityRow,
 } from '../src/services/explorerService.ts'
 import type { TrappedArrival } from '../src/services/xcmTrappedArrivals.ts'
@@ -120,8 +120,6 @@ describe('a scoped page is held past its backstop only when nothing under its ke
     expect(scopedActivityPageTtlMs({ ...base, settled: false, dated: false })).toBe(60_000)
     // A closed dated window has no mark at all.
     expect(scopedActivityPageTtlMs({ ...base, mark: 0 })).toBe(30_000)
-    // Built from the snapshot the act superseded.
-    expect(scopedActivityPageTtlMs({ ...base, provenance: { venue: false, generation: base.mark - 1 } })).toBe(30_000)
     // A pool venue's page, and a page whose provenance was never reported.
     expect(scopedActivityPageTtlMs({ ...base, provenance: { venue: true } })).toBe(30_000)
     expect(scopedActivityPageTtlMs({ ...base, provenance: {} })).toBe(30_000)
@@ -129,9 +127,19 @@ describe('a scoped page is held past its backstop only when nothing under its ke
     expect(scopedActivityPageTtlMs({ ...base, rows: [row(), row({ type: 'xcswap', xcswapStatus: null } as Partial<ActivityRow>)] })).toBe(30_000)
   })
 
+  it('holds a page that may lack a row for a moment only', () => {
+    for (const settled of [true, false]) for (const dated of [true, false]) {
+      // Built from the snapshot the act superseded.
+      expect(scopedActivityPageTtlMs({ ...base, settled, dated, provenance: { venue: false, generation: base.mark - 1 } })).toBe(UNFINISHED_ACTIVITY_PAGE_MS)
+    }
+    // Long enough for the requests of one moment to share it.
+    expect(UNFINISHED_ACTIVITY_PAGE_MS).toBeGreaterThanOrEqual(1_000)
+    expect(UNFINISHED_ACTIVITY_PAGE_MS).toBeLessThanOrEqual(2_000)
+  })
+
   it('decides it in the page cache, with the settled test read before the build', () => {
     const scoped = body('async function getScopedAccountActivity')
-    expect(scoped).toContain('return cachedFor(key, async () => {')
+    expect(scoped).toContain('const page = await cachedFor(key, async () => {')
     // Revenue moves with a derivation cycle, not with the mark: only a page without it.
     expect(scoped).toContain('const settled = opts.revenue === false && filters.minRevenue == null && await activityWatermarkSettled(mark)')
     expect(scoped.indexOf('await activityWatermarkSettled(mark)')).toBeLessThan(scoped.indexOf('await getAccountActivity('))

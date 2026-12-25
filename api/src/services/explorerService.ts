@@ -22608,7 +22608,10 @@ function activityReadFailure(error: unknown): Error {
 // consumer that shows settled history only (the public API's trade feed) asks for:
 // filtering those rows out after the fact would leave page 0 short by however many
 // pending rows displaced settled ones.
-export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean }
+//
+// `onUnfinished` hears that a scoped page may lack a row of a moment ago, and that asking
+// again shortly answers with it (scopedActivityPageTtlMs). It changes nothing in the page.
+export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean; onUnfinished?: () => void }
 
 // The part of a page's cache key the options decide. Every option that changes what
 // a page holds is in it: revenue enrichment, the forward-only window and the
@@ -29957,12 +29960,22 @@ async function enumeratedActivityGeneration(accounts: string[], to?: string): Pr
 //
 // It installs the entry with the same generation a reader would ask for, or every read
 // after it would find the entry superseded and start a refresh it does not need.
-async function refreshEnumeratedActivitySnapshot(accounts: string[]): Promise<EnumeratedActivity | null> {
-  const generation = await enumeratedActivityGeneration(accounts)
-  return cacheRefresh(enumeratedActivityKey(accounts, 'all'),
+async function refreshEnumeratedActivitySnapshot(accounts: string[], type = 'all', from?: string, to?: string): Promise<EnumeratedActivity | null> {
+  const generation = await enumeratedActivityGeneration(accounts, to)
+  return cacheRefresh(enumeratedActivityKey(accounts, type, from, to),
     ENUMERATED_SOURCE_CACHE_MS, ENUMERATED_SOURCE_STALE_MS,
-    () => readEnumeratedActivitySnapshot(accounts, 'all', undefined, undefined, generation),
+    () => readEnumeratedActivitySnapshot(accounts, type, from, to, generation),
     generation)
+}
+
+// Waits for the refresh a held but superseded snapshot is due, for a reader that must not
+// count the rows from before the act. The read is the one cachedSwr would start behind that
+// reader anyway. Nothing held = nothing to do: the reader's own cold read is current.
+async function supersededSnapshotRefreshed(accounts: string[], type: string, from?: string, to?: string): Promise<void> {
+  const generation = await enumeratedActivityGeneration(accounts, to)
+  if (generation == null) return
+  const freshUntil = cacheFreshUntil(enumeratedActivityKey(accounts, type, from, to), generation)
+  if (freshUntil != null && freshUntil <= Date.now()) await refreshEnumeratedActivitySnapshot(accounts, type, from, to)
 }
 
 // Every enumerated source, read with NO action and NO token filter.
@@ -31734,6 +31747,8 @@ async function swapsFiledTo(height: number): Promise<boolean> {
   return drained
 }
 
+// The cached pages that may lack a row at or below their mark, for whoever answers with one.
+const unfinishedActivityPages = new WeakSet<ActivityRow[]>()
 async function getScopedAccountActivity(
   accounts: string[],
   cacheScope: string,
@@ -31760,14 +31775,18 @@ async function getScopedAccountActivity(
   // gains EVM bindings, and a member whose rows are all older than the scope's mark moves
   // nothing else in it.
   const key = `explorer:${cacheScope}:activity:w${mark}:m${membershipFingerprint(accounts)}:${type}:${limit}:${offset}:${action ?? ''}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}:${revTag}`
-  return cachedFor(key, async () => {
+  const page = await cachedFor(key, async () => {
     // Read BEFORE the build, so every queued swap at or below the mark is in the table
     // the build reads (the drain inserts its rows before it moves its cursor).
     const settled = opts.revenue === false && filters.minRevenue == null && await activityWatermarkSettled(mark)
     const provenance: ActivityPageProvenance = {}
     const rows = await getAccountActivity(accounts, limit, type, offset, action, filters, from, to, opts, provenance)
-    return { value: rows, ttlMs: scopedActivityPageTtlMs({ settled, mark, provenance, rows, dated: Boolean(window) }) }
+    const ttlMs = scopedActivityPageTtlMs({ settled, mark, provenance, rows, dated: Boolean(window) })
+    if (ttlMs === UNFINISHED_ACTIVITY_PAGE_MS) unfinishedActivityPages.add(rows)
+    return { value: rows, ttlMs }
   })
+  if (unfinishedActivityPages.has(page)) opts.onUnfinished?.()
+  return page
 }
 
 // How long a scoped activity page is held under its watermark key.
@@ -31796,14 +31815,20 @@ async function getScopedAccountActivity(
 // above excludes — a registry change that reroutes a share token's legs, an XCM journey's
 // remote annotation, an identity display — is bounded by the hold itself, below the
 // MARKED_HOLD_MAX_MS a located page and a held total already carry such a change for.
+//
+// A page built from a superseded snapshot is the opposite case: it may LACK the very row
+// the mark moved for, and no later move of the mark replaces it. It is held only long
+// enough for the requests of one moment to share it, and its reader is told to ask again
+// (onUnfinished).
 export const SETTLED_ACTIVITY_PAGE_MS = 10 * 60_000
+export const UNFINISHED_ACTIVITY_PAGE_MS = 2_000
 export function scopedActivityPageTtlMs(page: {
   settled: boolean; mark: number; dated: boolean
   provenance: { venue?: boolean; generation?: number }
   rows: readonly ActivityRow[]
 }): number {
+  if (!builtAtWatermark(page.provenance.generation, page.mark)) return UNFINISHED_ACTIVITY_PAGE_MS
   const held = page.settled && page.mark > 0 && page.provenance.venue === false
-    && builtAtWatermark(page.provenance.generation, page.mark)
     && !page.rows.some(row => awaitsSettlement(row) || (row.journey != null && isUnderWay(row.journey.status)))
   return held ? SETTLED_ACTIVITY_PAGE_MS : page.dated ? 30_000 : 60_000
 }
@@ -32292,11 +32317,16 @@ async function scopedListTotal(accounts: string[], scope: string, query: ScopedL
 // until the hold lapsed. A count that is not held is simply made again on the next
 // refresh, which is what every count was before this existed.
 async function heldActivityTotal(accounts: string[], key: string, mark: number, query: ScopedListQuery): Promise<ScopedListTotal> {
+  const type = query.type ?? 'all'
   const keep = (counted: CountedActivityTotal) => counted.complete && builtAtWatermark(counted.generation, mark)
   const heldKey = heldActivityTotalKey(key, mark)
   const counted = await cachedFound(heldKey, ACTIVITY_WATERMARK_HOLD_MS,
-    () => markRevalidated(heldKey, accounts, mark,
-      () => countAccountActivity(accounts, query.type ?? 'all', query.action, query.value ?? {}, query.from, query.to), keep),
+    () => markRevalidated(heldKey, accounts, mark, async () => {
+      // The caller serves this count for minutes under the mark, so it is not made from a
+      // superseded snapshot. A failed refresh leaves the count what it was without one.
+      await supersededSnapshotRefreshed(accounts, normalizeActivityTypeKey(type), query.from, query.to).catch(() => undefined)
+      return countAccountActivity(accounts, type, query.action, query.value ?? {}, query.from, query.to)
+    }, keep),
     keep)
   return { total: counted.total, complete: counted.complete }
 }
@@ -33751,6 +33781,12 @@ function dedupeSummaryRows(rows: ExtrinsicSummaryRow[]): ExtrinsicSummaryRow[] {
   return out
 }
 
+// The mark an account's or a tag's Extrinsics and Events pages are keyed by, so a reader who
+// asks because it moved is not answered with the page from before the move.
+async function scopedListMark(accounts: string[], to?: string): Promise<number> {
+  return datedWindowIsClosed(to) ? 0 : accountActivityWatermark(accounts)
+}
+
 // The account's extrinsics feed: extrinsics it SIGNED, plus extrinsics
 // executed ON ITS BEHALF — Proxy.proxy calls whose `real` is the account,
 // multisig operations of a multisig it is, and the still-pending operations of
@@ -33768,7 +33804,8 @@ async function getAccountExtrinsics(accounts: string[], limit = 25, offset = 0, 
   if (list === "''") return []
   const tw = timeWindow(from, to)
   const bound = tw ?? '1'
-  return cached(`explorer:${cacheKey ?? `acct-extrinsics:${[...accounts].sort().join(',')}`}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}`, tw ? 30000 : 8000, async () => {
+  const mark = await scopedListMark(accounts, to)
+  return cached(`explorer:${cacheKey ?? `acct-extrinsics:${[...accounts].sort().join(',')}`}:w${mark}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}`, tw ? 30000 : 8000, async () => {
     const wantSigned = !filters.origin || filters.origin === 'signed'
     const wantProxy = !filters.origin || filters.origin === 'proxy'
     const wantMs = !filters.origin || filters.origin === 'multisig'
@@ -33866,7 +33903,8 @@ async function getAccountEvents(accounts: string[], limit = 25, offset = 0, cach
   if (!hexes.length) return []
   const tw = timeWindow(from, to)
   const bound = tw ?? '1'
-  return cached(`explorer:${cacheKey ?? `acct-events:${[...accounts].sort().join(',')}`}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}`, tw ? 30000 : 8000, async () => {
+  const mark = await scopedListMark(accounts, to)
+  return cached(`explorer:${cacheKey ?? `acct-events:${[...accounts].sort().join(',')}`}:w${mark}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}`, tw ? 30000 : 8000, async () => {
     const eventFilter = filters.event?.trim() ? textNameFilter('event_name', 'eventName') : ''
     const list = sqlAccountList(accounts)
     let rows: EventSourceRow[]

@@ -153,10 +153,6 @@ export function liveHeadTag(): string {
   const heads = lastBest > lastHead ? `${lastHead}-${lastBest}` : `${lastHead}`
   return lastPool > 0 ? `${heads}.p${lastPool}` : heads
 }
-// The newest block the stream has carried, finalized or not; 0 while it is down.
-export function liveHead(): number {
-  return streamHealthy ? Math.max(lastHead, lastBest) : 0
-}
 // The pushed finalized head alone while the stream is healthy, or '': the `h=` of the
 // FINAL_PUSH_KEYS reads, whose rows change with it and with nothing else a frame carries.
 export function finalHeadTag(): string {

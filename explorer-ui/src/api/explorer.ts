@@ -100,6 +100,19 @@ function checkedPath(path: string, credentialed: boolean): string {
   return path
 }
 
+// The answers the api marked as possibly lacking a row of a moment ago: an activity page it
+// built while a source was still catching up (api/src/routes/unfinishedPage.ts).
+const unfinishedPages = new WeakSet<object>()
+/** Whether a list page is worth asking for again shortly. Only for the object a read returned. */
+export function isUnfinishedPage(page: unknown): boolean {
+  return typeof page === 'object' && page !== null && unfinishedPages.has(page)
+}
+async function readBody<T>(response: Response): Promise<T> {
+  const body = await response.json() as T
+  if (response.headers.get('x-page-unfinished') && typeof body === 'object' && body !== null) unfinishedPages.add(body)
+  return body
+}
+
 // A plain same-origin GET (default mode and credentials, no headers): the head
 // renderer preloads a page's first reads with `crossorigin="anonymous"`
 // (api/src/routes/pageReads.ts), and the browser hands a preload over only to a
@@ -110,7 +123,7 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     const body = await response.json().catch(() => null) as ApiErrorBody | null
     throw new ApiError(response.status, body?.message || body?.error || `${response.status} ${response.statusText}`, body ?? {})
   }
-  return response.json() as Promise<T>
+  return readBody<T>(response)
 }
 
 // A live read: its URL carries the pushed head or price generation (`h=`, `pg=`),
@@ -145,7 +158,7 @@ async function authedJson<T>(method: string, path: string, body?: unknown, signa
     const errBody = await response.json().catch(() => null) as ApiErrorBody | null
     throw new ApiError(response.status, errBody?.message || errBody?.error || `${response.status} ${response.statusText}`, errBody ?? {})
   }
-  return response.json() as Promise<T>
+  return readBody<T>(response)
 }
 
 // A list tag is served by two surfaces with the same twelve reads (one

@@ -193,7 +193,7 @@ describe('every scoped activity total is counted through the one path', () => {
     // definition + heldActivityTotal + the activity sweep's fresh recount (ACTIVITY_RECOUNT_DEPS,
     // which bypasses the hold on purpose and hands its count back to it)
     expect(sites(/countAccountActivity\(/g)).toBe(3)
-    expect(body('async function heldActivityTotal')).toContain('countAccountActivity(accounts, query.type')
+    expect(body('async function heldActivityTotal')).toContain('countAccountActivity(accounts, type, query.action')
     expect(sites(/heldActivityTotal\(/g)).toBe(2)
     expect(sites(/locatedAccountActivityPage\(/g)).toBe(2)  // definition + heldLocatedActivityPage
     expect(body('async function heldLocatedActivityPage')).toContain('locatedAccountActivityPage(accounts, type, limit, offset')
@@ -229,9 +229,10 @@ describe('every scoped activity total is counted through the one path', () => {
     expect(body('async function accountActivityWatermark')).toContain("cached(`explorer:acct-watermark:${accounts.join(',')}`, 2_000")
     // Its own definition, the enumerated snapshot's generation, the account tab badges
     // (getAccountTabCounts), the key of the count's held ERC-20 candidates
-    // (erc20CandidateRows), the address payload's SWR generation (getAddress), and the
+    // (erc20CandidateRows), the address payload's SWR generation (getAddress), the key of
+    // the Extrinsics and Events pages (scopedListMark), and the
     // feed mark every page, total and `activityMark` is keyed by (scopedFeedMark) — the
     // same 2 s cached read.
-    expect(sites(/accountActivityWatermark\(/g)).toBe(6)
+    expect(sites(/accountActivityWatermark\(/g)).toBe(7)
   })
 })

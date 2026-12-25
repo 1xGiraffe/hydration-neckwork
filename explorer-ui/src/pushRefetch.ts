@@ -1,9 +1,10 @@
-import { hashKey, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query'
+import { hashKey, type InvalidateQueryFilters, type QueryClient, type QueryFunctionContext } from '@tanstack/react-query'
 
 // A pushed head refetches the live feeds, and pushes arrive every second or two. Where
 // a read takes longer than that, replacing the running read on each push (react-query's
 // own refetch) means no read ever lands and the feed stands still until the network or
-// the chain slows down.
+// the chain slows down. The list of a busy account, read when its activity mark moves
+// (useActivityMark.ts), has the same problem with a slow read.
 //
 // So a push starts the newest read beside the one that is running, and the running one
 // is left to finish and shown when it lands, unless something newer landed first. At
@@ -13,10 +14,13 @@ import { hashKey, type QueryClient, type QueryFunctionContext } from '@tanstack/
 //
 // A read stopped for any other reason (the page closed, a filter changed) stops both.
 
+/** What a wrapped read is given of react-query's own context. */
+export type ReadContext = Pick<QueryFunctionContext, 'client' | 'queryKey' | 'signal'>
+
 interface Read { seq: number; stop: AbortController }
 interface Feed { seq: number; landed: number; running: number; left: Read | null }
 const feeds = new WeakMap<QueryClient, Map<string, Feed>>()
-// Set while pushRefetch runs: react-query aborts the read it replaces synchronously.
+// Set while refetchBeside runs: react-query aborts the read it replaces synchronously.
 let pushing = false
 
 function feedsOf(client: QueryClient): Map<string, Feed> {
@@ -25,8 +29,8 @@ function feedsOf(client: QueryClient): Map<string, Feed> {
   return byKey
 }
 
-/** Wraps a pushed feed's queryFn so that pushRefetch can leave its running read to finish. */
-export function pushed<T>(read: (context: { signal: AbortSignal }) => Promise<T>): (context: QueryFunctionContext) => Promise<T> {
+/** Wraps a pushed feed's queryFn so that refetchBeside can leave its running read to finish. */
+export function pushed<T>(read: (context: ReadContext) => Promise<T>): (context: QueryFunctionContext) => Promise<T> {
   return async ({ client, queryKey, signal }) => {
     const byKey = feedsOf(client)
     const hash = hashKey(queryKey)
@@ -46,7 +50,7 @@ export function pushed<T>(read: (context: { signal: AbortSignal }) => Promise<T>
     }
     signal.addEventListener('abort', onAbort, { once: true })
     try {
-      const data = await read({ signal: own.stop.signal })
+      const data = await read({ client, queryKey, signal: own.stop.signal })
       if (!own.stop.signal.aborted && own.seq > feed.landed) {
         feed.landed = own.seq
         // The answer react-query no longer waits for; the newer read keeps running.
@@ -63,12 +67,17 @@ export function pushed<T>(read: (context: { signal: AbortSignal }) => Promise<T>
   }
 }
 
-/** Refetches the mounted feeds under each key prefix for a pushed head. */
-export function pushRefetch(client: QueryClient, keys: readonly string[]): void {
+/** Refetches the mounted queries a filter names, leaving the running read of a `pushed` one to finish. */
+export function refetchBeside(client: QueryClient, filters: InvalidateQueryFilters): Promise<void> {
   pushing = true
   try {
-    for (const key of keys) void client.invalidateQueries({ queryKey: [key], refetchType: 'active' })
+    return client.invalidateQueries(filters)
   } finally {
     pushing = false
   }
+}
+
+/** Refetches the mounted feeds under each key prefix for a pushed head. */
+export function pushRefetch(client: QueryClient, keys: readonly string[]): void {
+  for (const key of keys) void refetchBeside(client, { queryKey: [key], refetchType: 'active' })
 }

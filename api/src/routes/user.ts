@@ -14,6 +14,7 @@ import {
   getHolders, getHoldersForViewerFold,
 } from '../services/explorerService.ts'
 import { accountFlightScope, tagFlightScope, withFlights } from '../services/crosschainFlights.ts'
+import { UNFINISHED_PAGE_HEADER } from './unfinishedPage.ts'
 import { setProfileName, setProfileAvatar, clearProfileAvatar, profileForAccount, normalizeDisplayName, UserDataError } from '../services/userProfileService.ts'
 import { forumHoldingsUsd, forumMinWriteUsd, usdWords } from '../services/forumWrite.ts'
 import { isApiAdmin } from '../services/userApiTokenService.ts'
@@ -390,7 +391,7 @@ export async function userRoutes(fastify: FastifyInstance) {
     const offset = boundedActivityOffset(q, maxScopedActivityOffsetFor(q, type))
     if (offset == null) return reply.status(400).send({ error: 'Activity offset out of range' })
     const page = { limit: limitParam(q, 40), offset, type, action: textParam(q, 'action', 32), filters: viewerValueFilters(q, viewer), from: dateParam(q, 'from'), to: dateParam(q, 'to') }
-    const rows = await getAddressActivity(params.data.address, type, page.limit, offset, page.action, page.filters, page.from, page.to)
+    const rows = await getAddressActivity(params.data.address, type, page.limit, offset, page.action, page.filters, page.from, page.to, { onUnfinished: () => { reply.header(UNFINISHED_PAGE_HEADER, '1') } })
     if (!rows) return reply.status(404).send({ error: 'Address not recognized' })
     return withFlights(rows, page, () => accountFlightScope(params.data.address))
   })
@@ -404,7 +405,7 @@ export async function userRoutes(fastify: FastifyInstance) {
     const offset = boundedActivityOffset(q, maxScopedActivityOffsetFor(q, type))
     if (offset == null) return reply.status(400).send({ error: 'Activity offset out of range' })
     const page = { limit: limitParam(q, 40), offset, type, action: textParam(q, 'action', 32), filters: viewerValueFilters(q, viewer), from: dateParam(q, 'from'), to: dateParam(q, 'to') }
-    const rows = await getTagActivity(params.data.tagId, type, page.limit, offset, page.action, page.filters, page.from, page.to)
+    const rows = await getTagActivity(params.data.tagId, type, page.limit, offset, page.action, page.filters, page.from, page.to, { onUnfinished: () => { reply.header(UNFINISHED_PAGE_HEADER, '1') } })
     if (!rows) return reply.status(404).send({ error: 'Tag not found' })
     return withFlights(rows, page, () => tagFlightScope(params.data.tagId))
   })
