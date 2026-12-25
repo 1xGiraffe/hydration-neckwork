@@ -79,16 +79,10 @@ describe('candleToResponse', () => {
 // window, so emitting it under its full bucket timestamp makes its open/low/volume
 // depend on the request. The USD candle views drop that leading partial bucket; the
 // cross-pair path and the volume summaries must do the same, or one request answers
-// with a bar whose own volume-details modal contradicts it.
+// with a bar whose own volume-details modal contradicts it (the cross-pair path's
+// test is crossPair.test.ts, on the candles themselves).
 describe('leading partial buckets', () => {
   const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
-
-  it('drops the partial bucket from cross-pair candles', () => {
-    const source = read('../src/services/crossPair.ts')
-    const at = source.indexOf('GROUP BY interval_start')
-
-    expect(source.slice(at, at + 700)).toContain('HAVING interval_start >= {start_time:DateTime}')
-  })
 
   it('drops the partial bucket from trade-volume summaries', () => {
     const source = read('../src/services/tradeVolumeService.ts')

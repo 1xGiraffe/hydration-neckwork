@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CROSS_SCALE,
   CrossWindowTooWideError,
+  HELD_CANDLES_MAX,
+  heldCrossCandleCount,
+  joinCrossPieces,
   MAX_CROSS_BLOCKS,
+  resetHeldCrossCandlesForTests,
   queryCrossPairCandles,
 } from '../src/services/crossPair.ts'
 
@@ -17,6 +21,7 @@ import {
 // against a true range of exactly zero.
 
 const ROWS = [{
+  price_partition: 197001,
   interval_start: '2026-06-24 00:00:00',
   open: '200.000000000000000000', high: '260.000000000000000000',
   low: '190.000000000000000000', close: '225.000000000000000000',
@@ -139,8 +144,113 @@ describe('the cross-pair candle', () => {
   // paths have to agree on the first candle or one request gets two answers.
   it('drops a leading bucket the window only partly covers', async () => {
     const client = fakeClient()
-    await queryCrossPairCandles(client as never, WINDOW)
-    const cross = client.seen.find(s => s.query.includes('INNER JOIN price_data.prices'))!
-    expect(cross.query).toContain('HAVING interval_start >= {start_time:DateTime}')
+    const late = { ...WINDOW, startTime: new Date('2026-06-24T00:00:01Z') }
+    expect(await queryCrossPairCandles(client as never, late)).toEqual([])
+    expect(await queryCrossPairCandles(client as never, WINDOW)).toHaveLength(1)
+  })
+})
+
+// `prices` is partitioned by height, so a bucket can span two partitions; its
+// pieces join into the candle the whole read would give.
+describe('joining the pieces of a candle', () => {
+  const piece = (intervalStart: number, open: string, high: string, low: string, close: string, buy: string, sell: string, total: string) =>
+    ({ intervalStart, open, high, low, close, volumeBuy: buy, volumeSell: sell, volumeTotal: total })
+
+  it('takes the first open, the last close, the widest range and the exact volume', () => {
+    expect(joinCrossPieces([
+      piece(0, '1', '9.5', '1', '2', '1', '1', '2'),
+      piece(3600, '2', '10.000000000000000001', '1.9', '3', '99999999999999999999.000000000001', '0.4', '99999999999999999999.400000000001'),
+      piece(3600, '3', '9.9', '1.899999999999999999', '4', '0.999999999999', '0.6', '1.599999999999'),
+      piece(3600, '4', '10', '2', '5', '0', '0', '0'),
+    ])).toEqual([
+      piece(0, '1', '9.5', '1', '2', '1', '1', '2'),
+      piece(3600, '2', '10.000000000000000001', '1.899999999999999999', '5', '100000000000000000000', '1', '100000000000000000001'),
+    ])
+  })
+})
+
+describe('finished partitions', () => {
+  // Partitions 197611 (216,000 blocks), 197612 (223,200) and 197701, one-day candles.
+  const P0 = Date.UTC(1976, 10, 1) / 12_000, P1 = Date.UTC(1976, 11, 1) / 12_000, P2 = Date.UTC(1977, 0, 1) / 12_000
+  const HEAD = P2 + 5_000
+  const DAY = 86_400
+  let signatures: Record<string, string>
+  let blocksVersion: string
+  let missingBlocks: number
+  let reads: Array<{ base: number; from: number; to: number }>
+  let perPartition: number
+
+  const client = {
+    query: async ({ query, query_params: q = {} }: { query: string; query_params?: Record<string, number> }) => ({
+      json: async () => {
+        if (query.includes('cross-pair:partitions')) return [
+          { t: 'blocks', p: 0, signature: blocksVersion },
+          ...Object.entries(signatures).map(([p, signature]) => ({ t: 'prices', p: Number(p), signature })),
+        ]
+        if (query.includes('cross-pair:complete-blocks')) return [{ p: 197611, n: P1 - P0 }, { p: 197612, n: P2 - P1 - missingBlocks }]
+          .filter(r => r.p >= (q.from_block! < P1 ? 197611 : 197612))
+        if (query.includes('AS from_block')) return [{ from_block: P0 + 100, to_block: HEAD }]
+        reads.push({ base: q.base_id!, from: q.from_block!, to: q.to_block! })
+        return [[P0, 197611], [P1, 197612], [P2, 197701]].filter(([lo]) => lo! >= q.from_block! || lo === P2).flatMap(([, p]) =>
+          Array.from({ length: perPartition }, (_, i) => ({
+            price_partition: p, interval_start: new Date((p! % 100 * 40_000 + i) * DAY * 1000).toISOString().slice(0, 19).replace('T', ' '),
+            open: signatures[p!] ?? '1', high: '2', low: '1', close: '1', volume_buy: '1', volume_sell: '1', volume_total: '2',
+          }))).sort((a, b) => a.interval_start.localeCompare(b.interval_start))
+      },
+    }),
+  } as never
+  const query = (baseId = 5) => queryCrossPairCandles(client, { baseId, quoteId: 0, startTime: new Date(0), endTime: new Date(1e12), interval: '1d' })
+
+  beforeEach(() => {
+    resetHeldCrossCandlesForTests()
+    signatures = { 197611: '11', 197612: '12', 197701: '1' }
+    blocksVersion = '0'
+    missingBlocks = 0
+    reads = []
+    perPartition = 1
+  })
+
+  it('are read whole once, then only the newest partition is read', async () => {
+    const first = await query()
+    signatures[197701] = '1.5'
+    const second = await query()
+    // The first read starts at its partition's first block, not at the window's.
+    expect(reads.map(r => [r.from, r.to])).toEqual([[P0, HEAD], [P2, HEAD]])
+    expect(second.map(c => c.open).sort()).toEqual(['1.5', '11', '12'])
+    expect(first).toHaveLength(3)
+  })
+
+  it('are read again as soon as their parts change, from the first one that did', async () => {
+    await query()
+    signatures[197612] = '12.5'
+    expect((await query()).map(c => c.open)).toContain('12.5')
+    signatures[197611] = '11.5'
+    expect((await query()).map(c => c.open)).toContain('11.5')
+    expect(reads.map(r => r.from)).toEqual([P0, P1, P0])
+  })
+
+  it('are read again after a mutation of `blocks`, and never held while a block is missing', async () => {
+    missingBlocks = 1
+    await query()
+    await query()
+    missingBlocks = 0
+    await query()
+    await query()
+    blocksVersion = '7'
+    await query()
+    expect(reads.map(r => r.from)).toEqual([P0, P1, P1, P2, P0])
+  })
+
+  it('stay within the candle budget, dropping the pair read longest ago', async () => {
+    perPartition = HELD_CANDLES_MAX / 5
+    await query(5)
+    await query(6)
+    await query(5)
+    await query(7)
+    expect(heldCrossCandleCount()).toBeLessThanOrEqual(HELD_CANDLES_MAX)
+    reads = []
+    await query(5)
+    await query(6)
+    expect(reads.map(r => [r.base, r.from])).toEqual([[5, P2], [6, P0]])
   })
 })

@@ -29,7 +29,7 @@ import { bucketStart, overlayRouteCandles, pairPriceSource, queryRouteCandles, t
  * only trustworthy source of a block's time, which is also why the `ohlc_*`
  * repair path joins it. Nothing here may read `prices.block_timestamp`.
  *
- * COST is bounded by four things, none of them optional:
+ * COST is bounded by five things, none of them optional:
  *  - the block range, resolved once and applied to `prices.block_height`, its sort
  *    key. Filtering on `block_timestamp` alone reads every row the asset ever had:
  *    measured on a 2 h window, 3.65 M rows against 78 k with the bound. It is also
@@ -41,6 +41,9 @@ import { bucketStart, overlayRouteCandles, pairPriceSource, queryRouteCandles, t
  *    peaks at 1.44 GiB over full history, above this module's own ceiling; the
  *    grid is at most one row per candle the route will return, so ASOF binary-
  *    searches a handful of rows: same candles to the digit, 746 MiB and 3.43 s.
+ *  - reading a finished partition of `prices` once: its candles are held while its
+ *    parts stay the same (partitionedCandles), so a long window mostly reads its
+ *    newest partition.
  *  - MAX_CROSS_BLOCKS and the explicit per-query ceilings below, so a window wider
  *    than anything the chain holds is refused rather than read.
  */
@@ -119,6 +122,7 @@ export interface CrossCandle {
 }
 
 interface CrossRow {
+  price_partition: number | string
   interval_start: string
   open: string
   high: string
@@ -151,36 +155,35 @@ async function blockRange(
   return { from: Number(row.from_block), to: Number(row.to_block) }
 }
 
-export async function queryCrossPairCandles(
-  client: ClickHouseClient,
-  options: { baseId: number; quoteId: number; startTime: Date; endTime: Date; interval: OHLCVInterval },
-): Promise<CrossCandle[]> {
-  const startTime = toClickHouseDateTime(options.startTime)
-  const endTime = toClickHouseDateTime(options.endTime)
-  const range = await blockRange(client, startTime, endTime)
-  // A window the chain has no blocks in has no candles in it either — an empty
-  // series, the same answer a pre-listing window gets, not an error.
-  if (range == null) return []
-  const blocks = range.to - range.from + 1
-  if (blocks > MAX_CROSS_BLOCKS) throw new CrossWindowTooWideError(blocks)
+/** One bucket's cross candle over the blocks of one `prices` partition: a bucket spanning two partitions has a piece in each. */
+interface CrossPiece extends CrossCandle { partition: number }
 
+/** The per-block cross rate over [fromBlock, toBlock], aggregated per bucket and partition, in block order. */
+async function readCrossPieces(
+  client: ClickHouseClient,
+  options: { baseId: number; quoteId: number; interval: OHLCVInterval },
+  fromBlock: number,
+  toBlock: number,
+): Promise<CrossPiece[]> {
   const result = await client.query({
     query: `
       WITH grid AS (
-        -- One row per candle: the bucket, and the first block that falls in it.
-        -- Block time is strictly monotonic in height, so the ASOF match below —
-        -- the greatest bucket whose first block is at or before this one — names
-        -- exactly the bucket the block belongs to.
+        -- One row per candle and partition: the bucket, and the first block of the
+        -- partition that falls in it. Block time is strictly monotonic in height, so
+        -- the ASOF match below — the greatest row whose first block is at or before
+        -- this one — names exactly the bucket the block belongs to.
         SELECT
           ${INTERVAL_BUCKET[options.interval]} AS bucket,
+          ${PRICES_PARTITION_SQL} AS price_partition,
           {base_id:UInt32} AS anchor,
           min(block_height) AS bucket_first_block
         FROM price_data.blocks
         WHERE block_height BETWEEN {from_block:UInt32} AND {to_block:UInt32}
-        GROUP BY bucket
+        GROUP BY bucket, price_partition
       )
       SELECT
         g.bucket AS interval_start,
+        g.price_partition AS price_partition,
         argMin(${crossRatioSql}, base.block_height) AS open,
         max(${crossRatioSql}) AS high,
         min(${crossRatioSql}) AS low,
@@ -199,21 +202,14 @@ export async function queryCrossPairCandles(
         AND base.block_height BETWEEN {from_block:UInt32} AND {to_block:UInt32}
         AND quote.block_height BETWEEN {from_block:UInt32} AND {to_block:UInt32}
         AND quote.usd_price > 0
-      GROUP BY interval_start
-      -- A bucket straddling the window start would otherwise be emitted under its
-      -- full bucket timestamp while holding only the part inside the window, so its
-      -- open/low/volume would depend on the request. The USD candle views drop that
-      -- leading partial bucket; match them so every path answers one request with
-      -- the same first candle.
-      HAVING interval_start >= {start_time:DateTime}
-      ORDER BY interval_start
+      GROUP BY interval_start, price_partition
+      ORDER BY interval_start, price_partition
     `,
     query_params: {
       base_id: options.baseId,
       quote_id: options.quoteId,
-      from_block: range.from,
-      to_block: range.to,
-      start_time: startTime,
+      from_block: fromBlock,
+      to_block: toBlock,
     },
     // The decimal quotient must reach the caller as text; rendered as a JSON number
     // it would be parsed back as a double and lose the digits this path exists for.
@@ -227,6 +223,7 @@ export async function queryCrossPairCandles(
 
   const rows = await result.json<CrossRow>()
   return rows.map(r => ({
+    partition: Number(r.price_partition),
     intervalStart: Math.floor(new Date(`${r.interval_start.replace(' ', 'T')}Z`).getTime() / 1000),
     open: r.open,
     high: r.high,
@@ -236,6 +233,189 @@ export async function queryCrossPairCandles(
     volumeSell: r.volume_sell,
     volumeTotal: r.volume_total,
   }))
+}
+
+/** Decimal text as an integer at `scale` digits. */
+function scaled(text: string, scale: number): bigint {
+  const [whole, fraction = ''] = text.split('.')
+  return BigInt(whole + fraction.padEnd(scale, '0'))
+}
+const fractionDigits = (text: string): number => { const dot = text.indexOf('.'); return dot < 0 ? 0 : text.length - dot - 1 }
+const greater = (a: string, b: string): boolean => { const s = Math.max(fractionDigits(a), fractionDigits(b)); return scaled(a, s) > scaled(b, s) }
+/** The exact sum of two non-negative decimals, written as ClickHouse writes one (no trailing zeros). */
+function addDecimals(a: string, b: string): string {
+  const scale = Math.max(fractionDigits(a), fractionDigits(b))
+  const digits = (scaled(a, scale) + scaled(b, scale)).toString().padStart(scale + 1, '0')
+  return scale ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}`.replace(/\.?0+$/, '') : digits
+}
+
+/** Pieces in block order as whole candles: the first piece's open, the last one's close, the widest range, the summed volume. */
+export function joinCrossPieces(pieces: ReadonlyArray<CrossCandle & { partition?: number }>): CrossCandle[] {
+  const out: CrossCandle[] = []
+  for (const { partition: _, ...piece } of pieces) {
+    const last = out[out.length - 1]
+    if (last?.intervalStart !== piece.intervalStart) { out.push(piece); continue }
+    last.high = greater(piece.high, last.high) ? piece.high : last.high
+    last.low = greater(last.low, piece.low) ? piece.low : last.low
+    last.close = piece.close
+    last.volumeBuy = addDecimals(last.volumeBuy, piece.volumeBuy)
+    last.volumeSell = addDecimals(last.volumeSell, piece.volumeSell)
+    last.volumeTotal = addDecimals(last.volumeTotal, piece.volumeTotal)
+  }
+  return out
+}
+
+/* ---------------- finished partitions ---------------- */
+
+/** `prices` is partitioned by the month of a nominal 12-second clock over the height: 216,000 blocks for a 30-day month. */
+const PRICES_PARTITION_SQL = 'toYYYYMM(toDateTime(block_height * 12))'
+const partitionOf = (block: number): number => {
+  const d = new Date(block * 12_000)
+  return d.getUTCFullYear() * 100 + d.getUTCMonth() + 1
+}
+/** The first block of the partition `months` after the one named. */
+const partitionStart = (partition: number, months = 0): number =>
+  Date.UTC(Math.floor(partition / 100), (partition % 100) - 1 + months, 1) / 12_000
+
+/** The intervals whose pieces are held: a partition is at most 744 of the smallest one's candles. */
+const HELD_INTERVALS: ReadonlySet<OHLCVInterval> = new Set(['1h', '4h', '1d', '1w', '1M'])
+/** Candles held over all pairs (about 0.4 KiB each); the pair read longest ago goes first. */
+export const HELD_CANDLES_MAX = 50_000
+
+interface HeldPartition { signature: string; pieces: CrossPiece[] }
+const heldSeries = new Map<string, Map<number, HeldPartition>>()
+let heldCandles = 0
+const weight = (h: HeldPartition | undefined): number => (h ? h.pieces.length + 1 : 0)
+/** Partitions whose every block is in `blocks`, per version of that table (see partitionSignatures). */
+let completeBlocks = { version: '', partitions: new Set<number>() }
+
+export function resetHeldCrossCandlesForTests(): void {
+  heldSeries.clear()
+  heldCandles = 0
+  completeBlocks = { version: '', partitions: new Set() }
+}
+export const heldCrossCandleCount = (): number => heldCandles
+
+/**
+ * What the pieces of a partition depend on. For `prices`, the names and checksums
+ * of its active parts: a part never changes, so an insert, a replacement not merged
+ * yet, the merge that later drops the replaced row and a delete each show here.
+ * For `blocks`, which only places a block in its bucket, the newest mutation: once
+ * a partition's blocks are all present (allBlocksPresent) no insert can move a
+ * bucket's first block.
+ */
+async function partitionSignatures(client: ClickHouseClient): Promise<{ prices: Map<number, string>; blocks: string }> {
+  const res = await client.query({
+    query: `-- cross-pair:partitions
+      SELECT table AS t, if(t = 'prices', toUInt32OrZero(splitByChar('-', partition_id)[-1]), 0) AS p,
+        if(t = 'prices',
+          toString(cityHash64(arraySort(groupArray((name, hash_of_all_files))))),
+          toString(max(toUInt64OrZero(splitByChar('_', name)[5])))) AS signature
+      FROM system.parts
+      WHERE database = 'price_data' AND table IN ('prices', 'blocks') AND active
+      GROUP BY t, p`,
+    format: 'JSONEachRow',
+  })
+  const rows = await res.json<{ t: string; p: number; signature: string }>()
+  return {
+    prices: new Map(rows.filter(r => r.t === 'prices').map(r => [Number(r.p), r.signature])),
+    blocks: rows.find(r => r.t === 'blocks')?.signature ?? '',
+  }
+}
+
+/** Which of `partitions` have every one of their blocks in `blocks`. */
+async function allBlocksPresent(client: ClickHouseClient, partitions: readonly number[], version: string): Promise<ReadonlySet<number>> {
+  if (completeBlocks.version !== version) completeBlocks = { version, partitions: new Set() }
+  const known = completeBlocks.partitions
+  const unknown = partitions.filter(p => !known.has(p))
+  if (unknown.length) {
+    const res = await client.query({
+      query: `-- cross-pair:complete-blocks
+        SELECT ${PRICES_PARTITION_SQL} AS p, uniqExact(block_height) AS n
+        FROM price_data.blocks WHERE block_height BETWEEN {from_block:UInt32} AND {to_block:UInt32} GROUP BY p`,
+      query_params: { from_block: partitionStart(unknown[0]!), to_block: partitionStart(unknown[unknown.length - 1]!, 1) - 1 },
+      format: 'JSONEachRow',
+    })
+    for (const r of await res.json<{ p: number; n: number | string }>()) {
+      const p = Number(r.p)
+      if (Number(r.n) === partitionStart(p, 1) - partitionStart(p)) known.add(p)
+    }
+  }
+  return known
+}
+
+/**
+ * The pieces of [range.from, range.to] and, before them, the rest of the first
+ * partition's. Every partition before the newest one is held per pair and interval
+ * for as long as its signature stands; the read starts at the first partition that
+ * is not held. The signatures are read BEFORE the data, so a change landing in
+ * between is stored under the old one and read again next time.
+ */
+async function partitionedCandles(
+  client: ClickHouseClient,
+  options: { baseId: number; quoteId: number; interval: OHLCVInterval },
+  range: { from: number; to: number },
+): Promise<CrossPiece[]> {
+  const newest = partitionOf(range.to)
+  const finished: number[] = []
+  for (let p = partitionOf(range.from); p < newest; p = partitionOf(partitionStart(p, 1))) finished.push(p)
+  const signatures = await partitionSignatures(client)
+  const signatureOf = (p: number) => `${signatures.blocks}|${signatures.prices.get(p) ?? ''}`
+
+  const key = `${options.baseId}:${options.quoteId}:${options.interval}`
+  const before = heldSeries.get(key)
+  const held: CrossPiece[] = []
+  let firstRead = 0
+  for (; firstRead < finished.length; firstRead++) {
+    const h = before?.get(finished[firstRead]!)
+    if (h?.signature !== signatureOf(finished[firstRead]!)) break
+    held.push(...h.pieces)
+  }
+  const missing = finished.slice(firstRead)
+  const complete = missing.length ? await allBlocksPresent(client, missing, signatures.blocks) : new Set<number>()
+  const from = missing.length ? partitionStart(missing[0]!) : Math.max(range.from, partitionStart(newest))
+  const read = await readCrossPieces(client, options, from, range.to)
+
+  // Another request may have changed or dropped this pair's series meanwhile.
+  const series = heldSeries.get(key) ?? new Map<number, HeldPartition>()
+  for (const p of missing) {
+    const fresh = complete.has(p) ? { signature: signatureOf(p), pieces: read.filter(r => r.partition === p) } : undefined
+    heldCandles += weight(fresh) - weight(series.get(p))
+    if (fresh) series.set(p, fresh)
+    else series.delete(p)
+  }
+  heldSeries.delete(key)
+  if (series.size) heldSeries.set(key, series)
+  for (const [oldest, partitions] of heldSeries) {
+    if (heldCandles <= HELD_CANDLES_MAX) break
+    heldSeries.delete(oldest)
+    for (const h of partitions.values()) heldCandles -= weight(h)
+  }
+  return [...held, ...read]
+}
+
+export async function queryCrossPairCandles(
+  client: ClickHouseClient,
+  options: { baseId: number; quoteId: number; startTime: Date; endTime: Date; interval: OHLCVInterval },
+): Promise<CrossCandle[]> {
+  const range = await blockRange(client, toClickHouseDateTime(options.startTime), toClickHouseDateTime(options.endTime))
+  // A window the chain has no blocks in has no candles in it either — an empty
+  // series, the same answer a pre-listing window gets, not an error.
+  if (range == null) return []
+  const blocks = range.to - range.from + 1
+  if (blocks > MAX_CROSS_BLOCKS) throw new CrossWindowTooWideError(blocks)
+
+  const holds = HELD_INTERVALS.has(options.interval) && partitionOf(range.from) !== partitionOf(range.to)
+  const pieces = holds
+    ? await partitionedCandles(client, options, range)
+    : await readCrossPieces(client, options, range.from, range.to)
+  // A bucket straddling the window start would otherwise be emitted under its
+  // full bucket timestamp while holding only the part inside the window, so its
+  // open/low/volume would depend on the request. The USD candle views drop that
+  // leading partial bucket; match them so every path answers one request with
+  // the same first candle.
+  const start = Math.floor(options.startTime.getTime() / 1000)
+  return joinCrossPieces(pieces.filter(p => p.intervalStart >= start))
 }
 
 /**

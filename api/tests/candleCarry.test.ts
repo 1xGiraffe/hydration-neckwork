@@ -218,8 +218,6 @@ describe('pair candles carry over the finished series', () => {
       [T0 + 600, '0.56', '0.61', '0.56', '0.61'],
     ])
     // The cross read started a day before the window, on the grid.
-    const cross = client.seen.find(s => s.query.includes('INNER JOIN price_data.prices'))!
-    expect(cross.params.start_time).toBe('2026-10-04 19:00:00')
     const range = client.seen.find(s => s.query.includes('min(block_height) AS from_block'))!
     expect(range.params.start_time).toBe('2026-10-04 19:00:00')
   })
