@@ -277,6 +277,8 @@ export function groupRouteRows(
 
 /** The most blocks of not-yet-folded tail folded on request; a longer gap is served from its newest blocks. */
 export const ROUTE_TAIL_MAX_BLOCKS = 900
+/** How far back from now a window may end and still read the tail. */
+const TAIL_WINDOW_SECONDS = 3_600
 // One pair's tail fold is keyed by the tail's head, so this only bounds how long a
 // pair nobody asks for again stays in memory.
 const TAIL_PAIR_TTL_MS = 30_000
@@ -294,16 +296,18 @@ const chTime = (sec: number) => new Date(sec * 1000).toISOString().slice(0, 19).
 // EVM logs alike) has flushed — what the tail fold reads. A process with a head
 // push (the api's SSE poller) publishes each head it is about to broadcast as a
 // floor, so a refetch racing the push is never served the probe's older head.
-let pushedRawHead = 0
+let seenRawHead = 0
 export function publishRouteTailHead(head: number): void {
-  if (head > pushedRawHead) pushedRawHead = head
+  if (head > seenRawHead) seenRawHead = head
 }
+async function probeRawHead(client: ClickHouseClient): Promise<number> {
+  const res = await client.query({ query: `SELECT max(last_block) AS h FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live'`, format: 'JSONEachRow' })
+  return Number((await res.json<{ h: number | null }>())[0]?.h ?? 0)
+}
+/** The checkpoint only grows, so a failed probe answers the newest one seen (0: none yet). */
 async function rawHead(client: ClickHouseClient): Promise<number> {
-  const probed = await cached('pair-route:raw-head', HEAD_PROBE_MS, async () => {
-    const res = await client.query({ query: 'SELECT max(last_block) AS h FROM price_data.raw_ingestion_state', format: 'JSONEachRow' })
-    return Number((await res.json<{ h: number | null }>())[0]?.h ?? 0)
-  }).catch(() => 0)
-  return Math.max(probed, pushedRawHead)
+  publishRouteTailHead(await cached('pair-route:raw-head', HEAD_PROBE_MS, () => probeRawHead(client)).catch(() => 0))
+  return seenRawHead
 }
 
 /** The price pipeline's head: its newest fully written block and that block's timestamp (unix seconds). */
@@ -317,12 +321,12 @@ export const PRICE_HEAD_SQL = `SELECT block_height AS b, toUnixTimestamp(block_t
  * The newest block the price pipeline has fully written (main-live writes a
  * block's `blocks` row after its prices, candles and swaps), with its timestamp.
  * The pipeline follows the FINALIZED chain, so every block at or below it is final
- * and indexed: a bucket that ended at or before `time` holds every block it will
- * ever hold. This — never wall clock — is what makes a bucket CLOSED for every
- * candle reader that promises closed buckets: a bucket's blocks finalize ~46 s after
- * it ends, so a wall-clock clamp publishes a candle that is still missing its last
- * blocks and revises it afterwards. The route tail reads the raw pipeline, which
- * the price pipeline itself reads from, so it is at or past this head too.
+ * and priced: a bucket that ended at or before `time` holds every price it will ever
+ * hold. This — never wall clock — is what makes a bucket of USD candles or per-block
+ * cross rates CLOSED: a bucket's blocks finalize ~46 s after it ends, so a wall-clock
+ * clamp publishes a candle that is still missing its last blocks and revises it
+ * afterwards. A reader that also takes anything from the raw pipeline (route prices,
+ * swap legs, pool logs) closes its buckets by settledHead instead.
  */
 export function pricePipelineHead(client: ClickHouseClient): Promise<PriceHead> {
   return cached('pair-route:price-head', HEAD_PROBE_MS, async () => {
@@ -330,6 +334,78 @@ export function pricePipelineHead(client: ClickHouseClient): Promise<PriceHead> 
     const r = (await res.json<{ b: number | string; t: number | string }>())[0]
     return { block: Number(r?.b ?? 0), time: Number(r?.t ?? 0) }
   })
+}
+
+/**
+ * The newest block BOTH pipelines have fully written, with its timestamp. They index
+ * the chain independently and either can be a few blocks behind the other, so a
+ * bucket built from both is whole only once each has passed its end. A raw pipeline
+ * that stands still holds this head back (nothing closes) while the price head, and
+ * with it the open buckets, moves on. Time 0 — no bucket is closed — while no raw
+ * checkpoint is known.
+ */
+export async function settledHead(client: ClickHouseClient, price: PriceHead): Promise<PriceHead> {
+  const raw = await rawHead(client)
+  if (raw >= price.block) return price
+  if (!raw) return { block: 0, time: 0 }
+  const time = await cached(`pair-route:block-time:${raw}`, 60_000, async () => {
+    const res = await client.query({
+      query: 'SELECT toUnixTimestamp(block_timestamp) AS settled_time FROM price_data.blocks WHERE block_height = {b:UInt32} LIMIT 1',
+      query_params: { b: raw },
+      format: 'JSONEachRow',
+    })
+    return Number((await res.json<{ settled_time: number | string }>())[0]?.settled_time ?? 0)
+  })
+  return { block: raw, time }
+}
+
+/** What the route fold has written, by its hour watermarks. */
+interface FoldReach {
+  /** Every block up to this one is folded: its hour, and all the known hours before it. */
+  through: PriceHead
+  /** The newest folded block's timestamp, holes before it or not. */
+  newestTime: number
+}
+// Wide enough to see a hole an outage left; an older hour is folded or never will be.
+const FOLD_REACH_DAYS = 7
+/** Null while the fold has written nothing in those days. */
+function foldReach(client: ClickHouseClient): Promise<FoldReach | null> {
+  return cached('pair-route:folded', HEAD_PROBE_MS, async () => {
+    const res = await client.query({
+      query: `-- pair-route:folded
+        SELECT toUnixTimestamp(hour) AS h, max(der_last_block) AS b, toUnixTimestamp(max(der_last_ts)) AS t, max(maxb) AS maxb
+        FROM price_data.pair_route_hour_watermarks
+        WHERE hour >= now() - INTERVAL ${FOLD_REACH_DAYS} DAY
+        GROUP BY hour HAVING maxb > 0 ORDER BY hour`,
+      format: 'JSONEachRow',
+    })
+    const hours = (await res.json<{ h: number; b: number; t: number; maxb: number }>())
+      .map(r => ({ h: Number(r.h), b: Number(r.b), t: Number(r.t), whole: Number(r.b) >= Number(r.maxb) }))
+    const newestTime = Math.max(0, ...hours.filter(r => r.b > 0).map(r => r.t))
+    if (!newestTime) return null
+    const open = hours.findIndex(r => !r.whole)
+    const first = open < 0 ? hours.length - 1 : open
+    const at = hours[first]!
+    // An hour nothing was folded in: the fold reaches the end of the one before it.
+    const through = at.b > 0 ? { block: at.b, time: at.t } : { block: hours[first - 1]?.b ?? 0, time: at.h }
+    return { through, newestTime }
+  })
+}
+
+/**
+ * `head`, held back to where route prices can be stated: past it neither the fold nor
+ * the live tail covers a bucket, so its candle is a fallback the fold will replace.
+ * The tail takes over from the fold only while it reaches back to it, and only windows
+ * ending within the hour read it. Coverage is per hour, not per pair: a pair without a
+ * route closes like any other. With no fold at all there is nothing to wait for.
+ */
+export async function settledRouteHead(client: ClickHouseClient, head: PriceHead): Promise<PriceHead> {
+  const reach = await foldReach(client)
+  if (!reach || head.block <= reach.through.block) return head
+  // A margin for the head and the clock moving on before the tail is built.
+  const joined = seenRawHead - reach.through.block <= ROUTE_TAIL_MAX_BLOCKS - 100
+    && reach.through.time >= Date.now() / 1000 - TAIL_WINDOW_SECONDS + 60
+  return joined ? head : { block: reach.through.block, time: Math.min(reach.through.time, head.time) }
 }
 
 /**
@@ -352,22 +428,29 @@ export function resetRouteTailForTests(): void {
   tailBuilt = null
   tailBuilding = null
   tailHistories = null
-  pushedRawHead = 0
+  seenRawHead = 0
 }
 
 /**
- * The unfolded tail's shared inputs (every priced asset, all pools) at the raw head,
- * or at `floor` when the caller needs a newer one; null when there is no tail.
+ * The unfolded tail's shared inputs (every priced asset, all pools) at the raw head;
+ * null when there is no tail. `floor` is a block the caller has seen indexed: a probe
+ * older than it is taken again, but the tail never claims a block the raw pipeline
+ * has not written whole. `through` is the last block the caller calls settled: a tail
+ * short of it is an error, not an answer.
  *
  * Keyed on the head, not on a timer: the build (~110 ms, ~47 MiB) runs once per
  * head that a request reaches and is reused until the head moves, so a candle is
  * route-priced up to a new block as soon as anyone asks after it lands. Single
  * flight: concurrent requests for one head share one build, and a build for a
  * newer head serves every request for an older one. A failed build serves the last
- * good tail rather than failing the candles.
+ * good tail, where it reaches `through`, rather than failing the candles.
  */
-export async function tailInputsAt(client: ClickHouseClient, floor = 0, build: (head: number) => Promise<TailInputs | null> = h => buildTail(client, h)): Promise<TailInputs | null> {
-  const head = Math.max(await rawHead(client), floor)
+export async function tailInputsAt(client: ClickHouseClient, floor = 0, build: (head: number) => Promise<TailInputs | null> = h => buildTail(client, h), through = 0): Promise<TailInputs | null> {
+  let head = await rawHead(client)
+  if (head < floor) {
+    publishRouteTailHead(await probeRawHead(client).catch(() => 0))
+    head = seenRawHead
+  }
   if (!head) return tailBuilt?.value ?? null
   if (tailBuilt && tailBuilt.head >= head) return tailBuilt.value
   if (!tailBuilding || tailBuilding.head < head) {
@@ -380,7 +463,7 @@ export async function tailInputsAt(client: ClickHouseClient, floor = 0, build: (
   try {
     return await tailBuilding.promise
   } catch (error) {
-    if (tailBuilt) return tailBuilt.value
+    if (tailBuilt && tailBuilt.head >= through) return tailBuilt.value
     throw error
   }
 }
@@ -422,18 +505,20 @@ async function tailHistorySources(client: ClickHouseClient): Promise<FoldHistory
 
 /** The tail's inputs folded from the fold's coverage up to `keyHead` (never past it: blocks above are not fully flushed). */
 async function buildTail(client: ClickHouseClient, keyHead: number): Promise<TailInputs | null> {
+  const reach = await foldReach(client)
+  // No fold coverage within a day: the fold is down, and serving a day of tail
+  // per request is not the bound this exists under.
+  if (!reach || reach.newestTime < Date.now() / 1000 - 86_400) return null
   const res = await client.query({
     query: `-- pair-route:tail-bounds
-      SELECT (SELECT max(der_last_block) FROM price_data.pair_route_hour_watermarks WHERE hour >= now() - INTERVAL 1 DAY) AS cov,
-             (SELECT least(max(block_height), {head:UInt32}) FROM price_data.raw_block_snapshots) AS head`,
+      SELECT least(max(block_height), {head:UInt32}) AS head FROM price_data.raw_block_snapshots`,
     query_params: { head: keyHead },
     format: 'JSONEachRow',
   })
-  const [b] = await res.json<{ cov: number | string; head: number | string }>()
-  const cov = Number(b?.cov ?? 0), head = Number(b?.head ?? 0)
-  // No fold coverage within a day: the fold is down, and serving a day of tail
-  // per request is not the bound this exists under.
-  if (!cov || !head || head <= cov) return null
+  // From where the fold is whole, not from its newest hour: an hour skipped in between
+  // is the tail's to cover, as far as it reaches.
+  const cov = reach.through.block, head = Number((await res.json<{ head: number | string }>())[0]?.head ?? 0)
+  if (!head || head <= cov) return null
   const from = Math.max(cov + 1, head - ROUTE_TAIL_MAX_BLOCKS + 1)
   const [pricedRes, reserves, firstRes] = await Promise.all([
     client.query({
@@ -469,8 +554,8 @@ async function buildTail(client: ClickHouseClient, keyHead: number): Promise<Tai
 /** The unfolded tail for one pair: its 5-minute rows (oriented lo/hi) and the tail's own coverage. */
 export interface RouteTail { rows: PairRouteRow[]; coverage: RouteCoverage; buckets: number[] }
 
-async function routeTail(client: ClickHouseClient, lo: number, hi: number, floor = 0): Promise<RouteTail | null> {
-  const tail = await tailInputsAt(client, floor)
+async function routeTail(client: ClickHouseClient, lo: number, hi: number, floor = 0, through = 0): Promise<RouteTail | null> {
+  const tail = await tailInputsAt(client, floor, undefined, through)
   if (!tail) return null
   const { foldHour } = await fold()
   return cached(`pair-route:tail:${lo}:${hi}:${tail.from}:${tail.head}`, TAIL_PAIR_TTL_MS, async () => {
@@ -547,6 +632,14 @@ export function mergeCoverage(a: RouteCoverage, b: RouteCoverage): RouteCoverage
   return out
 }
 
+/** What a reader of route prices knows of the heads. */
+export interface RouteReadHeads {
+  /** A block the reader has seen indexed: the tail is built on a raw head probed no earlier. */
+  headFloor?: number
+  /** The settledHead block the reader calls buckets closed by: the read fails rather than miss a block up to it. */
+  settledBlock?: number
+}
+
 /**
  * The route-priced buckets of `base` quoted in `quote` within [startTime, endTime):
  * buckets whose start lies in the window, keyed by bucket start. Empty when the
@@ -555,7 +648,7 @@ export function mergeCoverage(a: RouteCoverage, b: RouteCoverage): RouteCoverage
  */
 export async function queryRouteCandles(
   client: ClickHouseClient,
-  options: { baseId: number; quoteId: number; startTime: Date; endTime: Date; interval: OHLCVInterval; headFloor?: number },
+  options: RouteReadHeads & { baseId: number; quoteId: number; startTime: Date; endTime: Date; interval: OHLCVInterval },
 ): Promise<RouteCandles> {
   const { baseId, quoteId, interval } = options
   if (baseId === quoteId) return new Map()
@@ -570,6 +663,12 @@ export async function queryRouteCandles(
   const iv = SOURCE_IV[interval]
   const params = { lo, hi, start: chTime(readStart), end: chTime(readEnd) }
   const settings = { max_threads: 4, max_memory_usage: '1000000000' }
+  // The live tail, for a window reaching into the last hour. It is taken BEFORE the
+  // stored rows: it starts where the fold stood when it was built, so stored rows read
+  // later reach at least that far, and a fold landing in between leaves no gap.
+  const tail = endSec > Date.now() / 1000 - TAIL_WINDOW_SECONDS
+    ? await routeTail(client, lo, hi, options.headFloor ?? 0, options.settledBlock ?? 0)
+    : null
   const [rowsRes, covRes] = await Promise.all([
     client.query({ query: routeCandlesSql(iv), query_params: params, clickhouse_settings: settings, format: 'JSONEachRow' }),
     // Coverage is per hour: from the hour the window starts in, or a window opening
@@ -579,15 +678,9 @@ export async function queryRouteCandles(
   let rows = await rowsRes.json<StoredRow>()
   let coverage: RouteCoverage = new Map((await covRes.json<{ h: number; lt: number; full: number }>())
     .map(r => [Number(r.h), { lt: Number(r.lt), full: Boolean(Number(r.full)) }]))
-  // The live tail, for a window reaching into the last hour.
-  if (endSec > Date.now() / 1000 - 3_600) {
-    // `headFloor`: a block the caller has already seen indexed (the closed-candle
-    // clamp's head), which the tail must reach so its last bucket is whole.
-    const tail = await routeTail(client, lo, hi, options.headFloor ?? 0)
-    if (tail) {
-      rows = mergeTailRows(rows, tail, iv)
-      coverage = mergeCoverage(coverage, tail.coverage)
-    }
+  if (tail) {
+    rows = mergeTailRows(rows, tail, iv)
+    coverage = mergeCoverage(coverage, tail.coverage)
   }
   const grouped = groupRouteRows(interval, rows, baseId === lo, coverage, { start: readStart, end: readEnd })
   for (const t of [...grouped.keys()]) if (t < startSec || t >= endSec) grouped.delete(t)

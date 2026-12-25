@@ -31,7 +31,6 @@ import {
   keptTradeRowsSql,
   runAccountTradeVolume,
   ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE,
-  INGEST_SETTLE_SECONDS,
   POOL_SWAP_HOURLY_FOLD,
   POOL_VOLUME_HOURLY_FOLD,
   PRICED_FLOOR_SQL,
@@ -58,7 +57,7 @@ import {
 import { AAVE_COLLECTOR, TREASURY_H160, buildRevenueEventRowsSql, reserveAssetIdSql } from '../services/revenueStreams.ts'
 import { uniswapV3RealizationsSql } from '../services/uniswapV3Attribution.ts'
 import { accountTradeVolumeSourceAssetsSql, accountTradeVolumeSourceFilterSql } from '../services/accountTradeVolume.ts'
-import { hourLegsPredicate } from '../services/volumeHourly.ts'
+import { INGEST_SETTLE_SECONDS, hourLegsPredicate } from '../services/volumeHourly.ts'
 import { valuationRegistryFingerprintSql } from '../services/valuation.ts'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../services/explorerAssets.ts'
 

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
 
 // Contract tests for GET /v1/prices/pair. The candle views are parameterised
@@ -79,7 +79,7 @@ const NO_PAIR_VOLUME = { pairVolumeUsd: '0', volumeBase: '0', volumeQuote: '0' }
 
 interface Seen { query: string; params: Record<string, unknown> }
 
-function fakeClient(overrides: { candles?: Record<number, Row[]>; cross?: unknown[]; route?: Row[]; coverage?: Row[]; headTime?: number; headBlock?: () => number; pairVolume?: Row[]; pairVolumeTail?: Row[]; storedThrough?: number } = {}) {
+function fakeClient(overrides: { candles?: Record<number, Row[]>; cross?: unknown[]; route?: Row[]; coverage?: Row[]; headTime?: number | (() => number); headBlock?: () => number; raw?: () => { block: number; time: number }; pairVolume?: Row[]; pairVolumeTail?: Row[]; storedThrough?: number; v3Swaps?: Array<{ b: number; t: number; legs: boolean }>; folded?: () => Row[] } = {}) {
   const seen: Seen[] = []
   const byAsset: Record<number, Row[]> = overrides.candles ?? { 5: DOT_CANDLES, 0: HDX_CANDLES }
   const client = {
@@ -90,13 +90,25 @@ function fakeClient(overrides: { candles?: Record<number, Row[]>; cross?: unknow
       if (query.includes('FROM price_data.assets FINAL')) return queryResult(ASSET_ROWS)
       // The price pipeline's head: by default as fresh as the wall clock, so the
       // closed-bucket clamp is the old one unless a test lags the head.
-      if (query.includes('AS b, toUnixTimestamp(block_timestamp) AS t')) return queryResult([{ b: overrides.headBlock?.() ?? 1_000, t: overrides.headTime ?? Math.floor(Date.now() / 1000) }] as never)
+      if (query.includes('AS b, toUnixTimestamp(block_timestamp) AS t')) return queryResult([{ b: overrides.headBlock?.() ?? 1_000, t: (typeof overrides.headTime === 'function' ? overrides.headTime() : overrides.headTime) ?? Math.floor(Date.now() / 1000) }] as never)
+      // The raw pipeline's checkpoint: level with the price head unless a test holds it back.
+      if (query.includes('raw_ingestion_state')) return queryResult([{ h: overrides.raw?.().block ?? overrides.headBlock?.() ?? 1_000 }] as never)
+      if (query.includes('AS settled_time')) return queryResult([{ settled_time: params.b === overrides.raw?.().block ? overrides.raw!().time : 0 }] as never)
       if (query.includes('Bonds.TokenCreated')) return queryResult([])
       // The cross path resolves its block range first, then joins the two legs.
       if (query.includes('min(block_height) AS from_block')) return queryResult([{ from_block: 1, to_block: 1_000 }] as never)
       if (query.includes('INNER JOIN price_data.prices')) return queryResult((overrides.cross ?? CROSS_ROWS) as never)
+      // No fold coverage within a day: the route tail is empty.
+      if (query.includes('-- pair-route:tail-bounds')) return queryResult([])
       if (query.includes('-- pair-route:candles')) return queryResult(overrides.route ?? [])
       if (query.includes('-- pair-route:coverage')) return queryResult(overrides.coverage ?? [])
+      // The route fold's hours: none unless a test states them.
+      if (query.includes('-- pair-route:folded')) return queryResult(overrides.folded?.() ?? [])
+      // Uniswap v3 swaps of the pools, with or without the legs the job writes for them.
+      if (query.includes('-- pair-volume:v3-')) {
+        const swap = (overrides.v3Swaps ?? []).find(s => s.b > Number(params.from) && s.b <= Number(params.to) && (query.includes('v3-swaps') || !s.legs))
+        return queryResult([{ b: swap?.b ?? 0, t: swap?.t ?? 0 }])
+      }
       // The pair volume: the fold's rows for the pair, how far the fold reaches, and the unfolded tail.
       if (query.includes('-- pair-volume:stored-through')) return queryResult([{ t: overrides.storedThrough ?? 0 }] as never)
       if (query.includes('-- pair-volume:stored')) return queryResult(overrides.pairVolume ?? [])
@@ -540,6 +552,211 @@ describe('GET /v1/prices/pair open bucket per head', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+// Prices come from the price pipeline, route prices and the pair volume's legs from
+// the raw one, and either can be a few blocks behind the other: a bucket is closed
+// only once both have passed its end.
+describe('GET /v1/prices/pair while the raw pipeline is behind', () => {
+  const at = (t: string) => Date.parse(`2026-08-17T${t}Z`) / 1000
+  const cross = (t: string, close: string) => ({ ...CROSS_ROWS[0]!, interval_start: `2026-08-17 ${t}`, open: '200', high: '300', low: '100', close })
+  const tailOf = (items: Array<{ timestamp: string; close: string; closed: boolean }>, n: number) => items.slice(-n).map(c => [c.timestamp.slice(11, 16), c.close, c.closed])
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { resetRouteTailForTests } = await import('../../src/services/pairPriceSource.ts')
+    resetRouteTailForTests()
+  })
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+
+  for (const source of ['usd-ratio', 'route']) {
+    it(`serves a bucket as open, and never stores it as closed, until the raw pipeline has passed its end too (${source})`, async () => {
+      vi.stubEnv('PAIR_PRICE_SOURCE', source)
+      vi.setSystemTime(at('12:00:50') * 1000)
+      // Three blocks behind at the 12:00 close: 11:55 still lacks its last blocks.
+      let raw = { block: 998, time: at('11:59:56') }
+      const rows = [cross('11:50:00', '210'), cross('11:55:00', '220'), cross('12:00:00', '230')]
+      const volume = [{ asset_lo: 0, asset_hi: 5, t: at('11:55:00'), v: '7', v_lo_in: '7', a_lo: '1', a_hi: '1' }]
+      const app2 = await freshApp(fakeClient({ cross: rows, headTime: at('12:00:02'), headBlock: () => 1_001, raw: () => raw, pairVolumeTail: volume as never }))
+      try {
+        const url = '/v1/prices/pair?assetIn=5&assetOut=0&bucket=5m&from=2026-08-17T11:50:00Z'
+        const behind = await app2.inject(url)
+        expect(tailOf(behind.json().items, 3)).toEqual([['11:50', '210', true], ['11:55', '220', false], ['12:00', '230', false]])
+        expect(behind.headers['cache-control']).toBe('public, max-age=2')
+        const past = await app2.inject(`${url}&to=2026-08-17T11:55:00Z`)
+        expect(tailOf(past.json().items, 1)).toEqual([['11:55', '220', false]])
+        expect(past.headers['cache-control']).toBe('public, max-age=2')
+
+        // The raw pipeline writes the missing blocks at the same price head.
+        raw = { block: 1_001, time: at('12:00:02') }
+        rows[1] = cross('11:55:00', '225')
+        volume[0]!.v = '9'
+        vi.setSystemTime(at('12:00:52') * 1000)
+        const whole = await app2.inject(url)
+        expect(tailOf(whole.json().items, 3)).toEqual([['11:50', '210', true], ['11:55', '225', true], ['12:00', '230', false]])
+        expect(whole.json().items.at(-2).pairVolumeUsd).toBe('9')
+        const closedOnly = await app2.inject(`${url}&to=2026-08-17T11:55:00Z`)
+        expect(tailOf(closedOnly.json().items, 1)).toEqual([['11:55', '225', true]])
+        expect(closedOnly.headers['cache-control']).toBe('public, max-age=300')
+      } finally {
+        await app2.close()
+      }
+    })
+
+    it(`keeps serving fresh open buckets while the raw pipeline stands still (${source})`, async () => {
+      vi.stubEnv('PAIR_PRICE_SOURCE', source)
+      vi.setSystemTime(at('12:10:50') * 1000)
+      let block = 1_300
+      const rows = [cross('11:50:00', '210'), cross('11:55:00', '220'), cross('12:00:00', '230'), cross('12:05:00', '240'), cross('12:10:00', '250')]
+      const app2 = await freshApp(fakeClient({ cross: rows, headTime: () => at('12:10:02') + 2 * (block - 1_300), headBlock: () => block, raw: () => ({ block: 998, time: at('11:59:56') }) }))
+      try {
+        for (const from of ['11:50:00', '12:05:00']) {
+          const url = `/v1/prices/pair?assetIn=5&assetOut=0&bucket=5m&from=2026-08-17T${from}Z`
+          const first = await app2.inject(url)
+          expect(tailOf(first.json().items, 2)).toEqual([['12:05', '240', false], ['12:10', rows[4]!.close, false]])
+          block++
+          rows[4] = cross('12:10:00', String(250 + block))
+          vi.setSystemTime(Date.now() + 2_000)
+          const second = await app2.inject(url)
+          expect(tailOf(second.json().items, 1)).toEqual([['12:10', String(250 + block), false]])
+        }
+        const all = (await app2.inject('/v1/prices/pair?assetIn=5&assetOut=0&bucket=5m&from=2026-08-17T11:50:00Z')).json().items
+        expect(all.map((c: { closed: boolean }) => c.closed)).toEqual([true, false, false, false, false])
+      } finally {
+        await app2.close()
+      }
+    })
+  }
+
+  it('judges USD candles by both heads too, and shares an answer that ends before `from` for a moment only', async () => {
+    vi.setSystemTime(at('12:00:50') * 1000)
+    const candle = (t: string, close: string) => ({ asset_id: 5, interval_start: `2026-08-17 ${t}`, open: '4', high: '5', low: '3', close, volume_total: '1' })
+    const app2 = await freshApp(fakeClient({ candles: { 5: [candle('11:55:00', '4.2'), candle('12:00:00', '4.3')] }, headTime: at('12:00:02'), headBlock: () => 1_001, raw: () => ({ block: 998, time: at('11:59:56') }) }))
+    try {
+      const res = await app2.inject('/v1/prices/pair?assetIn=5&assetOut=10&bucket=5m&from=2026-08-17T11:55:00Z')
+      expect(tailOf(res.json().items, 2)).toEqual([['11:55', '4.2', false], ['12:00', '4.3', false]])
+      // The next bucket has no block yet; it will have one within the minute.
+      const next = await app2.inject('/v1/prices/pair?assetIn=5&assetOut=10&bucket=5m&from=2026-08-17T12:05:00Z')
+      expect(next.json().items).toEqual([])
+      expect(next.headers['cache-control']).toBe('public, max-age=2')
+    } finally {
+      await app2.close()
+    }
+  })
+})
+
+describe('GET /v1/prices/pair while a job has not caught up with the blocks', () => {
+  const at = (t: string) => Date.parse(`2026-08-17T${t}Z`) / 1000
+  const cross = (t: string, close: string) => ({ ...CROSS_ROWS[0]!, interval_start: `2026-08-17 ${t}`, open: '200', high: '300', low: '100', close })
+  type Item = { timestamp: string; close: string; closed: boolean; pairVolumeUsd: string }
+  const read = async (a: FastifyInstance, window: string) => {
+    const res = await a.inject(`/v1/prices/pair?assetIn=5&assetOut=0&bucket=5m&${window}`)
+    return { items: res.json().items as Item[], shared: res.headers['cache-control'] }
+  }
+  const flags = (items: Item[]) => items.map(c => [c.timestamp.slice(11, 16), c.closed])
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.stubEnv('PAIR_PRICE_SOURCE', 'route')
+    const { resetRouteTailForTests } = await import('../../src/services/pairPriceSource.ts')
+    resetRouteTailForTests()
+  })
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+
+  const rows = [cross('11:50:00', '210'), cross('11:55:00', '220'), cross('12:00:00', '230')]
+  const PAST = 'from=2026-08-17T11:50:00Z&to=2026-08-17T11:55:00Z'
+
+  it('keeps a bucket open while a Uniswap v3 swap in it has no legs, and closes it with them', async () => {
+    vi.setSystemTime(at('12:00:50') * 1000)
+    const v3Swaps = [{ b: 960, t: at('11:58:00'), legs: false }]
+    const volume = [{ asset_lo: 0, asset_hi: 5, t: at('11:55:00'), v: '7', v_lo_in: '7', a_lo: '1', a_hi: '1' }]
+    const app2 = await freshApp(fakeClient({ cross: rows, headTime: at('12:00:02'), v3Swaps, pairVolumeTail: volume }))
+    try {
+      const before = await read(app2, PAST)
+      expect(flags(before.items)).toEqual([['11:50', true], ['11:55', false]])
+      expect(before.shared).toBe('public, max-age=2')
+      // The job writes the legs while the chain stands at the same block.
+      v3Swaps[0]!.legs = true
+      volume[0]!.v = '1841'
+      vi.setSystemTime(at('12:00:52') * 1000)
+      const after = await read(app2, PAST)
+      expect(flags(after.items)).toEqual([['11:50', true], ['11:55', true]])
+      expect(after.items[1]!.pairVolumeUsd).toBe('1841')
+      expect(after.shared).toBe('public, max-age=300')
+    } finally {
+      await app2.close()
+    }
+  })
+
+  it('closes a bucket with the blocks when no v3 pool traded, without reading any legs', async () => {
+    vi.setSystemTime(at('12:00:50') * 1000)
+    const probe = fakeClient({ cross: rows, headTime: at('12:00:02') })
+    const app2 = await freshApp(probe)
+    try {
+      const { items, shared } = await read(app2, PAST)
+      expect(flags(items)).toEqual([['11:50', true], ['11:55', true]])
+      expect(shared).toBe('public, max-age=300')
+      expect(probe.seen.some(s => s.query.includes('-- pair-volume:v3-legs'))).toBe(false)
+    } finally {
+      await app2.close()
+    }
+  })
+
+  it('keeps the buckets open that the volume fold has not written and the tail no longer reaches', async () => {
+    vi.setSystemTime(at('12:00:50') * 1000)
+    // The tail starts at 08:00.
+    const app2 = await freshApp(fakeClient({ cross: [cross('06:55:00', '1'), cross('07:00:00', '2')], headTime: at('12:00:02'), storedThrough: at('07:00:00') }))
+    try {
+      const { items, shared } = await read(app2, 'from=2026-08-17T06:55:00Z&to=2026-08-17T07:00:00Z')
+      expect(flags(items)).toEqual([['06:55', true], ['07:00', false]])
+      expect(shared).toBe('public, max-age=2')
+    } finally {
+      await app2.close()
+    }
+  })
+
+  describe('with the route fold cut off at 13:00', () => {
+    const covered = (t: string, last: string) => ({ h: at(t), lt: at(last), full: 1 })
+    const cut = [{ h: at('12:00:00'), b: 1_000, t: at('12:59:54'), maxb: 1_000 }, { h: at('13:00:00'), b: 0, t: 0, maxb: 1_600 }, { h: at('14:00:00'), b: 0, t: 0, maxb: 1_930 }]
+    const early = [cross('12:55:00', '210'), cross('13:00:00', '220'), cross('13:05:00', '230'), cross('13:10:00', '240')]
+    const WINDOW_13 = 'from=2026-08-17T12:55:00Z&to=2026-08-17T13:10:00Z'
+
+    it('neither closes nor shares a bucket past it, and closes it once folded, though the pair has no route', async () => {
+      vi.setSystemTime(at('14:33:40') * 1000)
+      let folded: Row[] = cut
+      const coverage: Row[] = [covered('12:00:00', '12:59:54')]
+      const app2 = await freshApp(fakeClient({ cross: early, headTime: at('14:33:00'), headBlock: () => 1_930, folded: () => folded, coverage }))
+      try {
+        const before = await read(app2, WINDOW_13)
+        expect(flags(before.items)).toEqual([['12:55', true], ['13:00', false], ['13:05', false], ['13:10', false]])
+        expect(before.shared).toBe('public, max-age=2')
+        folded = [cut[0]!, { h: at('13:00:00'), b: 1_600, t: at('13:59:54'), maxb: 1_600 }, { h: at('14:00:00'), b: 1_900, t: at('14:30:00'), maxb: 1_930 }]
+        coverage.push(covered('13:00:00', '13:59:54'))
+        vi.setSystemTime(at('14:33:42') * 1000)
+        const after = await read(app2, WINDOW_13)
+        expect(after.items.map(c => c.closed)).toEqual([true, true, true, true])
+        expect(after.shared).toBe('public, max-age=300')
+      } finally {
+        await app2.close()
+      }
+    })
+
+    it('keeps the open buckets moving with every head', async () => {
+      vi.setSystemTime(at('14:33:40') * 1000)
+      let block = 1_930
+      const live = [cross('14:25:00', '250'), cross('14:30:00', '260')]
+      const app2 = await freshApp(fakeClient({ cross: live, headTime: () => at('14:33:00') + 6 * (block - 1_930), headBlock: () => block, folded: () => cut }))
+      try {
+        for (const close of ['261', '262']) {
+          live[1] = cross('14:30:00', close)
+          const { items } = await read(app2, 'from=2026-08-17T14:25:00Z')
+          expect(items.map(c => [c.close, c.closed])).toEqual([['250', false], [close, false]])
+          block++
+          vi.setSystemTime(Date.now() + 6_000)
+        }
+      } finally {
+        await app2.close()
+      }
+    })
   })
 })
 

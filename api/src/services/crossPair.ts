@@ -1,7 +1,7 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import type { OHLCVInterval } from './ohlcvService.ts'
 import { carryCandleOpens, queryOHLCV, toClickHouseDateTime } from './ohlcvService.ts'
-import { bucketStart, overlayRouteCandles, pairPriceSource, queryRouteCandles, type PairPriceSource, type Sourced } from './pairPriceSource.ts'
+import { bucketStart, overlayRouteCandles, pairPriceSource, queryRouteCandles, type PairPriceSource, type RouteReadHeads, type Sourced } from './pairPriceSource.ts'
 
 /**
  * Cross-pair OHLC, computed from the per-block ratio.
@@ -494,7 +494,7 @@ export async function readCarriedAndRest(
  */
 export function pairCandlesRead(
   client: ClickHouseClient,
-  options: { baseId: number; quoteId: number; interval: OHLCVInterval; headFloor?: number },
+  options: RouteReadHeads & { baseId: number; quoteId: number; interval: OHLCVInterval },
   source: PairPriceSource = pairPriceSource(),
 ): PairSeriesRead {
   return async (startTime, endTime) => {
@@ -523,9 +523,7 @@ export function pairCandlesRead(
  */
 export async function queryPairCandles(
   client: ClickHouseClient,
-  // `headFloor`: a price-pipeline block the caller already clamped to; the route
-  // tail is folded at least that far (see queryRouteCandles).
-  options: { baseId: number; quoteId: number; startTime: Date; endTime: Date; interval: OHLCVInterval; headFloor?: number },
+  options: RouteReadHeads & { baseId: number; quoteId: number; startTime: Date; endTime: Date; interval: OHLCVInterval },
   source: PairPriceSource = pairPriceSource(),
 ): Promise<Array<Sourced<CrossCandle>>> {
   return readCarried(options.startTime, options.endTime, options.interval, pairCandlesRead(client, options, source))
@@ -540,7 +538,7 @@ export async function queryPairCandles(
  */
 export function usdQuotedRouteCandlesRead(
   client: ClickHouseClient,
-  options: { baseId: number; quoteId: number; interval: OHLCVInterval; headFloor?: number },
+  options: RouteReadHeads & { baseId: number; quoteId: number; interval: OHLCVInterval },
 ): PairSeriesRead {
   return async (startTime, endTime) => {
     const [usd, route] = await Promise.all([
@@ -570,7 +568,7 @@ export function usdQuotedRouteCandlesRead(
  */
 export async function queryUsdQuotedRouteCandles(
   client: ClickHouseClient,
-  options: { baseId: number; quoteId: number; startTime: Date; endTime: Date; interval: OHLCVInterval; headFloor?: number },
+  options: RouteReadHeads & { baseId: number; quoteId: number; startTime: Date; endTime: Date; interval: OHLCVInterval },
 ): Promise<Array<Sourced<CrossCandle>>> {
   return readCarried(options.startTime, options.endTime, options.interval, usdQuotedRouteCandlesRead(client, options))
 }

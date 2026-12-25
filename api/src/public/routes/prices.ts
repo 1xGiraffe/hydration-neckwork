@@ -4,11 +4,11 @@ import { z } from 'zod'
 import type { ClickHouseClient } from '../../db/client.ts'
 import { cached } from '../../services/cache.ts'
 import { assetDescriptor, priceAssetId } from '../../services/explorerAssets.ts'
-import { AMOUNT_SCALE, queryPairVolume, reachesPairVolumeTail, scaledText, type PairVolumeBucket } from '../../services/pairVolume.ts'
+import { AMOUNT_SCALE, queryPairVolume, reachesPairVolumeTail, scaledText, settledVolumeHead, type PairVolumeBucket } from '../../services/pairVolume.ts'
 import type { OHLCVInterval } from '../../services/ohlcvService.ts'
 import { carryCandleOpens, queryOHLCV } from '../../services/ohlcvService.ts'
 import { CROSS_SCALE, CrossWindowTooWideError, pairCandlesRead, readCarriedAndRest, readCarriedBefore, usdQuotedRouteCandlesRead, type CrossCandle, type PairSeriesRead } from '../../services/crossPair.ts'
-import { lastClosedBucketStart, pairPriceSource, pricePipelineHead, type CandlePriceSource, type Sourced } from '../../services/pairPriceSource.ts'
+import { lastClosedBucketStart, pairPriceSource, pricePipelineHead, settledHead, settledRouteHead, type CandlePriceSource, type Sourced } from '../../services/pairPriceSource.ts'
 import type { OHLCVCandle } from '../../types.ts'
 import { iso, zAssetId, zBucket, zIsoTimestamp } from '../schemas/common.ts'
 import { KRAKEN_PAIRS, ONE_CLICK_PLATFORMS, loadForeignCandles, platformForOneClickAsset, type ForeignCandle } from '../../services/foreignCandles.ts'
@@ -97,7 +97,7 @@ const zCandle = z.object({
   volumeUsd: z.string(),
   // Present only while the deployment serves route-priced pairs (PAIR_PRICE_SOURCE=route).
   priceSource: z.enum(['route', 'usd-ratio', 'usd-ratio-fallback']).optional(),
-  // /v1/prices/pair: false for the bucket still open at the indexed head (it may change), true otherwise.
+  // /v1/prices/pair: false for a bucket the indexed blocks do not cover whole yet (it may change), true otherwise.
   closed: z.boolean().optional(),
   // /v1/prices/pair only: the PAIR's volume (services/pairVolume.ts), next to the base asset's own `volumeUsd`.
   pairVolumeUsd: z.string().optional().describe('/v1/prices/pair only. The USD value of the trades BETWEEN assetIn and assetOut in this bucket, either direction, each trade counted once at its net route endpoints and valued at event time — identical in both orientations. Unlike `volumeUsd`, which is everything assetIn traded against any asset.'),
@@ -322,7 +322,7 @@ export const pricesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
         'ORIENTATION: the price is `assetIn` quoted in `assetOut` — how much assetOut one assetIn buys — matching the UI\'s pair orientation. `assetIn` and `assetOut` must differ: an asset\'s price in itself is 1, not a series, and the endpoint answers markets.',
         '`referenceAsset` is `usd` when assetOut is a USD-pegged token (USDT, USDC) and every candle is a USD candle, because the candle model is USD-denominated and that IS the pair (under ROUTE PRICING above, route-priced candles make it the token\'s id instead). **USD-quoted pairs are the asset\'s own candles, unmodified — everything in the next paragraph is about cross pairs only.** Otherwise `referenceAsset` is assetOut\'s registry id and the candles are the cross rate, the ratio of the two assets\' USD prices taken per block and then aggregated — see CROSS-PAIR ACCURACY below. Only a quote that holds par tightly enough for the substitution to sit below the series\' own noise qualifies: HOLLAR floats on its own stablepools (0.9983 on 2026-09-17, so quoting it as a dollar read 0.172 % low), DAI is an outside peg, and the interest-bearing `Hydrated *` wrappers (HUSDT, HUSDC, HUSDS, HUSDe) accrue about 2 %/yr away from par — all of them quote through the cross path like any other asset. A bucket in which the two legs are never priced at the same block is omitted rather than carried at an older rate, so a cross series starts no earlier than the first block both assets had a price at.',
         'CROSS-PAIR ACCURACY: every field is the pair\'s OWN rate. `high`, `low` and `close` are the largest, smallest and last value of the ratio taken per BLOCK, with both legs read at the same block — so `high` and `low` are rates that were really quoted, and `high - low` is the realised range rather than a bound on it. Composing them from the two assets\' stored candles instead cannot do this: those aggregate each asset separately, so `max(base)/min(quote)` pairs observations from different moments and only ever widens the candle — by an unbounded factor on a pair whose ratio is near-constant (BIL quoted in HOLLAR measured a 0.0134 % hourly wick against a true range of zero). `volumeUsd` stays the base asset\'s dollar volume, not a pair figure.',
-        `\`timestamp\` is the bucket's OPEN, on the candle model's own grid: sub-daily buckets and \`1d\` are UTC-aligned, and \`1w\` is the ISO week, starting MONDAY 00:00 UTC. \`from\` and \`to\` are floored onto that grid, so the bucket containing each is the one you get (the sole exception is a \`1w\` bound inside 1970-01-01…04, which moves up to the epoch's first Monday). A bucket is CLOSED once the newest indexed block — the chain's FINALIZED head as this deployment has priced it — is at or past the bucket's end: a closed candle already holds every block it ever will and is never revised, and carries \`closed: true\`. The series continues to the head: the bucket the head falls in is returned too, built from every block up to the head, with \`closed: false\` — it may still change, and will, until it closes (blocks finalize some 45 s after they are produced, so a bucket closes about that long after it ends). The open bucket's \`timestamp\` is its exact bucket start like any other, so a client that paints its own live candle can replace it in place. The window defaults to the most recent ${DEFAULT_CANDLES} buckets ending with the open one.`,
+        `\`timestamp\` is the bucket's OPEN, on the candle model's own grid: sub-daily buckets and \`1d\` are UTC-aligned, and \`1w\` is the ISO week, starting MONDAY 00:00 UTC. \`from\` and \`to\` are floored onto that grid, so the bucket containing each is the one you get (the sole exception is a \`1w\` bound inside 1970-01-01…04, which moves up to the epoch's first Monday). A bucket is CLOSED once the newest block this deployment has fully indexed — prices and trades alike, following the chain's FINALIZED head — is at or past the bucket's end: a closed candle already holds every block it ever will and is never revised, and carries \`closed: true\`. The series continues to the head: the bucket the head falls in is returned too, built from every block up to the head, with \`closed: false\` — it may still change, and will, until it closes (blocks finalize some 45 s after they are produced, so a bucket closes about that long after it ends). A bucket that has ended but is not fully indexed yet is returned the same way, so more than one bucket at the end of the series can be open. The open bucket's \`timestamp\` is its exact bucket start like any other, so a client that paints its own live candle can replace it in place. The window defaults to the most recent ${DEFAULT_CANDLES} buckets ending with the open one.`,
         `At most ${MAX_CANDLES} candles per request — a wider window is a 400, never a silently truncated series. The count is measured on the window actually READ, i.e. after \`to\` is clamped to the open bucket: a \`to\` at or after the open bucket's start (or none) includes it, a \`to\` in an earlier bucket ends the series there with closed buckets only — so a past, bucket-rounded \`to\` answers exactly as before. Passing a \`to\` far in the future is not a 400, it just reads up to the open bucket, and a window lying entirely beyond it reads nothing at all and returns empty \`items\` without reaching the cap.`,
         'A window that lies entirely after the open bucket (a future `from`) is answered with empty `items`, the same as a window before the asset was listed. Only a caller-inverted window is a 400 — and that test is on the timestamps you sent, not on the buckets they fall in, so swapping two same-day bounds is refused rather than silently read as one bucket. A response holding the open bucket is shared for at most 2 s (`Cache-Control: public, max-age=2`), one of closed buckets only for 300 s: those never change.',
         'ALIASES: each leg is read from the series the explorer values that asset\'s history with. A money-market aToken reads its reserve (aUSDC is USDC); a Hydrated pool share reads its money-market wrapper (2-Pool-HUSDC is HUSDC, 2-Pool-GDOT is GDOT), under which the price model records it; a duplicate listing reads the canonical one. Any other pool share (2-Pool-PRIME, 3-Pool, …) is its own NAV series. Two ids that read one series are the same asset for this endpoint. `referenceAsset` still names the id you sent.',
@@ -390,30 +390,37 @@ export const pricesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
     const requestedFrom = parsedFrom == null ? null : floor(parsedFrom)
     const requestedTo = parsedTo == null ? null : floor(parsedTo)
 
-    // `to` never exceeds the last CLOSED bucket's start, and the read window ends
-    // there, so an in-progress bucket cannot enter the series at all. CLOSED is
-    // judged by the price pipeline's head — the newest finalized, fully indexed
-    // block — never by wall clock: a bucket's last blocks finalize ~46 s after it
-    // ends, so a wall-clock clamp published candles still missing them and revised
-    // them up to a minute later. A bucket that ended at or before the head block's
-    // timestamp holds every block it ever will, in both price-source modes and for
-    // USD-quoted pairs alike (the route tail reads the raw pipeline, which is at or
-    // past this head).
+    // The series ends at the bucket the price pipeline's head falls in. CLOSED is
+    // judged by the settled head — the newest finalized block both pipelines have
+    // written whole — never by wall clock: a bucket's last blocks finalize ~46 s after
+    // it ends. Both heads count in every price-source mode and for USD-quoted pairs
+    // alike: prices come from the price pipeline, the route tail and the pair volume's
+    // swap legs from the raw one.
     const head = await pricePipelineHead(opts.client)
-    const lastClosedStart = Math.max(lastClosedBucketStart(head.time, seconds, anchor), anchor - seconds)
-    // The bucket the head falls in: open, built up to the head and flagged
-    // `closed: false`, included whenever `to` reaches its start.
-    const openStart = lastClosedStart + seconds
-    const includeOpen = requestedTo == null || requestedTo >= openStart
-    const toSeconds = includeOpen ? openStart : Math.min(requestedTo, lastClosedStart)
+    const source = pairPriceSource()
+    const indexed = await settledHead(opts.client, head)
+    // What a job adds after the blocks are in counts too: a v3 swap's legs, and the
+    // route fold where the live tail does not reach back to it.
+    const [volumed, routed] = await Promise.all([
+      settledVolumeHead(opts.client, indexed, head.time),
+      source === 'route' ? settledRouteHead(opts.client, indexed) : indexed,
+    ])
+    const settled = { block: Math.min(volumed.block, routed.block), time: Math.min(volumed.time, routed.time) }
+    const bucketOf = (time: number) => Math.max(lastClosedBucketStart(time, seconds, anchor), anchor - seconds) + seconds
+    // From the first bucket not closed to the head's: open, built from every block
+    // there is and flagged `closed: false`. Normally that is the head's bucket alone.
+    const openStart = bucketOf(settled.time)
+    const headStart = bucketOf(head.time)
+    const toSeconds = requestedTo == null ? headStart : Math.min(requestedTo, headStart)
     const fromSeconds = requestedFrom ?? toSeconds - (DEFAULT_CANDLES - 1) * seconds
     const quoteIsUsd = USD_PEGGED_SYMBOLS.has(assetDescriptor(quoteId).symbol.toUpperCase())
     // The registry id, not the caller's spelling of it: `assetOut=007` must not
     // publish a `referenceAsset` no other endpoint answers to.
     const referenceAsset = quoteIsUsd ? 'usd' : String(requestedQuoteId)
     // Closed buckets never change: a window of only those is shared for long. One
-    // holding the open bucket changes with every block.
-    const holdsOpen = includeOpen && fromSeconds <= openStart
+    // reaching an open bucket, or starting past the newest one, changes with every
+    // block.
+    const holdsOpen = toSeconds >= openStart
     reply.header('cache-control', `public, max-age=${holdsOpen ? 2 : 300}`)
     if (fromSeconds > toSeconds) return { referenceAsset, items: [] }
 
@@ -423,21 +430,21 @@ export const pricesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
     }
 
     // `referenceAsset` echoes the requested quote, which two ids can share a series under.
-    const source = pairPriceSource()
-    // A window holding the open bucket is keyed on the head (it changes with every
+    // A window holding an open bucket is keyed on both heads (it changes with every
     // block); a closed-only window cannot change.
-    const key = `pub:prices-pair:${baseId}:${quoteId}:${referenceAsset}:${bucket}:${fromSeconds}-${toSeconds}${source === 'route' ? ':route' : ''}${holdsOpen ? `:h${head.block}` : ''}`
-    const flag = (items: PairCandle[]) => items.map(c => ({ ...c, closed: Date.parse(c.timestamp) / 1000 + seconds <= head.time }))
-    const volumeOf = (fromSec: number, toSec: number, tail: { head?: typeof head }) =>
-      queryPairVolume(opts.client, { baseId, quoteId, interval, fromSec, toSec, ...tail })
+    const key = `pub:prices-pair:${baseId}:${quoteId}:${referenceAsset}:${bucket}:${fromSeconds}-${toSeconds}${source === 'route' ? ':route' : ''}${holdsOpen ? `:h${head.block}:s${settled.block}-${settled.time}` : ''}`
+    const flag = (items: PairCandle[]) => items.map(c => ({ ...c, closed: Date.parse(c.timestamp) / 1000 + seconds <= settled.time }))
+    const volumeOf = (fromSec: number, toSec: number, withTail = true) =>
+      queryPairVolume(opts.client, { baseId, quoteId, interval, fromSec, toSec, ...(withTail ? { head: { ...head, settled } } : {}) })
     // A cross rate is the per-block ratio aggregated, never the two assets' stored
     // candles divided: min and max do not survive division, so the stored form can
     // only bound the rate, not state it (see services/crossPair.ts). A USD-pegged
     // quote is the base's own USD candles, with — in route mode — the buckets its
     // route prices taking the route price against the token.
+    const window = { baseId, quoteId, interval, settledBlock: settled.block }
     const read: PairSeriesRead | null = !quoteIsUsd
-      ? pairCandlesRead(opts.client, { baseId, quoteId, interval, headFloor: head.block }, source)
-      : source === 'route' ? usdQuotedRouteCandlesRead(opts.client, { baseId, quoteId, interval, headFloor: head.block }) : null
+      ? pairCandlesRead(opts.client, window, source)
+      : source === 'route' ? usdQuotedRouteCandlesRead(opts.client, window) : null
     // A route-priced candle is the price against this token, not the dollar: the
     // series names the token whenever any of its candles is (each candle says
     // which by its priceSource), and `usd` only while all of them are USD candles.
@@ -454,31 +461,31 @@ export const pricesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
       throw error
     }
 
-    if (read && holdsOpen) {
-      // The closed buckets before the open one cannot change once closed (that is
+    if (read && holdsOpen && fromSeconds <= openStart) {
+      // The closed buckets before the open ones cannot change once closed (that is
       // what `closed: true` promises, and why a closed-only window is cached 60 s
       // and shared 300 s), so they are read and carried once per last-closed bucket
       // and shared by every head until it moves — on the same 60 s bound — while
-      // each new head re-reads only the open bucket, carried on from the closed
+      // each new head re-reads only the open part, carried on from the closed
       // part's last close. A request that has to read the closed part reads the open
-      // bucket along with it, in the same statements. readCarriedBefore states why the
+      // part along with it, in the same statements. readCarriedBefore states why the
       // two parts concatenated are the whole window's series candle for candle; the
       // pair volume is per bucket, so its two parts are too.
       return cached(key, 5_000, async () => {
         type OpenPart = { candles: Array<Sourced<CrossCandle>>; volume: Map<number, PairVolumeBucket> }
-        // The open bucket at this head, when this request is the one reading the closed part.
+        // The open part at this head, when this request is the one reading the closed part.
         const along: { open?: Promise<OpenPart> } = {}
         const closedPart = cached(`pub:prices-pair-closed:${baseId}:${quoteId}:${bucket}:${fromSeconds}-${openStart}${source === 'route' ? ':route' : ''}`, 60_000, () => {
           const whole = Promise.all([
-            readCarriedAndRest(read, interval, fromSeconds, openStart, openStart + seconds).catch(tooWide),
-            volumeOf(fromSeconds, openStart, { head }),
+            readCarriedAndRest(read, interval, fromSeconds, openStart, toSeconds + seconds).catch(tooWide),
+            volumeOf(fromSeconds, toSeconds),
           ])
           along.open = whole.then(([series, volume]) => ({ candles: series.rest, volume: new Map([...volume].filter(([t]) => t >= openStart)) }))
           return whole.then(([series, volume]) => ({ ...series.closed, volume: new Map([...volume].filter(([t]) => t < openStart)) }))
         })
         const openPart = along.open ?? Promise.all([
-          read(new Date(openStart * 1000), new Date((openStart + seconds) * 1000)).catch(tooWide),
-          volumeOf(openStart, openStart, { head }),
+          read(new Date(openStart * 1000), new Date((toSeconds + seconds) * 1000)).catch(tooWide),
+          volumeOf(openStart, toSeconds),
         ]).then(([candles, volume]): OpenPart => ({ candles, volume }))
         const [closed, open] = await Promise.all([closedPart, openPart])
         const series = seriesOf([...closed.candles, ...carryCandleOpens(open.candles, closed.lastClose)])
@@ -508,7 +515,7 @@ export const pricesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
       // head), so a recent closed bucket is the same with or without the open one.
       const [series, volume] = await Promise.all([
         candles(),
-        volumeOf(fromSeconds, toSeconds, reachesPairVolumeTail(toSeconds + seconds, head.time) ? { head } : {}),
+        volumeOf(fromSeconds, toSeconds, reachesPairVolumeTail(toSeconds + seconds, head.time)),
       ])
       return { referenceAsset: series.referenceAsset, items: withPairVolume(series.items, volume) }
     })
@@ -567,8 +574,8 @@ export const pricesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
     if (parsedFrom != null && parsedTo != null && parsedFrom > parsedTo) {
       throw badRequest('from must be earlier than to')
     }
-    // Closed by the price pipeline's finalized head, like GET /v1/prices/pair: the
-    // Hydration leg of a bucket is final only once its blocks are indexed, and a
+    // Closed by the price pipeline's finalized head, the only pipeline read here: the
+    // Hydration leg of a bucket is final only once its blocks are priced, and a
     // foreign candle is scaled by the Hydration close at or before it — so a
     // wall-clock clamp re-scaled published candles once the late blocks landed.
     const head = await pricePipelineHead(opts.client)

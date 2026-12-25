@@ -51,6 +51,7 @@ import {
 } from '../services/accountTradeVolume.ts'
 import {
   ASSET_VOLUME_HOURLY_TABLE,
+  INGEST_SETTLE_SECONDS,
   POOL_VOLUME_HOURLY_TABLE,
   ROUTED_VOLUME_HOURLY_TABLE,
   assetVolumeHourlyInsertSql,
@@ -282,9 +283,6 @@ async function countPublished(
 //    of a row, so readers need no FINAL and no argMax. The copy is the month's
 //    finished rows; the source scan, deduplication and valuation run over the
 //    stale buckets alone.
-
-/** How long after a source row's ingest its bucket's computation is treated as possibly incomplete. */
-export const INGEST_SETTLE_SECONDS = 300
 
 /** One bucket a fold must recompute, as its staleness query returns it. */
 export interface StaleBucket {

@@ -106,6 +106,9 @@ import {
   v3FeeSideSql,
 } from './revenueStreams.ts'
 
+/** How long after a source row's ingest its bucket's computation is treated as possibly incomplete. */
+export const INGEST_SETTLE_SECONDS = 300
+
 export const POOL_VOLUME_HOURLY_TABLE = 'price_data.pool_volume_hourly'
 export const ASSET_VOLUME_HOURLY_TABLE = 'price_data.asset_volume_hourly'
 export const ROUTED_VOLUME_HOURLY_TABLE = 'price_data.routed_volume_hourly'

@@ -1,9 +1,11 @@
 import type { ClickHouseClient } from '../db/client.ts'
-import { cached } from './cache.ts'
+import { cached, cachedFor } from './cache.ts'
 import { priceAssetId } from './explorerAssets.ts'
+import type { PriceHead } from './pairPriceSource.ts'
 import { nettedTradeSidesSql, routedNettedCteSql } from './poolVolumes.ts'
+import { V3_POOLS_CTE, V3_TOKEN_ASSETS_CTE, v3TokenAssetSql } from './revenueStreams.ts'
 import { PRICE_LOOKBACK_DAYS, amountUnitSql, priceAliasSql, priceSourceSql, scaledDecimal, scaledUsd } from './valuation.ts'
-import { hourFingerprintSql, hourLegsPredicate, type FoldHour } from './volumeHourly.ts'
+import { INGEST_SETTLE_SECONDS, hourFingerprintSql, hourLegsPredicate, type FoldHour } from './volumeHourly.ts'
 
 // PAIR VOLUME — the dollar value of the trades between two assets, per 5-minute
 // bucket: the volume a pair's candle carries on the three pair surfaces
@@ -189,33 +191,115 @@ export const LIVE_TAIL_MAX_SECONDS = 4 * 3_600
  * A window older than the tail's reach never builds it.
  */
 export function reachesPairVolumeTail(endSec: number, headTime: number): boolean {
-  return endSec > headTime - (headTime % 3_600) - LIVE_TAIL_MAX_SECONDS
+  return endSec > tailReach(headTime)
 }
 
-/** The end of the fold's newest hour, by its marker rows (0 when it has none). */
-const storedThroughSql = (bound: string) => `-- pair-volume:stored-through
-SELECT if(count() = 0, 0, toUnixTimestamp(max(hour)) + 3600) AS t FROM ${PAIR_VOLUME_5MIN_TABLE} WHERE asset_lo = 0 AND asset_hi = 0${bound}`
+// Up to where the fold's hours can be read, by its marker rows: the first of the last
+// days' hours that has legs it did not fold yet, or legs ingested around or after its
+// fold (the job's own staleness rule: it will fold that hour again); without one, the
+// end of the newest folded hour. 0 when no hour is folded.
+const STORED_THROUGH_SQL = `-- pair-volume:stored-through
+SELECT multiIf(countIf(folded > 0) = 0, 0, countIf(stale) > 0, toUnixTimestamp(minIf(hour, stale)), toUnixTimestamp(max(hour)) + 3600) AS t
+FROM (
+  SELECT hour, max(c) AS folded, max(i) AS ingested, (ingested > 0 AND ingested > folded - ${INGEST_SETTLE_SECONDS}) AS stale
+  FROM (
+    SELECT hour, toInt64(toUnixTimestamp(computed_at)) AS c, toInt64(0) AS i FROM ${PAIR_VOLUME_5MIN_TABLE}
+    -- \`hour\` is the partition key, \`interval_start\` (the same instant) the sort key.
+    WHERE asset_lo = 0 AND asset_hi = 0 AND hour >= toDateTime({since:UInt32}) AND interval_start >= toDateTime({since:UInt32})
+    UNION ALL
+    SELECT hour, toInt64(0), toInt64(toUnixTimestamp(src_ingest)) FROM price_data.pool_swap_hour_watermarks WHERE hour >= toDateTime({since:UInt32})
+  )
+  GROUP BY hour
+)`
+// Only a fold standing still for longer than those days needs the whole history.
+const NEWEST_FOLDED_SQL = `-- pair-volume:stored-through
+SELECT if(count() = 0, 0, toUnixTimestamp(max(hour)) + 3600) AS t FROM ${PAIR_VOLUME_5MIN_TABLE} WHERE asset_lo = 0 AND asset_hi = 0`
 
 async function storedThrough(client: ClickHouseClient, headTime: number): Promise<number> {
-  const read = async (bound: string, query_params?: Record<string, number>) => {
-    const res = await client.query({ query: storedThroughSql(bound), query_params, format: 'JSONEachRow' })
+  const read = async (query: string, query_params?: Record<string, number>) => {
+    const res = await client.query({ query, query_params, format: 'JSONEachRow' })
     return Number((await res.json<{ t: number | string }>())[0]?.t ?? 0)
   }
-  // Any marker of the last days is newer than every older one, so the newest is read
-  // from them alone; only a fold standing still for longer needs the whole history.
-  // `hour` is the partition key, `interval_start` (the same instant) the sort key.
-  return await read(' AND hour >= toDateTime({since:UInt32}) AND interval_start >= toDateTime({since:UInt32})', { since: Math.max(0, headTime - 2 * 86_400) }) || await read('')
+  return await read(STORED_THROUGH_SQL, { since: Math.max(0, headTime - 2 * 86_400) }) || await read(NEWEST_FOLDED_SQL)
+}
+
+/** The earliest instant the live tail of a head at `headTime` reads from. */
+const tailReach = (headTime: number): number => headTime - (headTime % 3_600) - LIVE_TAIL_MAX_SECONDS
+
+/* ---------------- the head the volume is whole at ---------------- */
+
+/** How far back the first check of a process looks for Uniswap v3 swaps without legs. */
+const V3_LEGS_LOOKBACK_SECONDS = 7 * 86_400
+/** The newest block every v3 swap up to is known to have its legs at, per client. */
+const v3LegsWhole = new WeakMap<ClickHouseClient, PriceHead>()
+
+/**
+ * The first v3 swap at or below `head` whose legs are still to come, null when all
+ * are there. Every other venue's legs land with their block; a v3 swap's are written
+ * by a job (derivations/jobs.ts, uniswap_v3_legs) from the pool's log. The swaps
+ * themselves are asked, not the job: with no v3 trade there is nothing to wait for. A
+ * swap of a pool whose tokens resolve to no asset never gets legs and is not waited for.
+ */
+function firstV3SwapWithoutLegs(client: ClickHouseClient, head: PriceHead): Promise<PriceHead | null> {
+  return cachedFor(`pair-volume:v3-legs:${head.block}`, async () => {
+    const whole = v3LegsWhole.get(client) ?? { block: 0, time: head.time - V3_LEGS_LOOKBACK_SECONDS }
+    const query_params = { from: whole.block, to: head.block, since: Math.max(0, whole.time) }
+    const range = 'block_height > {from:UInt32} AND block_height <= {to:UInt32} AND block_timestamp >= toDateTime({since:UInt32})'
+    const swaps = `FROM price_data.uniswap_v3_events WHERE kind = 'pool' AND event_name = 'Swap' AND ${range}`
+    const first = async (query: string) => {
+      const res = await client.query({ query, query_params, format: 'JSONEachRow' })
+      const r = (await res.json<{ b: number; t: number }>())[0]
+      return Number(r?.b ?? 0) ? { block: Number(r!.b), time: Number(r!.t) } : null
+    }
+    // Most blocks hold no v3 swap, and then the legs are not read at all.
+    const value = await first(`-- pair-volume:v3-swaps
+SELECT min(block_height) AS b, toUnixTimestamp(min(block_timestamp)) AS t ${swaps}`) && await first(`-- pair-volume:v3-legs
+WITH ${V3_TOKEN_ASSETS_CTE},
+${V3_POOLS_CTE}
+SELECT min(block_height) AS b, toUnixTimestamp(min(block_timestamp)) AS t ${swaps}
+  AND (block_height, event_index) NOT IN (SELECT block_height, event_index FROM price_data.pool_swap_legs WHERE venue = 'uniswapv3' AND ${range})
+  AND contract_address IN (
+    SELECT p.pool_address FROM pools AS p
+    LEFT JOIN token_assets AS t0 ON t0.addr = lower(p.token0)
+    LEFT JOIN token_assets AS t1 ON t1.addr = lower(p.token1)
+    WHERE ${v3TokenAssetSql('t0.asset_id', 'p.token0')} != 4294967295 AND ${v3TokenAssetSql('t1.asset_id', 'p.token1')} != 4294967295)`)
+    const now = value ? { block: value.block - 1, time: value.time } : head
+    if (now.block > whole.block) v3LegsWhole.set(client, now)
+    // The legs land without a new block, so a missing one is asked for again soon.
+    return { value, ttlMs: value ? 1_000 : 60_000 }
+  })
 }
 
 /**
+ * `settled` (settledHead), held back to where the pair volume holds every trade: to
+ * the first v3 swap still without legs, and, when the fold stands further back than
+ * the live tail of the price head at `headTime` reaches, to the fold's end.
+ */
+export async function settledVolumeHead(client: ClickHouseClient, settled: PriceHead, headTime: number): Promise<PriceHead> {
+  const waiting = await firstV3SwapWithoutLegs(client, settled)
+  // A bucket ending at or before that swap's block holds none of its blocks.
+  const legs = waiting ? { block: waiting.block - 1, time: waiting.time } : settled
+  // Read after the legs, so an hour they landed late in is seen as stale.
+  const through = await cached(`pair-volume:settled-through:${legs.block}`, 30_000, () => storedThrough(client, headTime))
+  return through && through < tailReach(headTime) && through < legs.time ? { block: legs.block, time: through } : legs
+}
+
+/**
+ * The price head a tail is built to and, where the reader calls buckets closed, the
+ * head it does so by (settledVolumeHead). Legs land after their block's prices: a
+ * build that lacked some must not answer once they are settled.
+ */
+export interface PairVolumeHead extends PriceHead { settled?: PriceHead }
+
+/**
  * Every pair's volume past the fold's last hour, up to the head block's time —
- * one build per price head shared by every pair read at that head (the fold is
+ * one build per head shared by every pair read at that head (the fold is
  * hourly, so this is normally under an hour of legs; never more than
  * LIVE_TAIL_MAX_SECONDS).
  */
-function liveTail(client: ClickHouseClient, head: { block: number; time: number }): Promise<LiveTail> {
-  return cached(`pair-volume:tail:h${head.block}`, 30_000, async () => {
-    const from = Math.max(await storedThrough(client, head.time), head.time - (head.time % 3_600) - LIVE_TAIL_MAX_SECONDS)
+function liveTail(client: ClickHouseClient, head: PairVolumeHead): Promise<LiveTail> {
+  return cached(`pair-volume:tail:h${head.block}${head.settled ? `:s${head.settled.block}-${head.settled.time}` : ''}`, 30_000, async () => {
+    const from = Math.max(await storedThrough(client, head.time), tailReach(head.time))
     if (from > head.time) return { from, rows: [] }
     const res = await client.query({
       query: `-- pair-volume:tail
@@ -245,7 +329,7 @@ ${pairVolumeRowsSql(
  */
 export async function queryPairVolume(
   client: ClickHouseClient,
-  options: { baseId: number; quoteId: number; interval: PairVolumeInterval; fromSec: number; toSec: number; head?: { block: number; time: number } },
+  options: { baseId: number; quoteId: number; interval: PairVolumeInterval; fromSec: number; toSec: number; head?: PairVolumeHead },
 ): Promise<Map<number, PairVolumeBucket>> {
   const baseSeries = priceAssetId(options.baseId)
   const quoteSeries = priceAssetId(options.quoteId)

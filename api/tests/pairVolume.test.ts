@@ -10,7 +10,7 @@ import {
   pairVolumeRowsSql,
   queryPairVolume,
   reachesPairVolumeTail,
-  scaledText,
+  scaledText, settledVolumeHead,
 } from '../src/services/pairVolume.ts'
 import { routedNettedCteSql } from '../src/services/poolVolumes.ts'
 import { PAIR_VOLUME_5MIN_FOLD, hourlyFoldStaleHoursSql } from '../src/derivations/jobs.ts'
@@ -171,6 +171,24 @@ describe('queryPairVolume', () => {
     const head = 10 * 3_600 + 600
     expect(reachesPairVolumeTail(6 * 3_600 + 1, head)).toBe(true)
     expect(reachesPairVolumeTail(6 * 3_600, head)).toBe(false)
+  })
+
+  it('settles before the first v3 swap without legs, and asks only for later ones the next time', async () => {
+    const c = client([], [], 40 * 3_600)
+    const query = c.query.getMockImplementation()!
+    let swap = { b: 95, t: 40 * 3_600 + 500 }
+    c.query.mockImplementation(async (args: { query: string; query_params?: Record<string, unknown> }) => {
+      const res = await query(args)
+      return args.query.includes('-- pair-volume:v3-') ? { json: async () => [swap] } : res
+    })
+    const settle = (block: number, time: number) => settledVolumeHead(c as never, { block, time }, time)
+    expect(await settle(99, 40 * 3_600 + 600)).toEqual({ block: 94, time: 40 * 3_600 + 500 })
+    swap = { b: 0, t: 0 }
+    expect(await settle(100, 40 * 3_600 + 606)).toEqual({ block: 100, time: 40 * 3_600 + 606 })
+    await settle(101, 40 * 3_600 + 612)
+    expect(c.seen.filter(s => s.query.includes('v3-swaps')).map(s => s.params.from)).toEqual([0, 94, 100])
+    // Legs are looked for only where a swap was found.
+    expect(c.seen.filter(s => s.query.includes('v3-legs'))).toHaveLength(1)
   })
 
   it('answers nothing for two ids that read one series', async () => {

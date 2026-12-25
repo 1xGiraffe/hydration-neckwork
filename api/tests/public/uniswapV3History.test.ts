@@ -24,7 +24,7 @@ const ASSET_ROWS: Row[] = [
 
 function result(rows: Row[]) { return { json: async () => rows } }
 
-function fakeClient(byMarker: Record<string, Row[]> = {}, registry: { vaults?: Row[]; managers?: Row[] } = {}) {
+function fakeClient(byMarker: Record<string, Row[]> = {}, registry: { vaults?: Row[]; managers?: Row[] } = {}, raw = { block: 15_000_000, time: 0 }) {
   const seen: { query: string; params: Record<string, unknown> }[] = []
   const client = {
     seen,
@@ -34,6 +34,8 @@ function fakeClient(byMarker: Record<string, Row[]> = {}, registry: { vaults?: R
       if (query.includes('Bonds.TokenCreated')) return result([])
       // The price pipeline's finalized head, which closes the buckets: as fresh as the clock.
       if (query.includes('AS b, toUnixTimestamp(block_timestamp) AS t')) return result([{ b: 15_000_000, t: Math.floor(Date.now() / 1000) }])
+      if (query.includes('raw_ingestion_state')) return result([{ h: raw.block }])
+      if (query.includes('AS settled_time')) return result([{ settled_time: raw.time }])
       // The v3 registry the pool lookup reads.
       if (query.includes('FROM price_data.uniswap_v3_pools FINAL')) return result([{ pool_address: POOL, factory: '0x776c4fd6a6170165a91ba45dec40a14bcc8ec354', token0: ADOT, token1: HOLLAR, fee: 3000, tick_spacing: 60, block_height: 14359646, ts: '2026-09-01 10:37:24', extrinsic_index: 2 }])
       if (query.includes('FROM price_data.uniswap_v3_vaults FINAL')) return result(registry.vaults ?? [])
@@ -103,6 +105,24 @@ describe('v3HistoryWindow', () => {
 })
 
 describe('GET /v1/pools/uniswapv3/{pool}/history', () => {
+  // The logs come from the raw pipeline: a bucket the price head has passed can still lack some.
+  it('ends at the last bucket the raw pipeline has passed too', async () => {
+    const { resetRouteTailForTests } = await import('../../src/services/pairPriceSource.ts')
+    resetRouteTailForTests()
+    const app = await buildApp(fakeClient({
+      '-- v3:history:facts': [{ swaps: 0, first_sec: Date.UTC(2026, 8, 1, 10) / 1000, last_sec: Date.UTC(2026, 8, 1, 10) / 1000, n: 1 }],
+      '-- v3:history:carry': [{ close: 1, tick: 0, priced: 1, flow0: '0', flow1: '0' }],
+      '-- v3:history:': [],
+    }, {}, { block: 14_999_997, time: Date.UTC(2026, 8, 3, 23, 59, 56) / 1000 }))
+    try {
+      const res = await app.inject(`/v1/pools/uniswapv3/${POOL}/history?bucket=1d&from=2026-09-02T00:00:00Z&to=2026-09-04T00:00:00Z`)
+      expect(res.json().items.map((i: { timestamp: string }) => i.timestamp)).toEqual(['2026-09-02T00:00:00.000Z'])
+    } finally {
+      await app.close()
+      resetRouteTailForTests()
+    }
+  })
+
   it('serves closed daily buckets with the price carried through a swap-less day', async () => {
     const client = fakeClient({
       '-- v3:history:facts': [{ swaps: 2, first_sec: Date.UTC(2026, 8, 1, 10) / 1000, last_sec: Date.UTC(2026, 8, 2, 9) / 1000, n: 10 }],

@@ -8,7 +8,7 @@ import { omnipoolYield, stableswapYield } from '../../services/poolYield.ts'
 import { getUniswapV3PoolLiquidity, uniswapV3HistoryPool, uniswapV3PoolMeta } from '../../services/poolService.ts'
 import { ensurePoolService } from '../services/poolWiring.ts'
 import { fixedV3Grain, v3PoolHistory } from '../../services/uniswapV3History.ts'
-import { pricePipelineHead } from '../../services/pairPriceSource.ts'
+import { pricePipelineHead, settledHead } from '../../services/pairPriceSource.ts'
 
 // Pool volumes and fee yield. See spec sections "Pools: volumes and yield" and
 // "Semantics" rules 1, 3, 4, 5, 6 and 9 — every number here is defined there.
@@ -333,12 +333,11 @@ export const poolsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = asy
     if (!pool) throw Object.assign(new Error('unknown pool: no concentrated-liquidity pool at this address'), { statusCode: 404 })
     const { period, from, to } = request.query
     const bucket: V3HistoryBucket = request.query.bucket ?? (period ? V3_PERIOD_BUCKET[period] : '1d')
-    // "Now" for the closed-bucket rule is the price pipeline's finalized head, not
-    // wall clock: a bucket's last blocks finalize ~46 s after it ends, so a
-    // wall-clock clamp published buckets still missing them and revised them later.
-    // The pool's logs (raw pipeline) and the candles that value them (price
-    // pipeline) are both indexed at or past this head.
-    const nowSec = (await pricePipelineHead(opts.client)).time
+    // "Now" for the closed-bucket rule is the newest finalized block both pipelines
+    // have written, not wall clock: a bucket's last blocks finalize ~46 s after it
+    // ends, and the pool's logs (raw pipeline) and the candles that value them (price
+    // pipeline) can each be the later one.
+    const nowSec = (await settledHead(opts.client, await pricePipelineHead(opts.client))).time
     const win = v3HistoryWindow(bucket, from, to, nowSec, period)
     if ('error' in win) throw Object.assign(new Error(win.error), { statusCode: 400 })
     const history = await v3PoolHistory(opts.client, pool, { fromSec: win.fromSec, toSec: win.toSec, grain: fixedV3Grain(V3_HISTORY_BUCKETS[bucket], win.fromSec), closedOnly: true }, nowSec)
