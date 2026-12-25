@@ -95,8 +95,10 @@ function fakeClient(): ClickHouseClient {
               { block_height: 199, extrinsic_index: 1, call_name: 'Ethereum.transact', input_prefix: '0xdeadbeef' },
             ]
           }
+          // The registry's first-log lookup: this contract's has no extrinsic.
+          if (q.includes('argMin(extrinsic_index, event_index)')) return []
           // --- events pages ---
-          if (q.includes('FROM price_data.raw_evm_logs') && !q.includes('topics')) {
+          if (q.includes('FROM price_data.evm_logs_by_contract') && q.includes('OFFSET')) {
             return [
               { block_height: 200, event_index: 4 },
               { block_height: 198, event_index: 3 },
@@ -209,11 +211,13 @@ describe('contract activity pages', () => {
   })
 
   it('walks pages key-first: identities by contract, payload by primary key', async () => {
-    const idQueries = seen.filter(s => s.query.includes('FROM price_data.raw_evm_logs') && !s.query.includes('topics'))
+    const idQueries = seen.filter(s => s.query.includes('FROM price_data.evm_logs_by_contract') && s.query.includes('OFFSET'))
     expect(idQueries.length).toBeGreaterThan(0)
     for (const { query, params } of idQueries) {
       expect(query).toContain('contract_address = {address:String}')
-      expect(query).toContain('GROUP BY block_height, event_index')
+      expect(query).toContain('ORDER BY contract_address DESC, block_height DESC, event_index DESC')
+      // A replayed log is one event on the page.
+      expect(query).toContain('LIMIT 1 BY block_height, event_index')
       expect(params).toMatchObject({ address: CONTRACT })
     }
     const payload = seen.filter(s => s.query.includes('FROM price_data.raw_evm_logs') && s.query.includes('topics'))

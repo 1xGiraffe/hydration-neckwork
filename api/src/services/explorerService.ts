@@ -5115,13 +5115,15 @@ export async function getContractEvents(address: string, offset: number, limit: 
   const entry = contractByH160(addr)
   if (!entry) return null
   return cached(`contract:events:${addr}:${offset}:${limit}`, 30_000, async () => {
+    // The page's keys come from the contract-first index over raw_evm_logs, read
+    // backwards along its sort key; LIMIT 1 BY drops a replayed row's second copy.
     const keys = await client.query({
       query: `
         SELECT block_height, event_index
-        FROM price_data.raw_evm_logs
+        FROM price_data.evm_logs_by_contract
         WHERE contract_address = {address:String}
-        GROUP BY block_height, event_index
-        ORDER BY block_height DESC, event_index DESC
+        ORDER BY contract_address DESC, block_height DESC, event_index DESC
+        LIMIT 1 BY block_height, event_index
         LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
       query_params: { address: addr, limit, offset }, format: 'JSONEachRow',
     }).then(r => r.json<{ block_height: number; event_index: number }>())
