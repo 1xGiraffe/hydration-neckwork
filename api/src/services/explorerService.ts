@@ -31728,10 +31728,22 @@ async function onBehalfExtrinsicCount(accounts: string[], cacheKey: string): Pro
 // total cannot read one filter two ways. `call`/`result` match the same columns
 // the signed rows display.
 function signedExtrinsicPredicateSql(list: string, filters: ExtrinsicListFilters): string {
+  return `AND (signer IN (${list}) OR effective_signer IN (${list})) ${extrinsicCallResultSql(filters)}`
+}
+function extrinsicCallResultSql(filters: ExtrinsicListFilters): string {
   const call = filters.call?.trim() ? textNameFilter('call_name', 'callName') : ''
   const result = filters.result === 'success' ? 'AND success = 1'
     : filters.result === 'failed' ? 'AND success = 0' : ''
-  return `AND (signer IN (${list}) OR effective_signer IN (${list})) ${call} ${result}`
+  return `${call} ${result}`
+}
+
+// The same extrinsics read account-first: extrinsics_by_signer holds one row per
+// distinct signer / effective signer of a signed extrinsic, under the account, with the
+// call name, result and time the filters test. raw_extrinsics is ordered by block, so
+// there an account's rows are found by scanning.
+function signedExtrinsicKeysSql(list: string, bound: string, filters: ExtrinsicListFilters): string {
+  return `FROM price_data.extrinsics_by_signer
+              WHERE account IN (${list}) AND ${bound} ${extrinsicCallResultSql(filters)}`
 }
 
 // Signed ∩ on-behalf overlap (e.g. self-proxy): the merged extrinsics list
@@ -32154,8 +32166,7 @@ async function countAccountExtrinsics(accounts: string[], cacheKey: string, filt
     }
     if (!wantSigned) return onBehalfKeys.size
     const res = await client.query({
-      query: `SELECT uniqExact((block_height, extrinsic_index)) AS c FROM price_data.raw_extrinsics
-              WHERE ${bound} ${signedExtrinsicPredicateSql(list, filters)}`,
+      query: `SELECT uniqExact((block_height, extrinsic_index)) AS c ${signedExtrinsicKeysSql(list, bound, filters)}`,
       query_params: { ...textNameParams('callName', filters.call) },
       format: 'JSONEachRow',
     })
@@ -33484,23 +33495,24 @@ async function getAccountExtrinsics(accounts: string[], limit = 25, offset = 0, 
 
     const signedRows: ExtrinsicSummaryRow[] = wantSigned ? await (async () => {
       const res = await client.query({
-        // The signed display name/result are the call's own; the page's spec
-        // versions (for failure-reason decoding) come from its own blocks
-        // (withBlockSpecVersions). The coalesced signer is aliased apart from
-        // `signer`: WHERE resolves an alias before the column it shadows, and the
-        // account's `signer IN (…)` must reach the column for its bloom-filter
-        // index to prune.
+        // The page is ranked over the account's own (block, extrinsic) keys, then only
+        // its rows are read from raw_extrinsics, by primary key. The signed display
+        // name/result are the call's own; the page's spec versions (for failure-reason
+        // decoding) come from its own blocks (withBlockSpecVersions).
         query: `
           SELECT block_height, extrinsic_index, extrinsic_hash, toString(block_timestamp) AS ts, coalesce(signer, effective_signer) AS coalesced_signer,
                  success, call_name, fee, call_name AS display_call_name, toNullable(success) AS display_success, error_json
           FROM price_data.raw_extrinsics
-          WHERE ${bound}
-            ${signedExtrinsicPredicateSql(list, filters)}
+          WHERE (block_height, extrinsic_index) IN (
+            SELECT block_height, extrinsic_index ${signedExtrinsicKeysSql(list, bound, filters)}
+            ORDER BY block_height DESC, extrinsic_index DESC
+            LIMIT 1 BY block_height, extrinsic_index
+            LIMIT {branchLimit:UInt32} OFFSET {branchOffset:UInt32})
           ORDER BY block_height DESC, extrinsic_index DESC
-          LIMIT 1 BY block_height, extrinsic_index
-          LIMIT {branchLimit:UInt32} OFFSET {branchOffset:UInt32}`,
-        // LIMIT 1 BY drops replayed rows BEFORE the window, so a re-ingested
-        // extrinsic cannot shift or shorten a page the way TS-side dedup would.
+          LIMIT 1 BY block_height, extrinsic_index`,
+        // LIMIT 1 BY drops replayed keys, and the second key of an extrinsic held by two
+        // of the accounts, BEFORE the window, so a re-ingested extrinsic cannot shift or
+        // shorten a page the way TS-side dedup would.
         query_params: {
           branchLimit: signedPageInSql ? limit : offset + limit,
           branchOffset: signedPageInSql ? offset : 0,
