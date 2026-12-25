@@ -39,6 +39,14 @@ function jsonRowBytes(row: unknown): number {
   return Buffer.byteLength(JSON.stringify(row)) + 1
 }
 
+// A failure is thrown only once the other lane has stopped too, so no insert is still
+// running when the caller handles it.
+async function bothLanes(first: () => Promise<void>, second: () => Promise<void>): Promise<void> {
+  const lanes = await Promise.allSettled([first(), second()])
+  const failed = lanes.find(lane => lane.status === 'rejected')
+  if (failed != null) throw failed.reason
+}
+
 export class RawClickHouseStore {
   private readonly client: ClickHouseClient
   private readonly blocksBatch: BatchAccumulator<RawBlockRow>
@@ -299,24 +307,42 @@ export class RawClickHouseStore {
     )
   }
 
+  // Two steps of two insert lanes side by side; the caller moves the checkpoint only after
+  // both steps.
+  // Readers take a table's newest block as proof about others: raw_evm_logs holding a block
+  // means its events, aliases and balances are there too, which is what lets an account's
+  // activity watermark over events and logs key a page that also shows balances. So the
+  // logs, and everything read out of them, wait for the whole first step.
   async flushAll(): Promise<void> {
-    await this.flushBlocks()
-    await this.flushExtrinsics()
-    await this.flushCalls()
-    await this.flushEvents()
-    await this.flushSnapshots()
-    await this.flushAccountAliases()
-    await this.flushBalanceObservations()
-    await this.flushEvmLogs()
-    await this.flushMoneyMarketEvents()
-    await this.flushMoneyMarketPositions()
-    await this.flushMoneyMarketReserves()
-    await this.flushXcmActivity()
-    await this.flushLmFarmEntries()
-    await this.flushAccountStateObservations()
-    await this.flushMoneyMarketOraclePrices()
-    await this.flushMoneyMarketCollateralAnchors()
-    await this.flushParserWarnings()
+    await bothLanes(
+      async () => {
+        await this.flushBlocks()
+        await this.flushExtrinsics()
+        await this.flushCalls()
+        await this.flushEvents()
+      },
+      async () => {
+        await this.flushSnapshots()
+        await this.flushAccountAliases()
+        await this.flushBalanceObservations()
+      },
+    )
+    await bothLanes(
+      async () => {
+        await this.flushEvmLogs()
+        await this.flushMoneyMarketEvents()
+        await this.flushMoneyMarketReserves()
+        await this.flushXcmActivity()
+      },
+      async () => {
+        await this.flushMoneyMarketPositions()
+        await this.flushLmFarmEntries()
+        await this.flushAccountStateObservations()
+        await this.flushMoneyMarketOraclePrices()
+        await this.flushMoneyMarketCollateralAnchors()
+        await this.flushParserWarnings()
+      },
+    )
   }
 
   async saveCheckpoint(pipelineId: string, blockHeight: number, blockHash: string, mode: string): Promise<void> {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { RawDatabase } from '../../src/raw/database.ts'
 import { RawClickHouseStore } from '../../src/raw/store.ts'
 import type { RawBalanceObservationRow } from '../../src/raw/types.ts'
 
@@ -82,5 +83,114 @@ describe('RawClickHouseStore balance observation inserts', () => {
     expect(fake.inserts.every(i => i.values.length === 1)).toBe(true)
     expect(fake.inserts.flatMap(i => (i.values as RawBalanceObservationRow[]).map(row => row.block_height)))
       .toEqual([20, 21, 22])
+  })
+})
+
+// Every insert stays open until the test lets it finish, so the test sees which ones overlap.
+class GatedClickHouseClient {
+  readonly started: string[] = []
+  private readonly open = new Map<string, { resolve: () => void; reject: (error: Error) => void }>()
+
+  insert({ table }: { table: string }): Promise<void> {
+    const name = table.replace('price_data.', '')
+    this.started.push(name)
+    return new Promise((resolve, reject) => this.open.set(name, { resolve, reject }))
+  }
+
+  running(): string[] {
+    return [...this.open.keys()]
+  }
+
+  async finish(table: string, error?: Error): Promise<void> {
+    const insert = this.open.get(table)
+    if (insert == null) throw new Error(`${table} is not being inserted`)
+    this.open.delete(table)
+    if (error == null) insert.resolve()
+    else insert.reject(error)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+}
+
+const STEPS = [
+  [
+    ['raw_blocks', 'raw_extrinsics', 'raw_calls', 'raw_events'],
+    ['raw_block_snapshots', 'raw_account_aliases', 'raw_balance_observations'],
+  ],
+  [
+    ['raw_evm_logs', 'raw_money_market_events', 'raw_money_market_reserves', 'raw_xcm_activity'],
+    [
+      'raw_money_market_positions', 'raw_lm_farm_entries', 'raw_account_state_observations',
+      'raw_money_market_oracle_prices', 'money_market_collateral_anchor', 'raw_parser_warnings',
+    ],
+  ],
+]
+
+function fillEveryTable(store: RawClickHouseStore): void {
+  const rows = [{ block_height: 10 }] as never
+  store.addBlocks(rows)
+  store.addExtrinsics(rows)
+  store.addCalls(rows)
+  store.addEvents(rows)
+  store.addSnapshots(rows)
+  store.addAccountAliases(rows)
+  store.addBalanceObservations(rows)
+  store.addEvmLogs(rows)
+  store.addMoneyMarketEvents(rows)
+  store.addMoneyMarketPositions(rows)
+  store.addMoneyMarketReserves(rows)
+  store.addXcmActivity(rows)
+  store.addLmFarmEntries(rows)
+  store.addAccountStateObservations(rows)
+  store.addMoneyMarketOraclePrices(rows)
+  store.addMoneyMarketCollateralAnchors(rows)
+  store.addParserWarnings(rows)
+}
+
+function gatedTransaction(): { client: GatedClickHouseClient; done: Promise<void> } {
+  const client = new GatedClickHouseClient()
+  const store = new RawClickHouseStore(client as never)
+  const database = new RawDatabase('raw-live')
+  ;(database as unknown as { store: RawClickHouseStore }).store = store
+  const done = database.transact(
+    { nextHead: { height: 10, hash: '0x10' }, isOnTop: true } as never,
+    async () => fillEveryTable(store),
+  )
+  return { client, done }
+}
+
+describe('RawClickHouseStore flush order', () => {
+  it.each([[0, 1], [1, 0]])('starts the logs only once events and balances are in, and the checkpoint last (lane %i slower)', async (slow, quick) => {
+    const { client, done } = gatedTransaction()
+    await new Promise(resolve => setImmediate(resolve))
+    for (const lanes of STEPS) {
+      expect(client.running().sort()).toEqual([lanes[0][0], lanes[1][0]].sort())
+      for (const table of lanes[quick]) await client.finish(table)
+      expect(client.running()).toEqual([lanes[slow][0]])
+      for (const table of lanes[slow]) await client.finish(table)
+    }
+    expect(client.running()).toEqual(['raw_ingestion_state'])
+    await client.finish('raw_ingestion_state')
+    await done
+    // Every table once, each lane in its own order.
+    expect(client.started).toHaveLength(STEPS.flat(2).length + 1)
+    for (const lane of STEPS.flat()) expect(client.started.filter(table => lane.includes(table))).toEqual(lane)
+  })
+
+  it.each([[0, 0], [0, 1], [1, 0], [1, 1]])('step %i: a failure in lane %i surfaces after the other lane has stopped, and leaves the checkpoint', async (step, lane) => {
+    const { client, done } = gatedTransaction()
+    let error: unknown
+    void done.catch(reason => { error = reason })
+    await new Promise(resolve => setImmediate(resolve))
+    for (const table of STEPS.slice(0, step).flat(2)) await client.finish(table)
+
+    await client.finish(STEPS[step][lane][0], new Error('insert refused'))
+    expect(error).toBeUndefined()
+    for (const table of STEPS[step][1 - lane]) await client.finish(table)
+
+    expect(error).toEqual(new Error('insert refused'))
+    expect(client.running()).toEqual([])
+    expect(client.started).toEqual(expect.not.arrayContaining([STEPS[step][lane][1]]))
+    expect(client.started).not.toContain('raw_ingestion_state')
+    if (step === 0) expect(client.started).not.toContain('raw_evm_logs')
   })
 })

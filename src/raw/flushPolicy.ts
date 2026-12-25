@@ -12,8 +12,8 @@
 // Measured over 6 hours (2026-07, at the chain's 6 s block time), the gap between
 // consecutive raw_blocks INSERTs is 4.99 s at p10 and 10.02 s at the median, and not
 // one gap was under 3 s — no buffer short enough to be safe can coalesce anything,
-// while a buffer long enough to coalesce would be waited on by each of the ~15
-// sequential inserts a flush performs, since wait_for_async_insert blocks until the
+// while a buffer long enough to coalesce would be waited on by each of the
+// inserts that follow one another in a flush, since wait_for_async_insert blocks until the
 // buffer is written.
 //
 // That ruling survives a 6 s → 2 s block time, because the gap it measures is not a
