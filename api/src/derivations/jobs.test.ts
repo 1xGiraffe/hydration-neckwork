@@ -812,7 +812,7 @@ describe('runRevenueEvents publication', () => {
       expect(inserts[0].table).toBe('price_data.test_rev_staging')
       expect(inserts[0].values[0]).toMatchObject({ stream: 'asset_reserve', leg_index: 0, registry_fp: '22', computed_at: '2026-09-02 05:10:00' })
       // No hour moved a HOLLAR index, so the hollar walk never runs.
-      expect(queries.some(q => q.includes('money_market_reserve_state_history'))).toBe(false)
+      expect(queries.some(q => q.includes('-- rev:hollar-debt'))).toBe(false)
       // Nothing is ever deleted from or appended to the live table in place.
       expect(commands.filter(c => c.startsWith('INSERT INTO price_data.test_rev ') || c.includes('DELETE'))).toEqual([])
     } finally {

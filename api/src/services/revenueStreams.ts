@@ -1436,7 +1436,7 @@ export interface HollarHourlyRow {
    * How many hours this row's accrual actually spans — the gap back to the
    * previous index observation for the same pool, at least 1.
    *
-   * The view emits a row only for an hour the reserve was touched, so a quiet
+   * The history has a row only for an hour the reserve was touched, so a quiet
    * market's index delta covers every untouched hour before it. The AMOUNT is
    * correct either way (the index carries all of it, which is why booking sums
    * to the closed form), but a consumer reading the amount as a RATE must
@@ -1452,11 +1452,83 @@ export interface HollarHourlyRow {
 }
 
 /**
+ * One reserve's hourly state in every market that lists it: scaled debt and
+ * variable borrow index at the end of each hour the reserve was touched, over all
+ * history up to `end`. The same rows as
+ * price_data.money_market_reserve_state_history(3600, …) for that reserve
+ * (clickhouse/schema/007_money_market_history.sql states the model: the holder=''
+ * anchor plus every later delta, the newest index carried forward), but with the
+ * reserve applied where the deltas and indices are READ. Both tables sort by it;
+ * the view can only filter its finished rows, after folding every reserve.
+ *
+ * The aToken's hours are kept although only debt is reported: a supply-only hour is
+ * an observation of the reserve in the view too, and the accrual walk samples its
+ * holders' debt at the previous observation.
+ *
+ * Empty while no anchor has been captured, never zeros.
+ */
+function hollarReserveStateCtes(end: string): string {
+  return `anchor AS (SELECT max(anchor_block) AS b FROM price_data.atoken_scaled_anchor),
+contracts AS (
+  SELECT contract, pool_address, kind FROM (
+    SELECT lower(atoken) AS contract, lower(pool_proxy) AS pool_address, lower(asset_address) AS reserve_address, 1 AS kind
+    FROM price_data.atoken_reserve_map FINAL
+    UNION ALL
+    SELECT lower(vdebt) AS contract, lower(pool_proxy) AS pool_address, lower(asset_address) AS reserve_address, 2 AS kind
+    FROM price_data.atoken_reserve_map FINAL
+  )
+  WHERE reserve_address = {reserve:String} AND (SELECT b FROM anchor) > 0
+),
+anchors AS (
+  SELECT c.pool_address AS pool_address, sumIf(a.scaled, c.kind = 2) AS debt_anchor
+  FROM contracts AS c
+  LEFT JOIN (
+    SELECT lower(contract_address) AS contract, toInt256(argMax(scaled_balance, updated_at)) AS scaled
+    FROM price_data.atoken_scaled_anchor
+    WHERE holder = ''
+    GROUP BY contract
+  ) AS a ON a.contract = c.contract
+  GROUP BY pool_address
+),
+bucketed AS (
+  SELECT pool_address, bucket_start, sum(debt_delta) AS debt_delta,
+         argMax(borrow_index, index_rank) AS borrow_index, max(index_rank) AS bucket_rank
+  FROM (
+    SELECT c.pool_address AS pool_address, toStartOfInterval(d.block_timestamp, toIntervalSecond(3600)) AS bucket_start,
+           if(c.kind = 2, d.scaled_delta, toInt256(0)) AS debt_delta,
+           toUInt256(0) AS borrow_index, tuple(toUInt32(0), toUInt32(0), toDateTime(0)) AS index_rank
+    FROM (
+      SELECT contract_address, block_timestamp, scaled_delta
+      FROM price_data.atoken_scaled_deltas_by_contract FINAL
+      WHERE contract_address IN (SELECT contract FROM contracts)
+        AND block_height > (SELECT b FROM anchor) AND block_timestamp <= '${end}'
+    ) AS d
+    INNER JOIN contracts AS c ON c.contract = d.contract_address
+    UNION ALL
+    SELECT pool_address, toStartOfInterval(block_timestamp, toIntervalSecond(3600)) AS bucket_start, toInt256(0) AS debt_delta,
+           variable_borrow_index AS borrow_index, tuple(block_height, event_index, ingested_at) AS index_rank
+    FROM price_data.money_market_reserve_indices
+    WHERE reserve_address = {reserve:String} AND pool_address IN (SELECT pool_address FROM contracts)
+      AND block_height > (SELECT b FROM anchor) AND block_timestamp <= '${end}'
+  )
+  GROUP BY pool_address, bucket_start
+),
+state AS (
+  SELECT b.pool_address AS pool_address, b.bucket_start AS bucket_start,
+         a.debt_anchor + (sum(b.debt_delta) OVER w) AS debt_scaled,
+         argMax(b.borrow_index, b.bucket_rank) OVER w AS variable_borrow_index
+  FROM bucketed AS b
+  LEFT JOIN anchors AS a ON a.pool_address = b.pool_address
+  WINDOW w AS (PARTITION BY b.pool_address ORDER BY b.bucket_start ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+)`
+}
+
+/**
  * Per-bucket HOLLAR debt/index.
  *
- * `end_time` reaches to the LAST SECOND of `toSeconds`' hour, not to its start.
- * The view bounds the underlying EVENTS by `block_timestamp <= end_time` and
- * buckets them afterwards, so asking with an hour-aligned end_time returns no
+ * The read reaches to the LAST SECOND of `toSeconds`' hour, not to its start.
+ * hollarReserveStateCtes bounds the underlying EVENTS by `block_timestamp <= end`
+ * and buckets them afterwards, so asking with an hour-aligned end returns no
  * bucket for that hour at all unless an event happened to land exactly on the
  * second — the final hour of every window silently absent rather than partial.
  * Over the derivations job's month walks that is each month's 23:00 accrual
@@ -1464,21 +1536,18 @@ export interface HollarHourlyRow {
  * filter what they EMIT to `toSeconds`, so widening the read only completes the
  * last bucket; it never books an hour past the window.
  *
- * An EMPTY result is not zero: the view's contract (clickhouse/schema/
- * 007_money_market_history.sql) is that it returns nothing at all when the aToken
- * anchor has not been snapshotted. Callers answer with an empty series, never a
- * zeroed one.
+ * An EMPTY result is not zero: there is nothing at all when the aToken anchor has
+ * not been snapshotted. Callers answer with an empty series, never a zeroed one.
  */
-function hollarDebtSql(fromSeconds: number, toSeconds: number): string {
+export function hollarReserveDebtSql(fromSeconds: number, toSeconds: number): string {
   const ch = (s: number) => new Date(s * 1000).toISOString().slice(0, 19).replace('T', ' ')
+  const end = ch(toSeconds + 3_599)
   return `-- rev:hollar-debt
+WITH ${hollarReserveStateCtes(end)}
 SELECT toString(bucket_start) AS bucket, pool_address,
        toString(debt_scaled) AS debt_scaled, toString(variable_borrow_index) AS borrow_index
-FROM price_data.money_market_reserve_state_history(
-  bucket_seconds = 3600,
-  start_time = '${ch(fromSeconds)}',
-  end_time = '${ch(toSeconds + 3_599)}')
-WHERE reserve_address = {reserve:String}
+FROM state
+WHERE bucket_start >= '${ch(fromSeconds)}'
 ORDER BY pool_address, bucket_start`
 }
 
@@ -1486,7 +1555,7 @@ ORDER BY pool_address, bucket_start`
  * Each pool's last observation STRICTLY BEFORE the window — the state the
  * window's first accrual is differenced against.
  *
- * This exists because the view is SPARSE: it emits a row only for an hour the
+ * This exists because the history is SPARSE: it has a row only for an hour the
  * reserve was actually touched, so the observation preceding a window boundary
  * sits 3 to 30 hours back in the measured history, and unboundedly far for a
  * quiet market. A fixed lead-in therefore cannot be right — a one-hour lead-in
@@ -1494,30 +1563,25 @@ ORDER BY pool_address, bucket_start`
  * job's month walks is one lost segment per pool per month (measured: 13 of them,
  * 2,398.90 HOLLAR / ~$2,394, 2025-09 … 2026-09-17).
  *
- * `start_time` is unbounded rather than guessed, and that is free: the view
- * computes a running total from the aToken anchor over everything up to
- * `end_time` and only applies `start_time` as a final filter, so narrowing it
- * saves no work at all (measured flat: 0.50 s for a 1-day span, 0.45 s for 90).
+ * The start is unbounded rather than guessed, and that is free: the state is a
+ * running total from the aToken anchor over everything up to the end either way.
  * Aggregating here rather than shipping the history keeps the transfer at one
  * row per pool however far back the predecessor lies.
  *
  * `debt_scaled` is taken from the last observation outright, the index from the
- * last observation that CARRIED one: an index of 0 marks a delta-only hour the
- * view could not carry an index into, and differencing against it would book the
+ * last observation that CARRIED one: an index of 0 marks a delta-only hour no
+ * index could be carried into, and differencing against it would book the
  * entire index as one hour's interest.
  */
-function hollarSeedSql(beforeSeconds: number): string {
+export function hollarReserveSeedSql(beforeSeconds: number): string {
   const ch = (s: number) => new Date(s * 1000).toISOString().slice(0, 19).replace('T', ' ')
   return `-- rev:hollar-seed
+WITH ${hollarReserveStateCtes(ch(beforeSeconds))}
 SELECT pool_address,
        toString(argMax(debt_scaled, bucket_start)) AS debt_scaled,
        toString(argMaxIf(variable_borrow_index, bucket_start, variable_borrow_index > 0)) AS borrow_index,
        toString(maxIf(bucket_start, variable_borrow_index > 0)) AS index_bucket
-FROM price_data.money_market_reserve_state_history(
-  bucket_seconds = 3600,
-  start_time = '1970-01-01 00:00:00',
-  end_time = '${ch(beforeSeconds)}')
-WHERE reserve_address = {reserve:String}
+FROM state
 GROUP BY pool_address`
 }
 
@@ -1607,7 +1671,7 @@ const min = (a: bigint, b: bigint): bigint => (a < b ? a : b)
  * candle CLOSED by the accrual hour. The price timeline is resolved once,
  * outside the per-pool loop, so one pool's later hours can never leak a
  * future price into another pool's earlier accrual (the bug feesCharts.ts
- * documents). An empty view result answers with an empty array — the view's
+ * documents). An empty history answers with an empty array — its
  * "no model" contract — never zeros.
  */
 export async function hollarBorrowHourlyRows(
@@ -1621,7 +1685,7 @@ export async function hollarBorrowHourlyRows(
   const ch = (s: number) => new Date(s * 1000).toISOString().slice(0, 19).replace('T', ' ')
 
   const debtRes = await client.query({
-    query: hollarDebtSql(first, endSeconds),
+    query: hollarReserveDebtSql(first, endSeconds),
     query_params: { reserve: HOLLAR_RESERVE_ADDRESS },
     format: 'JSONEachRow',
     clickhouse_settings: DECIMAL_STRINGS,
@@ -1631,9 +1695,9 @@ export async function hollarBorrowHourlyRows(
 
   // Only once there is something to book: each pool's state as of the last
   // observation before the window, so the first one inside it differences
-  // against real state rather than against nothing. See hollarSeedSql.
+  // against real state rather than against nothing. See hollarReserveSeedSql.
   const seedRes = await client.query({
-    query: hollarSeedSql(first - 1),
+    query: hollarReserveSeedSql(first - 1),
     query_params: { reserve: HOLLAR_RESERVE_ADDRESS },
     format: 'JSONEachRow',
     clickhouse_settings: DECIMAL_STRINGS,
@@ -1776,8 +1840,8 @@ WHERE vdebt != '' AND lower(asset_address) = {reserve:String}`,
         }
       }
       prevObsHour = t
-      // An index of 0 is a delta-only hour the view could not carry an index
-      // into; keep the previous index rather than differencing to zero.
+      // An index of 0 is a delta-only hour no index could be
+      // carried into; keep the previous index rather than differencing to zero.
       prevDebt = debt
       if (index > 0n) {
         prevIndex = index

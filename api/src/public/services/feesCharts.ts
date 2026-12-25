@@ -81,14 +81,13 @@ import { DECIMAL_STRINGS, scaledUsd } from '../../services/poolVolumes.ts'
 // oracle instead, which is why per-bucket values agree in magnitude rather than
 // to the cent.
 //
-// `borrow_apr` is read from `money_market_reserve_state_history`, not
-// `money_market_reserve_rates`, because a rate alone is not an
-// amount: turning `variable_borrow_rate` into revenue needs the outstanding debt
-// it applies to, and that view is the only model that carries debt over time.
-// Having it, the rate is redundant — Aave's own accrual is
-// `debt_scaled × Δ variable_borrow_index / RAY`, an exact identity rather than a
-// rate × elapsed-time approximation, and the view returns that index alongside
-// the debt. `money_market_reserve_rates` remains the source for the APR a caller
+// `borrow_apr` is built from the reserve's debt and index history
+// (hollarBorrowHourlyRows), not `money_market_reserve_rates`, because a rate alone
+// is not an amount: turning `variable_borrow_rate` into revenue needs the
+// outstanding debt it applies to. With the debt in hand the rate is redundant —
+// Aave's own accrual is `debt_scaled × Δ variable_borrow_index / RAY`, an exact
+// identity rather than a rate × elapsed-time approximation, and the history
+// carries that index alongside the debt. `money_market_reserve_rates` remains the source for the APR a caller
 // would quote; it is not the source for interest earned.
 
 /**
@@ -413,20 +412,20 @@ async function readBuckets(client: ClickHouseClient, query: string, q: FeesChart
  *
  * Kept as the request path (rather than reading revenue_events' hourly
  * hollar_borrow rows) deliberately: the accrual is differenced against the
- * response's own grid here, and the view is the authoritative debt/index model
- * both this and the derivations job compute from — one source, two consumers.
+ * response's own grid here, and hollarBorrowHourlyRows is the one debt/index
+ * reader both this and the derivations job compute from.
  */
 async function hollarBorrowInterest(client: ClickHouseClient, q: FeesChartQuery): Promise<Map<number, bigint>> {
   const width = BUCKET_SECONDS[q.bucketSize]
   const first = firstBucketStart(q.startSeconds, width)
   const last = lastBucketStart(q.endSeconds, width)
 
-  // Hourly, whatever the response's bucket width. The view buckets with
+  // Hourly, whatever the response's bucket width. The history is bucketed with
   // `toStartOfInterval(…, toIntervalSecond(n))`, which aligns to the Unix epoch;
   // this endpoint's grid is anchored at 2000-01-03 (see BUCKET_ORIGIN_EPOCH).
   // The two coincide for an hour, six hours and a day, and they do NOT for seven
   // or thirty — measured as the 1Y and ALL ranges answering with an empty series
-  // because not one view bucket landed on a grid instant. An hour is a common
+  // because not one history bucket landed on a grid instant. An hour is a common
   // divisor of both grids, so the accrual is differenced hourly and folded into
   // whatever bucket the response asks for, which is also the finer (and
   // therefore more exactly priced) computation.
@@ -464,8 +463,8 @@ export function feesChartCacheKey(q: FeesChartQuery): string {
 /**
  * One stream, bucketed and aggregated.
  *
- * Cached deliberately rather than incidentally: the money-market history view
- * costs ~1.1 s whatever the window, and this endpoint's consumer polls with a
+ * Cached deliberately rather than incidentally: the streams are read from raw
+ * over the whole requested window, and this endpoint's consumer polls with a
  * one-hour staleTime, so a 5-minute fresh window with a 15-minute stale-while-
  * revalidate tail keeps every repeat request off ClickHouse while never serving
  * anything a chart would notice as old. It matches the route's own max-age.

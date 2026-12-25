@@ -15,6 +15,8 @@ import {
   buildRevenueEventRowsSql,
   evmAddressSql,
   hollarBorrowHourlyRows,
+  hollarReserveDebtSql,
+  hollarReserveSeedSql,
   siblingSovereignAccountSql,
 } from '../src/services/revenueStreams.ts'
 import { OMNIPOOL_ACCOUNT } from '../src/services/valuation.ts'
@@ -599,7 +601,7 @@ describe('hollarBorrowHourlyRows', () => {
 
   it('accrues prevDebt × Δindex / RAY per hour, per pool, priced at the closed candle', async () => {
     const { client } = fakeClient({
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xpool', debt_scaled: '1000000000000000000000', borrow_index: '1000000000000000000000000000' },
         { bucket: ch(t0 + H), pool_address: '0xpool', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
       ],
@@ -613,7 +615,20 @@ describe('hollarBorrowHourlyRows', () => {
     expect(rows[0].usd1e12).toBe(10n ** 12n)
   })
 
-  it('answers an empty view with an empty array, never zeros', async () => {
+  // Both reads fold a reserve's whole history from the anchor, so what bounds them is
+  // the reserve applied to the two sorted tables, not a filter over the finished rows.
+  it('reads only the reserve\'s own contracts and index rows, up to the last second asked for', () => {
+    for (const sql of [hollarReserveDebtSql(t0, t0 + H), hollarReserveSeedSql(t0 + 2 * H - 1)]) {
+      const flat = sql.replace(/\s+/g, ' ')
+      expect(flat).toContain('FROM price_data.atoken_scaled_deltas_by_contract FINAL WHERE contract_address IN (SELECT contract FROM contracts)')
+      expect(flat).toContain('FROM price_data.money_market_reserve_indices WHERE reserve_address = {reserve:String}')
+      expect(flat.split(`block_timestamp <= '${ch(t0 + 2 * H - 1)}'`)).toHaveLength(3)
+      expect(flat).not.toContain('money_market_reserve_state_history')
+    }
+    expect(hollarReserveDebtSql(t0, t0 + H)).toContain(`bucket_start >= '${ch(t0)}'`)
+  })
+
+  it('answers an empty history with an empty array, never zeros', async () => {
     const { client } = fakeClient({})
     expect(await hollarBorrowHourlyRows(client, t0, t0 + 4 * H)).toEqual([])
   })
@@ -626,7 +641,7 @@ describe('hollarBorrowHourlyRows', () => {
     const RAYS = '1000000000000000000000000000'
     const holder = '0x2df1d70f413b5edd16bb794791117948a7436a45'
     const { client } = fakeClient({
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xpool', debt_scaled: '1000000000000000000000', borrow_index: RAYS },
         { bucket: ch(t0 + H), pool_address: '0xpool', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
       ],
@@ -648,7 +663,7 @@ describe('hollarBorrowHourlyRows', () => {
 
   it('never leaks one pool\'s later price into another pool\'s earlier hour', async () => {
     const { client } = fakeClient({
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xa', debt_scaled: '1000000000000000000000', borrow_index: '1000000000000000000000000000' },
         { bucket: ch(t0 + H), pool_address: '0xa', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
         { bucket: ch(t0), pool_address: '0xb', debt_scaled: '2000000000000000000000', borrow_index: '1000000000000000000000000000' },
@@ -669,7 +684,7 @@ describe('hollarBorrowHourlyRows', () => {
     // is FIVE hours of interest, not one. Consumers that read the amount as a
     // RATE need the span to divide by; without it a lump reads 5x too high.
     const { client } = fakeClient({
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xquiet', debt_scaled: '1000000000000000000000', borrow_index: '1000000000000000000000000000' },
         { bucket: ch(t0 + 5 * H), pool_address: '0xquiet', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
       ],
@@ -698,7 +713,7 @@ describe('hollarBorrowHourlyRows', () => {
         borrow_index: '1000000000000000000000000000',
         index_bucket: ch(t0 - 8 * H),
       }],
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xpool', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
       ],
       'ohlc_1h': [{ bucket: ch(t0), close: '1' }],
@@ -711,18 +726,18 @@ describe('hollarBorrowHourlyRows', () => {
     // The seed must not be bounded by a guessed lookback: a pool untouched for
     // months still has to difference against its last real observation.
     const seed = calls.find(c => c.query.includes(SEED))!
-    expect(seed.query).toContain("start_time = '1970-01-01 00:00:00'")
+    expect(seed.query).not.toContain('bucket_start >=')
   })
 
-  // The other half of the same boundary. The view bounds the UNDERLYING events by
-  // `block_timestamp <= end_time` and buckets them afterwards, so an hour-aligned
-  // end_time returns no bucket for that hour unless an event landed exactly on the
-  // second — measured live: end_time '2025-09-30 23:00:00' returns 20:00, 21:00,
+  // The other half of the same boundary. The read bounds the UNDERLYING events by
+  // `block_timestamp <= end` and buckets them afterwards, so an hour-aligned
+  // end returns no bucket for that hour unless an event landed exactly on the
+  // second — measured live: end '2025-09-30 23:00:00' returns 20:00, 21:00,
   // 22:00 and no 23:00, while '2025-09-30 23:59:59' returns all four. That dropped
   // each month's last accrual: 666.21 HOLLAR over six month-ends, 2025-09 … 2026-07.
-  it('asks the view for the whole of the last hour, not just its first second', async () => {
+  it('asks for the whole of the last hour, not just its first second', async () => {
     const { client, calls } = fakeClient({
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xpool', debt_scaled: '1000000000000000000000', borrow_index: '1000000000000000000000000000' },
         { bucket: ch(t0 + H), pool_address: '0xpool', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
       ],
@@ -730,7 +745,7 @@ describe('hollarBorrowHourlyRows', () => {
     })
     const rows = await hollarBorrowHourlyRows(client, t0, t0 + H)
     const debt = calls.find(c => c.query.includes('rev:hollar-debt'))!
-    expect(debt.query).toContain(`end_time = '${ch(t0 + H + 3_599)}'`)
+    expect(debt.query).toContain(`block_timestamp <= '${ch(t0 + H + 3_599)}'`)
     // Reading the full hour must not book an hour past the window.
     expect(rows.every(r => r.hour <= t0 + H)).toBe(true)
   })
@@ -739,7 +754,7 @@ describe('hollarBorrowHourlyRows', () => {
     // Nothing to difference against is not zero interest — it is no model. The
     // pool's accrual starts being booked at its second observation.
     const { client } = fakeClient({
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xnew', debt_scaled: '1000000000000000000000', borrow_index: '1000000000000000000000000000' },
         { bucket: ch(t0 + H), pool_address: '0xnew', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
       ],
@@ -752,7 +767,7 @@ describe('hollarBorrowHourlyRows', () => {
 
   it('reports a contiguous pool\'s accrual as covering one hour', async () => {
     const { client } = fakeClient({
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xbusy', debt_scaled: '1000000000000000000000', borrow_index: '1000000000000000000000000000' },
         { bucket: ch(t0 + H), pool_address: '0xbusy', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
       ],

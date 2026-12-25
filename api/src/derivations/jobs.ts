@@ -1535,10 +1535,8 @@ export async function runXykTotalShares(client: ClickHouseClient, table = XYK_TO
 //    the instant the cycle read the watermarks.
 //  * Settled first. An hour is folded only once its newest source row is
 //    INGEST_SETTLE_SECONDS old, so each change is folded once instead of once
-//    while its rows land and again after (the other folds' rule): the hollar
-//    walk — two passes of money_market_reserve_state_history, ~12 CPU-s at the
-//    head — is most of an hour's cost. The cold edge trails by those seconds
-//    more; the raw tail covers them.
+//    while its rows land and again after (the other folds' rule). The cold edge
+//    trails by those seconds more; the raw tail covers them.
 // What does not re-mark: a repaired or late candle (not a source ingest), as in
 // the other valued folds.
 

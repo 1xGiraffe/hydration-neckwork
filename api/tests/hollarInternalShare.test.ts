@@ -24,7 +24,7 @@ function fakeClient(rowsByMarker: Record<string, unknown[]>): never {
 
 // 1000 HOLLAR of scaled debt, index moving 0.001 — one hour booking 1 HOLLAR.
 const market = (debt: string) => ({
-  'money_market_reserve_state_history': [
+  '-- rev:hollar-debt': [
     { bucket: ch(t0), pool_address: '0xpool', debt_scaled: debt, borrow_index: '1000000000000000000000000000' },
     { bucket: ch(t0 + H), pool_address: '0xpool', debt_scaled: debt, borrow_index: '1001000000000000000000000000' },
   ],
@@ -80,7 +80,7 @@ describe('carving the protocol’s own borrow interest out of the reserve series
 
   it('keeps each pool’s internal debt to itself', async () => {
     const rows = await hollarBorrowHourlyRows(fakeClient({
-      'money_market_reserve_state_history': [
+      '-- rev:hollar-debt': [
         { bucket: ch(t0), pool_address: '0xa', debt_scaled: '1000000000000000000000', borrow_index: '1000000000000000000000000000' },
         { bucket: ch(t0 + H), pool_address: '0xa', debt_scaled: '1000000000000000000000', borrow_index: '1001000000000000000000000000' },
         { bucket: ch(t0), pool_address: '0xb', debt_scaled: '1000000000000000000000', borrow_index: '1000000000000000000000000000' },
