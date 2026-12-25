@@ -126,7 +126,10 @@ describe('user revenue staleness', () => {
     // A build that crashed between the daily and the hourly swap leaves an hourly row older than the daily marker.
     expect(sql).toContain('SELECT toYYYYMM(hour) AS p, min(dc) AS h_min FROM (SELECT hour, max(computed_at) AS dc FROM price_data.t_hourly GROUP BY hour) GROUP BY p')
     expect(sql).toContain("(hb.h_min < der.der_computed), 'build-mismatch'")
-    expect(sql).toContain('OR (hb.h_min < der.der_computed) OR (src.p = (SELECT p FROM last_month) AND der.opening_fp != a_open.fp) OR (src.p = (SELECT p FROM last_month) AND hr.r_max > der.der_computed) OR ((NOT')
+    expect(sql).toContain('OR (hb.h_min < der.der_computed) OR (src.p = (SELECT p FROM last_month) AND der.opening_fp != a_open.fp) OR (src.p = (SELECT p FROM last_month) AND hr.r_max > der.der_computed) OR (src.p = (SELECT p FROM last_month) AND src.last_foldable >= der.folded_through AND der.folded_through < toDateTime({hourCut:UInt32})) OR ((NOT')
+    // A month that needs a rebuild for another reason too says that one: hour-closed is tried once per hour.
+    expect(sql.indexOf("'opening-anchor'")).toBeLessThan(sql.indexOf("'hour-closed'"))
+    expect(sql.indexOf("'hours-restated'")).toBeLessThan(sql.indexOf("'hour-closed'"))
     // …and after the hourly fold republished hours the live month's build already covered (a token restatement):
     // at once too, so the account totals never trail the hourly ones by the throttle (L4).
     // "Covered" is the marker's folded_through (the end of the last hour the build folded), never a guess from
@@ -242,5 +245,63 @@ describe('the bounded lane', () => {
     ] })
     await runUserRevenueHourly(c2, tables, 60)
     expect(l2.some(l => l.includes('t_daily_staging'))).toBe(false)
+  })
+  // An hour the last build does not hold makes the live month due in the cycle that folded it, once.
+  describe('the live month after an hour closed', () => {
+    const HOUR = 3600
+    const hour = (h: number) => ({ hour: new Date((OCT_2026 + h * HOUR) * 1000).toISOString().slice(0, 19).replace('T', ' '), src_ingest: 'x', minb: '1', maxb: '2' })
+    const due = (h: number, over: object = {}) => ({ p: '202610', src_ingest: 'x', reason: 'hour-closed', live: 1, last_foldable: String(OCT_2026 + h * HOUR), ...over })
+    let n = 0
+    const fresh = () => ({ ...tables, daily: `price_data.t_daily_h${n++}` })
+    const cycle = async (t: typeof tables, folded: number, stale: unknown[], cut = OCT_2026 + 5 * HOUR, fail = false) => {
+      const { client, log } = fakeClient({ staleHours: [hour(folded)], stale, cut })
+      const c = client as unknown as { insert: (a: { table: string; values: unknown[] }) => Promise<void> }
+      const insert = c.insert
+      if (fail) c.insert = async a => { if (a.table.startsWith(t.daily)) throw new Error('insert failed'); await insert(a) }
+      await runUserRevenueHourly(client, t, 60).catch(() => {})
+      return log.filter(l => l.includes('REPLACE PARTITION') && l.includes(`${t.daily}_staging`)).length
+    }
+
+    it('is rebuilt once for the hour, and again only for the next one', async () => {
+      const t = fresh()
+      expect(await cycle(t, 4, [due(4)])).toBe(1)
+      // The same hour still named (a marker that did not advance) does not loop.
+      expect(await cycle(t, 4, [due(4)])).toBe(0)
+      expect(await cycle(t, 5, [due(5)], OCT_2026 + 6 * HOUR)).toBe(1)
+    })
+    it('leaves an hour whose build failed to the throttle, even once the cut has moved on', async () => {
+      const t = fresh()
+      expect(await cycle(t, 4, [due(4)], undefined, true)).toBe(0)
+      expect(await cycle(t, 4, [due(4)])).toBe(0)
+      expect(await cycle(t, 4, [due(4)], OCT_2026 + 6 * HOUR)).toBe(0)
+      expect(await cycle(t, 4, [due(4, { reason: 'sources' })])).toBe(1)
+    })
+    it('still rebuilds for an hour that became foldable only after the bounds of the last build were read', async () => {
+      const t = fresh()
+      // Hour 5 is foldable by now, but the build ends at hour 5's start.
+      expect(await cycle(t, 4, [due(5)])).toBe(1)
+      expect(await cycle(t, 5, [due(5)], OCT_2026 + 6 * HOUR)).toBe(1)
+    })
+    it('waits for the hourly fold: neither the account fold nor a cycle that folded only the previous month asks', async () => {
+      const seen: unknown[] = []
+      const spy = (c: never) => {
+        const q = (c as { query: (a: { query: string; query_params?: Record<string, unknown> }) => Promise<unknown> }).query
+        ;(c as { query: unknown }).query = async (a: { query: string; query_params?: Record<string, unknown> }) => { if (a.query.startsWith('-- ur:stale-months')) seen.push(a.query_params?.hourCut); return q(a) }
+        return c
+      }
+      await runAccountUserRevenue(spy(fakeClient().client), fresh(), 60)
+      expect(seen).toEqual([0])
+      await runUserRevenueHourly(spy(fakeClient({ staleHours: [hour(-1)] }).client), fresh(), 60)
+      expect(seen).toEqual([0])
+      await runUserRevenueHourly(spy(fakeClient({ staleHours: [hour(4)] }).client), fresh(), 60)
+      expect(seen).toEqual([0, OCT_2026 + 5 * HOUR])
+    })
+    it('names it only while its build misses a foldable hour that a build now would hold', () => {
+      const sql = accountUserRevenueStaleMonthsSql(tables, '5').replace(/\s+/g, ' ')
+      expect(sql).toContain("src.last_foldable >= der.folded_through AND der.folded_through < toDateTime({hourCut:UInt32})), 'hour-closed'")
+      // An unsettled hour is not foldable, so it cannot be the newest foldable one.
+      expect(sql).toContain('max(hour) AS last_foldable')
+      expect(sql).toContain('WHERE foldable GROUP BY p')
+    })
   })
 })

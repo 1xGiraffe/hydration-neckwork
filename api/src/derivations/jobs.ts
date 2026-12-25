@@ -2880,7 +2880,9 @@ export async function runPairRouteOhlc(client: ClickHouseClient, hoursPerCycle =
 //    first month whose anchor content is unchanged — and a crash between the
 //    facts and the anchor leaves the live anchor's fingerprint different from the
 //    month's closing_fp, which re-queues the month. The month still filling is
-//    rebuilt over its closed hours at most once an hour (closing_fp 0, no anchor).
+//    rebuilt over its closed hours once per closed hour, right after the hourly
+//    fold published it, and otherwise an hour after its last build (closing_fp 0,
+//    no anchor).
 //  * user_revenue_hourly — the HOUR is the bucket, for the head's freshness: the
 //    newest stale closed hours of the current and the previous month (a month
 //    whose anchor exists) are recomputed from that anchor (advanced to the hours
@@ -2956,7 +2958,7 @@ export function userRevenueBudgetSeconds(raw = process.env.USER_REVENUE_CYCLE_BU
   return Number.isFinite(n) && n > 0 ? n : 180
 }
 
-/** The live month is rebuilt at most this often. */
+/** Whatever else moved, the live month is rebuilt this long after its last build (liveHourClosed below names a closed hour sooner). */
 export const USER_REVENUE_LIVE_MONTH_INTERVAL_S = 3_600
 /** At most this many hours per hourly-fold window. */
 export const USER_REVENUE_MAX_WINDOW_HOURS = 168
@@ -3172,16 +3174,18 @@ export function userRevenueStaleHoursSql(tables: UserRevenueTables, ruleFp: stri
     ORDER BY s.hour`
 }
 
-export interface UserRevenueStaleMonth { p: string; src_ingest: string; reason: string; live: number }
+export interface UserRevenueStaleMonth { p: string; src_ingest: string; reason: string; live: number; last_foldable: string }
 
 /**
  * The months the account fold must rebuild (the section note's rules), oldest
- * first. The live month (still filling) is rebuilt at most once an hour,
- * whatever moved: the head's freshness is the hourly fold's. A month holding an
- * ETH-mapped account whose H160 a substrate account has since bound is rebuilt
- * ('binding'): its facts move to the owner's key. Params: since, tfk/tfv
- * (pegFingerprintParams over the months), rebound (userRevenueReboundMonths). A
- * quiet cycle reads the watermark tables, the marker rows and two projections.
+ * first. The live month (still filling) is rebuilt once an hour, whatever moved:
+ * when the hourly fold has published an hour the last build does not hold
+ * ({hourCut:UInt32}, rebuildLiveMonthIfRestated), else an hour after that build.
+ * A month holding an ETH-mapped account whose H160 a substrate account has since
+ * bound is rebuilt ('binding'): its facts move to the owner's key. Params: since,
+ * hourCut, tfk/tfv (pegFingerprintParams over the months), rebound
+ * (userRevenueReboundMonths). A quiet cycle reads the watermark tables, the marker
+ * rows and two projections.
  */
 /**
  * The months holding an ETH-mapped account whose H160 a substrate account has
@@ -3266,6 +3270,10 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
   // peg move deciding earlier hours): the hourly totals already state the new figures, and an hourly throttle would
   // leave the account totals disagreeing with them for up to an hour.
   const liveHoursRestated = `(${isLive} AND hr.r_max > der.der_computed)`
+  // Nor, for the caller that asks ({hourCut} > 0, the end of the hours its build would fold), is a live month with a
+  // foldable hour its build does not hold. That build holds every hour below {hourCut}, so once it is published this
+  // stays false until another hour can be folded.
+  const liveHourClosed = `(${isLive} AND src.last_foldable >= der.folded_through AND der.folded_through < toDateTime({hourCut:UInt32}))`
   return `
     WITH src AS (
       SELECT toYYYYMM(hour) AS p, max(src_ingest) AS src_ingest, max(hour) AS last_foldable, min(hour) AS first_hour
@@ -3309,14 +3317,17 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
     SELECT toString(src.p) AS p, toString(src.src_ingest) AS src_ingest,
            multiIf(der.n = 0, 'unbuilt',
                    ${buildMismatch}, 'build-mismatch',
+                   -- Before hour-closed, which is tried only once per hour (rebuildLiveMonthIfRestated).
+                   ${liveOpeningMoved}, 'opening-anchor',
+                   ${liveHoursRestated}, 'hours-restated',
+                   ${liveHourClosed}, 'hour-closed',
                    ${sources}, 'sources',
                    der.opening_fp != a_open.fp, 'opening-anchor',
                    ${closing}, 'closing-anchor',
                    ${registry}, 'registry',
                    src.p IN (SELECT p FROM rebound), 'binding',
-                   ${liveHoursRestated}, 'hours-restated',
                    'live-month') AS reason,
-           ${isLive} AS live
+           ${isLive} AS live, toString(toUnixTimestamp(src.last_foldable)) AS last_foldable
     FROM src
     LEFT JOIN der ON der.p = src.p
     LEFT JOIN anchors AS a_open ON a_open.p = src.p
@@ -3329,6 +3340,7 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
        OR ${buildMismatch}
        OR ${liveOpeningMoved}
        OR ${liveHoursRestated}
+       OR ${liveHourClosed}
        OR ((NOT ${isLive} OR der.der_computed < now() - INTERVAL ${USER_REVENUE_LIVE_MONTH_INTERVAL_S} SECOND)
            AND (${sources}
              OR der.opening_fp != a_open.fp
@@ -3462,9 +3474,9 @@ async function protocolRuleFp(client: ClickHouseClient): Promise<string> {
   return ruleFingerprint((await loadProtocolHolders(client)).fp)
 }
 
-/** The account fold's stale months (accountUserRevenueStaleMonthsSql with its parameters); `members` overrides the tag-driven holder set. */
+/** The account fold's stale months (accountUserRevenueStaleMonthsSql with its parameters); `members` overrides the tag-driven holder set, `hourCut` 0 leaves a newly closed hour to the hourly throttle. */
 export async function userRevenueStaleMonths(
-  client: ClickHouseClient, tables: UserRevenueTables, bounds: { floor: number; cut: number }, members?: HolderMembers,
+  client: ClickHouseClient, tables: UserRevenueTables, bounds: { floor: number; cut: number }, members?: HolderMembers, hourCut = 0,
 ): Promise<UserRevenueStaleMonth[]> {
   const { loadProtocolHolders } = await import('../services/userRevenueFold.ts')
   const holders = members ?? (await loadProtocolHolders(client)).members
@@ -3475,12 +3487,12 @@ export async function userRevenueStaleMonths(
   const rebound = await userRevenueReboundMonths(client, tables)
   const res = await client.query({
     query: `-- ur:stale-months\n${accountUserRevenueStaleMonthsSql(tables, ruleFingerprint('0'))}`, format: 'JSONEachRow',
-    query_params: { since, rebound: rebound.months, ...peg, hk: holders.accounts, hc: holders.classes }, clickhouse_settings: { log_comment: 'ur:stale-months' },
+    query_params: { since, hourCut, rebound: rebound.months, ...peg, hk: holders.accounts, hc: holders.classes }, clickhouse_settings: { log_comment: 'ur:stale-months' },
   })
   return res.json<UserRevenueStaleMonth>()
 }
 
-/** account_user_revenue: the live month first (at most hourly), then the oldest stale months, within the budget. */
+/** account_user_revenue: the live month first (when its throttle has lapsed; a newly closed hour is the hourly fold's same-cycle re-check's), then the oldest stale months, within the budget. */
 export async function runAccountUserRevenue(
   client: ClickHouseClient, tables: UserRevenueTables = USER_REVENUE_TABLES, budgetSeconds = userRevenueBudgetSeconds(),
 ): Promise<DerivationResult> {
@@ -3548,17 +3560,31 @@ export async function runUserRevenueHourly(
   // Same-cycle re-check (the account fold ran BEFORE this job): hours this fold just restated in the live month
   // (hours-restated) would otherwise leave the account totals disagreeing with the hourly ones until the next cycle.
   // The stale-month read is ~0.6 s (ur:stale-months, 2 days of query_log: avg 592 ms, max 1.5 s) and runs only
-  // when the head month was folded; a live month it names again — for a reason the hourly throttle does not hold
-  // back (hours-restated, a moved opening anchor), or because that throttle lapsed between the two jobs, a rebuild
-  // the next cycle's account fold would run anyway — is rebuilt now (~7-8 s for the live month).
+  // when the head month was folded; a live month it names again — for an hour just folded that the last build does
+  // not hold (hour-closed), for a reason the hourly throttle does not hold back (hours-restated, a moved opening
+  // anchor), or because that throttle lapsed between the two jobs — is rebuilt now, so the account totals follow
+  // the hourly ones in the same cycle.
   if (headFolded) rows += await rebuildLiveMonthIfRestated(client, tables, { floor, cut })
   return { model, rows }
 }
 
-/** Rebuilds the live month when the stale-month read names it (see runUserRevenueHourly); the daily rows written. */
+/** Per tables, the closed hour the live month was last rebuilt for. In memory: a new process may try it once more. */
+const liveMonthTriedHour = new Map<string, number>()
+
+/**
+ * Rebuilds the live month when the stale-month read names it (see
+ * runUserRevenueHourly); the daily rows written. A closed hour is tried once: a
+ * build that failed, or could not run, leaves the hour to the hourly throttle.
+ */
 export async function rebuildLiveMonthIfRestated(client: ClickHouseClient, tables: UserRevenueTables, bounds: { floor: number; cut: number }): Promise<number> {
-  const live = (await userRevenueStaleMonths(client, tables, bounds)).find(s => Number(s.live))
+  const live = (await userRevenueStaleMonths(client, tables, bounds, undefined, bounds.cut)).find(s => Number(s.live))
   if (!live) return 0
+  if (live.reason === 'hour-closed') {
+    // The newest closed hour this build would hold.
+    const hour = Math.min(Number(live.last_foldable), bounds.cut - UR_HOUR)
+    if (liveMonthTriedHour.get(tables.daily) === hour) return 0
+    liveMonthTriedHour.set(tables.daily, hour)
+  }
   const built = await buildUserRevenueMonth(client, Number(live.p), tables, bounds)
   if (!built) return 0
   userRevenueReboundForget(tables, Number(live.p))
