@@ -102,6 +102,8 @@ describe('the activity mark of an account and the strategy logs', () => {
         const family = query.includes('juicer_logs') ? 'juicer' : 'bil'
         const rows = (): unknown[] => {
           if (query.includes('raw_ingestion_state')) return [{ head: 100 }]
+          // No swap waits to be filed, which would hold the mark half a block under it.
+          if (query.includes('account_swap_activity_queue')) return [{ n: 0 }]
           if (query.includes('account_activity_bounds')) {
             return [{ w: 10, venues: broken.venues ? undefined : [logs.juicer, logs.bil].map(l => `${l.length}:now`) }]
           }

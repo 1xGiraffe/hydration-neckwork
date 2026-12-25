@@ -26,7 +26,9 @@ describe('the activity mark against the ingestion checkpoint', () => {
           return [{ [column]: value }]
         }
         const rows = query.includes('raw_ingestion_state') ? of(chain.checkpoint, 'head')
-          : query.includes('account_activity_bounds') ? of(chain.mark, 'w') : []
+          : query.includes('account_activity_bounds') ? of(chain.mark, 'w')
+          // No swap waits to be filed, which would hold the mark half a block under it.
+          : query.includes('account_swap_activity_queue') ? of(0, 'n') : []
         return { json: async () => rows }
       },
     } as unknown as ClickHouseClient

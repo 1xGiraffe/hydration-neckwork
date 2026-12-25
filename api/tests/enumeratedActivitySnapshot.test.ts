@@ -103,7 +103,8 @@ describe('the snapshot is refreshed behind the reader, not in front of it', () =
       .toContain('const generation = await enumeratedActivityGeneration(accounts, to)')
     // The same watermark the page cache above it keys on, so the two agree about the head.
     expect(body('async function enumeratedActivityGeneration')).toContain('accountActivityWatermark(accounts)')
-    expect(body('async function getScopedAccountActivity')).toContain('accountActivityWatermark(accounts)')
+    expect(body('async function getScopedAccountActivity')).toContain('scopedFeedMark(accounts)')
+    expect(body('async function scopedFeedMark')).toContain('accountActivityWatermark(accounts)')
     // A window that can no longer gain rows has no generation: re-reading a final snapshot
     // every time the chain moves would be pure waste.
     expect(body('async function enumeratedActivityGeneration')).toContain('if (datedWindowIsClosed(to)) return undefined')

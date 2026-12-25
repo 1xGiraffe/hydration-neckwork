@@ -141,7 +141,7 @@ describe('a scoped page is held past its backstop only when nothing under its ke
     expect(scoped).toContain(':activity:w${mark}:m${membershipFingerprint(accounts)}:')
     const settled = body('async function activityWatermarkSettled')
     expect(settled).toContain('(await indexedRawHead()) - mark < MARKED_HOLD_SETTLED_BLOCKS')
-    expect(settled).toContain('swapQueueDrainedTo(mark)')
+    expect(settled).toContain('swapQueueDrainedTo(Math.ceil(mark))')
     // The located page reports the snapshot it was built from; a venue says so.
     const page = body('async function getAccountActivity')
     expect(page).toContain('provenance.venue = venue != null')

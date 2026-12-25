@@ -51,7 +51,7 @@ describe('a count is held for as long as the scope has not acted', () => {
 
   it('holds a located page the same way, and never a refusal', () => {
     const held = body('async function heldLocatedActivityPage')
-    expect(held).toContain('const mark = datedWindowIsClosed(to) ? 0 : await accountActivityWatermark(accounts)')
+    expect(held).toContain('const mark = datedWindowIsClosed(to) ? 0 : await scopedFeedMark(accounts)')
     expect(held).toContain(':w${mark}:')
     // `located != null` is the condition cachedFound's default would get wrong twice over:
     // an empty page is a real answer worth holding, and a refusal (null) is not, because
@@ -138,7 +138,7 @@ describe('the list total supersedes on the act, and the partial one on time alon
     // GENERATION, but the recount below is still keyed on it, so the count that finally
     // comes back complete is held under the watermark it was made at rather than under a
     // placeholder that no act would ever move.
-    expect(total).toContain('const mark = live ? await accountActivityWatermark(accounts) : 0')
+    expect(total).toContain('const mark = live ? await scopedFeedMark(accounts) : 0')
     expect(total).toContain('return heldActivityTotal(accounts, key, mark, query)')
     expect(total).toContain('live && !partial ? mark : undefined)')
     // Whether a list is partial is only known once it has been counted; that is what
@@ -227,11 +227,11 @@ describe('every scoped activity total is counted through the one path', () => {
   // against the 1.68 CPU-seconds of the count it spares.
   it('reads the watermark once per scope per burst', () => {
     expect(body('async function accountActivityWatermark')).toContain("cached(`explorer:acct-watermark:${accounts.join(',')}`, 2_000")
-    // Five list/total sites plus the account tab badges (getAccountTabCounts), the
-    // key of the count's held ERC-20 candidates (erc20CandidateRows), and the address
-    // payload's SWR generation (getAddress, addressPayloadGeneration), and the
-    // `activityMark` the account and tag detail payloads carry for the UI's refetch
-    // (addressActivityMark / tagActivityMark) — the same 2 s cached read.
-    expect(sites(/accountActivityWatermark\(/g)).toBe(10)
+    // Its own definition, the enumerated snapshot's generation, the account tab badges
+    // (getAccountTabCounts), the key of the count's held ERC-20 candidates
+    // (erc20CandidateRows), the address payload's SWR generation (getAddress), and the
+    // feed mark every page, total and `activityMark` is keyed by (scopedFeedMark) — the
+    // same 2 s cached read.
+    expect(sites(/accountActivityWatermark\(/g)).toBe(6)
   })
 })

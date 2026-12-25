@@ -4,6 +4,7 @@ import { NEAR_WORMHOLE_CHAIN_ID, nearAccountUrl, nearArrivalOrigin, nearRecipien
 import { ZEC_GATEWAY, ZEC_WITHDRAW_TOPIC, ZecGatewayStore, decodeZecWithdrawal, isWithdrawalSend, type ZecGatewaySend, type ZecWithdrawal } from './zecGateway.ts'
 import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { chunkByParamBytes, inChunkedSql, mapParamChunks } from '../db/queryParams.ts'
+import { liveSwapsFiled } from '../db/accountSwapQueue.ts'
 import { rayMul, settledAmount } from './aaveMath.ts'
 import { onBehalfActorsFor } from './onBehalfActors.ts'
 import { liquidationContexts, liquidationEventKey, type LiquidationContextEvent } from './mmLiquidationContext.ts'
@@ -31217,7 +31218,7 @@ async function heldLocatedActivityPage(
   accounts: string[], type: string, limit: number, offset: number,
   action: string | undefined, filters: ValueListFilters, from?: string, to?: string,
 ): Promise<LocatedActivityPage | null> {
-  const mark = datedWindowIsClosed(to) ? 0 : await accountActivityWatermark(accounts)
+  const mark = datedWindowIsClosed(to) ? 0 : await scopedFeedMark(accounts)
   const key = `explorer:located-page:${[...accounts].sort().join(',')}:w${mark}:${type}:${limit}:${offset}:${action ?? ''}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}`
   const keep = (located: LocatedActivityPage | null) => located != null && builtAtWatermark(located.generation, mark)
   // Past the hold, kept while the scope's source marks stand (markRevalidated).
@@ -31572,14 +31573,16 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
 // Activity, Extrinsics or Events list exactly when a row landed for the scope instead
 // of on a timer. The account's signed extrinsics and the events naming it move it
 // too: a signed extrinsic's fee payment and every event naming the account are rows
-// of account_activity_v3, the mark's `indexed` arm. null = unknown account or tag.
+// of account_activity_v3, the mark's `indexed` arm. Half a block under while the newest
+// block's swaps are being filed (scopedFeedMark): the page compares it for difference
+// only. null = unknown account or tag.
 export async function getAddressActivityMark(addressInput: string): Promise<number | null> {
   const resolved = await resolveRelatedAccounts(addressInput)
-  return resolved ? accountActivityWatermark(resolved.related) : null
+  return resolved ? scopedFeedMark(resolved.related) : null
 }
 export async function getTagActivityMark(tagId: string): Promise<number | null> {
   const members = tagMembers(tagId)
-  return members ? accountActivityWatermark(members) : null
+  return members ? scopedFeedMark(members) : null
 }
 
 /** One scope of a batched activity check: an address's related set, a system tag, or a list tag's members. */
@@ -31705,6 +31708,32 @@ function accountHexPrefix(account: string): string | null {
   return id.startsWith('0x45544800') ? id.slice(10, 50) : id.slice(2, 42)
 }
 
+// The mark a page or a total of the scope's feed is keyed by: the scope's activity
+// watermark, held half a block under it until the swaps of that block are filed.
+//
+// An account's swaps reach its feed through account_swap_activity, which is written after
+// the events that move the watermark (db/accountSwapQueue.ts). A page built between the
+// two shows the block without its swap; keyed by the watermark alone it was the page
+// every later reader got, for as long as it was held, and an open page had no moved mark
+// to refetch on. Half a block under orders before the block and after every earlier one,
+// so the result built then is superseded the moment the swaps are filed: at most one
+// build more per block, for a scope read on both sides of that moment.
+async function scopedFeedMark(accounts: string[]): Promise<number> {
+  const mark = await accountActivityWatermark(accounts)
+  return mark <= 0 || await swapsFiledTo(mark) ? mark : mark - 0.5
+}
+
+let swapsDrainedTo = 0
+async function swapsFiledTo(height: number): Promise<boolean> {
+  if (height <= swapsDrainedTo || liveSwapsFiled(height)) return true
+  // Not filed ahead yet (or behind a backlog): the queue itself says whether a swap waits,
+  // but only once the checkpoint names the block, before which its swaps may not be queued.
+  if (await indexedRawHeadOrKnown() < height) return false
+  const drained = await cached(`explorer:swaps-drained:${height}`, 1_000, () => swapQueueDrainedTo(height)).catch(() => false)
+  if (drained) swapsDrainedTo = Math.max(swapsDrainedTo, height)
+  return drained
+}
+
 async function getScopedAccountActivity(
   accounts: string[],
   cacheScope: string,
@@ -31723,7 +31752,7 @@ async function getScopedAccountActivity(
   // A CLOSED dated view is history and cannot change; a live one — or a dated one
   // still reaching today — is keyed by the account's own activity height, so the
   // TTL is only a backstop (see datedWindowIsClosed).
-  const mark = window && datedWindowIsClosed(to) ? 0 : await accountActivityWatermark(accounts)
+  const mark = window && datedWindowIsClosed(to) ? 0 : await scopedFeedMark(accounts)
   // The revenue flag changes what the entry HOLDS, so it is part of the key: a page
   // cached without revenue must never be served to a caller that needs it.
   const revTag = opts.revenue === false ? 'norev' : 'rev'
@@ -31784,7 +31813,7 @@ export function scopedActivityPageTtlMs(page: {
 // scopedActivityPageTtlMs; markRevalidated applies the same two tests).
 async function activityWatermarkSettled(mark: number): Promise<boolean> {
   if (mark <= 0 || (await indexedRawHead()) - mark < MARKED_HOLD_SETTLED_BLOCKS) return false
-  return swapQueueDrainedTo(mark).catch(() => false)
+  return swapQueueDrainedTo(Math.ceil(mark)).catch(() => false)
 }
 
 // ── Keeping the shared enumerated read warm ───────────────────────────────────
@@ -32232,7 +32261,7 @@ async function scopedListTotal(accounts: string[], scope: string, query: ScopedL
   // counted at, not under a placeholder no act would ever move.
   // A closed dated window has no watermark to carry: its rows are final.
   const live = query.tab === 'activity' && !datedWindowIsClosed(query.to)
-  const mark = live ? await accountActivityWatermark(accounts) : 0
+  const mark = live ? await scopedFeedMark(accounts) : 0
   const result = await cachedSwr(key,
     partial ? LIST_TOTAL_PARTIAL_FRESH_MS : LIST_TOTAL_FRESH_MS,
     partial ? LIST_TOTAL_PARTIAL_STALE_MS : LIST_TOTAL_STALE_MS,
@@ -32314,6 +32343,7 @@ function sameSourceMarks(a: ActivitySourceMarks, b: ActivitySourceMarks): boolea
 }
 async function markRevalidated<T>(key: string, accounts: string[], mark: number, build: () => Promise<T>, keepable: (value: T) => boolean): Promise<T> {
   if (mark <= 0 || (await indexedRawHead()) - mark < MARKED_HOLD_SETTLED_BLOCKS) return build()
+  const block = Math.ceil(mark)
   if (!markedHolds.has(key) && !markedHoldSeen.has(key)) {
     markedHoldSeen.add(key)
     if (markedHoldSeen.size > MARKED_HOLD_SEEN) markedHoldSeen.delete(markedHoldSeen.values().next().value!)
@@ -32321,7 +32351,7 @@ async function markRevalidated<T>(key: string, accounts: string[], mark: number,
   }
   let marks: ActivitySourceMarks | undefined
   try {
-    marks = (await activitySourceMarksOf(new Map([[key, { accounts, head: mark }]]))).get(key)
+    marks = (await activitySourceMarksOf(new Map([[key, { accounts, head: block }]]))).get(key)
   } catch (error) {
     console.warn('[explorer] held activity result: source marks unavailable, rebuilding', (error as Error).message)
     return build()
@@ -32331,7 +32361,7 @@ async function markRevalidated<T>(key: string, accounts: string[], mark: number,
   markedHolds.delete(key)
   // Read before the build, so every queued swap the result could show is in the table
   // the build reads (the drain inserts the rows before it moves its cursor).
-  const drained = marks ? await swapQueueDrainedTo(mark).catch(() => false) : false
+  const drained = marks ? await swapQueueDrainedTo(block).catch(() => false) : false
   const at = Date.now()
   const value = await build()
   if (marks && drained && keepable(value)) {
@@ -35125,7 +35155,7 @@ export interface ActivityRecountDeps {
 const ACTIVITY_RECOUNT_DEPS: ActivityRecountDeps = {
   sourceMarks: async (gkey, head) => (await activitySourceRefs(new Map([[gkey, head]]))).get(gkey) ?? { activity: 0, mm: 0, activityChange: '', mmChange: '', mmFp: '' },
   scope: activityLeaderboardScope,
-  watermark: accountActivityWatermark,
+  watermark: scopedFeedMark,
   // The detail page's own counting function, with the page's query (ACTIVITY_LEADERBOARD_QUERY).
   count: accounts => countAccountActivity(accounts, ACTIVITY_LEADERBOARD_QUERY.type!, undefined, {}),
   // The key the count's exact plan reads (enumeratedActivityKey(accounts, 'all')).
