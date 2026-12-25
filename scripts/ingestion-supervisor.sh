@@ -47,6 +47,9 @@ LIVE_MAIN_RATE_LIMIT="${LIVE_MAIN_RATE_LIMIT:-100}"
 # limit makes the next pause longer (10 ms up to 20 s), even while other calls succeed.
 LIVE_MAIN_CAPACITY="${LIVE_MAIN_CAPACITY:-3}"
 LIVE_MAIN_BATCH_SIZE="${LIVE_MAIN_BATCH_SIZE:-50000}"
+# How often the pause between two passes looks whether the live price worker still
+# runs. Prices stand still for as long as it is down.
+LIVE_MAIN_CHECK_SECONDS=5
 
 # One Hydration RPC serves every worker this supervisor spawns. It carries both
 # the substrate calls and the Money-Market `eth_call` reads, which Hydration
@@ -70,6 +73,8 @@ REORG_MAX_DEPTH="${REORG_MAX_DEPTH:-512}"
 
 cd "$ROOT_DIR"
 
+# $SECONDS at the last start of the live price worker; an existing one counts as old
+LIVE_MAIN_STARTED_AT=$((SECONDS - POLL_SECONDS))
 RAW_BACKFILL_COMPLETE_LOGGED=false
 MAIN_BACKFILL_COMPLETE_LOGGED=false
 
@@ -403,6 +408,7 @@ start_live_main() {
     log "starting live main indexer $LIVE_MAIN_NAME from checkpoint $checkpoint"
   fi
 
+  LIVE_MAIN_STARTED_AT=$SECONDS
   COMPOSE_IGNORE_ORPHANS=true docker compose run --no-deps --interactive=false -d --name "$LIVE_MAIN_NAME" \
     -e INDEXER_PIPELINE_ID="$LIVE_MAIN_PIPELINE_ID" \
     -e MAIN_REQUIRE_FINALIZED_RAW=false \
@@ -592,6 +598,31 @@ ensure_live_main() {
   fi
 
   start_live_main
+}
+
+# True only when Docker answered and the live price worker is not up: a listing that
+# failed says nothing about the worker.
+live_main_is_down() {
+  [[ "$LIVE_MAIN_ENABLED" == "true" ]] || return 1
+
+  local listing
+  listing="$(docker ps --format '{{.Names}}\t{{.Status}}')" || return 1
+  ! awk -F '\t' -v name="$LIVE_MAIN_NAME" \
+    '$1 == name && $2 ~ /^Up/ { found = 1 } END { exit !found }' <<<"$listing"
+}
+
+# The pause between two passes. It ends early when the live price worker is down, so
+# the next pass restarts it. A worker started less than one pause ago is left to the
+# regular pass: one that keeps failing is then retried once per pause and no faster.
+wait_for_next_pass() {
+  local deadline=$((SECONDS + POLL_SECONDS))
+  local left
+  while (( (left = deadline - SECONDS) > 0 )); do
+    sleep "$(( left < LIVE_MAIN_CHECK_SECONDS ? left : LIVE_MAIN_CHECK_SECONDS ))"
+    if (( SECONDS - LIVE_MAIN_STARTED_AT >= POLL_SECONDS )) && live_main_is_down; then
+      return 0
+    fi
+  done
 }
 
 ensure_raw_workers() {
@@ -878,5 +909,5 @@ while true; do
   ensure_main_workers
   ensure_live_main
   health_snapshot
-  sleep "$POLL_SECONDS"
+  wait_for_next_pass
 done
