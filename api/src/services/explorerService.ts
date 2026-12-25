@@ -1912,6 +1912,15 @@ export function knownIndexedRawHead(): number {
 }
 
 /**
+ * `indexedRawHead` for a caller that must not fail with it: a refused read answers with
+ * the newest head this process has seen, which is at or below the checkpoint, and with 0
+ * before it has seen any.
+ */
+async function indexedRawHeadOrKnown(): Promise<number> {
+  return indexedRawHead().catch(() => knownIndexedRawHead())
+}
+
+/**
  * Why a lookup addressed by block coordinates found nothing.
  *
  * `raw-live` follows the FINALIZED head, so every detail page linked from a
@@ -1922,9 +1931,9 @@ export function knownIndexedRawHead(): number {
  * is in the index at all: the client keeps waiting while it is not, and fails
  * fast once it is (the block is there and holds no such row).
  *
- * `blockIndexed` reads raw_events rather than `indexedRawHead()` on purpose —
- * the ingestion-state row names a block before its event rows land, and it is
- * the rows a lookup needs. `headBound` fences a far-future height, which is
+ * `blockIndexed` reads raw_events rather than `indexedRawHead()` on purpose: it is
+ * the rows a lookup needs, and the checkpoint names a block only after all of them
+ * have landed, through a briefly cached read. `headBound` fences a far-future height, which is
  * never going to arrive within a page's patience.
  */
 export interface LookupMiss { blockIndexed: boolean; headBound: number }
@@ -11528,10 +11537,10 @@ function collectRevenueRows(out: Map<string, ActivityRevenue>, rows: readonly Re
 }
 
 // The newest of THESE blocks whose event rows are visible. Deliberately not
-// indexedRawHead: that reads raw_ingestion_state, which names a block before its
-// event rows land (the same skew that let a notification lane advance past unseen
-// blocks). Revenue recomputed for a block whose events are not in yet would read as
-// a real $0.00, so coverage stops here and those rows keep their dash.
+// indexedRawHead: a page can hold blocks on either side of that checkpoint. A block
+// above it can have its events already, and one no event row has reached yet (an
+// unfinalized one) would recompute as a real $0.00, so coverage stops at the events
+// themselves and the rows past them keep their dash.
 //
 // Scoped to the page's own blocks rather than a cached global head: a shared head
 // cached even briefly goes stale within a block or two, and every block past it
@@ -31389,11 +31398,17 @@ export function trappedArrivalMark(arrivals: readonly TrappedArrival[], accounts
 
 // The H160s each strategy's logs can name, one set per family (venueParticipants.ts).
 const strategyParticipants = STRATEGY_FAMILIES.map(() => new VenueParticipants())
+// The mark is never above the checkpoint. The tables one block's rows go to land one after
+// another, the mark's own source before others the page reads, and the checkpoint follows
+// the last of them; a mark taken in between would hold a page, a total or a badge that
+// lacks the late rows under a key those rows no longer move. Capped, the key moves once
+// more when the checkpoint arrives, and what was read in between goes with the old key.
+// A scope whose newest row is below the checkpoint is not touched by the cap.
 async function accountActivityWatermark(accounts: string[]): Promise<number> {
   if (!accounts.length) return 0
   // Briefly cached: one page asks for several lists at once, and they should
   // agree on the height they were built for.
-  return cached(`explorer:acct-watermark:${accounts.join(',')}`, 2_000, async () => {
+  const mark = await cached(`explorer:acct-watermark:${accounts.join(',')}`, 2_000, async () => {
     try {
       // A large tag's member list passes the parameter ceiling, so it is asked
       // in byte-bounded chunks (see db/queryParams.ts). The max over chunks is
@@ -31453,9 +31468,12 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
       // A failed watermark must not serve a stale page: fall back to a value
       // that changes every block, which restores the old rebuild-always
       // behaviour rather than pinning the cache on a height we never read.
-      return await indexedRawHead()
+      return await indexedRawHeadOrKnown()
     }
   })
+  // Outside the cache, so a pushed head counts at once instead of when the entry lapses.
+  // With no head known the mark is 0, which nothing treats as settled.
+  return Math.min(mark, await indexedRawHeadOrKnown())
 }
 
 // The activity mark an account's or a tag's detail page carries (`activityMark` on

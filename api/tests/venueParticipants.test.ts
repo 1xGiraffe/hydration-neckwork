@@ -101,6 +101,7 @@ describe('the activity mark of an account and the strategy logs', () => {
       query: async ({ query, query_params }: { query: string; query_params?: { h160s?: string[] } }) => {
         const family = query.includes('juicer_logs') ? 'juicer' : 'bil'
         const rows = (): unknown[] => {
+          if (query.includes('raw_ingestion_state')) return [{ head: 100 }]
           if (query.includes('account_activity_bounds')) {
             return [{ w: 10, venues: broken.venues ? undefined : [logs.juicer, logs.bil].map(l => `${l.length}:now`) }]
           }
