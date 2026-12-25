@@ -2835,7 +2835,8 @@ export async function runPairRouteOhlc(client: ClickHouseClient, hoursPerCycle =
 //     revenue_hour_watermarks), balance observations and ERC-20 deltas
 //     ('state'), incentive indices, v3 rows, farm configuration, and the
 //     block-bucketed liquidity-mining and XYK-share rows
-//     (user_revenue_block_watermarks, mapped to hours through blocks): an hour
+//     (user_revenue_block_watermarks, mapped to hours through blocks; a bucket
+//     over an hour boundary is resolved by its source rows' own blocks): an hour
 //     is stale when the running max of these up to it is newer than its
 //     computation (minus INGEST_SETTLE_SECONDS);
 //   * definitions — a bucket's registry_fp is the registry valuation
@@ -2872,6 +2873,10 @@ export const USER_REVENUE_TABLES: UserRevenueTables = {
 }
 export const USER_REVENUE_HOUR_WATERMARKS_TABLE = 'price_data.user_revenue_hour_watermarks'
 export const USER_REVENUE_BLOCK_WATERMARKS_TABLE = 'price_data.user_revenue_block_watermarks'
+/** The tables whose rows user_revenue_block_watermarks marks (016_user_revenue.sql's MVs into it). */
+export const USER_REVENUE_BLOCK_SOURCES = [
+  'price_data.raw_lm_farm_entries', 'price_data.lm_deposit_farm_events', 'price_data.lm_yield_farm_events', 'price_data.xyk_lp_share_observations',
+] as const
 
 /** Per-cycle time budget of each user-revenue job, seconds (USER_REVENUE_CYCLE_BUDGET_S, default 180: a month build takes up to ~2 min). */
 export function userRevenueBudgetSeconds(raw = process.env.USER_REVENUE_CYCLE_BUDGET_S): number {
@@ -2916,14 +2921,26 @@ export function userRevenueSourceHoursSql(): string {
       SELECT bucket, max(src_ingest) AS ing FROM ${USER_REVENUE_BLOCK_WATERMARKS_TABLE}
       WHERE src_ingest > {since:DateTime} GROUP BY bucket
     ),
-    -- A bucket's rows are CUMULATIVE marks: its EARLIEST hour is the one to re-mark (the running max carries it to
-    -- every later hour); a bucket spanning an hour boundary must not skip its first hour.
+    -- The hours each bucket holds, each with its first block, in order. A bucket's rows are CUMULATIVE marks: the hour
+    -- a row falls in is the one to re-mark (the running max carries it to every later hour).
     bucket_hours AS (
-      SELECT intDiv(block_height, 600) AS bucket, toStartOfHour(min(block_timestamp)) AS hour
-      FROM price_data.blocks
-      WHERE block_height >= ifNull((SELECT minOrNull(bucket) FROM recent_buckets), 4294967295) * 600
-        AND intDiv(block_height, 600) IN (SELECT bucket FROM recent_buckets)
+      SELECT bucket, arraySort(groupArray((first_block, hour))) AS spans FROM (
+        SELECT intDiv(block_height, 600) AS bucket, toStartOfHour(block_timestamp) AS hour, min(block_height) AS first_block
+        FROM price_data.blocks
+        WHERE block_height >= ifNull((SELECT minOrNull(bucket) FROM recent_buckets), 4294967295) * 600
+          AND intDiv(block_height, 600) IN (SELECT bucket FROM recent_buckets)
+        GROUP BY bucket, hour)
       GROUP BY bucket
+    ),
+    -- A bucket over an hour boundary does not say which side its rows are on, so its source rows do, block by block: a
+    -- row of the new hour neither holds back nor re-marks the hour before it.
+    split_rows AS (
+      SELECT block_height AS b, max(ingested_at) AS ing FROM (
+        ${USER_REVENUE_BLOCK_SOURCES.map(t => `SELECT block_height, ingested_at FROM ${t}
+        WHERE ingested_at > {since:DateTime} AND intDiv(block_height, 600) IN (SELECT bucket FROM bucket_hours WHERE length(spans) > 1)`).join(`
+        UNION ALL
+        `)})
+      GROUP BY b
     ),
     -- The farms' syncs DEDUPLICATED to one row per identity first (the table is replayable: a re-inserted copy is
     -- its own neighbour and would hide the real previous sync), then each recent one's neighbours: an inserted sync
@@ -2972,9 +2989,15 @@ export function userRevenueSourceHoursSql(): string {
                toDateTime(0) AS cum, toUInt32(4294967295) AS minb, toUInt32(0) AS maxb
         FROM price_data.pair_route_hour_watermarks WHERE price_ingest > {since:DateTime} GROUP BY hour
         UNION ALL
-        SELECT bh.hour AS hour, toDateTime(0) AS own, max(r.ing) AS cum, toUInt32(4294967295) AS minb, toUInt32(0) AS maxb
+        SELECT bh.spans[1].2 AS hour, toDateTime(0) AS own, max(r.ing) AS cum, toUInt32(4294967295) AS minb, toUInt32(0) AS maxb
         FROM recent_buckets AS r INNER JOIN bucket_hours AS bh ON bh.bucket = r.bucket
-        GROUP BY bh.hour
+        WHERE length(bh.spans) = 1
+        GROUP BY hour
+        UNION ALL
+        -- A block price_data.blocks does not hold takes the hour of the nearest one before it (the bucket's first otherwise).
+        SELECT bh.spans[greatest(1, arrayCount(s -> s.1 <= sr.b, bh.spans))].2 AS hour, toDateTime(0) AS own, max(sr.ing) AS cum, toUInt32(4294967295) AS minb, toUInt32(0) AS maxb
+        FROM split_rows AS sr INNER JOIN bucket_hours AS bh ON bh.bucket = intDiv(sr.b, 600)
+        GROUP BY hour
         UNION ALL
         -- A farm sync decides the interpolation from the farm's PREVIOUS sync to its NEXT one (an inserted sync splits
         -- that gap): it re-marks those hours, no later one.

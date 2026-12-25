@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../src/services/explorerAssets.ts'
 import { FactSink, HourPricer, type FoldWindow } from '../src/services/userRevenueFold.ts'
@@ -19,7 +20,7 @@ vi.mock('../src/services/userRevenueWindow.ts', async importOriginal => {
 
 const {
   accountUserRevenueStaleMonthsSql, buildUserRevenueMonth, runAccountUserRevenue, runUserRevenueHourly,
-  userRevenueBudgetSeconds, userRevenueSourceHoursSql, userRevenueStaleHoursSql, USER_REVENUE_TABLES,
+  userRevenueBudgetSeconds, userRevenueSourceHoursSql, userRevenueStaleHoursSql, USER_REVENUE_BLOCK_SOURCES, USER_REVENUE_TABLES,
 } = await import('../src/derivations/jobs.ts')
 
 const tables = { hourly: 'price_data.t_hourly', daily: 'price_data.t_daily', anchor: 'price_data.t_anchor' }
@@ -71,10 +72,20 @@ describe('user revenue staleness', () => {
     // A price row re-marks its hour and every hour its candle can be carried to (30 days), only when ingested after `since`.
     expect(sql).toContain('SELECT arrayJoin(arrayMap(i -> hour + toIntervalHour(i), range(0, 168 + 2))) AS hour, max(price_ingest) AS own')
     expect(sql).toContain('FROM price_data.pair_route_hour_watermarks WHERE price_ingest > {since:DateTime} GROUP BY hour')
-    // A 600-block bucket is a cumulative mark at its EARLIEST hour (a bucket spanning an hour boundary keeps both).
-    expect(sql).toContain('SELECT intDiv(block_height, 600) AS bucket, toStartOfHour(min(block_timestamp)) AS hour')
-    expect(sql).toContain('FROM recent_buckets AS r INNER JOIN bucket_hours AS bh ON bh.bucket = r.bucket')
+    // A 600-block bucket inside one hour is a cumulative mark at it.
+    expect(sql).toContain('FROM recent_buckets AS r INNER JOIN bucket_hours AS bh ON bh.bucket = r.bucket WHERE length(bh.spans) = 1')
     expect(sql).toContain('hour < cut AND hour >= floor AND src_ingest <= now() - INTERVAL 300 SECOND AS foldable')
+  })
+  it('marks each side of an hour boundary inside a 600-block bucket by the rows that fall on it', () => {
+    const sql = userRevenueSourceHoursSql().replace(/\s+/g, ' ')
+    // Every table with an MV into the bucket watermarks is read, or its rows on a boundary would mark nothing.
+    const schema = readFileSync(new URL('../../clickhouse/schema/016_user_revenue.sql', import.meta.url), 'utf8')
+    const marked = [...schema.matchAll(/TO price_data\.user_revenue_block_watermarks .*? FROM (price_data\.\w+) GROUP BY bucket/g)].map(m => m[1])
+    expect(marked.length).toBeGreaterThan(0)
+    expect([...USER_REVENUE_BLOCK_SOURCES].sort()).toEqual(marked.sort())
+    for (const t of marked) expect(sql).toContain(`SELECT block_height, ingested_at FROM ${t} WHERE ingested_at > {since:DateTime} AND intDiv(block_height, 600) IN (SELECT bucket FROM bucket_hours WHERE length(spans) > 1)`)
+    // Never unmarked: a block without a timestamp takes a neighbour's hour, the earlier one.
+    expect(sql).toContain('bh.spans[greatest(1, arrayCount(s -> s.1 <= sr.b, bh.spans))].2 AS hour')
   })
   it('re-marks a farm sync\'s hours back to the previous sync and a voting record\'s allocation hour as OWN marks (no forward cascade), mapping only rows newer than `since`', () => {
     const sql = userRevenueSourceHoursSql().replace(/\s+/g, ' ')
