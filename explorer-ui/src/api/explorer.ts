@@ -318,12 +318,15 @@ export const api = {
   addressHistorySeries: (address: string, signal?: AbortSignal) => getJson<AccountHistoryResponse>(withQuery(`/explorer/address/${seg(address)}/history`, { series: '1' }), signal),
   closeAccounts: (address: string, signal?: AbortSignal) => getJson<CloseAccountsResponse>(`/explorer/address/${seg(address)}/close-accounts`, signal),
   tagCloseAccounts: (tagId: string, signal?: AbortSignal) => getJson<CloseAccountsResponse>(`/explorer/tag/${seg(tagId)}/close-accounts`, signal),
-  accountActivity: (address: string, type = 'all', offset = 0, limit = 25, action?: string, from?: string, to?: string, filters?: ValueFilters, signal?: AbortSignal) =>
-    getJson<ActivityRow[]>(withQuery(`/explorer/address/${seg(address)}/activity`, { type, offset, limit, action, from, to, ...filters }), signal),
-  accountExtrinsics: (address: string, offset = 0, limit = 25, from?: string, to?: string, filters?: ExtrinsicFilters, signal?: AbortSignal) =>
-    getJson<ExtrinsicSummary[]>(withQuery(`/explorer/address/${seg(address)}/extrinsics`, { offset, limit, from, to, ...filters }), signal),
-  accountEvents: (address: string, offset = 0, limit = 25, from?: string, to?: string, filters?: EventFilters, signal?: AbortSignal) =>
-    getJson<EventRow[]>(withQuery(`/explorer/address/${seg(address)}/events`, { offset, limit, from, to, ...filters }), signal),
+  // `mark` (`m=`) names the activity mark a newest page is read for (markStamp in
+  // hooks/useActivityMark.ts). The api ignores it: it gives the read a URL that no
+  // cached answer from before the mark can match.
+  accountActivity: (address: string, type = 'all', offset = 0, limit = 25, action?: string, from?: string, to?: string, filters?: ValueFilters, signal?: AbortSignal, mark?: string) =>
+    getJson<ActivityRow[]>(withQuery(`/explorer/address/${seg(address)}/activity`, { type, offset, limit, action, from, to, ...filters, m: mark }), signal),
+  accountExtrinsics: (address: string, offset = 0, limit = 25, from?: string, to?: string, filters?: ExtrinsicFilters, signal?: AbortSignal, mark?: string) =>
+    getJson<ExtrinsicSummary[]>(withQuery(`/explorer/address/${seg(address)}/extrinsics`, { offset, limit, from, to, ...filters, m: mark }), signal),
+  accountEvents: (address: string, offset = 0, limit = 25, from?: string, to?: string, filters?: EventFilters, signal?: AbortSignal, mark?: string) =>
+    getJson<EventRow[]>(withQuery(`/explorer/address/${seg(address)}/events`, { offset, limit, from, to, ...filters, m: mark }), signal),
   // Governance votes cast by the account (OpenGov + Democracy + collectives).
   accountVotes: (address: string, offset = 0, limit = 25, from?: string, to?: string, signal?: AbortSignal) =>
     getJson<VoteRow[]>(withQuery(`/explorer/address/${seg(address)}/votes`, { offset, limit, from, to }), signal),
@@ -356,12 +359,12 @@ export const api = {
     getJson<AccountsPage>(`/explorer/tag/${seg(tagId)}/members`, signal),
   // Lightweight variant for the hover card (skips the heavy portfolio-history walk).
   tagSummary: (tagId: string, signal?: AbortSignal) => getJson<TagDetail>(withQuery(`/explorer/tag/${seg(tagId)}`, { summary: '1' }), signal),
-  tagActivity: (tagId: string, type = 'all', offset = 0, limit = 25, action?: string, from?: string, to?: string, filters?: ValueFilters, signal?: AbortSignal) =>
-    getJson<ActivityRow[]>(withQuery(`/explorer/tag/${seg(tagId)}/activity`, { type, offset, limit, action, from, to, ...filters }), signal),
-  tagExtrinsics: (tagId: string, offset = 0, limit = 25, from?: string, to?: string, filters?: ExtrinsicFilters, signal?: AbortSignal) =>
-    getJson<ExtrinsicSummary[]>(withQuery(`/explorer/tag/${seg(tagId)}/extrinsics`, { offset, limit, from, to, ...filters }), signal),
-  tagEvents: (tagId: string, offset = 0, limit = 25, from?: string, to?: string, filters?: EventFilters, signal?: AbortSignal) =>
-    getJson<EventRow[]>(withQuery(`/explorer/tag/${seg(tagId)}/events`, { offset, limit, from, to, ...filters }), signal),
+  tagActivity: (tagId: string, type = 'all', offset = 0, limit = 25, action?: string, from?: string, to?: string, filters?: ValueFilters, signal?: AbortSignal, mark?: string) =>
+    getJson<ActivityRow[]>(withQuery(`/explorer/tag/${seg(tagId)}/activity`, { type, offset, limit, action, from, to, ...filters, m: mark }), signal),
+  tagExtrinsics: (tagId: string, offset = 0, limit = 25, from?: string, to?: string, filters?: ExtrinsicFilters, signal?: AbortSignal, mark?: string) =>
+    getJson<ExtrinsicSummary[]>(withQuery(`/explorer/tag/${seg(tagId)}/extrinsics`, { offset, limit, from, to, ...filters, m: mark }), signal),
+  tagEvents: (tagId: string, offset = 0, limit = 25, from?: string, to?: string, filters?: EventFilters, signal?: AbortSignal, mark?: string) =>
+    getJson<EventRow[]>(withQuery(`/explorer/tag/${seg(tagId)}/events`, { offset, limit, from, to, ...filters, m: mark }), signal),
   tagVotes: (tagId: string, offset = 0, limit = 25, from?: string, to?: string, signal?: AbortSignal) =>
     getJson<VoteRow[]>(withQuery(`/explorer/tag/${seg(tagId)}/votes`, { offset, limit, from, to }), signal),
   governance: (signal?: AbortSignal) => getJson<GovernanceOverview>('/explorer/governance', signal),

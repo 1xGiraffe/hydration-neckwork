@@ -141,6 +141,10 @@ export function liveHeadTag(): string {
   const heads = lastBest > lastHead ? `${lastHead}-${lastBest}` : `${lastHead}`
   return lastPool > 0 ? `${heads}.p${lastPool}` : heads
 }
+// The newest block the stream has carried, finalized or not; 0 while it is down.
+export function liveHead(): number {
+  return streamHealthy ? Math.max(lastHead, lastBest) : 0
+}
 // The pushed price generation while the stream is healthy, or ''. Stamped on the
 // price-bearing URLs (`pg=`) for the same reason `liveHeadTag` is on the feeds:
 // a pushed refetch must miss the micro-cache entry built for the previous one.

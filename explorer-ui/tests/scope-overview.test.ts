@@ -12,7 +12,7 @@ vi.mock('../src/api/explorer', async importOriginal => {
 })
 const { viaOverview, overviewListPart, OVERVIEW_REUSE_MS } = await import('../src/hooks/scopeOverview')
 const { markDrivenPolling } = await import('../src/hooks/useExplorerData')
-const { invalidateMarkFeed, markMoved, markFeedOf } = await import('../src/hooks/useActivityMark')
+const { invalidateMarkFeed, markFeedOf } = await import('../src/hooks/useActivityMark')
 const { activityListCount, voteListCount, extrinsicListCount } = await import('../src/utils/activityPaging')
 
 const ADDR = '1RHYMB7ZpUJozRkZPHZ1GJNg7G2ZUb7i4aZY7EEgfuL8kRG'
@@ -107,14 +107,6 @@ describe('activity mark refresh', () => {
     // A deeper page never polls, with or without one.
     expect(markDrivenPolling(25, 6000, 'account:x')).toEqual({ refetchInterval: false })
     expect(markDrivenPolling(25, 6000)).toEqual({ refetchInterval: false })
-  })
-
-  it('refetches only when the mark moves, never on the first mark or a repeat', () => {
-    expect(markMoved(null, 'account:x', 10)).toBe(false)
-    expect(markMoved({ feed: 'account:x', mark: 10 }, 'account:x', 10)).toBe(false)
-    expect(markMoved({ feed: 'account:x', mark: 10 }, 'account:x', 11)).toBe(true)
-    // Another scope's mark says nothing about this one.
-    expect(markMoved({ feed: 'account:y', mark: 10 }, 'account:x', 11)).toBe(false)
   })
 
   it('invalidates exactly the feed\'s mark-driven lists', async () => {

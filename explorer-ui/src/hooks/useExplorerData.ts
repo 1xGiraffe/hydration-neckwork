@@ -8,6 +8,7 @@ import { detailWait } from '../queryRetry'
 import { blockOf } from '../utils/activityIds'
 import { journeyUnderWay } from '../utils/journey'
 import { useHeldRows } from './useHeldRows'
+import { markStamp } from './useActivityMark'
 import { getSession } from '../session'
 import { tagMapStatus, hasUserTagMembers, useTagMapVersion } from '../userTags'
 import type { AccountSort, ContractSort, DirectoryActivityCounts, RevenueRange, VolumeScope, WithdrawBreakdownQuery } from '../types'
@@ -57,11 +58,15 @@ export function useInterval(intervalMs = LIVE_MS, pushed = false): number | fals
 // A detail page's newest page of Activity, Extrinsics or Events. Given the page's
 // mark feed (useActivityMarkRefresh: the scope's activity mark rides on its detail
 // payload) it does not poll: the page invalidates it when the mark moves, so it is
-// read again exactly when a row landed for the scope. Without one it polls.
+// read again when a row landed for the scope. Without one it polls.
 export function markDrivenPolling(offset: number, interval: number | false, markFeed?: string): { refetchInterval: number | false; meta?: { markFeed: string } } {
   if (offset !== 0) return { refetchInterval: false }
   return markFeed ? { refetchInterval: false, meta: { markFeed } } : { refetchInterval: interval }
 }
+
+// The mark such a page is read for, evaluated when the request is built. A deeper page
+// is not followed, so its URL stays plain.
+const newestStamp = (offset: number, markFeed?: string) => (offset === 0 ? markStamp(markFeed) : undefined)
 
 export function useStats(enabled = true) {
   const ri = useInterval(LIVE_MS, true)
@@ -432,11 +437,11 @@ export function useAccountActivity(address: string | null, type = 'all', offset 
   return useHeldRows(useQuery({
     queryKey: key,
     queryFn: async ({ signal }) => {
-      if (!viewer.authed) return api.accountActivity(address as string, type, offset, undefined, action, from, to, filters, signal)
+      if (!viewer.authed) return api.accountActivity(address as string, type, offset, undefined, action, from, to, filters, signal, newestStamp(offset, markFeed))
       try { return await userApi.accountActivity(address as string, type, offset, undefined, action, from, to, filters, signal) }
       catch (err) {
         if (signal?.aborted) throw err
-        return api.accountActivity(address as string, type, offset, undefined, action, from, to, filters, signal)
+        return api.accountActivity(address as string, type, offset, undefined, action, from, to, filters, signal, newestStamp(offset, markFeed))
       }
     },
     enabled: !!address, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData,
@@ -445,12 +450,12 @@ export function useAccountActivity(address: string | null, type = 'all', offset 
 export function useAccountExtrinsics(address: string | null, offset = 0, from?: string, to?: string, filters?: ExtrinsicFilters, markFeed?: string) {
   const ri = useInterval()
   const key = ['account-extrinsics', address, offset, from, to, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountExtrinsics(address as string, offset, undefined, from, to, filters, signal), enabled: !!address, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountExtrinsics(address as string, offset, undefined, from, to, filters, signal, newestStamp(offset, markFeed)), enabled: !!address, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useAccountEvents(address: string | null, offset = 0, from?: string, to?: string, filters?: EventFilters, markFeed?: string) {
   const ri = useInterval()
   const key = ['account-events', address, offset, from, to, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountEvents(address as string, offset, undefined, from, to, filters, signal), enabled: !!address, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountEvents(address as string, offset, undefined, from, to, filters, signal, newestStamp(offset, markFeed)), enabled: !!address, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useAccountVotes(address: string | null, offset = 0, from?: string, to?: string, limit?: number) {
   const ri = useInterval()
@@ -612,11 +617,11 @@ export function useTagActivity(tagId: string | null, type = 'all', offset = 0, a
   return useHeldRows(useQuery({
     queryKey: key,
     queryFn: async ({ signal }) => {
-      if (!viewer.authed) return api.tagActivity(tagId as string, type, offset, undefined, action, from, to, filters, signal)
+      if (!viewer.authed) return api.tagActivity(tagId as string, type, offset, undefined, action, from, to, filters, signal, newestStamp(offset, markFeed))
       try { return await userApi.tagActivity(tagId as string, type, offset, undefined, action, from, to, filters, signal) }
       catch (err) {
         if (signal?.aborted) throw err
-        return api.tagActivity(tagId as string, type, offset, undefined, action, from, to, filters, signal)
+        return api.tagActivity(tagId as string, type, offset, undefined, action, from, to, filters, signal, newestStamp(offset, markFeed))
       }
     },
     enabled: !!tagId, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData,
@@ -625,12 +630,12 @@ export function useTagActivity(tagId: string | null, type = 'all', offset = 0, a
 export function useTagExtrinsics(tagId: string | null, offset = 0, from?: string, to?: string, filters?: ExtrinsicFilters, markFeed?: string) {
   const ri = useInterval()
   const key = ['tag-extrinsics', tagId, offset, from, to, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.tagExtrinsics(tagId as string, offset, undefined, from, to, filters, signal), enabled: !!tagId, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.tagExtrinsics(tagId as string, offset, undefined, from, to, filters, signal, newestStamp(offset, markFeed)), enabled: !!tagId, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useTagEvents(tagId: string | null, offset = 0, from?: string, to?: string, filters?: EventFilters, markFeed?: string) {
   const ri = useInterval()
   const key = ['tag-events', tagId, offset, from, to, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.tagEvents(tagId as string, offset, undefined, from, to, filters, signal), enabled: !!tagId, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.tagEvents(tagId as string, offset, undefined, from, to, filters, signal, newestStamp(offset, markFeed)), enabled: !!tagId, ...markDrivenPolling(offset, ri, markFeed), staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useTagVotes(tagId: string | null, offset = 0, from?: string, to?: string) {
   const ri = useInterval()
