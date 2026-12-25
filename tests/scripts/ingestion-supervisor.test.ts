@@ -25,4 +25,11 @@ describe('ingestion supervisor', () => {
     expect(supervisorScript).toContain('hydration-neckwork-main-backfill-')
     expect(supervisorScript).toContain('hydration-neckwork-main-live')
   })
+
+  it('gives the live price worker the same small request capacity in the script and in Compose', () => {
+    const script = supervisorScript.match(/^LIVE_MAIN_CAPACITY="\$\{LIVE_MAIN_CAPACITY:-(\d+)\}"$/m)
+    const compose = composeFile.match(/LIVE_MAIN_CAPACITY=\$\{LIVE_MAIN_CAPACITY:-(\d+)\}/)
+    expect(script?.[1]).toBe('3')
+    expect(compose?.[1]).toBe('3')
+  })
 })

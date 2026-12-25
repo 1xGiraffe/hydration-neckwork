@@ -42,7 +42,10 @@ LIVE_MAIN_ENABLED="${LIVE_MAIN_ENABLED:-true}"
 LIVE_MAIN_NAME="${LIVE_MAIN_NAME:-hydration-neckwork-main-live}"
 LIVE_MAIN_PIPELINE_ID="${LIVE_MAIN_PIPELINE_ID:-main-live}"
 LIVE_MAIN_RATE_LIMIT="${LIVE_MAIN_RATE_LIMIT:-100}"
-LIVE_MAIN_CAPACITY="${LIVE_MAIN_CAPACITY:-20}"
+# Requests in flight at once. Keep it below what the RPC endpoint allows one client: a
+# refused request (HTTP 429) pauses every request of the worker, and each burst over the
+# limit makes the next pause longer (10 ms up to 20 s), even while other calls succeed.
+LIVE_MAIN_CAPACITY="${LIVE_MAIN_CAPACITY:-3}"
 LIVE_MAIN_BATCH_SIZE="${LIVE_MAIN_BATCH_SIZE:-50000}"
 
 # One Hydration RPC serves every worker this supervisor spawns. It carries both

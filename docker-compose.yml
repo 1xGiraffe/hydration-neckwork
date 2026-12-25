@@ -452,7 +452,7 @@ services:
       - LIVE_MAIN_NAME=${LIVE_MAIN_NAME:-hydration-neckwork-main-live}
       - LIVE_MAIN_PIPELINE_ID=${LIVE_MAIN_PIPELINE_ID:-main-live}
       - LIVE_MAIN_RATE_LIMIT=${LIVE_MAIN_RATE_LIMIT:-100}
-      - LIVE_MAIN_CAPACITY=${LIVE_MAIN_CAPACITY:-20}
+      - LIVE_MAIN_CAPACITY=${LIVE_MAIN_CAPACITY:-3}
       - LIVE_MAIN_BATCH_SIZE=${LIVE_MAIN_BATCH_SIZE:-50000}
       # The per-worker tuning knobs the spawned services interpolate. A worker is
       # created by `docker compose run` from INSIDE this container, so every
