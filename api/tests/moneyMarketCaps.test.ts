@@ -131,7 +131,7 @@ describe('readReserveStateRows', () => {
         const rows = query.includes('-- mm:reserve-cold:bounds') ? [answers.bounds[Math.min(boundsAt++, answers.bounds.length - 1)]]
           : query.includes('-- mm:reserve-cold:scaled') ? [{ contract: '0xa', scaled: '5' }]
           : query.includes('-- mm:reserve-cold:indices') ? [{ pool_address: '0xp', reserve_address: '0xr', li: '1', vbi: '2', bh: 90, bts: '2026-10-15 00:00:00' }]
-          : query.includes('-- mm:reserve-state') ? answers.rows[Math.min(rowsAt++, answers.rows.length - 1)]
+          : query.includes('-- mm:reserve-state') || query.includes('-- mm:scaled-totals') ? answers.rows[Math.min(rowsAt++, answers.rows.length - 1)]
           : []
         return { json: async () => rows }
       },
@@ -157,6 +157,23 @@ describe('readReserveStateRows', () => {
     await readReserveStateRows(c as never)
     expect(c.calls.filter(x => x.query.includes('-- mm:reserve-cold:scaled')).map(x => x.params?.anchor)).toEqual([10, 20])
     expect(c.calls.filter(x => x.query.includes('-- mm:reserve-state')).length).toBe(2)
+  })
+
+  // The totals and the reserve state are one sum: the same cold part, the same tail.
+  it('reads the scaled totals against the cold part the reserve state uses', async () => {
+    const { readReserveStateRows, readScaledTotals } = await import('../src/services/moneyMarketCaps.ts')
+    const total = (anchor: number) => ({ contract: '0xa', total: '123456789012345678901234567890', state_anchor: anchor })
+    const c = client({ bounds: [{ anchor: 10, head: 1_000 }, { anchor: 20, head: 1_000 }], rows: [[row(10)], [total(10)], [total(20)], [total(20)]] })
+    await readReserveStateRows(c as never)
+    expect(await readScaledTotals(c as never)).toEqual(new Map([['0xa', 123456789012345678901234567890n]]))
+    const cold = () => c.calls.filter(x => x.query.includes('-- mm:reserve-cold:scaled')).length
+    expect(cold()).toBe(1)
+    const main = c.calls.find(x => x.query.includes('-- mm:scaled-totals'))!
+    expect(main.params).toEqual({ cut: 850, cold_contracts: ['0xa'], cold_scaled: ['5'] })
+    // Another anchor: the cold sums start elsewhere, so the read is repeated on new ones.
+    await readScaledTotals(c as never)
+    expect(cold()).toBe(2)
+    expect(c.calls.filter(x => x.query.includes('-- mm:scaled-totals'))).toHaveLength(3)
   })
 
   it('takes the tail holders from every party the delta view writes a row under', () => {

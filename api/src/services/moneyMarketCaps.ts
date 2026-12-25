@@ -178,6 +178,28 @@ FROM (
 ORDER BY block_height, event_index`
 
 /**
+ * Every aToken's and debt token's scaled total supply: the anchor, the cold part's sums
+ * through the cut, and the deltas above it. See RESERVE_STATE_SQL for the split.
+ */
+const SCALED_TOTALS_SELECT = `SELECT contract, sum(scaled) AS scaled FROM (
+  SELECT lower(contract_address) AS contract, toInt256(argMax(scaled_balance, updated_at)) AS scaled
+  FROM price_data.atoken_scaled_anchor WHERE holder = '' GROUP BY contract
+  UNION ALL
+  SELECT tupleElement(c, 1) AS contract, toInt256(tupleElement(c, 2)) AS scaled
+  FROM (SELECT arrayJoin(arrayZip({cold_contracts:Array(String)}, {cold_scaled:Array(String)})) AS c)
+  UNION ALL
+  SELECT contract_address AS contract, sum(scaled_delta) AS scaled
+  FROM price_data.atoken_scaled_deltas_by_contract FINAL
+  WHERE atoken_scaled_deltas_by_contract.block_height > {cut:UInt32}
+    AND (contract_address, holder) IN (
+      SELECT DISTINCT lower(contract_address), lower(JSONExtractString(decoded_args_json, party))
+      FROM price_data.raw_evm_logs ARRAY JOIN ['onBehalfOf', 'from', 'to'] AS party
+      WHERE raw_evm_logs.block_height > {cut:UInt32}
+        AND raw_evm_logs.event_name IN ('Mint', 'Burn', 'BalanceTransfer'))
+  GROUP BY contract_address
+) GROUP BY contract`
+
+/**
  * Current per-reserve state joined to the reserve map that names its market — the
  * `money_market_reserve_state_current` view, read in two parts so a call costs a
  * few blocks of rows instead of the whole delta table.
@@ -222,23 +244,7 @@ contracts AS (
   FROM price_data.atoken_reserve_map FINAL WHERE anchor_block > 0
 ),
 scaled AS (
-  SELECT contract, sum(scaled) AS scaled FROM (
-    SELECT lower(contract_address) AS contract, toInt256(argMax(scaled_balance, updated_at)) AS scaled
-    FROM price_data.atoken_scaled_anchor WHERE holder = '' GROUP BY contract
-    UNION ALL
-    SELECT tupleElement(c, 1) AS contract, toInt256(tupleElement(c, 2)) AS scaled
-    FROM (SELECT arrayJoin(arrayZip({cold_contracts:Array(String)}, {cold_scaled:Array(String)})) AS c)
-    UNION ALL
-    SELECT contract_address AS contract, sum(scaled_delta) AS scaled
-    FROM price_data.atoken_scaled_deltas_by_contract FINAL
-    WHERE atoken_scaled_deltas_by_contract.block_height > {cut:UInt32}
-      AND (contract_address, holder) IN (
-        SELECT DISTINCT lower(contract_address), lower(JSONExtractString(decoded_args_json, party))
-        FROM price_data.raw_evm_logs ARRAY JOIN ['onBehalfOf', 'from', 'to'] AS party
-        WHERE raw_evm_logs.block_height > {cut:UInt32}
-          AND raw_evm_logs.event_name IN ('Mint', 'Burn', 'BalanceTransfer'))
-    GROUP BY contract_address
-  ) GROUP BY contract
+${SCALED_TOTALS_SELECT}
 ),
 totals AS (
   SELECT c.pool_address AS pool_address, c.reserve_address AS reserve_address,
@@ -291,6 +297,14 @@ LEFT JOIN (
   FROM price_data.atoken_reserve_map FINAL
 ) AS m ON m.reserve_address = s.reserve_address AND m.pool_address = s.pool_address
 ORDER BY market_key, reserve_address`
+
+/** The scaled totals alone, with the anchor they start from (`state_anchor`, as above). */
+const SCALED_TOTALS_SQL = `-- mm:scaled-totals
+SELECT contract, toString(scaled) AS total,
+       (SELECT max(anchor_block) FROM price_data.atoken_scaled_anchor) AS state_anchor
+FROM (
+${SCALED_TOTALS_SELECT}
+)`
 
 /** Where the cold part ends: the anchor block, and the live head the cut trails. */
 const RESERVE_COLD_BOUNDS_SQL = `-- mm:reserve-cold:bounds
@@ -390,6 +404,13 @@ async function reserveCold(client: ClickHouseClient, force = false): Promise<Res
   return slot.value
 }
 
+/** Runs a read against the cold part, again on a rebuilt one when it saw another anchor. */
+async function readAgainstCold<T extends { state_anchor: number | string }>(client: ClickHouseClient, read: (cold: ReserveStateCold) => Promise<T[]>): Promise<T[]> {
+  const cold = await reserveCold(client)
+  const rows = await read(cold)
+  return rows.some(row => Number(row.state_anchor) !== cold.anchor) ? read(await reserveCold(client, true)) : rows
+}
+
 async function readReserveStateAgainst(client: ClickHouseClient, cold: ReserveStateCold): Promise<Array<ReserveStateRow & { state_anchor: number | string }>> {
   const res = await client.query({
     query: RESERVE_STATE_SQL,
@@ -456,13 +477,25 @@ export async function readFacilitatorCaps(client: ClickHouseClient): Promise<Fac
  * call at a few blocks' cost.
  */
 export async function readReserveStateRows(client: ClickHouseClient): Promise<ReserveStateRow[]> {
-  let cold = await reserveCold(client)
-  let rows = await readReserveStateAgainst(client, cold)
-  if (rows.some(row => Number(row.state_anchor) !== cold.anchor)) {
-    cold = await reserveCold(client, true)
-    rows = await readReserveStateAgainst(client, cold)
-  }
+  const rows = await readAgainstCold(client, cold => readReserveStateAgainst(client, cold))
   return rows.map(({ state_anchor: _anchor, ...row }) => row)
+}
+
+/**
+ * Every aToken's and debt token's scaled total supply by lower-case contract, current
+ * to the head. A holder-to-holder transfer nets to zero, so this is anchor + mints − burns.
+ */
+export async function readScaledTotals(client: ClickHouseClient): Promise<Map<string, bigint>> {
+  const rows = await readAgainstCold(client, async cold => {
+    const res = await client.query({
+      query: SCALED_TOTALS_SQL,
+      query_params: { cut: cold.cut, cold_contracts: cold.scaled.map(r => r.contract), cold_scaled: cold.scaled.map(r => r.scaled) },
+      clickhouse_settings: RESERVE_TAIL_SETTINGS,
+      format: 'JSONEachRow',
+    })
+    return res.json<{ contract: string; total: string; state_anchor: number | string }>()
+  })
+  return new Map(rows.map(row => [row.contract, BigInt(row.total)]))
 }
 
 /**

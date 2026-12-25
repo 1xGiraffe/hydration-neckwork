@@ -66,6 +66,7 @@ import {
 } from './onBehalfActivity.ts'
 import { ensureErc20WalletAssets } from './erc20WalletService.ts'
 import { currentMmOraclePrices, withMmOraclePrices } from './mmOraclePrices.ts'
+import { readScaledTotals } from './moneyMarketCaps.ts'
 import { deriveFeePayment, hasSubstrateFee, type FeePaymentEvent } from './extrinsicFeePayment.ts'
 import { XCM_BARRIER_EVENTS, XCM_IN_DEPOSIT_EVENTS, XCM_IN_WALK_EVENTS, XCM_WALK_CROSSABLE_EVENTS } from './xcmWalkEvents.ts'
 import { trappedArrivals, trappedArrivalsKnown, type TrappedArrival } from './xcmTrappedArrivals.ts'
@@ -6755,7 +6756,7 @@ export async function getGigaMarketStats(): Promise<GigaMarketReserveStat[] | nu
     if (!tokens.length) return null
     const contracts = tokens.flatMap(t => [t.aToken, t.vDebt])
     const [indices, totals, counts, prices] = await Promise.all([
-      reserveIndicesNow(), reconstructTotalScaled(contracts, b0),
+      reserveIndicesNow(), readScaledTotals(client),
       reconstructATokenHolderCounts(client, contracts, b0), ensurePrices(),
     ])
     const out: GigaMarketReserveStat[] = []
@@ -6895,39 +6896,6 @@ export async function getGigaLiquidationLevels(hdxPerStHdx: number): Promise<Gig
     if (!oracle || !points.length) return null
     return { currentPrice: oracle / hdxPerStHdx, spotPrice, points }
   })
-}
-
-// totalSupply (scaled) for every requested contract: holder='' anchor +
-// Σ (Mint − Burn) after B0. BalanceTransfer nets to zero across holders. Keeping
-// all reserve contracts in one query avoids repeatedly scanning raw_evm_logs.
-async function reconstructTotalScaled(contracts: string[], b0: number): Promise<Map<string, bigint>> {
-  const normalized = [...new Set(contracts.map(c => c.toLowerCase()).filter(c => /^0x[0-9a-f]{40}$/.test(c)))]
-  if (!normalized.length) return new Map()
-  const deltaTable = 'price_data.atoken_scaled_deltas_by_contract'
-  const res = await client.query({
-    query: `
-      SELECT contract, toString(sum(anchor) + sum(delta)) AS scaled
-      FROM (
-        SELECT contract_address AS contract,
-          toInt256(argMax(scaled_balance, updated_at)) AS anchor,
-          toInt256(0) AS delta
-        FROM price_data.atoken_scaled_anchor
-        WHERE holder = '' AND contract_address IN ({contracts:Array(String)})
-        GROUP BY contract
-        UNION ALL
-        SELECT contract_address AS contract, toInt256(0) AS anchor,
-          sum(scaled_delta) AS delta
-        FROM ${deltaTable} FINAL
-        WHERE contract_address IN ({contracts:Array(String)}) AND block_height > {b0:UInt32}
-        GROUP BY contract
-      ) GROUP BY contract`,
-    query_params: { contracts: normalized, b0 }, format: 'JSONEachRow',
-  })
-  const totals = new Map<string, bigint>()
-  for (const row of await res.json<{ contract: string; scaled: string }>()) {
-    totals.set(row.contract.toLowerCase(), BigInt(row.scaled || '0'))
-  }
-  return totals
 }
 
 // Scaled balance per token contract for ONE account (aToken supplied + vDebt debt),
@@ -10783,7 +10751,7 @@ async function getATokenTotalSupplies(): Promise<Map<number, bigint>> {
     const b0 = await aTokenAnchorBlock()
     if (!b0) return out
     const entries = await getATokenReserves()
-    const scaledByContract = await reconstructTotalScaled(entries.map(entry => entry.token.aToken), b0)
+    const scaledByContract = await readScaledTotals(client)
     for (const { assetId, token, liquidityIndex } of entries) {
       const scaledTotal = scaledByContract.get(token.aToken.toLowerCase()) ?? 0n
       if (scaledTotal <= 0n) continue
