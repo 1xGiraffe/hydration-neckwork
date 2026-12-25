@@ -41,10 +41,15 @@ export const POOL_PUSH_KEYS = ['extrinsics', 'events', 'activity'] as const
 // actually moved — so they refetch on that, not on every block, and stamp it on
 // their URLs (`priceHeadTag`) to get past the micro-cache's previous entry.
 export const PRICE_PUSH_KEYS = ['asset', 'assets', 'holders', 'address', 'oracles', 'pair-chart'] as const
+// One asset's and one pool's activity. The api rebuilds both per finalized block, so
+// they refetch when that head moves — not on the several best-block and pool frames
+// between two of them — and stamp it on their URLs (`finalHeadTag`).
+export const FINAL_PUSH_KEYS = ['asset-activity', 'pool-activity'] as const
 
 // `poolOnly` — the frame carried a transaction-pool change and no new block.
 // `prices` — the price generation moved; `pricesOnly` — and nothing else did.
-export interface HeadPush { head: number; poolOnly: boolean; prices?: boolean; pricesOnly?: boolean }
+// `finalized` — the finalized head moved.
+export interface HeadPush { head: number; poolOnly: boolean; prices?: boolean; pricesOnly?: boolean; finalized?: boolean }
 type HeadListener = (push: HeadPush) => void
 const headListeners = new Set<HeadListener>()
 let source: EventSource | null = null
@@ -117,18 +122,25 @@ export function createPoolThrottle(dispatch: (head: number) => void, windowMs = 
     },
   }
 }
-const poolThrottle = createPoolThrottle(head => dispatchHead(head, true))
+const poolThrottle = createPoolThrottle(head => dispatchHead({ head, poolOnly: true }))
 // A head that arrived while the tab was hidden: dispatch is deferred to the
 // next visibilitychange, so a background tab does no work but catches up the
 // moment it is looked at (interval polling is paused while streaming, so
 // silently dropping the event would leave the tab stale until the NEXT head).
-let pendingHiddenHead = 0
-// ...and whether everything deferred so far was pool-only. One real block among
-// them makes the catch-up a full refetch.
-let pendingHiddenPoolOnly = true
-// …and whether any of them moved the price generation, and whether ONLY that.
-let pendingHiddenPrices = false
-let pendingHiddenPricesOnly = true
+let pendingHidden: HeadPush | null = null
+
+/** Two pushes as one: whatever either of them moved, and "only" when both say so. */
+export function mergePushes(a: HeadPush, b: HeadPush): HeadPush {
+  const pricesOnly = !!a.pricesOnly && !!b.pricesOnly
+  return {
+    head: b.head,
+    // One real block among them makes the catch-up a full refetch.
+    poolOnly: !pricesOnly && (a.poolOnly || !!a.pricesOnly) && (b.poolOnly || !!b.pricesOnly),
+    prices: !!a.prices || !!b.prices,
+    pricesOnly,
+    finalized: !!a.finalized || !!b.finalized,
+  }
+}
 
 // The newest pushed heads while the stream is healthy, or ''. The api client
 // stamps this onto live-feed URLs (`h=`): the nginx micro-cache keys on the
@@ -144,6 +156,11 @@ export function liveHeadTag(): string {
 // The newest block the stream has carried, finalized or not; 0 while it is down.
 export function liveHead(): number {
   return streamHealthy ? Math.max(lastHead, lastBest) : 0
+}
+// The pushed finalized head alone while the stream is healthy, or '': the `h=` of the
+// FINAL_PUSH_KEYS reads, whose rows change with it and with nothing else a frame carries.
+export function finalHeadTag(): string {
+  return streamHealthy && lastHead > 0 ? String(lastHead) : ''
 }
 // The pushed price generation while the stream is healthy, or ''. Stamped on the
 // price-bearing URLs (`pg=`) for the same reason `liveHeadTag` is on the feeds:
@@ -180,33 +197,19 @@ export function headTagWait(): Promise<void> | null {
   return headTagGate?.promise ?? null
 }
 
-function dispatchHead(head: number, poolOnly: boolean, prices = false, pricesOnly = false): void {
+function dispatchHead(push: HeadPush): void {
   if (typeof document !== 'undefined' && document.hidden) {
-    pendingHiddenHead = head
-    pendingHiddenPoolOnly = pendingHiddenPoolOnly && (poolOnly || pricesOnly)
-    pendingHiddenPrices = pendingHiddenPrices || prices
-    pendingHiddenPricesOnly = pendingHiddenPricesOnly && pricesOnly
+    pendingHidden = pendingHidden ? mergePushes(pendingHidden, push) : push
     return
   }
-  pendingHiddenHead = 0
-  pendingHiddenPoolOnly = true
-  pendingHiddenPrices = false
-  pendingHiddenPricesOnly = true
-  headListeners.forEach(l => l({ head, poolOnly, prices, pricesOnly }))
+  pendingHidden = null
+  headListeners.forEach(l => l(push))
 }
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden || pendingHiddenHead === 0) return
-    const push = {
-      head: pendingHiddenHead,
-      poolOnly: pendingHiddenPoolOnly && !pendingHiddenPricesOnly,
-      prices: pendingHiddenPrices,
-      pricesOnly: pendingHiddenPricesOnly,
-    }
-    pendingHiddenHead = 0
-    pendingHiddenPoolOnly = true
-    pendingHiddenPrices = false
-    pendingHiddenPricesOnly = true
+    if (document.hidden || !pendingHidden) return
+    const push = pendingHidden
+    pendingHidden = null
     headListeners.forEach(l => l(push))
   })
 }
@@ -294,6 +297,7 @@ function connectHead(): void {
     const frame = parseHeadEvent((e as MessageEvent<string>).data, { head: lastHead, best: lastBest, pool: lastPool, price: lastPrice || undefined })
     if (frame == null) return
     const blockMoved = frame.head !== lastHead || frame.best !== lastBest
+    const finalized = frame.head !== lastHead
     const poolMoved = frame.pool !== lastPool
     const priceMoved = frame.price != null && frame.price !== lastPrice
     lastHead = frame.head
@@ -307,12 +311,12 @@ function connectHead(): void {
     if (!blockMoved) {
       if (poolMoved) poolThrottle.push(head)
       // A price push is never throttled: it moves at most once per block.
-      if (priceMoved) dispatchHead(head, false, true, true)
+      if (priceMoved) dispatchHead({ head, poolOnly: false, prices: true, pricesOnly: true })
       return
     }
     // A block refetch already subsumes any pool change collapsed behind it.
     poolThrottle.reset()
-    dispatchHead(head, false, priceMoved)
+    dispatchHead({ head, poolOnly: false, prices: priceMoved, finalized })
   })
   // Unhealthy until the next frame: polling carries the feeds alone.
   source.addEventListener('error', () => {

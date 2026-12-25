@@ -46,7 +46,7 @@ export function pendingPageInterval(otherwise: number | false) {
 }
 
 // `pushed` marks a query the SSE head channel already refreshes (a
-// LIVE_PUSH_KEYS feed): while the stream is healthy its interval polling
+// LIVE_PUSH_KEYS or FINAL_PUSH_KEYS feed): while the stream is healthy its interval polling
 // pauses entirely, so requests happen only when a block actually lands. On
 // stream loss (older browser, proxy hiccup, mocked test API) the interval
 // resumes as the fallback.
@@ -372,7 +372,7 @@ export function usePools() {
 // A pool page shows what happened in the POOL, which its share token's activity
 // cannot answer (see the api's getPoolSwaps).
 export function usePoolActivity(poolId: number | null, limit = 25) {
-  const ri = useInterval()
+  const ri = useInterval(LIVE_MS, true)
   return useQuery({
     queryKey: ['pool-activity', poolId, limit],
     queryFn: ({ signal }) => api.poolActivity(poolId as number, limit, signal),
@@ -385,7 +385,7 @@ export function usePoolActivity(poolId: number | null, limit = 25) {
 // the pager's bound is fetched under the same filter set, so a filter that reached
 // only one of the two would size the pages for a list the rows never match.
 export function useAssetActivity(assetId: number | null, type = 'all', offset = 0, action?: string, enabled = true, from?: string, to?: string, min?: string, minRevenue?: string, limit?: number) {
-  const ri = useInterval()
+  const ri = useInterval(LIVE_MS, true)
   const key = ['asset-activity', assetId, type, offset, action, from, to, min, minRevenue, limit]
   return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.assetActivity(assetId as number, type, offset, limit, action, from, to, min, minRevenue, signal), enabled: assetId != null && enabled, refetchInterval: enabled && offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }

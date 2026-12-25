@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { LIVE_MS, LIVE_PUSH_KEYS, POOL_PUSH_KEYS, POOL_PUSH_THROTTLE_MS, PRICE_PUSH_KEYS, createPoolThrottle, parseHeadEvent } from '../src/live'
+import { FINAL_PUSH_KEYS, LIVE_MS, LIVE_PUSH_KEYS, POOL_PUSH_KEYS, POOL_PUSH_THROTTLE_MS, PRICE_PUSH_KEYS, createPoolThrottle, parseHeadEvent } from '../src/live'
 import { pendingRefetchMs } from '../src/hooks/useExplorerData'
 
 describe('parseHeadEvent', () => {
@@ -89,6 +89,12 @@ describe('LIVE_PUSH_KEYS', () => {
       + readFileSync(new URL('../src/api/oracles.ts', import.meta.url), 'utf8')
       + readFileSync(new URL('../src/components/IntentPriceChart.tsx', import.meta.url), 'utf8')
     for (const key of PRICE_PUSH_KEYS) expect(hooks, `queryKey prefix '${key}' missing`).toMatch(new RegExp(`\\['${key}'[,\\]]`))
+  })
+
+  it('finalized-head pushes cover one asset\'s and one pool\'s activity, each a real query key', () => {
+    expect([...FINAL_PUSH_KEYS]).toEqual(['asset-activity', 'pool-activity'])
+    const hooks = readFileSync(new URL('../src/hooks/useExplorerData.ts', import.meta.url), 'utf8')
+    for (const key of FINAL_PUSH_KEYS) expect(hooks, `queryKey prefix '${key}' missing`).toMatch(new RegExp(`\\['${key}'[,\\]]`))
   })
 
   it('pool pushes cover exactly the pool-carrying feeds, and each is a live key', () => {

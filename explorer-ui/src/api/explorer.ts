@@ -30,7 +30,7 @@ import { getSession, setSession } from '../session'
 // polling paused while streaming, that staleness would last until the NEXT
 // block. Per-head URIs keep the shared cache (same head → same entry) while
 // making a new head a guaranteed cache MISS. 0 (not streaming) omits the tag.
-import { headTagWait, liveHeadTag, priceHeadTag } from '../live'
+import { finalHeadTag, headTagWait, liveHeadTag, priceHeadTag } from '../live'
 
 // A failed request carries the API's own explanation (Fastify puts it in
 // `message`, hand-written rejections in `error`). Keeping it on the error lets a
@@ -291,15 +291,18 @@ export const api = {
     getJson<PoolDetail>(withQuery(`/explorer/pool/${poolId}`, { fromTs, toTs, points }), signal),
   omnipoolWindow: (fromTs: number, toTs: number, points: number, signal?: AbortSignal) =>
     getJson<OmnipoolDetail>(withQuery('/explorer/omnipool', { fromTs, toTs, points }), signal),
-  // Same endpoint as the global activities feed, with the asset id pinned.
+  // Same endpoint as the global activities feed, with the asset id pinned. Its newest
+  // page is refetched when the finalized head moves (FINAL_PUSH_KEYS) and names that
+  // head, as a pool's activity does, so the answer is never the previous head's. The
+  // first read does not wait for the stream: it goes out untagged if no frame is in yet.
   assetActivity: (assetId: number, type = 'all', offset = 0, limit = 40, action?: string, from?: string, to?: string, min?: string, minRevenue?: string, signal?: AbortSignal) =>
-    getJson<ActivityRow[]>(withQuery('/explorer/activity', { asset: assetId, type, offset, limit, action, from, to, min, minRevenue }), signal),
+    getJson<ActivityRow[]>(withQuery('/explorer/activity', { asset: assetId, type, offset, limit, action, from, to, min, minRevenue, h: offset === 0 ? finalHeadTag() || undefined : undefined }), signal),
   pools: (signal?: AbortSignal) => getJson<PoolsIndexResponse>('/explorer/pools', signal),
   // A pool's own activity: the swaps that happened IN it, merged with what its
   // share token did. The asset-pinned activity feed cannot answer this — a
   // routed swap's hops name the pool's members, not its share token.
   poolActivity: (poolId: number, limit = 25, signal?: AbortSignal) =>
-    getJson<ActivityRow[]>(withQuery(`/explorer/pool/${poolId}/activity`, { limit }), signal),
+    getJson<ActivityRow[]>(withQuery(`/explorer/pool/${poolId}/activity`, { limit, h: finalHeadTag() || undefined }), signal),
   // A pool's liquidity providers (share-token holders, farm principal
   // attributed), and one omnipool asset's LP ranking (position owners plus the
   // protocol's own shares). Both paged server-side over the full ranking.
