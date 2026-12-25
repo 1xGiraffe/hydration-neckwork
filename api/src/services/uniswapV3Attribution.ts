@@ -1,3 +1,4 @@
+import type { ClickHouseClient } from '../db/client.ts'
 import { attributablePayerSql, TREASURY_H160 } from './revenueStreams.ts'
 
 // Per-account attribution for the `uniswap_v3_fee` stream.
@@ -99,11 +100,17 @@ WHERE r.p = {partition:UInt32}
 ORDER BY r.block_height, r.event_index, r.leg_index`
 }
 
+/** One accrual window of a pool's fees in one asset: (start, end], in unix seconds. */
+export interface V3FeeWindow { pool: string; asset: number; start: number; end: number }
+
 /**
- * What each account paid in gross swap fees on one pool, in one asset, over one
- * accrual window — the weights the realization is split by.
+ * What each account paid in gross swap fees over accrual windows — the weights a
+ * realization is split by. One statement for every window asked
+ * ({pools:Array(String)}, {assets:Array(UInt32)}, {starts:Array(UInt32)} and
+ * {ends:Array(UInt32)} in unix seconds, parallel): the legs are read once, and a row
+ * names its window by its 1-based position `w`.
  *
- * The window is half-open on the left (`>` prev, `<=` this) so two consecutive
+ * A window is half-open on the left (`>` prev, `<=` this) so two consecutive
  * realizations can never both claim the same swap.
  *
  * `pool_swap_legs` is a ReplacingMergeTree: a corrected v3 leg is inserted beside
@@ -112,7 +119,7 @@ ORDER BY r.block_height, r.event_index, r.leg_index`
  * present several times until a merge collapses them. Deduplicating to the newest
  * row per leg identity BEFORE summing is what keeps a re-written swapper from being
  * weighted twice — a `FINAL` here would be correct too, but the explicit fold reads
- * as the deliberate choice it is and stays bounded to the pool's own key prefix.
+ * as the deliberate choice it is and stays bounded to the pools' own key prefixes.
  */
 export function uniswapV3FeePayersSql(): string {
   return `-- rev:v3-fee-payers
@@ -123,21 +130,60 @@ export function uniswapV3FeePayersSql(): string {
 -- ETH-mapped one plus the placeholder swapper and the HSM executor — a local test
 -- for just the mapped form would still have named a native pallet swapper. Such a
 -- leg keeps its WEIGHT, because the fee was really paid; only the payer blanks.
-SELECT ${attributablePayerSql('payer')} AS account,
+WITH windows AS (
+  SELECT tupleElement(t, 1) AS w, tupleElement(t, 2) AS pool, tupleElement(t, 3) AS asset,
+         toDateTime(tupleElement(t, 4)) AS s, toDateTime(tupleElement(t, 5)) AS e
+  FROM (SELECT arrayJoin(arrayZip(arrayEnumerate({pools:Array(String)}), {pools:Array(String)}, {assets:Array(UInt32)},
+                                  {starts:Array(UInt32)}, {ends:Array(UInt32)})) AS t)
+)
+SELECT w, ${attributablePayerSql('payer')} AS account,
        toString(sum(amount)) AS weight
 FROM (
-  SELECT block_height, event_index, leg_index,
-         argMax(swapper, ingested_at) AS payer,
-         argMax(toUInt256OrZero(amount), ingested_at) AS amount
-  FROM price_data.pool_swap_legs
-  WHERE venue = 'uniswapv3'
-    AND pool_key = {pool:String}
-    AND leg_kind = 'fee'
-    AND asset_id = {asset:UInt32}
-    AND block_timestamp > {start:DateTime}
-    AND block_timestamp <= {end:DateTime}
-  GROUP BY block_height, event_index, leg_index
+  SELECT toUInt32(m.w) AS w, l.payer AS payer, l.amount AS amount
+  FROM (
+    SELECT pool_key, asset_id, any(block_timestamp) AS ts,
+           argMax(swapper, ingested_at) AS payer,
+           argMax(toUInt256OrZero(amount), ingested_at) AS amount
+    FROM price_data.pool_swap_legs
+    WHERE venue = 'uniswapv3'
+      AND pool_key IN {pools:Array(String)}
+      AND leg_kind = 'fee'
+      AND asset_id IN {assets:Array(UInt32)}
+      AND block_timestamp > toDateTime(arrayMin({starts:Array(UInt32)}))
+      AND block_timestamp <= toDateTime(arrayMax({ends:Array(UInt32)}))
+    GROUP BY pool_key, asset_id, block_height, event_index, leg_index
+  ) AS l
+  INNER JOIN windows AS m ON m.pool = l.pool_key AND m.asset = l.asset_id
+  WHERE l.ts > m.s AND l.ts <= m.e
 )
 WHERE amount > 0
-GROUP BY account`
+GROUP BY w, account
+ORDER BY w, account`
+}
+
+/** Windows one statement carries: its parameters travel in the request line, which is bounded. */
+export const V3_FEE_WINDOWS_PER_QUERY = 1_000
+
+/** The gross fees each account paid over each window, per window in the order asked. */
+export async function loadV3FeePayers(
+  client: ClickHouseClient, windows: readonly V3FeeWindow[],
+): Promise<Array<Array<{ account: string; weight: bigint }>>> {
+  const out: Array<Array<{ account: string; weight: bigint }>> = windows.map(() => [])
+  for (let from = 0; from < windows.length; from += V3_FEE_WINDOWS_PER_QUERY) {
+    const part = windows.slice(from, from + V3_FEE_WINDOWS_PER_QUERY)
+    const res = await client.query({
+      query: uniswapV3FeePayersSql(),
+      query_params: {
+        pools: part.map(w => w.pool),
+        assets: part.map(w => w.asset),
+        starts: part.map(w => w.start),
+        ends: part.map(w => w.end),
+      },
+      format: 'JSONEachRow',
+    })
+    for (const r of await res.json<{ w: number; account: string; weight: string }>()) {
+      out[from + Number(r.w) - 1]!.push({ account: r.account, weight: BigInt(r.weight) })
+    }
+  }
+  return out
 }

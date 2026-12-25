@@ -2035,10 +2035,11 @@ import {
   assetReserveMintsSql,
   distributeUsd1e12,
   externalBorrowWeights,
+  externalWindowBorrowWeights,
   internalShareOf,
   loadBorrowWeights,
 } from '../services/borrowAttribution.ts'
-import { uniswapV3FeePayersSql, uniswapV3RealizationsSql } from '../services/uniswapV3Attribution.ts'
+import { loadV3FeePayers, uniswapV3RealizationsSql } from '../services/uniswapV3Attribution.ts'
 import { HOLLAR_RESERVE_ADDRESS, PROTOCOL_REVENUE_PREDICATE_SQL } from '../services/revenueStreams.ts'
 import { scaledUsd } from '../services/valuation.ts'
 
@@ -2217,14 +2218,13 @@ export async function runAccountRevenue(
         format: 'JSONEachRow',
       })
       const mints = (await mintsRes.json<MintRow>())
-        .filter(m => mintUsd.has(`${m.block_height}-${m.event_index}`))
-      for (const mint of mints) {
-        const usd = mintUsd.get(`${mint.block_height}-${mint.event_index}`) ?? 0n
-        if (usd <= 0n) continue
-        const weights = await externalBorrowWeights(
-          client, mint.reserve, chTimestampSeconds(mint.prev_ts), chTimestampSeconds(mint.mint_ts),
-        )
-        for (const [account, share] of distributeUsd1e12(usd, weights)) {
+        .map(m => ({ ...m, usd: mintUsd.get(`${m.block_height}-${m.event_index}`) ?? 0n }))
+        .filter(m => m.usd > 0n)
+      const weights = await externalWindowBorrowWeights(client, mints.map(m => ({
+        reserve: m.reserve, start: chTimestampSeconds(m.prev_ts), end: chTimestampSeconds(m.mint_ts),
+      })))
+      for (const [i, mint] of mints.entries()) {
+        for (const [account, share] of distributeUsd1e12(mint.usd, weights[i]!)) {
           const k = key(account, 'asset_reserve')
           attributed.set(k, (attributed.get(k) ?? 0n) + share)
         }
@@ -2252,31 +2252,27 @@ export async function runAccountRevenue(
       query_params: { partition: Number(p) },
       format: 'JSONEachRow',
     })
-    for (const realization of await realizationsRes.json<V3RealizationRow>()) {
-      const usd = scaledUsd(realization.usd)
-      if (usd <= 0n) continue
-      const payersRes = await client.query({
-        query: uniswapV3FeePayersSql(),
-        query_params: {
-          pool: realization.pool,
-          asset: Number(realization.asset_id),
-          start: realization.prev_ts,
-          end: realization.ts,
-        },
-        format: 'JSONEachRow',
-      })
+    const realizations = (await realizationsRes.json<V3RealizationRow>())
+      .map(r => ({ ...r, amount: scaledUsd(r.usd) }))
+      .filter(r => r.amount > 0n)
+    if (realizations.length) {
+      // Payments of one timestamp share their window, so each is asked for once.
+      const windowOf = (r: V3RealizationRow) => `${r.pool} ${r.asset_id} ${r.prev_ts} ${r.ts}`
+      const windows = new Map(realizations.map(r => [windowOf(r), { pool: r.pool, asset: Number(r.asset_id), start: chTimestampSeconds(r.prev_ts), end: chTimestampSeconds(r.ts) }]))
+      const payers = await loadV3FeePayers(client, [...windows.values()])
       // A realization names no payer, so an internal swapper among its weights
       // would put protocol money on a protocol account's page. Their share
       // falls to the unattributed bucket instead: the lump itself stays booked
       // (it is a Treasury RECEIPT from an external vault, not a fee the
       // protocol charged itself), so only the attribution moves.
       const internal = await loadInternalPayerAccounts(client)
-      const weights = (await payersRes.json<{ account: string; weight: string }>())
-        .map(row => ({ account: row.account, weight: BigInt(row.weight) }))
-        .filter(w => !internal.has(w.account.toLowerCase()))
-      for (const [account, share] of distributeUsd1e12(usd, weights)) {
-        const k = key(account, 'uniswap_v3_fee')
-        attributed.set(k, (attributed.get(k) ?? 0n) + share)
+      const weights = new Map([...windows.keys()].map((k, i) =>
+        [k, payers[i]!.filter(w => !internal.has(w.account.toLowerCase()))]))
+      for (const realization of realizations) {
+        for (const [account, share] of distributeUsd1e12(realization.amount, weights.get(windowOf(realization))!)) {
+          const k = key(account, 'uniswap_v3_fee')
+          attributed.set(k, (attributed.get(k) ?? 0n) + share)
+        }
       }
     }
 

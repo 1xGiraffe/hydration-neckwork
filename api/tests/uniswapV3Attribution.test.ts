@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { uniswapV3FeePayersSql, uniswapV3RealizationsSql } from '../src/services/uniswapV3Attribution.ts'
+import { V3_FEE_WINDOWS_PER_QUERY, loadV3FeePayers, uniswapV3FeePayersSql, uniswapV3RealizationsSql } from '../src/services/uniswapV3Attribution.ts'
 import { accountRevenueEventfulInsertSql } from '../src/derivations/jobs.ts'
 import { attributablePayerSql, TREASURY_H160 } from '../src/services/revenueStreams.ts'
 
@@ -68,10 +68,7 @@ describe('uniswapV3FeePayersSql', () => {
   it('weights payers by the gross fee each swapper paid in the window', () => {
     expect(sql).toContain("venue = 'uniswapv3'")
     expect(sql).toContain("leg_kind = 'fee'")
-    expect(sql).toContain('{pool:String}')
-    expect(sql).toContain('{asset:UInt32}')
-    expect(sql).toContain('{start:DateTime}')
-    expect(sql).toContain('{end:DateTime}')
+    expect(sql).toContain('m.pool = l.pool_key AND m.asset = l.asset_id')
   })
 
   // pool_swap_legs is a ReplacingMergeTree: a corrected v3 leg lands beside the
@@ -80,12 +77,27 @@ describe('uniswapV3FeePayersSql', () => {
   it('deduplicates the leg before summing it', () => {
     expect(sql).toContain('argMax')
     expect(sql).toContain('ingested_at')
-    expect(sql).toContain('GROUP BY block_height, event_index, leg_index')
+    expect(sql).toContain('GROUP BY pool_key, asset_id, block_height, event_index, leg_index')
   })
 
   it('opens the window exclusively and closes it inclusively, so no swap is counted twice', () => {
-    expect(sql).toContain('block_timestamp > {start:DateTime}')
-    expect(sql).toContain('block_timestamp <= {end:DateTime}')
+    expect(sql).toContain('l.ts > m.s AND l.ts <= m.e')
+  })
+
+  it('hands each window its own payers, however many statements they take', async () => {
+    const calls: number[] = []
+    const client = {
+      query: async ({ query_params }: { query_params: { starts: number[]; ends: number[]; pools: string[]; assets: number[] } }) => {
+        calls.push(query_params.starts.length)
+        expect(query_params.pools).toHaveLength(query_params.starts.length)
+        // Each window's one payer paid its start time.
+        return { json: async () => query_params.starts.map((s, i) => ({ w: i + 1, account: `a${s}`, weight: String(s) })) }
+      },
+    } as never
+    const windows = Array.from({ length: V3_FEE_WINDOWS_PER_QUERY + 2 }, (_, i) => ({ pool: '0xp', asset: 5, start: i + 1, end: i + 2 }))
+    const payers = await loadV3FeePayers(client, windows)
+    expect(calls).toEqual([V3_FEE_WINDOWS_PER_QUERY, 2])
+    expect(payers).toEqual(windows.map(w => [{ account: `a${w.start}`, weight: BigInt(w.start) }]))
   })
 
   // A direct EVM swap has no Broadcast to name its trader, and its Swap log

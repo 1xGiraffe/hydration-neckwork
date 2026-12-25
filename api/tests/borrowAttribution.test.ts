@@ -5,6 +5,7 @@ import {
   distributeUsd1e12,
   externalBorrowWeights,
   loadBorrowWeights,
+  loadWindowBorrowWeights,
 } from '../src/services/borrowAttribution.ts'
 import { HOLLAR_RESERVE_ADDRESS, attributablePayerSql, internalPayerFlagSql } from '../src/services/revenueStreams.ts'
 
@@ -25,14 +26,15 @@ describe('accountBorrowInterestSql', () => {
     // 38 contracts emit Mint chain-wide; an unscoped read would count random
     // ERC-20s as debt.
     expect(sql).toContain("vdebt != ''")
-    expect(sql).toContain('lower(asset_address) = {reserve:String}')
+    expect(sql).toContain('lower(asset_address) IN {reserves:Array(String)}')
     expect(sql).toMatch(/IN \(SELECT contract FROM vdebts\)/)
   })
 
   it('applies the anchor only to windows that start after it', () => {
     // Pre-B0 windows reconstruct from deltas alone (the measured-fidelity
     // recipe); adding the B0 anchor to them would double the opening balance.
-    expect(sql).toContain('anchor_applies')
+    expect(sql).toContain('< w.s AS anchored')
+    expect(sql).toContain('WHERE m.anchored')
     expect(sql).toContain('block_height > (SELECT b FROM b0)')
   })
 
@@ -78,9 +80,9 @@ describe('loadBorrowWeights', () => {
         if (query.includes('rev:borrow-weights:index-bounds')) return [{ contract: VDEBT, idx0: RAY.toString(), idx1: (RAY * 11n / 10n).toString() }]
         // 1,000 HOLLAR of debt each, over a 10 % index move.
         if (query.includes('-- rev:borrow-weights')) return [
-          { account: '', internal: 1, interest: (100n * E18).toString() },
-          { account: mapped(LOOP), internal: 0, interest: (100n * E18).toString() },
-          { account: mapped(BORROWER), internal: 0, interest: (100n * E18).toString() },
+          { w: 1, account: '', internal: 1, interest: (100n * E18).toString() },
+          { w: 1, account: mapped(LOOP), internal: 0, interest: (100n * E18).toString() },
+          { w: 1, account: mapped(BORROWER), internal: 0, interest: (100n * E18).toString() },
         ]
         if (query.includes('-- hollar:discounts')) return [
           log({ k: 'DiscountPercentUpdated', pn: '9000' }),
@@ -104,6 +106,42 @@ describe('loadBorrowWeights', () => {
     expect(w.map(x => x.account)).toEqual([mapped(LOOP), mapped(BORROWER)])
     // The flag is read off the holder itself, not off the blanked name.
     expect(accountBorrowInterestSql()).toContain(`${internalPayerFlagSql('mapped')} AS internal`)
+  })
+})
+
+describe('loadWindowBorrowWeights', () => {
+  it('reads every window in one statement and hands each its own rows', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const client = {
+      query: async ({ query_params }: { query_params: Record<string, unknown> }) => {
+        seen.push(query_params)
+        return { json: async () => [
+          { w: 1, account: 'a', internal: 0, interest: '1' },
+          { w: 3, account: 'a', internal: 1, interest: '2' },
+          { w: 3, account: 'b', internal: 0, interest: '3' },
+        ] }
+      },
+    } as never
+    const windows = [{ reserve: '0x1', start: 0, end: 60 }, { reserve: '0x1', start: 60, end: 120 }, { reserve: '0x2', start: 0, end: 120 }]
+    expect(await loadWindowBorrowWeights(client, windows)).toEqual([
+      [{ account: 'a', internal: false, weight: 1n }],
+      [],
+      [{ account: 'a', internal: true, weight: 2n }, { account: 'b', internal: false, weight: 3n }],
+    ])
+    expect(seen).toEqual([{
+      reserves: ['0x1', '0x1', '0x2'],
+      starts: ['1970-01-01 00:00:00', '1970-01-01 00:01:00', '1970-01-01 00:00:00'],
+      ends: ['1970-01-01 00:01:00', '1970-01-01 00:02:00', '1970-01-01 00:02:00'],
+    }])
+    expect(await loadWindowBorrowWeights(client, [])).toEqual([])
+    expect(seen).toHaveLength(1)
+  })
+
+  it('bounds each window by its own times, not by the range the windows share', () => {
+    const sql = accountBorrowInterestSql()
+    expect(sql).toContain('WHERE d.block_timestamp < m.e')
+    expect(sql).toContain('WHERE f.ts >= m.s AND f.ts < m.e')
+    expect(sql).toContain('i.block_timestamp <= m.e')
   })
 })
 

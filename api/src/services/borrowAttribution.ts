@@ -33,11 +33,14 @@ import { ethMappedAccount } from './userRevenueStreams.ts'
 const RAY_INT_SQL = "toInt256(toUInt256('1000000000000000000000000000'))"
 
 /**
- * Per-account interest accrued on a reserve's variable debt over
- * [{start:DateTime}, {end:DateTime}), as (account, internal, interest) rows — account in
+ * Per-account interest accrued on reserves' variable debt over windows
+ * [starts[w], ends[w]) of reserves[w] ({reserves:Array(String)} lowercased reserve
+ * addresses, {starts:Array(DateTime)}, {ends:Array(DateTime)}, parallel), as
+ * (w, account, internal, interest) rows: w the window's 1-based position, account in
  * the ETH-mapped substrate form every attribution surface uses, interest in
  * reserve planck, clamped at zero (integer-division dust can round a hair
- * negative). {reserve:String} is the lowercased reserve address.
+ * negative). A window's rows are the same whatever other windows are asked with it;
+ * each source is read once for all of them.
  *
  * Sources, all replay-safe:
  *  * openings — the B0 anchor (only when the window starts after the anchor;
@@ -56,77 +59,82 @@ const RAY_INT_SQL = "toInt256(toUInt256('1000000000000000000000000000'))"
  */
 export function accountBorrowInterestSql(): string {
   return `-- rev:borrow-weights
-WITH vdebts AS (
-  SELECT DISTINCT lower(vdebt) AS contract, lower(pool_proxy) AS pool
-  FROM price_data.atoken_reserve_map FINAL
-  WHERE vdebt != '' AND lower(asset_address) = {reserve:String}
+WITH
+windows AS (
+  SELECT tupleElement(t, 1) AS w, tupleElement(t, 2) AS reserve, tupleElement(t, 3) AS s, tupleElement(t, 4) AS e
+  FROM (SELECT arrayJoin(arrayZip(arrayEnumerate({reserves:Array(String)}), {reserves:Array(String)}, {starts:Array(DateTime)}, {ends:Array(DateTime)})) AS t)
 ),
 b0 AS (SELECT max(anchor_block) AS b FROM price_data.atoken_scaled_anchor),
 b0ts AS (
   SELECT max(block_timestamp) AS ts FROM price_data.blocks
   WHERE block_height <= (SELECT b FROM b0)
 ),
-anchor_applies AS (SELECT (SELECT ts FROM b0ts) < {start:DateTime} AS ok),
+vdebts AS (
+  SELECT DISTINCT lower(vdebt) AS contract, lower(pool_proxy) AS pool, lower(asset_address) AS reserve
+  FROM price_data.atoken_reserve_map FINAL
+  WHERE vdebt != '' AND lower(asset_address) IN {reserves:Array(String)}
+),
+spans AS (
+  SELECT w.w AS w, v.contract AS contract, v.pool AS pool, v.reserve AS reserve, w.s AS s, w.e AS e,
+         (SELECT ts FROM b0ts) < w.s AS anchored
+  FROM windows AS w INNER JOIN vdebts AS v ON v.reserve = w.reserve
+),
 idx AS (
-  SELECT m.contract AS contract,
-         argMaxIf(i.variable_borrow_index, (i.block_height, i.event_index, i.ingested_at), i.block_timestamp <= {start:DateTime}) AS idx0,
+  SELECT m.w AS w, m.contract AS contract,
+         argMaxIf(i.variable_borrow_index, (i.block_height, i.event_index, i.ingested_at), i.block_timestamp <= m.s) AS idx0,
          argMax(i.variable_borrow_index, (i.block_height, i.event_index, i.ingested_at)) AS idx1
-  FROM price_data.money_market_reserve_indices i
-  INNER JOIN vdebts m ON m.pool = i.pool_address
-  WHERE i.reserve_address = {reserve:String} AND i.block_timestamp <= {end:DateTime}
-  GROUP BY m.contract
-),
-opening AS (
-  SELECT contract, holder, sum(scaled) AS scaled
-  FROM (
-    SELECT contract_address AS contract, holder, toInt256(sum(scaled_delta)) AS scaled
-    FROM price_data.atoken_scaled_deltas_by_contract FINAL
-    WHERE contract_address IN (SELECT contract FROM vdebts)
-      AND block_timestamp < {start:DateTime}
-      AND (NOT (SELECT ok FROM anchor_applies) OR block_height > (SELECT b FROM b0))
-    GROUP BY contract, holder
-    UNION ALL
-    SELECT lower(a.contract_address) AS contract, lower(a.holder) AS holder, toInt256(a.scaled_balance) AS scaled
-    FROM price_data.atoken_scaled_anchor AS a FINAL
-    WHERE lower(a.contract_address) IN (SELECT contract FROM vdebts) AND a.holder != ''
-      AND (SELECT ok FROM anchor_applies)
-  )
-  GROUP BY contract, holder
-),
-window_deltas AS (
-  SELECT contract_address AS contract, holder, toInt256(sum(scaled_delta)) AS scaled
-  FROM price_data.atoken_scaled_deltas_by_contract FINAL
-  WHERE contract_address IN (SELECT contract FROM vdebts)
-    AND block_timestamp >= {start:DateTime} AND block_timestamp < {end:DateTime}
-  GROUP BY contract, holder
+  FROM price_data.money_market_reserve_indices AS i
+  INNER JOIN spans AS m ON m.pool = i.pool_address AND m.reserve = i.reserve_address
+  WHERE i.reserve_address IN {reserves:Array(String)} AND i.block_timestamp <= m.e
+    AND i.block_timestamp <= arrayMax({ends:Array(DateTime)})
+  GROUP BY m.w, m.contract
 ),
 flows AS (
-  SELECT contract,
+  SELECT contract, ts,
          lower(JSONExtractString(args, if(en = 'Mint', 'onBehalfOf', 'from'))) AS holder,
-         sum(if(en = 'Mint',
-                toInt256(toUInt256OrZero(JSONExtractString(args, 'value'))) - toInt256(toUInt256OrZero(JSONExtractString(args, 'balanceIncrease'))),
-                -(toInt256(toUInt256OrZero(JSONExtractString(args, 'value'))) + toInt256(toUInt256OrZero(JSONExtractString(args, 'balanceIncrease')))))) AS principal
+         if(en = 'Mint',
+            toInt256(toUInt256OrZero(JSONExtractString(args, 'value'))) - toInt256(toUInt256OrZero(JSONExtractString(args, 'balanceIncrease'))),
+            -(toInt256(toUInt256OrZero(JSONExtractString(args, 'value'))) + toInt256(toUInt256OrZero(JSONExtractString(args, 'balanceIncrease'))))) AS principal
   FROM (
-    SELECT lower(contract_address) AS contract, block_height, event_index,
+    SELECT lower(contract_address) AS contract, block_height, event_index, any(block_timestamp) AS ts,
            any(event_name) AS en, argMax(decoded_args_json, ingested_at) AS args
     FROM price_data.raw_evm_logs
     WHERE event_name IN ('Mint', 'Burn')
       AND lower(contract_address) IN (SELECT contract FROM vdebts)
-      AND block_timestamp >= {start:DateTime} AND block_timestamp < {end:DateTime}
+      AND block_timestamp >= arrayMin({starts:Array(DateTime)}) AND block_timestamp < arrayMax({ends:Array(DateTime)})
     GROUP BY contract, block_height, event_index
   )
-  GROUP BY contract, holder
 ),
 per_holder AS (
-  SELECT contract, holder, sum(s0) AS s0, sum(dw) AS dw, sum(pr) AS pr
+  SELECT w, contract, holder, sum(s0) AS s0, sum(dw) AS dw, sum(pr) AS pr
   FROM (
-    SELECT contract, holder, scaled AS s0, toInt256(0) AS dw, toInt256(0) AS pr FROM opening
+    SELECT m.w AS w, d.contract_address AS contract, d.holder AS holder,
+           if(d.block_timestamp < m.s, toInt256(d.scaled_delta), toInt256(0)) AS s0,
+           if(d.block_timestamp < m.s, toInt256(0), toInt256(d.scaled_delta)) AS dw, toInt256(0) AS pr
+    FROM (
+      SELECT contract_address, holder, block_height, block_timestamp, scaled_delta
+      FROM price_data.atoken_scaled_deltas_by_contract FINAL
+      WHERE contract_address IN (SELECT contract FROM vdebts) AND block_timestamp < arrayMax({ends:Array(DateTime)})
+    ) AS d
+    INNER JOIN spans AS m ON m.contract = d.contract_address
+    WHERE d.block_timestamp < m.e
+      AND (d.block_timestamp >= m.s OR NOT m.anchored OR d.block_height > (SELECT b FROM b0))
     UNION ALL
-    SELECT contract, holder, toInt256(0) AS s0, scaled AS dw, toInt256(0) AS pr FROM window_deltas
+    SELECT m.w AS w, m.contract AS contract, a.holder AS holder, a.scaled AS s0, toInt256(0) AS dw, toInt256(0) AS pr
+    FROM (
+      SELECT lower(contract_address) AS contract, lower(holder) AS holder, toInt256(scaled_balance) AS scaled
+      FROM price_data.atoken_scaled_anchor AS a FINAL
+      WHERE lower(a.contract_address) IN (SELECT contract FROM vdebts) AND a.holder != ''
+    ) AS a
+    INNER JOIN spans AS m ON m.contract = a.contract
+    WHERE m.anchored
     UNION ALL
-    SELECT contract, holder, toInt256(0) AS s0, toInt256(0) AS dw, principal AS pr FROM flows
+    SELECT m.w AS w, f.contract AS contract, f.holder AS holder, toInt256(0) AS s0, toInt256(0) AS dw, f.principal AS pr
+    FROM flows AS f
+    INNER JOIN spans AS m ON m.contract = f.contract
+    WHERE f.ts >= m.s AND f.ts < m.e
   )
-  GROUP BY contract, holder
+  GROUP BY w, contract, holder
 )
 -- Protocol-internal holders (pallet accounts acting through their truncated
 -- H160, and the runtime executor) blank to the unattributed bucket through the
@@ -136,20 +144,18 @@ per_holder AS (
 -- own payers. internal is read off the account BEFORE the blanking: the
 -- Treasury pallet pays as a blank, and a split that cannot tell its weight from
 -- an unknown payer's would count the protocol's own interest as earned.
-SELECT ${attributablePayerSql('mapped')} AS account, ${internalPayerFlagSql('mapped')} AS internal, interest
+SELECT toUInt32(w) AS w, ${attributablePayerSql('mapped')} AS account, ${internalPayerFlagSql('mapped')} AS internal, interest
 FROM (
-  SELECT ${ethMappedAccountSql('holder')} AS mapped,
+  SELECT p.w AS w, ${ethMappedAccountSql('holder')} AS mapped,
          toString(sum(greatest(
            intDiv((p.s0 + p.dw) * toInt256(i.idx1) - p.s0 * toInt256(i.idx0), ${RAY_INT_SQL}) - p.pr,
-           toInt256(0)))) AS interest
+           toInt256(0))) AS total) AS interest
   FROM per_holder p
-  INNER JOIN idx i ON i.contract = p.contract
-  GROUP BY holder
-  HAVING sum(greatest(
-           intDiv((p.s0 + p.dw) * toInt256(i.idx1) - p.s0 * toInt256(i.idx0), ${RAY_INT_SQL}) - p.pr,
-           toInt256(0))) > 0
+  INNER JOIN idx i ON i.w = p.w AND i.contract = p.contract
+  GROUP BY p.w, holder
+  HAVING total > 0
 )
-ORDER BY account`
+ORDER BY w, account`
 }
 
 /** One debt holder's part of a reserve's interest over a window. */
@@ -177,24 +183,46 @@ WHERE i.reserve_address = {reserve:String} AND i.block_timestamp <= {end:DateTim
 GROUP BY m.contract`
 }
 
-/**
- * What each holder's debt on a reserve accrued over [start, end): the weights every
- * split of a borrow stream runs over. A HOLLAR borrower on a discount is charged only
- * part of the interest their debt accrues, and the stream books only that part, so
- * their weight is the part they pay (hollarDiscount.ts).
- */
-export async function loadBorrowWeights(
-  client: ClickHouseClient, reserve: string, startSeconds: number, endSeconds: number,
-): Promise<BorrowWeight[]> {
-  const queryParams = { reserve, start: chTimestamp(startSeconds), end: chTimestamp(endSeconds) }
-  const res = await client.query({ query: accountBorrowInterestSql(), query_params: queryParams, format: 'JSONEachRow' })
-  const weights = (await res.json<{ account: string; internal: number; interest: string }>())
-    .map(r => ({ account: r.account, internal: Number(r.internal) === 1, weight: BigInt(r.interest) }))
-  if (reserve !== HOLLAR_RESERVE_ADDRESS || !weights.length) return weights
+/** A reserve and the unix seconds [start, end) its debt accrued over. */
+export interface BorrowWindow { reserve: string; start: number; end: number }
 
-  const folds = await loadHollarDiscounts(client, { seconds: endSeconds - 1 })
+/**
+ * What each holder's debt on a window's reserve accrued over it, per window in the
+ * order asked: the weights every split of a borrow stream runs over. A HOLLAR
+ * borrower on a discount is charged only part of the interest their debt accrues,
+ * and the stream books only that part, so their weight is the part they pay
+ * (hollarDiscount.ts).
+ */
+export async function loadWindowBorrowWeights(client: ClickHouseClient, windows: readonly BorrowWindow[]): Promise<BorrowWeight[][]> {
+  if (!windows.length) return []
+  const res = await client.query({
+    query: accountBorrowInterestSql(),
+    query_params: {
+      reserves: windows.map(w => w.reserve),
+      starts: windows.map(w => chTimestamp(w.start)),
+      ends: windows.map(w => chTimestamp(w.end)),
+    },
+    format: 'JSONEachRow',
+  })
+  const out: BorrowWeight[][] = windows.map(() => [])
+  for (const r of await res.json<{ w: number; account: string; internal: number; interest: string }>()) {
+    out[Number(r.w) - 1]!.push({ account: r.account, internal: Number(r.internal) === 1, weight: BigInt(r.interest) })
+  }
+  for (const [i, w] of windows.entries()) {
+    if (w.reserve === HOLLAR_RESERVE_ADDRESS && out[i]!.length) out[i] = await paidHollarWeights(client, w, out[i]!)
+  }
+  return out
+}
+
+/** A HOLLAR window's weights less the interest its discounted borrowers are excused. */
+async function paidHollarWeights(client: ClickHouseClient, window: BorrowWindow, weights: BorrowWeight[]): Promise<BorrowWeight[]> {
+  const folds = await loadHollarDiscounts(client, { seconds: window.end - 1 })
   if (!folds.length) return weights
-  const boundsRes = await client.query({ query: debtTokenIndexBoundsSql(), query_params: queryParams, format: 'JSONEachRow' })
+  const boundsRes = await client.query({
+    query: debtTokenIndexBoundsSql(),
+    query_params: { reserve: window.reserve, start: chTimestamp(window.start), end: chTimestamp(window.end) },
+    format: 'JSONEachRow',
+  })
   const bounds = new Map((await boundsRes.json<{ contract: string; idx0: string; idx1: string }>()).map(r => [r.contract, r]))
   const excused = new Map<string, bigint>()
   for (const fold of folds) {
@@ -202,7 +230,7 @@ export async function loadBorrowWeights(
     if (!bound) continue
     const account = ethMappedAccount(fold.holder)
     excused.set(account, (excused.get(account) ?? 0n) + excusedInterest(fold, {
-      start: startSeconds, end: endSeconds, startIndex: BigInt(bound.idx0), endIndex: BigInt(bound.idx1),
+      start: window.start, end: window.end, startIndex: BigInt(bound.idx0), endIndex: BigInt(bound.idx1),
     }))
   }
   return weights.map(w => {
@@ -211,17 +239,29 @@ export async function loadBorrowWeights(
   })
 }
 
+/** loadWindowBorrowWeights of one window. */
+export async function loadBorrowWeights(
+  client: ClickHouseClient, reserve: string, startSeconds: number, endSeconds: number,
+): Promise<BorrowWeight[]> {
+  return (await loadWindowBorrowWeights(client, [{ reserve, start: startSeconds, end: endSeconds }]))[0]!
+}
+
 /**
- * The weights an EXTERNAL split runs over. The internal payers' own interest is
- * already carved out of the stream's booked total (revenue_events), so leaving
- * their weight in would spread the total over too much debt: part of every
+ * The weights an EXTERNAL split runs over, per window. The internal payers' own
+ * interest is already carved out of the stream's booked total (revenue_events), so
+ * leaving their weight in would spread the total over too much debt: part of every
  * borrower's payment would land on the protocol's accounts. Dropping the weight
  * and the total together keeps the two sides equal.
  */
+export async function externalWindowBorrowWeights(client: ClickHouseClient, windows: readonly BorrowWindow[]): Promise<BorrowWeight[][]> {
+  return (await loadWindowBorrowWeights(client, windows)).map(weights => weights.filter(w => !w.internal))
+}
+
+/** externalWindowBorrowWeights of one window. */
 export async function externalBorrowWeights(
   client: ClickHouseClient, reserve: string, startSeconds: number, endSeconds: number,
 ): Promise<BorrowWeight[]> {
-  return (await loadBorrowWeights(client, reserve, startSeconds, endSeconds)).filter(w => !w.internal)
+  return (await externalWindowBorrowWeights(client, [{ reserve, start: startSeconds, end: endSeconds }]))[0]!
 }
 
 /**

@@ -111,8 +111,8 @@ describe('getRevenueDashboard', () => {
       '-- rev:dashboard:buckets': [{ stream: 'hollar_borrow', t: dayStart, usd: '10' }],
       '-- rev:dashboard:top-accounts': [{ account: ACCOUNT_A, usd: '4' }],
       '-- rev:borrow-weights': [
-        { account: ACCOUNT_B, interest: '3000000000000000000' },
-        { account: ACCOUNT_A, interest: '1000000000000000000' },
+        { w: 1, account: ACCOUNT_B, interest: '3000000000000000000' },
+        { w: 1, account: ACCOUNT_A, interest: '1000000000000000000' },
       ],
     })
     initRevenueService(client)
@@ -126,8 +126,8 @@ describe('getRevenueDashboard', () => {
     // is booked up to there, so a borrower who only opened debt later must not
     // take a share of it.
     const weightsCall = seen.find(x => x.query.includes('-- rev:borrow-weights'))!
-    expect(weightsCall.params.reserve).toBe('0x531a654d1696ed52e7275a8cede955e82620f99a')
-    expect(weightsCall.params.end).toBe('2026-08-14 10:00:00')
+    expect(weightsCall.params.reserves).toEqual(['0x531a654d1696ed52e7275a8cede955e82620f99a'])
+    expect(weightsCall.params.ends).toEqual(['2026-08-14 10:00:00'])
   })
 
   it('answers an empty model with zeros and no synthetic points', async () => {
@@ -316,7 +316,7 @@ describe('top payer ranking completeness', () => {
       '-- rev:protocol-revenue-windows': [{ stream: 'hollar_borrow', day: '10', week: '10', month: '10', all_time: '10' }],
       '-- rev:dashboard:buckets': [{ stream: 'hollar_borrow', t: dayStart, usd: '10' }],
       '-- rev:dashboard:top-accounts': [{ account: ACCOUNT_A, usd: '4' }],
-      '-- rev:borrow-weights': [{ account: ACCOUNT_B, interest: '1000000000000000000' }],
+      '-- rev:borrow-weights': [{ w: 1, account: ACCOUNT_B, interest: '1000000000000000000' }],
       // ACCOUNT_B's cold eventful revenue: real, but outside the cold top 10.
       '-- rev:dashboard:top-account-sums': [{ account: ACCOUNT_B, usd: '9' }],
     })
@@ -505,7 +505,7 @@ describe('top payer sums over many accounts', () => {
     vi.setSystemTime(NOW + 5_400_000)
     const { initRevenueService, getRevenueDashboard, TOP_ACCOUNT_SUMS_CHUNK } = await service()
     const dayStart = Math.floor((NOW + 5_400_000) / 1000 / 86_400) * 86_400
-    const borrowers = Array.from({ length: 1_201 }, (_, i) => ({ account: `0x${i.toString(16).padStart(64, '0')}`, interest: '1000000000000' }))
+    const borrowers = Array.from({ length: 1_201 }, (_, i) => ({ w: 1, account: `0x${i.toString(16).padStart(64, '0')}`, interest: '1000000000000' }))
     const { seen, client } = fakeClient({
       'toString(max(block_timestamp)) AS mark': [{ stream: 'hollar_borrow', mark: '2026-08-14 10:00:00' }],
       '-- rev:protocol-revenue-windows': [{ stream: 'hollar_borrow', day: '10', week: '10', month: '10', all_time: '10' }],
@@ -907,9 +907,9 @@ describe('HOLLAR interest in the payer ranking', () => {
       '-- rev:dashboard:buckets': [{ stream: 'hollar_borrow', t: dayStart, usd: '10' }],
       '-- rev:dashboard:hollar-payers': [{ account: ACCOUNT_A, usd: '6' }, { account: '', usd: '1' }],
       '-- rev:borrow-weights': [
-        { account: ACCOUNT_B, internal: 0, interest: '1000000000000000000' },
+        { w: 1, account: ACCOUNT_B, internal: 0, interest: '1000000000000000000' },
         // The Treasury pallet pays as a blank; its interest is not in the $10.
-        { account: '', internal: 1, interest: '1000000000000000000' },
+        { w: 1, account: '', internal: 1, interest: '1000000000000000000' },
       ],
     })
     initRevenueService(client)
@@ -919,6 +919,6 @@ describe('HOLLAR interest in the payer ranking', () => {
     expect(byId.get(ACCOUNT_B)).toBeCloseTo(3, 9)
     expect(seen.find(x => x.query.includes('-- rev:dashboard:hollar-payers'))!.query).toContain('month >= 202509')
     // The split covers August 2025 alone, up to the first whole month.
-    expect(seen.find(x => x.query.includes('-- rev:borrow-weights'))!.params.end).toBe('2025-09-01 00:00:00')
+    expect(seen.find(x => x.query.includes('-- rev:borrow-weights'))!.params.ends).toEqual(['2025-09-01 00:00:00'])
   })
 })
