@@ -5,9 +5,10 @@ import { assetDescriptor, displayDescriptor, idsDisplayedAs } from '../services/
 import { avgBlockMsSql, clampBlockMs, NOMINAL_PARA_BLOCK_MS } from '../services/blockTime.ts'
 import {
   accountRef, activityRowMatchesAction, activityTypeMatchesFamily, assetIdFromMmAddress, blockFloorBound, ensurePrices,
-  getAddressActivity, getListTagActivity, getMarketHealthFactor, getRecentActivity, getTagActivity, isIntentFillAction,
+  activityScopesAbove, getAddressActivity, getListTagActivity, getMarketHealthFactor, getRecentActivity, getTagActivity, isIntentFillAction,
   mmMarketByKey, mmReserveIdsForAsset,
   type AccountRef, type ActivityRow,
+  type ActivityScope,
 } from '../services/explorerService.ts'
 import { capChangesInWindow, capIsFull, moneyMarketCapStates, tokenAmount, type CapChange, type ReserveCapState } from '../services/moneyMarketCaps.ts'
 import { getSecurityDashboard, type SafetyEvent } from '../services/securityService.ts'
@@ -168,9 +169,10 @@ const ACTIVITY_PAGE_WIDE = 250
 // a deferred group loses nothing until the window clamp catches up with it. At
 // 25 fetches per 15s tick the rotation covers 100 groups a minute, and the clamp
 // is ~600 blocks (~20 minutes), so a deployment stays lossless up to about two
-// thousand distinct watched addresses. The budget is per kind rather than shared
-// because the row lane visits the kinds in a fixed order, and a shared budget
-// the first kind can exhaust would starve the second one forever.
+// thousand watched addresses with something to read (a quiet one costs no fetch, see
+// quietActivityGroups). The budget is per kind rather than shared because the row
+// lane visits the kinds in a fixed order, and a shared budget the first kind can
+// exhaust would starve the second one forever.
 const SOURCE_FETCH_CAP = 25
 // Bound on a raw window query. The window is at most 600 blocks, so this is
 // only ever reached by a rule matching a very common pallet.
@@ -1528,7 +1530,7 @@ export function renderDigest(rule: NotificationRule, entries: readonly RenderInp
 const counters = {
   ticks: 0, errors: 0, seeded: 0, skippedBlocks: 0, truncatedPages: 0,
   matches: 0, delivered: 0, coalesced: 0, cooldownSuppressed: 0,
-  deferredGroups: 0, failedGroups: 0, sourceFetches: 0, digested: 0, outboundDuplicates: 0,
+  deferredGroups: 0, quietGroups: 0, quietCheckFailures: 0, failedGroups: 0, sourceFetches: 0, digested: 0, outboundDuplicates: 0,
 }
 export function evaluatorCounters(): Readonly<typeof counters> { return { ...counters } }
 // When the last tick STARTED and the live head it read — the stall signals the
@@ -2310,6 +2312,7 @@ async function accountActivityMatches(rules: NotificationRule[], window: BlockWi
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key)!.push(rule)
   }
+  const quiet = await quietActivityGroups(groups, window)
   return visitGroups('account-activity', groups, budget, async group => {
     const params = group.map(r => r.params as RuleParams['account-activity'])
     // The type and the action cannot be merged — two rules can name different
@@ -2349,7 +2352,37 @@ async function accountActivityMatches(rules: NotificationRule[], window: BlockWi
       }))
     }
     return matches
-  })
+  }, quiet)
+}
+
+// The groups whose target certainly has no row inside the window: one batched read of
+// every target's newest activity (activityScopesAbove) in place of a page per target that
+// did nothing, so the fetch budget is spent on the targets that did something and each of
+// those is read on every tick. `window` is the re-check window: a group is quiet only
+// when nothing sits above the lowest block its page would be matched from, so a row that
+// lands late (after this read, at a block the tick already covers) is still inside the
+// next tick's window, exactly as a row landing after its page was built is.
+//
+// Quiet has to be PROVEN. A target that does not resolve, one the check cannot vouch for
+// and every group when the check fails are read as if there were no check.
+async function quietActivityGroups(groups: ReadonlyMap<string, NotificationRule[]>, window: BlockWindow): Promise<ReadonlySet<string>> {
+  try {
+    const scopes = new Map<string, ActivityScope>()
+    for (const [key, group] of groups) {
+      const { target } = group[0].params as RuleParams['account-activity']
+      scopes.set(key, target.kind === 'address' ? { kind: 'address', address: target.address }
+        : target.kind === 'tag' ? { kind: 'tag', tagId: target.tagId }
+          : { kind: 'members', members: resolveActivityTarget(group[0].accountId, target)?.members ?? [] })
+    }
+    const above = await activityScopesAbove(scopes, window.from)
+    return new Set([...groups.keys()].filter(key => !above.has(key)))
+  } catch (err) {
+    // Not a lane failure: the lane reads every group's page instead. The error's class
+    // and code only — its message can quote the query, which carries the targets.
+    counters.quietCheckFailures++
+    console.error(`[notifications] activity check failed; every group is read: ${describeError(err)}`)
+    return new Set()
+  }
 }
 
 // One fetch per ASSET, at the lowest floor any of that asset's rules asked for —
@@ -2453,7 +2486,9 @@ function groupRules(rules: readonly NotificationRule[], keyOf: (rule: Notificati
 
 // Visit at most `budget.left` groups, resuming where the last tick stopped so no
 // group is starved: the rotation index is kept per kind for the life of the
-// process. Groups it does not reach are counted as deferred; which groups exist
+// process. A `quiet` group — one proven to hold no row in the window — is reported as
+// visited without spending a fetch: its page would have matched nothing. Groups the
+// budget does not reach are counted as deferred; which groups exist
 // and which were asked is reported back, so the kind's cursor can stand at the
 // oldest block any group has been read up to (see groupsCoveredTo).
 async function visitGroups(
@@ -2461,18 +2496,22 @@ async function visitGroups(
   groups: Map<string, NotificationRule[]>,
   budget: FetchBudget,
   run: (group: NotificationRule[]) => Promise<RuleMatch[]>,
+  quiet: ReadonlySet<string> = new Set(),
 ): Promise<{ matches: RuleMatch[]; groups: GroupVisit }> {
   const keys = [...groups.keys()].sort()
   if (!keys.length) return { matches: [], groups: { all: [], visited: [] } }
+  // The rotation walks the whole key list and passes over the quiet groups, so which
+  // groups happen to be quiet never changes whose turn is next.
   const start = (rotation.get(kind) ?? 0) % keys.length
-  const take = Math.min(keys.length, Math.max(budget.left, 0))
+  const due = keys.map((_, i) => (start + i) % keys.length).filter(i => !quiet.has(keys[i]))
+  const take = Math.min(due.length, Math.max(budget.left, 0))
   const matches: RuleMatch[] = []
-  const visited: string[] = []
+  const visited: string[] = keys.filter(key => quiet.has(key))
   let failed = 0
   let firstError: unknown = null
   let firstFailedKey = ''
   for (let i = 0; i < take; i++) {
-    const key = keys[(start + i) % keys.length]
+    const key = keys[due[i]]
     budget.left--
     counters.sourceFetches++
     // One group's source failing must not abort the tick for every other group.
@@ -2496,8 +2535,9 @@ async function visitGroups(
     // its message can quote the query, and the query carries the target.
     console.error(`[notifications] ${kind}: ${failed} of ${take} source groups failed this tick and stay unvisited (first group #${groupDigest(kind, firstFailedKey)}): ${describeError(firstError)}`)
   }
-  rotation.set(kind, (start + take) % keys.length)
-  counters.deferredGroups += keys.length - take
+  if (take) rotation.set(kind, (due[take - 1] + 1) % keys.length)
+  counters.deferredGroups += due.length - take
+  counters.quietGroups += quiet.size
   return { matches, groups: { all: keys, visited } }
 }
 

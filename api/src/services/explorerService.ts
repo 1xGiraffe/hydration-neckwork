@@ -5365,7 +5365,12 @@ export async function resolveRelatedAccounts(addressInput: string): Promise<Rela
   const norm0 = normalizeAddress(addressInput)
   if (!norm0 || !norm0.accountId) return null
   // A copy: the cached rows are shared by every resolve inside the TTL.
-  const aliasRows = [...await aliasRowsOf(norm0.accountId, norm0.evmAddress)]
+  return relatedAccountsFrom(norm0, [...await aliasRowsOf(norm0.accountId, norm0.evmAddress)])
+}
+
+// The related set an address's alias rows describe: the one derivation, for a single
+// resolve and for the batched one (relatedAccountsOfMany).
+function relatedAccountsFrom(norm0: NormalizedAddress, aliasRows: AccountAliasRow[]): RelatedAccounts {
   const evmAliases = new Set<string>()
   if (norm0.evmAddress && EVM_RE.test(norm0.evmAddress)) evmAliases.add(norm0.evmAddress)
   for (const a of aliasRows) {
@@ -19457,7 +19462,7 @@ interface StrategyFamily {
   /** The contracts whose own scope lists rows that name no party. */
   watermarkVenues: readonly string[]
   /** The swept `activity` mark source (ACTIVITY_SOURCE_TABLES). */
-  markSource: ActivitySourceTable
+  markSource: ActivitySourceTable & { subquery: string }
 }
 const JUICER_FAMILY: StrategyFamily = {
   type: 'juicer',
@@ -31406,19 +31411,22 @@ export function erc20WatermarkHolders(accounts: readonly string[]): string[] {
 //            account any raw event names (transfers, fee payments, reserves, deposits)
 //   dca      dca_events_by_account, a DCA execution's schedule owner
 //   erc20    erc20_transfer_deltas / atoken_scaled_deltas under the scope's H160s
+//   mm       account_money_market_activity, a repay or supply made on the account's behalf:
+//            only the market's own log names it
 //   strategy each strategy family's watermarkSql (its rows' own attribution)
+//   v3       uniswap_v3_events, whoever a pool's, vault's or position's log names (v3PartyMark)
 //   trapped  the trap set's beneficiaries (trappedArrivalMark)
-// Measured over 2.5 days of every source, and on 2,266 sampled feed-row actors across
-// every family and bridge: each row had its arm's row in its own block, the trapped
-// arrivals alone excepted, which is why that arm exists.
-export type ActivityMarkArm = 'indexed' | 'dca' | 'erc20' | 'strategy' | 'trapped'
+// The first three hold a row in the act's own block for almost every row of the feed. The
+// rest are each there for the rows they do not: an act made for the account by someone
+// else, or one its own log alone attributes.
+export type ActivityMarkArm = 'indexed' | 'dca' | 'erc20' | 'mm' | 'strategy' | 'v3' | 'trapped'
 export const ACTIVITY_PAGE_MARK_COVERAGE: Record<string, readonly ActivityMarkArm[]> = {
   // Tables collectAccountActivity reads directly.
   'price_data.account_swap_activity': ['indexed'],     // the swapper's own swap/transfer events
   'price_data.account_transfer_activity': ['indexed'], // derived from the transfer events naming the account
   'price_data.raw_events': ['indexed', 'dca'],         // transfer legs by account; a DCA block's legs by its owner
   'price_data.dca_events_by_account': ['dca'],
-  'price_data.account_money_market_activity': ['indexed', 'erc20'], // the reserve transfer, or the aToken/debt-token log
+  'price_data.account_money_market_activity': ['mm'],
   // Row builders collectAccountActivity calls.
   liquidityScopedSourceSql: ['indexed'],     // the LP's own liquidity event; a pool's lifecycle event names it
   hsmDirectTradeRows: ['indexed'],
@@ -31440,11 +31448,11 @@ export const ACTIVITY_PAGE_MARK_COVERAGE: Record<string, readonly ActivityMarkAr
   getRecentXcmExecuted: ['indexed'],
   getRecentNttOut: ['indexed', 'erc20'],
   getRecentNttIn: ['indexed', 'erc20'],
-  getRecentV3Rows: ['indexed', 'erc20'],     // the signer's fee, or the token legs under the H160
+  getRecentV3Rows: ['indexed', 'v3'],        // the signer's fee, or the address the log names
   // The enumerated snapshot's sources (ENUMERATED_SOURCE_NAMES), read by the same builders.
   otc: ['indexed'], dcaFailures: ['dca'], rewards: ['indexed'], staking: ['indexed'], bonds: ['indexed'],
   strategies: ['strategy'], intents: ['indexed'], xcswaps: ['indexed'], votes: ['indexed'],
-  xcm: ['indexed', 'erc20', 'trapped'], ntt: ['indexed', 'erc20'], v3: ['indexed', 'erc20'],
+  xcm: ['indexed', 'erc20', 'trapped'], ntt: ['indexed', 'erc20'], v3: ['indexed', 'v3'],
 }
 
 // The newest trapped arrival meant for any of the accounts (the beneficiary test
@@ -31453,6 +31461,26 @@ export function trappedArrivalMark(arrivals: readonly TrappedArrival[], accounts
   const who = new Set(accounts.map(a => a.toLowerCase()))
   let mark = 0
   for (const a of arrivals) if (a.beneficiary != null && who.has(a.beneficiary.toLowerCase())) mark = Math.max(mark, a.blockHeight)
+  return mark
+}
+
+// The newest block each address stands in on the Uniswap v3 logs: about a hundred
+// addresses in all, so every scope shares one read. A position's holder can be a contract
+// whose acts move no token of its own, which nothing but these logs names.
+const V3_PARTY_MARKS_MS = 10_000
+async function v3PartyMark(accounts: readonly string[]): Promise<number> {
+  const h160s = strategyScopeH160s(accounts)
+  if (!h160s.size) return 0
+  const marks = await cached('explorer:v3-party-marks', V3_PARTY_MARKS_MS, async () => {
+    const res = await client.query({
+      query: `SELECT arrayJoin([lower(actor), lower(owner), lower(counterparty), lower(contract_address)]) AS h160, max(block_height) AS w
+              FROM price_data.uniswap_v3_events GROUP BY h160 HAVING length(h160) = 42`,
+      format: 'JSONEachRow',
+    })
+    return new Map((await res.json<{ h160: string; w: number }>()).map(r => [r.h160, Number(r.w)]))
+  })
+  let mark = 0
+  for (const h of h160s) mark = Math.max(mark, marks.get(h) ?? 0)
   return mark
 }
 
@@ -31493,7 +31521,9 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
                   SELECT greatest(
                     indexed,
                     (SELECT max(block_height) FROM price_data.dca_events_by_account
-                     WHERE who IN {accounts:Array(String)} AND block_height > indexed)
+                     WHERE who IN {accounts:Array(String)} AND block_height > indexed),
+                    (SELECT max(block_height) FROM price_data.account_money_market_activity
+                     WHERE account_id IN {accounts:Array(String)} AND block_height > indexed)
                   ) AS w,
                   [${STRATEGY_FAMILIES.map(f => `(${venueMarkSql(f.logsTable)})`).join(', ')}] AS venues`,
           query_params: { accounts: chunk }, format: 'JSONEachRow',
@@ -31522,8 +31552,8 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
       // Read without waiting on a cold first build: until it lands the feed's own read of
       // the set is the one that waits, so a page built meanwhile holds MORE than its mark says.
       const trappedMark = trappedArrivalMark(trappedArrivalsKnown(client), accounts)
-      const [marks, erc20Mark, strategyMarks] = await Promise.all([marksP, erc20MarkP, strategyMarksP])
-      return Math.max(0, ...marks.map(m => m.w), ...erc20Mark, ...strategyMarks, trappedMark)
+      const [marks, erc20Mark, strategyMarks, v3Mark] = await Promise.all([marksP, erc20MarkP, strategyMarksP, v3PartyMark(accounts)])
+      return Math.max(0, ...marks.map(m => m.w), ...erc20Mark, ...strategyMarks, v3Mark, trappedMark)
     } catch {
       // A failed watermark must not serve a stale page: fall back to a value
       // that changes every block, which restores the old rebuild-always
@@ -31550,6 +31580,129 @@ export async function getAddressActivityMark(addressInput: string): Promise<numb
 export async function getTagActivityMark(tagId: string): Promise<number | null> {
   const members = tagMembers(tagId)
   return members ? accountActivityWatermark(members) : null
+}
+
+/** One scope of a batched activity check: an address's related set, a system tag, or a list tag's members. */
+export type ActivityScope = { kind: 'address'; address: string } | { kind: 'tag'; tagId: string } | { kind: 'members'; members: readonly string[] }
+
+// resolveRelatedAccounts' `related` for many addresses, in two reads rather than two per
+// address: the same directory rows (aliasRowsOf's two steps), handed to each address by
+// the predicate that would have fetched them. An address that does not parse is absent.
+async function relatedAccountsOfMany(addresses: readonly string[]): Promise<Map<string, string[]>> {
+  const norms = new Map<string, NormalizedAddress>()
+  for (const address of addresses) {
+    const norm = normalizeAddress(address)
+    if (norm?.accountId) norms.set(address, norm)
+  }
+  if (!norms.size) return new Map()
+  const aliasRows = async (column: 'account_id' | 'evm_address', ids: readonly string[]): Promise<Map<string, AccountAliasRow[]>> => {
+    const byId = new Map<string, AccountAliasRow[]>()
+    const pages = await mapParamChunks([...new Set(ids)], async chunk => {
+      const res = await client.query({
+        query: `SELECT DISTINCT account_id, evm_address, primary_profile, relationship, confidence
+                FROM price_data.account_alias_directory WHERE ${column} IN ({ids:Array(String)})
+                ORDER BY account_id, evm_address, primary_profile, relationship, confidence`,
+        query_params: { ids: chunk }, format: 'JSONEachRow',
+      })
+      return res.json<AccountAliasRow>()
+    }, { concurrency: CHUNK_QUERY_CONCURRENCY })
+    for (const row of pages.flat()) {
+      const id = row[column]
+      if (id == null) continue
+      if (!byId.has(id)) byId.set(id, [])
+      byId.get(id)!.push(row)
+    }
+    return byId
+  }
+  const accountRows = await aliasRows('account_id', [...norms.values()].map(n => n.accountId))
+  const evmsOf = (norm: NormalizedAddress): string[] => [...new Set([norm.evmAddress ?? '',
+    ...(accountRows.get(norm.accountId) ?? []).map(r => r.evm_address?.toLowerCase() ?? '')])].filter(e => EVM_RE.test(e))
+  const evmRows = await aliasRows('evm_address', [...norms.values()].flatMap(evmsOf))
+  return new Map([...norms].map(([address, norm]) => [address, relatedAccountsFrom(norm,
+    [...(accountRows.get(norm.accountId) ?? []), ...evmsOf(norm).flatMap(evm => evmRows.get(evm) ?? [])]).related]))
+}
+
+/**
+ * Which of many scopes may hold an activity row above block `floor`, for a reader that asks
+ * about every scope again and again and builds a page only where one can hold something new.
+ *
+ * It does not ask the read models the feed is built from: a row can credit an account that
+ * few of them name (a repay or a supply made on its behalf, a v3 position a contract
+ * holds). It asks the blocks themselves. A row is attributed from its own block, so the
+ * account stands in that block's events, as an account id, an H160 or a padded log topic,
+ * or signed one of its extrinsics; all of those carry the account's first 20 bytes. A
+ * match is only a reason to look, so a chance one costs a page and nothing else.
+ *
+ * The rows attributed from elsewhere have their own arms: a strategy step from its request
+ * (STRATEGY_FAMILIES), a DCA execution from its schedule, a trapped arrival from the trap
+ * set. What none of them can vouch for is always named:
+ *   - a scope that does not resolve, or resolves to nothing;
+ *   - a pool venue's page and a strategy contract's, which list rows naming neither;
+ *   - every scope while the trap set is not built yet.
+ * A failed read throws, so a caller can never take an unread source for a quiet one.
+ */
+export async function activityScopesAbove<K>(scopes: ReadonlyMap<K, ActivityScope>, floor: number): Promise<Set<K>> {
+  const above = new Set<K>()
+  const traps = trappedArrivalsKnown(client)
+  if (!traps.length) return new Set(scopes.keys())
+  const related = await relatedAccountsOfMany([...scopes.values()].flatMap(s => s.kind === 'address' ? [s.address] : []))
+  const strategyContracts = new Set(STRATEGY_FAMILIES.flatMap(f => [...strategyScopeH160s([...f.contractAccounts])]))
+  // Each id an arm is asked about, and the scopes it answers for.
+  const byPrefix = new Map<string, K[]>(), byAccount = new Map<string, K[]>(), byParty = new Map<string, K[]>()
+  const note = (index: Map<string, K[]>, id: string, key: K) => { const held = index.get(id); if (held) held.push(key); else index.set(id, [key]) }
+  for (const [key, scope] of scopes) {
+    const accounts = scope.kind === 'address' ? related.get(scope.address)
+      : scope.kind === 'tag' ? tagMembers(scope.tagId) : listTagMembers([...scope.members])
+    const prefixes = new Set((accounts ?? []).map(accountHexPrefix))
+    const parties = [...strategyScopeH160s(accounts ?? [])]
+    if (!accounts?.length || prefixes.has(null) || parties.some(h => strategyContracts.has(h)) || await poolVenueOf([...accounts])
+      || trappedArrivalMark(traps, accounts) > floor) { above.add(key); continue }
+    for (const prefix of prefixes) note(byPrefix, prefix!, key)
+    for (const account of new Set(accounts)) note(byAccount, account, key)
+    for (const party of parties) note(byParty, party, key)
+  }
+  if (!byAccount.size) return above
+  const readIds = async (index: Map<string, K[]>, sql: string): Promise<void> => {
+    const pages = await mapParamChunks([...index.keys()], async chunk => {
+      const res = await client.query({ query: sql, query_params: { ids: chunk, floor }, format: 'JSONEachRow' })
+      return res.json<{ id: string }>()
+    }, { concurrency: CHUNK_QUERY_CONCURRENCY })
+    for (const { id } of pages.flat()) for (const key of index.get(id) ?? []) above.add(key)
+  }
+  const readNamed = async (): Promise<void> => {
+    const res = await client.query({
+      query: `SELECT DISTINCT arrayJoin(extractAll(lower(args_json), '[0-9a-f]{40,}')) AS hex
+              FROM price_data.raw_events WHERE block_height > {floor:UInt32}
+              UNION DISTINCT
+              SELECT DISTINCT arrayJoin([lower(ifNull(signer, '')), lower(ifNull(effective_signer, ''))]) AS hex
+              FROM price_data.raw_extrinsics WHERE block_height > {floor:UInt32}`,
+      query_params: { floor }, format: 'JSONEachRow',
+    })
+    const named = (await res.json<{ hex: string }>()).map(r => r.hex).join(' ')
+    for (const [prefix, keys] of byPrefix) if (named.includes(prefix)) for (const key of keys) above.add(key)
+  }
+  await Promise.all([
+    readNamed(),
+    readIds(byAccount, `SELECT DISTINCT who AS id FROM price_data.dca_events_by_account
+              WHERE who IN {ids:Array(String)} AND block_height > {floor:UInt32}`),
+    // A strategy row's party is its request's owner where the log names none, which only
+    // the family's own attribution resolves; its logs are few, so they are asked first
+    // whether any is above the floor at all.
+    ...STRATEGY_FAMILIES.map(async f => {
+      const res = await client.query({ query: `SELECT max(block_height) AS w FROM price_data.${f.logsTable}`, format: 'JSONEachRow' })
+      if (Number((await res.json<{ w: number | null }>())[0]?.w ?? 0) <= floor) return
+      await readIds(byParty, `SELECT DISTINCT party AS id FROM (${f.markSource.subquery}) WHERE party IN {ids:Array(String)} AND block_height > {floor:UInt32}`)
+    }),
+  ])
+  return above
+}
+
+// The 20 bytes an account is written with wherever a block names it: the start of its id,
+// or the H160 inside the id of an EVM address. null = not an account id.
+function accountHexPrefix(account: string): string | null {
+  const id = account.toLowerCase()
+  if (!/^0x[0-9a-f]{64}$/.test(id)) return null
+  return id.startsWith('0x45544800') ? id.slice(10, 50) : id.slice(2, 42)
 }
 
 async function getScopedAccountActivity(

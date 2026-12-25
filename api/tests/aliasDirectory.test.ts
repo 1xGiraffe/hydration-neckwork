@@ -43,7 +43,7 @@ describe('account alias reads', () => {
   })
 
   it('reads the alias directory instead', () => {
-    expect((explorerService.match(/FROM\s+price_data\.account_alias_directory/g) ?? []).length).toBe(5)
+    expect((explorerService.match(/FROM\s+price_data\.account_alias_directory/g) ?? []).length).toBe(6)
     expect((erc20WalletService.match(/FROM price_data\.account_alias_directory/g) ?? []).length).toBe(1)
   })
 

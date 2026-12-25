@@ -54,13 +54,24 @@ describe('every source of a scoped page moves its watermark', () => {
       indexed: ['FROM price_data.account_activity_bounds WHERE account IN'],
       dca: ['FROM price_data.dca_events_by_account'],
       erc20: ['FROM price_data.erc20_transfer_deltas WHERE holder IN', 'FROM price_data.atoken_scaled_deltas WHERE holder IN'],
+      mm: ['FROM price_data.account_money_market_activity'],
       strategy: ['f.watermarkSql(strategyH160s)'],
+      v3: ['v3PartyMark(accounts)'],
       trapped: ['trappedArrivalMark(trappedArrivalsKnown(client), accounts)'],
     }
     const used = new Set(Object.values(ACTIVITY_PAGE_MARK_COVERAGE).flat())
     for (const arm of used) for (const read of reads[arm]) expect(mark, arm).toContain(read)
     // The arms are maxed into the one mark the page key carries.
-    expect(mark).toContain('return Math.max(0, ...marks.map(m => m.w), ...erc20Mark, ...strategyMarks, trappedMark)')
+    expect(mark).toContain('return Math.max(0, ...marks.map(m => m.w), ...erc20Mark, ...strategyMarks, v3Mark, trappedMark)')
+  })
+
+  // The batched check asks the blocks' own events and signers whether they name an account,
+  // which every arm but these answers: rows attributed from outside their block.
+  it('reads the blocks and every indirect arm in the batched check', () => {
+    const check = body('export async function activityScopesAbove')
+    for (const table of ['raw_events', 'raw_extrinsics', 'dca_events_by_account']) expect(check, table).toContain(`price_data.${table}`)
+    expect(check).toContain('STRATEGY_FAMILIES.map')
+    expect(check).toContain('trappedArrivalMark(traps, accounts)')
   })
 
   // The one source measured outside every indexed arm: a trapped inbound XCM credited

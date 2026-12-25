@@ -19,10 +19,20 @@ const scopeLogComment = (): string | undefined =>
 const activityCalls: ActivityCall[] = []
 let activityRows: Record<string, unknown>[] = []
 let failAddress: string | null = null
+// The batched activity check, for the tests that drive it: the addresses it names as
+// holding something, or null for the real one (which vouches for nothing here).
+let scopesAbove: ((addresses: string[], floor: number) => string[]) | null = null
+const checkedFloors: number[] = []
 vi.mock('../src/services/explorerService.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/services/explorerService.ts')>()
   return {
     ...actual,
+    activityScopesAbove: async (scopes: Map<string, { kind: string; address: string }>, floor: number) => {
+      checkedFloors.push(floor)
+      if (!scopesAbove) return new Set(scopes.keys())
+      const above = scopesAbove([...scopes.values()].map(s => s.address), floor)
+      return new Set([...scopes].filter(([, s]) => above.includes(s.address)).map(([key]) => key))
+    },
     getAddressActivity: async (address: string, type: string, _limit: number, _offset: number, action?: string, filters?: Record<string, unknown>, since?: string) => {
       activityCalls.push({ kind: 'address', address, type, action, filters, from: since })
       if (failAddress != null && address === failAddress) throw new Error('Field value too long')
@@ -101,6 +111,8 @@ beforeEach(async () => {
   timeline.length = 0
   activityCalls.length = 0
   activityRows = []
+  scopesAbove = null
+  checkedFloors.length = 0
   healthFactorCalls.length = 0
   healthFactors.clear()
   capStates = []
@@ -349,6 +361,80 @@ describe('activity source fan-out', () => {
     // one rotation behind the head and never stops.
     expect(cursorAfter).toEqual([1_000, 1_010, 1_020, 1_030, 1_040])
     expect(evaluatorCounters().deferredGroups).toBe(25)
+  })
+
+  // One batched check says which targets can hold a row in the window; the rest have
+  // been read by it, so the cursor keeps pace without a page for each of them.
+  it('spends no fetch on a target proven quiet, and lets the cursor pass it', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => `0x${(i + 1).toString(16).padStart(2, '0').repeat(20)}`)
+    for (const address of many) await createRule(OWNER, { kind: 'account-activity', params: { address } })
+    await runEvaluatorTick()                       // seeds at 1000
+    scopesAbove = () => [many[3], many[59]]
+    setHead(1_010)
+    activityCalls.length = 0
+    activityRows = [trade(1_005, 1, 25_000)]
+    await runEvaluatorTick()
+    expect(activityCalls.map(c => c.address).sort()).toEqual([many[3], many[59]].sort())
+    expect(inbox()).toHaveLength(2)
+    expect(evaluatorCursors()['account-activity']).toBe(1_010)
+    expect(evaluatorCounters().deferredGroups).toBe(0)
+    // Asked over the whole re-check stretch, not from the cursor.
+    expect(checkedFloors.at(-1)).toBe(850)
+  })
+
+  // ClickHouse orders nothing between the inserts of one block, so a target's row can
+  // become visible after the check read its source and before anything is evaluated —
+  // or after the tick. Either way its block is inside the next tick's window.
+  it('loses no row that lands between the check and the evaluation', async () => {
+    const [quiet, busy] = ['0x' + '01'.repeat(20), '0x' + '02'.repeat(20)]
+    for (const address of [quiet, busy]) await createRule(OWNER, { kind: 'account-activity', params: { address } })
+    await runEvaluatorTick()                       // seeds at 1000
+    let landed: number | null = null
+    scopesAbove = (_addresses, floor) => {
+      const above = [busy, ...(landed != null && landed > floor ? [quiet] : [])]
+      // The row lands the moment the check has answered without it.
+      if (landed == null) landed = 1_008
+      return above
+    }
+    setHead(1_010)
+    await runEvaluatorTick()
+    expect(inbox()).toHaveLength(0)
+    expect(evaluatorCursors()['account-activity']).toBe(1_010)
+
+    activityRows = [trade(1_008, 4, 25_000)]
+    activityCalls.length = 0
+    setHead(1_012)
+    await runEvaluatorTick()
+    expect(activityCalls.map(c => c.address)).toContain(quiet)
+    const fired = inbox().length
+    expect(new Set(inbox().map(r => String(r.rule_id))).size).toBe(2)
+    // Delivered once, however long it stays inside the re-check.
+    setHead(1_014)
+    await runEvaluatorTick()
+    expect(inbox()).toHaveLength(fired)
+  })
+
+  // A block the source had not reached when the tick began is not passed for a quiet
+  // target either: the clamp holds the cursor for it as for a target that was read.
+  it('holds a quiet target at the source watermark', async () => {
+    await createRule(OWNER, { kind: 'account-activity', params: { address: ADDRESSES[0] } })
+    await runEvaluatorTick()
+    scopesAbove = () => []
+    setHead(1_010)
+    client.sourceHead = 1_004
+    await runEvaluatorTick()
+    expect(evaluatorCursors()['account-activity']).toBe(1_004)
+  })
+
+  it('reads every target when the check itself fails', async () => {
+    for (const address of ADDRESSES) await createRule(OWNER, { kind: 'account-activity', params: { address } })
+    await runEvaluatorTick()
+    scopesAbove = () => { throw new Error('source unavailable') }
+    setHead(1_010)
+    activityCalls.length = 0
+    await runEvaluatorTick()
+    expect(activityCalls).toHaveLength(3)
+    expect(evaluatorCounters().quietCheckFailures).toBe(1)
   })
 
   // The two value-floor kinds read the SAME feed under different types, so a
