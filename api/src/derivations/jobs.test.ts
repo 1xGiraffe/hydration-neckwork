@@ -385,8 +385,8 @@ describe('accountTradeVolumeStaleBucketsSql', () => {
 // recomputed bucket is gone with it (its old row is never copied).
 describe('runAccountTradeVolume publication', () => {
   const stale = [
-    { bucket: '8496', src_ingest: '2026-10-02 10:00:00', fingerprint: '11', empty: 0, settled: 1, src_max_ts: '2026-10-02 09:59:58' },
-    { bucket: '8497', src_ingest: '2026-10-02 11:59:00', fingerprint: '12', empty: 0, settled: 0, src_max_ts: '2026-10-02 11:58:58' },
+    { bucket: '8496', src_ingest: '2026-10-02 10:00:00', fingerprint: '11', empty: 0, settled: 1, src_min_ts: '2026-10-02 08:59:58', src_max_ts: '2026-10-02 09:59:58' },
+    { bucket: '8497', src_ingest: '2026-10-02 11:59:00', fingerprint: '12', empty: 0, settled: 0, src_min_ts: '2026-10-02 10:00:04', src_max_ts: '2026-10-02 11:58:58' },
   ]
   function fakeClient() {
     const commands: string[] = []

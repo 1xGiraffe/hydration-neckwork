@@ -6,15 +6,16 @@ import {
   bucketBlocksPredicate,
   bucketPartition,
 } from '../src/services/accountTradeVolume.ts'
+import { PRICE_LOOKBACK_DAYS } from '../src/services/valuation.ts'
 
 // The first bucket of a synthetic month partition.
 const firstBucket = (partition: string): string =>
   String(Date.UTC(Number(partition.slice(0, 4)), Number(partition.slice(4, 6)) - 1, 1) / 12_000 / ACCOUNT_TRADE_VOLUME_BUCKET_BLOCKS)
 
-const sqlFor = (partition: string, opts: { target?: string; maxBlockTime?: string } = {}): string =>
+const sqlFor = (partition: string, opts: { target?: string; minBlockTime?: string; maxBlockTime?: string } = {}): string =>
   accountTradeVolumeInsertSql(partition, [{ bucket: firstBucket(partition), fingerprint: '7' }],
     opts.target ?? 'price_data.account_trade_volume_staging',
-    { computedAt: '2026-10-02 12:00:00', maxBlockTime: opts.maxBlockTime })
+    { computedAt: '2026-10-02 12:00:00', minBlockTime: opts.minBlockTime, maxBlockTime: opts.maxBlockTime })
 
 // Per-account trading volume reads the de-duped net-trade model.
 describe('accountVolumeSource', () => {
@@ -67,25 +68,30 @@ describe('accountTradeVolumeInsertSql', () => {
   })
 })
 
-// The ASOF right side is the whole ohlc_1h feed for every priced asset. Candles
-// that close after the buckets' last trade can never win the ASOF match, so
-// they can be cut — but only from above.
+// The ASOF right side is the ohlc_1h feed of every priced asset. A candle that
+// closes after the buckets' last trade never wins the match, and one the staleness
+// rule would refuse for their first trade values nothing: both can be cut.
 describe('valuation price window', () => {
-  it('cuts candles that close after the buckets, and nothing before it', () => {
-    const sql = sqlFor('197011', { maxBlockTime: '2022-09-30 23:59:54' })
+  it('cuts candles that close after the buckets, and those too old to value their first trade', () => {
+    const sql = sqlFor('197011', { minBlockTime: '2022-09-30 22:10:12', maxBlockTime: '2022-09-30 23:59:54' })
     expect(sql).toContain("interval_start <= (toDateTime('2022-09-30 23:59:54') - toIntervalHour(1))")
-    // No lower bound: an asset with no candle inside the buckets is valued at
-    // the last candle before it, however far back that is.
-    expect(sql).not.toContain('interval_start >=')
+    // The oldest candle freshCloseSql accepts for a trade in the first trade's hour: its price_time is
+    // PRICE_LOOKBACK_DAYS before that hour, and it is keyed an hour earlier.
+    const oldest = Date.UTC(2022, 8, 30, 22) / 1000 - PRICE_LOOKBACK_DAYS * 86_400 - 3_600
+    expect(sql).toContain(`interval_start >= toDateTime(${oldest})`)
+  })
+
+  it('never wraps below the epoch', () => {
+    expect(sqlFor('197011', { minBlockTime: '1970-01-01 00:00:00' })).toContain('interval_start >= toDateTime(0)')
   })
 
   it('values against the whole feed when the buckets\' watermark is unknown', () => {
-    expect(sqlFor('197011')).not.toContain('interval_start <=')
+    expect(sqlFor('197011')).not.toMatch(/interval_start [<>]=/)
   })
 
   it('rejects a watermark that is not a plain ClickHouse datetime', () => {
-    expect(() => sqlFor('197011', { maxBlockTime: "2022-01-01') OR 1=1 --" }))
-      .toThrow()
+    expect(() => sqlFor('197011', { maxBlockTime: "2022-01-01') OR 1=1 --" })).toThrow()
+    expect(() => sqlFor('197011', { minBlockTime: "2022-01-01') OR 1=1 --" })).toThrow()
   })
 })
 

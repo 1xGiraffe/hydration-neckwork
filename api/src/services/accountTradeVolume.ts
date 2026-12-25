@@ -12,7 +12,7 @@
 
 import { allExplorerAssets, PRICE_ALIAS_ID, priceAssetId } from './explorerAssets.ts'
 import { ICE_POT_ACCOUNT, V3_POOLS_CTE, V3_TOKEN_ASSETS_CTE, v3TokenAssetSql } from './revenueStreams.ts'
-import { freshCloseSql, priceSourceSql } from './valuation.ts'
+import { PRICE_LOOKBACK_SEC, freshCloseSql, priceSourceSql } from './valuation.ts'
 
 // First block emitting Broadcast.Swapped (the unified swap-event era). At/above
 // this height a swap's hops are Broadcast.Swapped* events (grouped by their
@@ -160,19 +160,26 @@ export function accountTradeVolumeSourceAssetsSql(): string {
 // same Decimal(76,12) type, and the published volume_usd/net_in_usd/net_out_usd
 // folds came out bit-identical.
 
-// The ASOF right side is the whole ohlc_1h feed for every priced asset (and the
-// oracle fill, valuation.ts priceSourceSql). A candle matches only where
-// `price_time <= block_time`, so every candle whose hour closes after the buckets'
-// last trade is dead weight and can be cut. The match is judged by the staleness
-// rule (freshCloseSql): a leg whose newest close is older than PRICE_LOOKBACK_DAYS
-// is unpriced. `maxBlockTime` is the buckets' own newest source block timestamp,
-// carried by the bucket watermarks; omitting it values against the whole feed.
-function priceWindowSql(maxBlockTime: string | undefined): string {
-  if (maxBlockTime == null) return ''
-  if (!DATETIME_RE.test(maxBlockTime)) {
-    throw new Error(`invalid bucket price watermark ${JSON.stringify(maxBlockTime)}`)
+// The ASOF right side is the ohlc_1h feed of every priced asset (and the oracle
+// fill, valuation.ts priceSourceSql), cut to the candles that can value the buckets.
+// A candle matches only where `price_time <= block_time`, so one closing after the
+// buckets' last trade is dead weight; and the match is judged by the staleness rule
+// (freshCloseSql), so one that closed more than PRICE_LOOKBACK_DAYS before their
+// first trade's hour reads as no close whether it is matched or absent. The two
+// times are the buckets' own oldest and newest source block timestamps, carried by
+// the bucket watermarks; omitting one leaves that side open.
+function priceWindowSql(minBlockTime: string | undefined, maxBlockTime: string | undefined): string {
+  for (const t of [minBlockTime, maxBlockTime]) {
+    if (t != null && !DATETIME_RE.test(t)) throw new Error(`invalid bucket price watermark ${JSON.stringify(t)}`)
   }
-  return ` AND interval_start <= (toDateTime('${maxBlockTime}') - toIntervalHour(1))`
+  let sql = ''
+  if (minBlockTime != null) {
+    const hour = Math.floor(Date.parse(`${minBlockTime.replace(' ', 'T')}Z`) / 3_600_000) * 3_600
+    // The candle keyed one hour before its price_time.
+    sql += ` AND interval_start >= toDateTime(${Math.max(0, hour - PRICE_LOOKBACK_SEC - 3_600)})`
+  }
+  if (maxBlockTime != null) sql += ` AND interval_start <= (toDateTime('${maxBlockTime}') - toIntervalHour(1))`
+  return sql
 }
 
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/
@@ -188,7 +195,7 @@ export function accountTradeVolumeInsertSql(
   partition: string,
   buckets: readonly TradeVolumeBucket[],
   targetTable: string,
-  opts: { computedAt: string; maxBlockTime?: string },
+  opts: { computedAt: string; minBlockTime?: string; maxBlockTime?: string },
 ): string {
   const md = maxDecimals()
   const usdDivisor = (10n ** BigInt(md)).toString()
@@ -518,7 +525,7 @@ valued AS (
   SELECT n.account AS account, n.block_height AS block_height, n.trade_key AS trade_key, n.all_aave AS all_aave,
          n.net_amt * ${normFactorSql('n.asset_id', md)} * toDecimal256(${freshCloseSql('p', 'n.block_time')}, 12) / toDecimal256('${usdDivisor}', 0) AS net_usd
   FROM net n
-  ASOF LEFT JOIN ${priceSourceSql(`1${priceWindowSql(opts.maxBlockTime)}`)} p ON p.asset_id = ${priceAliasSql('n.asset_id')} AND p.price_time <= n.block_time
+  ASOF LEFT JOIN ${priceSourceSql(`1${priceWindowSql(opts.minBlockTime, opts.maxBlockTime)}`)} p ON p.asset_id = ${priceAliasSql('n.asset_id')} AND p.price_time <= n.block_time
 )
 SELECT account, block_height, trade_key,
        toDecimal128(greatest(sum(greatest(net_usd, toDecimal256(0, 12))), sum(greatest(-net_usd, toDecimal256(0, 12)))), 12) AS volume_usd,

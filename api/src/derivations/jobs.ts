@@ -729,8 +729,8 @@ export const runRoutedVolumeHourly = (client: ClickHouseClient) => runHourlyFold
 const ACCOUNT_TRADE_VOLUME_TABLE = 'price_data.account_trade_volume'
 export const ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE = 'price_data.account_trade_volume_watermarks'
 
-/** A stale account_trade_volume bucket, with the newest source block time its candle window is bounded by. */
-interface TradeVolumeStaleBucket extends StaleBucket { src_max_ts: string }
+/** A stale account_trade_volume bucket, with the oldest and newest source block times its candle window is bounded by. */
+interface TradeVolumeStaleBucket extends StaleBucket { src_min_ts: string; src_max_ts: string }
 
 /** The fingerprint of every v3 input outside the Swap logs, valuation of the resolved assets included. */
 function tradeVolumeV3InputsCte(): string {
@@ -785,7 +785,7 @@ export function accountTradeVolumeStaleBucketsSql(table = ACCOUNT_TRADE_VOLUME_T
     valued: true,
     fingerprintExtra: `if(src.v3 = 1, (SELECT fp FROM v3_inputs), toUInt64(0))`,
     gate: 'src.src_min_ts >= priced_from AND priced_to >= src.src_maxb',
-    columns: 'toString(src.src_max_ts) AS src_max_ts',
+    columns: 'toString(src.src_min_ts) AS src_min_ts, toString(src.src_max_ts) AS src_max_ts',
   })
 }
 
@@ -820,6 +820,7 @@ export async function runAccountTradeVolume(client: ClickHouseClient, table = AC
     insert: (p, buckets, staging) => ({
       query: accountTradeVolumeInsertSql(p, buckets, staging, {
         computedAt,
+        minBlockTime: buckets.map(b => b.src_min_ts).sort()[0],
         maxBlockTime: buckets.map(b => b.src_max_ts).sort().at(-1),
       }),
     }),
