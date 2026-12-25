@@ -4,6 +4,7 @@ import { mergeBreakdownCatchup, mergeDashboardCatchup } from '../utils/userReven
 import { api, positionsApi, userApi } from '../api/explorer'
 import type { EventFilters, ExtrinsicFilters, ListCountQuery, ValueFilters } from '../api/explorer'
 import { useHeadStream, BLOCK_STALE_MS, LIVE_MS } from '../live'
+import { pushed } from '../pushRefetch'
 import { detailWait } from '../queryRetry'
 import { blockOf } from '../utils/activityIds'
 import { journeyUnderWay } from '../utils/journey'
@@ -45,14 +46,14 @@ export function pendingPageInterval(otherwise: number | false) {
     query.state.data?.pending ? PENDING_PAGE_POLL_MS : otherwise
 }
 
-// `pushed` marks a query the SSE head channel already refreshes (a
+// `onPush` marks a query the SSE head channel already refreshes (a
 // LIVE_PUSH_KEYS or FINAL_PUSH_KEYS feed): while the stream is healthy its interval polling
 // pauses entirely, so requests happen only when a block actually lands. On
 // stream loss (older browser, proxy hiccup, mocked test API) the interval
-// resumes as the fallback.
-export function useInterval(intervalMs = LIVE_MS, pushed = false): number | false {
+// resumes as the fallback. Its queryFn is wrapped in `pushed` (pushRefetch.ts).
+export function useInterval(intervalMs = LIVE_MS, onPush = false): number | false {
   const streaming = useHeadStream()
-  return pushed && streaming ? false : intervalMs
+  return onPush && streaming ? false : intervalMs
 }
 
 // A detail page's newest page of Activity, Extrinsics or Events. Given the page's
@@ -70,22 +71,22 @@ const newestStamp = (offset: number, markFeed?: string) => (offset === 0 ? markS
 
 export function useStats(enabled = true) {
   const ri = useInterval(LIVE_MS, true)
-  return useQuery({ queryKey: ['stats'], queryFn: ({ signal }) => api.stats(signal), enabled, refetchInterval: enabled ? ri : false, staleTime: 2000 })
+  return useQuery({ queryKey: ['stats'], queryFn: pushed(({ signal }) => api.stats(signal)), enabled, refetchInterval: enabled ? ri : false, staleTime: 2000 })
 }
 export function useBlocks(limit = 25, offset = 0, enabled = true) {
   const ri = useInterval(LIVE_MS, true)
   const key = ['blocks', limit, offset]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.blocks(limit, offset, signal), enabled, refetchInterval: enabled && offset === 0 ? ri : false, staleTime: 5000, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: pushed(({ signal }) => api.blocks(limit, offset, signal)), enabled, refetchInterval: enabled && offset === 0 ? ri : false, staleTime: 5000, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useExtrinsics(limit = 25, signedOnly = true, from?: string, to?: string, offset = 0, filters?: ExtrinsicFilters) {
   const ri = useInterval(LIVE_MS, true)
   const key = ['extrinsics', limit, signedOnly, from, to, offset, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.extrinsics(limit, signedOnly, from, to, offset, filters, signal), refetchInterval: offset === 0 ? ri : false, staleTime: 2000, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: pushed(({ signal }) => api.extrinsics(limit, signedOnly, from, to, offset, filters, signal)), refetchInterval: offset === 0 ? ri : false, staleTime: 2000, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useEvents(limit = 25, from?: string, to?: string, offset = 0, filters?: EventFilters) {
   const ri = useInterval(LIVE_MS, true)
   const key = ['events', limit, from, to, offset, filters]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.events(limit, from, to, offset, filters, signal), refetchInterval: offset === 0 ? ri : false, staleTime: 2000, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: pushed(({ signal }) => api.events(limit, from, to, offset, filters, signal)), refetchInterval: offset === 0 ? ri : false, staleTime: 2000, placeholderData: keepPreviousData }), key, offset === 0)
 }
 // Whether this request must go to the viewer's own endpoint: only the identity
 // filter's answer depends on who is asking, and only when the viewer actually
@@ -106,7 +107,7 @@ export function useActivity(limit = 30, from?: string, to?: string, offset = 0, 
     : ['activity', limit, from, to, offset, type, filters, action]
   return useHeldRows(useQuery({
     queryKey: key,
-    queryFn: async ({ signal }) => {
+    queryFn: pushed(async ({ signal }) => {
       if (!viewer.authed) return api.activity(limit, from, to, offset, type, filters, action, signal)
       // The viewer's tags are an enhancement to the filter, never a
       // requirement for the feed to render: a failed authed call falls back to
@@ -118,7 +119,7 @@ export function useActivity(limit = 30, from?: string, to?: string, offset = 0, 
         if (signal?.aborted) throw err
         return api.activity(limit, from, to, offset, type, filters, action, signal)
       }
-    },
+    }),
     refetchInterval: offset === 0 ? ri : false, staleTime: 2000, placeholderData: keepPreviousData,
   }), key, offset === 0)
 }
@@ -375,7 +376,7 @@ export function usePoolActivity(poolId: number | null, limit = 25) {
   const ri = useInterval(LIVE_MS, true)
   return useQuery({
     queryKey: ['pool-activity', poolId, limit],
-    queryFn: ({ signal }) => api.poolActivity(poolId as number, limit, signal),
+    queryFn: pushed(({ signal }) => api.poolActivity(poolId as number, limit, signal)),
     enabled: poolId != null,
     staleTime: BLOCK_STALE_MS,
     refetchInterval: ri,
@@ -387,7 +388,7 @@ export function usePoolActivity(poolId: number | null, limit = 25) {
 export function useAssetActivity(assetId: number | null, type = 'all', offset = 0, action?: string, enabled = true, from?: string, to?: string, min?: string, minRevenue?: string, limit?: number) {
   const ri = useInterval(LIVE_MS, true)
   const key = ['asset-activity', assetId, type, offset, action, from, to, min, minRevenue, limit]
-  return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.assetActivity(assetId as number, type, offset, limit, action, from, to, min, minRevenue, signal), enabled: assetId != null && enabled, refetchInterval: enabled && offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
+  return useHeldRows(useQuery({ queryKey: key, queryFn: pushed(({ signal }) => api.assetActivity(assetId as number, type, offset, limit, action, from, to, min, minRevenue, signal)), enabled: assetId != null && enabled, refetchInterval: enabled && offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useAddress(address: string | null) {
   return useQuery({ queryKey: ['address', address], queryFn: ({ signal }) => api.address(address as string, signal), enabled: !!address, refetchInterval: useInterval(DETAIL_POLL_MS), staleTime: BLOCK_STALE_MS })

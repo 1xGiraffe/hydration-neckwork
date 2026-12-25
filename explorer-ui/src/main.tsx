@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import App from './App'
 import { RootErrorBoundary } from './components/RootErrorBoundary'
+import { pushRefetch } from './pushRefetch'
 import { shouldRetryQuery } from './queryRetry'
 import { FINAL_PUSH_KEYS, LIVE_PUSH_KEYS, POOL_PUSH_KEYS, PRICE_PUSH_KEYS, subscribeHead } from './live'
 import './styles/global.css'
@@ -33,9 +34,7 @@ subscribeHead(({ poolOnly, prices, pricesOnly, finalized }) => {
     ...(prices ? PRICE_PUSH_KEYS : []),
     ...(finalized ? FINAL_PUSH_KEYS : []),
   ]
-  for (const key of keys) {
-    void queryClient.invalidateQueries({ queryKey: [key], refetchType: 'active' })
-  }
+  pushRefetch(queryClient, keys)
 })
 
 createRoot(document.getElementById('root')!).render(
