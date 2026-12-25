@@ -46,9 +46,7 @@ export async function catchUpXcmCallDestinationsWindow(c: ClickHouseClient, wind
  * views writing a ReplacingMergeTree, where a replayed row is harmless.
  */
 export function viewReplaySql(create: string, target: string): string {
-  const at = create.indexOf(') AS ')
-  if (at < 0) throw new Error('no ") AS " in the view definition')
-  const select = create.slice(at + ') AS '.length).trim().replace(/;$/, '')
+  const select = viewQuery(create)
   const from = ' FROM price_data.raw_events WHERE '
   const i = select.lastIndexOf(from)
   if (i < 0) throw new Error('the view SELECT does not read price_data.raw_events with a WHERE')
@@ -235,6 +233,34 @@ export const MV_UPGRADES: ReadonlyArray<MvUpgrade> = [
 /** The views to recreate: listed upgrades whose live definition (system.tables create_table_query) lacks the marker. */
 export function mvUpgradePlan(live: ReadonlyMap<string, string>): string[] {
   return MV_UPGRADES.filter(u => live.has(u.name) && !live.get(u.name)!.includes(u.marker)).map(u => u.name)
+}
+
+/**
+ * Materialized views whose SELECT changed and nothing else: the same source table,
+ * target table and columns. These are altered in place (`ALTER TABLE … MODIFY QUERY`),
+ * which replaces the definition in one step: every insert runs through either the old
+ * SELECT or the new one, so no row misses the view and no catch-up is needed. The
+ * marker works as in MV_UPGRADES. A view that needs another source, target or column is
+ * an MV_UPGRADES entry instead.
+ *
+ *   the pool_swap_legs views — build a fill's legs once per event in a subquery and
+ *   unfold them outside it (006_public.sql).
+ */
+export const MV_QUERY_UPGRADES: ReadonlyArray<{ name: string; marker: string }> = [
+  'pool_swap_legs_mv', 'pool_swap_legs_omnipool_legacy_mv', 'pool_swap_legs_stableswap_legacy_mv',
+  'pool_swap_legs_xyk_legacy_mv', 'pool_swap_legs_lbp_legacy_mv',
+].map(view => ({ name: `price_data.${view}`, marker: 'ARRAY JOIN legs AS leg,' }))
+
+/** The views to alter in place: listed ones whose live definition lacks the marker. */
+export function mvQueryUpgradePlan(live: ReadonlyMap<string, string>): string[] {
+  return MV_QUERY_UPGRADES.filter(u => live.has(u.name) && !live.get(u.name)!.includes(u.marker)).map(u => u.name)
+}
+
+/** A view's SELECT, out of its `CREATE MATERIALIZED VIEW … TO … (columns) AS SELECT …`. */
+export function viewQuery(create: string): string {
+  const at = create.indexOf(') AS ')
+  if (at < 0) throw new Error('no ") AS " in the view definition')
+  return create.slice(at + ') AS '.length).trim().replace(/;$/, '')
 }
 
 /** The CREATE statement of a view in the schema's statements, by its qualified name. */
@@ -1327,6 +1353,29 @@ export async function swapView(client: ClickHouseClient, name: string, oldCreate
   throw new Error(`[schema-bootstrap] ${name}: the swap failed (${why}); ${state} — rows inserted between ${from} and ${to} (server clock) missed both views; ${gap}`)
 }
 
+/**
+ * Gives a live view its schema definition's SELECT in place (MV_QUERY_UPGRADES). The
+ * server applies the statement whole or not at all, so whatever it reports a complete
+ * definition stays live and no row is missed; the outcome is read back rather than taken
+ * from the client, and a view still on its old SELECT fails the bootstrap, which a
+ * re-run tries again.
+ */
+export async function alterViewQuery(client: ClickHouseClient, name: string, newCreate: string, marker: string, options: Pick<SwapViewOptions, 'attempts' | 'delayMs' | 'sleep'> = {}): Promise<number> {
+  const attempts = options.attempts ?? SWAP_VIEW_DEFAULTS.attempts
+  const delayMs = options.delayMs ?? SWAP_VIEW_DEFAULTS.delayMs
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)))
+  let cause: unknown
+  try {
+    await client.command({ query: `ALTER TABLE ${name} MODIFY QUERY ${viewQuery(newCreate)}` })
+  } catch (error) {
+    cause = error
+  }
+  const live = await withRetries(`reading ${name}'s live definition back`, attempts, delayMs, sleep, () => liveDefinition(client, name))
+  if (live?.includes(marker)) return 1
+  const why = cause == null ? 'the ALTER reported success' : cause instanceof Error ? cause.message : String(cause)
+  throw new Error(`[schema-bootstrap] ${name}: its SELECT was not replaced (${why}); ${live == null ? 'the view is ABSENT' : 'the old definition is still live and no rows were missed'} — re-run the bootstrap`)
+}
+
 /** Every object the schema files declare, by qualified name. */
 export function declaredObjects(statements: readonly string[]): string[] {
   const out: string[] = []
@@ -1470,8 +1519,8 @@ export function columnProblems(declared: ReadonlyMap<string, ReadonlyMap<string,
 /**
  * Checks a database against the schema files without changing it: every declared
  * table and view exists, every declared table column exists with its declared type
- * (system.columns — a missed ADD COLUMN fails here), every MV_UPGRADES view carries its
- * marker, and no data upgrade has a missing range. Returns the problems (empty = valid).
+ * (system.columns — a missed ADD COLUMN fails here), every MV_UPGRADES and
+ * MV_QUERY_UPGRADES view carries its marker, and no data upgrade has a missing range. Returns the problems (empty = valid).
  */
 export async function validateSchema(client: ClickHouseClient, schemaDir = DEFAULT_SCHEMA_DIRECTORY, options: DataUpgradeCheckOptions = {}): Promise<string[]> {
   const statements: string[] = []
@@ -1495,7 +1544,7 @@ export async function validateSchema(client: ClickHouseClient, schemaDir = DEFAU
     (liveColumns.get(r.qname) ?? liveColumns.set(r.qname, new Map()).get(r.qname)!).set(r.column, r.type)
   }
   problems.push(...columnProblems(columns, liveColumns))
-  for (const name of mvUpgradePlan(live)) problems.push(`stale definition (MV_UPGRADES marker absent): ${name}`)
+  for (const name of [...mvUpgradePlan(live), ...mvQueryUpgradePlan(live)]) problems.push(`stale definition (upgrade marker absent): ${name}`)
   for (const { table, missing } of await dataUpgradeState(client, options)) {
     if (missing.length) problems.push(`data upgrade incomplete: ${table} lacks raw rows in blocks ${missing.map(r => `${r.from}..${r.to - 1}`).join(', ')}`)
   }
@@ -1524,14 +1573,14 @@ export async function applySchema(
       statements++
     }
   }
-  // Upgrades of existing deployments (MV_UPGRADES): after every file, so a view
+  // Upgrades of existing deployments (MV_UPGRADES, MV_QUERY_UPGRADES): after every file, so a view
   // recreated here reads tables the files just created. The qualified name is
   // aliased `qname`, never `name`: ClickHouse substitutes a SELECT alias into WHERE,
   // so `AS name` would turn the filter into concat(database, '.', concat(…)) and
   // match nothing — silently planning no upgrade at all.
   const res = await client.query({
     query: `SELECT concat(database, '.', name) AS qname, create_table_query AS q FROM system.tables WHERE concat(database, '.', name) IN {names:Array(String)}`,
-    query_params: { names: MV_UPGRADES.map(u => u.name) },
+    query_params: { names: [...MV_UPGRADES, ...MV_QUERY_UPGRADES].map(u => u.name) },
     format: 'JSONEachRow',
   })
   const live = new Map((await res.json<{ qname: string; q: string }>()).map(r => [r.qname, r.q]))
@@ -1541,6 +1590,12 @@ export async function applySchema(
     const upgrade = MV_UPGRADES.find(u => u.name === name)!
     console.log(`[schema-bootstrap] upgrading ${name}: live definition predates the schema (its catch-up runs over the swap window)`)
     statements += await swapView(client, name, live.get(name)!, create, upgrade)
+  }
+  for (const name of mvQueryUpgradePlan(live)) {
+    const create = createStatementFor(all, name)
+    if (!create) throw new Error(`[schema-bootstrap] no CREATE statement for ${name} in the schema files`)
+    console.log(`[schema-bootstrap] altering ${name} in place: live definition predates the schema`)
+    statements += await alterViewQuery(client, name, create, MV_QUERY_UPGRADES.find(u => u.name === name)!.marker)
   }
   // Data upgrades (DATA_UPGRADES): after the views exist, so the MV is already
   // catching new rows while the missing tail is replayed below it.

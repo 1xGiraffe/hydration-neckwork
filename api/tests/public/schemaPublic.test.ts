@@ -272,6 +272,17 @@ describe('006_public.sql', () => {
     expect(mv).not.toContain(noSpace(`if(legacy_exact_out, 'inputs', 'outputs')`))
   })
 
+  // Unfolded in the SELECT that builds them, the legs would be parsed out of the event's
+  // JSON again for every leg emitted.
+  it('builds the legs once per event and unfolds them outside that subquery', () => {
+    for (const name of SWAP_LEG_MVS) {
+      const mv = noSpace(statementFor(name))
+      expect(mv, name).toMatch(/\)ARRAYJOINlegsASleg,arrayEnumerate\(legs\)ASleg_i;?$/)
+      expect(mv.split('ARRAYJOIN'), name).toHaveLength(2)
+      expect(mv.slice(0, mv.indexOf('FROM(WITH')), name).not.toContain('args_json')
+    }
+  })
+
   it('groups routed legs by the operationStack Router id', () => {
     const mv = statementFor('pool_swap_legs_mv')
     // op_key is what platform-total netting groups on: a multi-hop route emits one
@@ -354,7 +365,6 @@ describe('006_public.sql', () => {
       // legacy row's (leg_kind, leg_index) means what a modern row's means.
       expect(mv, name).toContain(noSpace(`arrayConcat([tuple(toUInt8(1),`))
       expect(mv, name).toContain(noSpace(`toUInt16(leg_i - 1) AS leg_index`))
-      expect(mv, name).toContain(noSpace(`ARRAY JOIN arrayEnumerate(legs) AS leg_i`))
       // Router.Executed carries no operation id in that era, so there is nothing to
       // group a route by; a consumer falls back to the leg's own event identity.
       expect(mv, name).toContain(noSpace(`'' AS op_key`))

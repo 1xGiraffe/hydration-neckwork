@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import {
   AGGREGATED_UPGRADE_SETTINGS, DATA_UPGRADES, DATA_UPGRADE_CHECKS_TABLE, DATA_UPGRADE_CHUNK_BLOCKS, HOUR_MARGIN_BLOCKS, RAW_CHANGE_MARGIN_SECONDS, RAW_ROW_KEY,
   applyDataUpgrades, applySchema, dataUpgradeChunks, dataUpgradeFingerprint, dataUpgradeState, declaredObjects, mergeRanges, replayRanges,
-  TABLE_CHUNKS_SETTINGS, selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql,
+  MV_QUERY_UPGRADES, TABLE_CHUNKS_SETTINGS, alterViewQuery, createStatementFor, mvQueryUpgradePlan, selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql, viewQuery,
 } from '../src/db/schemaBootstrap.ts'
 import { HOUR_CLOSE_SQL } from '../src/services/hourCloses.ts'
 
@@ -454,6 +454,52 @@ function fakeViewDb(initial: string | null, opts: { lose?: (q: string) => boolea
   return { client, state }
 }
 const noSleep = { sleep: async () => {} }
+
+// A view whose SELECT alone changed is altered in place: one statement, no window.
+describe('MV query upgrade in place', () => {
+  const NAME = 'price_data.pool_swap_legs_mv'
+  const OLD = `CREATE MATERIALIZED VIEW ${NAME} TO price_data.pool_swap_legs (\`venue\` String) AS SELECT 'old' AS venue FROM price_data.raw_events`
+  const NEW = `CREATE MATERIALIZED VIEW IF NOT EXISTS ${NAME} TO price_data.pool_swap_legs (\`venue\` String) AS SELECT 'new' AS venue FROM price_data.raw_events;`
+  const db = (o: { refuse?: boolean; lose?: boolean } = {}) => {
+    let live: string | null = OLD
+    const commands: string[] = []
+    const client = {
+      command: async ({ query }: { query: string }) => {
+        commands.push(query)
+        if (o.refuse) throw new Error('refused')
+        live = live!.replace("'old'", "'new'")
+        if (o.lose) throw new Error('Timeout error.')
+      },
+      query: async () => ({ json: async () => [{ q: live }] }),
+    } as unknown as ClickHouseClient
+    return { client, commands }
+  }
+
+  it('sends one ALTER holding the schema SELECT and checks the definition is live', async () => {
+    const { client, commands } = db()
+    expect(await alterViewQuery(client, NAME, NEW, "'new'", noSleep)).toBe(1)
+    expect(commands).toEqual([`ALTER TABLE ${NAME} MODIFY QUERY SELECT 'new' AS venue FROM price_data.raw_events`])
+  })
+
+  it('trusts the live definition, not the client, about the outcome', async () => {
+    expect(await alterViewQuery(db({ lose: true }).client, NAME, NEW, "'new'", noSleep)).toBe(1)
+    await expect(alterViewQuery(db({ refuse: true }).client, NAME, NEW, "'new'", noSleep)).rejects.toThrow(/refused.*old definition is still live and no rows were missed/)
+  })
+
+  it('plans a listed view only while its definition is the older one, and the schema satisfies every marker', () => {
+    const dir = new URL('../../clickhouse/schema/', import.meta.url)
+    const statements = selectSchemaFiles(readdirSync(dir)).flatMap(f => splitSqlStatements(readFileSync(new URL(f, dir), 'utf8')))
+    for (const { name, marker } of MV_QUERY_UPGRADES) {
+      const create = createStatementFor(statements, name)
+      expect(create, name).toBeDefined()
+      expect(viewQuery(create!), name).toContain(marker)
+      expect(viewQuery(create!), name).toMatch(/^SELECT /)
+      expect(mvQueryUpgradePlan(new Map([[name, create!]]))).toEqual([])
+      expect(mvQueryUpgradePlan(new Map([[name, create!.replace(marker, 'ARRAY JOIN arrayEnumerate(legs) AS')]]))).toEqual([name])
+    }
+    expect(mvQueryUpgradePlan(new Map())).toEqual([])
+  })
+})
 
 describe('MV upgrade swap', () => {
   const OLD = 'CREATE MATERIALIZED VIEW price_data.v_mv AS SELECT 1 FROM hand_list'
