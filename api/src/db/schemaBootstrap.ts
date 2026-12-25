@@ -1379,11 +1379,13 @@ export async function alterViewQuery(client: ClickHouseClient, name: string, new
 /**
  * Projections the schema files add to a table that a fold publishes from a `_staging`
  * twin. `ADD PROJECTION` covers new parts only; these are the ones worth building for the
- * parts an existing database already holds.
+ * parts an existing database already holds, and `replaces` names the projection that
+ * goes once the new one covers every part.
  */
-export interface ProjectionUpgrade { table: string; projection: string }
+export interface ProjectionUpgrade { table: string; projection: string; replaces?: string }
 export const PROJECTION_UPGRADES: ReadonlyArray<ProjectionUpgrade> = [
   { table: 'price_data.account_trade_volume', projection: 'by_account' },
+  { table: 'price_data.account_user_revenue_daily', projection: 'by_account_month_1024', replaces: 'by_account_month' },
 ]
 
 async function partsLackingProjection(client: ClickHouseClient, u: ProjectionUpgrade): Promise<number> {
@@ -1396,11 +1398,16 @@ async function partsLackingProjection(client: ClickHouseClient, u: ProjectionUpg
 }
 
 /**
- * Builds each PROJECTION_UPGRADES projection for the parts that lack it. Idempotent, and
- * a no-op once every part holds it. A read is right with or without a projection, so a
- * build that does not finish fails nothing and the next run carries on. A part can still
- * lack it after a build, when a fold published one written before the projection was
- * added; the second round covers that.
+ * Builds each PROJECTION_UPGRADES projection for the parts that lack it, then drops the
+ * one it replaces. Idempotent, and a no-op once every part holds it. A read is right with
+ * or without a projection, so a build that does not finish fails nothing: the old
+ * projection stays and the next run carries on. A part can still lack it after a build,
+ * when a fold published one written before the projection was added; the second round
+ * covers that.
+ *
+ * The replaced projection leaves the staging twin first: REPLACE PARTITION accepts a
+ * live table with a projection its twin lacks and refuses the reverse, so a fold
+ * publishing at any point of this succeeds.
  */
 export async function applyProjectionUpgrades(client: ClickHouseClient, upgrades: ReadonlyArray<ProjectionUpgrade> = PROJECTION_UPGRADES): Promise<number> {
   let statements = 0
@@ -1418,6 +1425,15 @@ export async function applyProjectionUpgrades(client: ClickHouseClient, upgrades
     }
     if (lacking > 0) {
       console.warn(`[schema-bootstrap] ${u.table}: ${lacking} parts still lack ${u.projection}; reads stay correct and the next run builds the rest`)
+      continue
+    }
+    if (!u.replaces) continue
+    for (const table of [`${u.table}_staging`, u.table]) {
+      // Only where it is declared: the server rewrites every part for a DROP PROJECTION,
+      // IF EXISTS of an absent one included. The rewrite itself needs no waiting for.
+      if (!(await liveDefinition(client, table))?.includes(`PROJECTION ${u.replaces} `)) continue
+      await client.command({ query: `ALTER TABLE ${table} DROP PROJECTION IF EXISTS ${u.replaces}`, clickhouse_settings: { alter_sync: '0' } })
+      statements++
     }
   }
   return statements

@@ -874,7 +874,7 @@ async function userRevenueDashboardSections(range: RevenueRange, account: Accoun
     history: { series: [] }, breakdown: [], notUser: [], topEarners: [], topPayers: [],
   }
   if (through == null || fromDay == null) return empty
-  // The top earners and payers in ONE pass: whole months from the by_account_month projection (selected by
+  // The top earners and payers in ONE pass: whole months from the by_account_month_1024 projection (selected by
   // `_partition_id`, the form the projection's planner accepts — a `toYYYYMM(day)` range is not), the window's
   // first partial month from day rows; ten per sign.
   // Ranked by identity under the directory's rule (userRevenueTwinOwners): a twin a substrate account owns is

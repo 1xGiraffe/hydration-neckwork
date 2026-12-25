@@ -520,7 +520,7 @@ export function userRevenueUsdOf(byAccount: ReadonlyMap<string, bigint>, account
  */
 const userRevenueTwinOwnersSql = (): string => `SELECT tw.account AS twin, min(s.account_id) AS owner
 FROM (
-  -- GROUP BY, not DISTINCT: answered by the daily table's by_account_month projection (~40 MiB, not the table).
+  -- GROUP BY, not DISTINCT: answered by the daily table's by_account_month_1024 projection (~40 MiB, not the table).
   SELECT account FROM ${USER_REVENUE_DAILY_TABLE}
   WHERE startsWith(account, '${ETH_MAPPED_PREFIX}') AND endsWith(account, '0000000000000000') AND stream != ''
   GROUP BY account

@@ -504,30 +504,38 @@ describe('MV query upgrade in place', () => {
 // A projection added to a table a fold publishes by REPLACE PARTITION, built for the parts
 // an existing database already holds.
 describe('projection upgrades', () => {
-  const U = { table: 'price_data.t', projection: 'p_new' }
-  const BUILD = 'ALTER TABLE price_data.t MATERIALIZE PROJECTION p_new'
+  const U = { table: 'price_data.t', projection: 'p_new', replaces: 'p_old' }
   /** `lacking`: what each successive count of parts without the projection answers. */
-  const db = (lacking: number[], { refuse = false } = {}) => {
+  const db = (lacking: number[], { refuse = false, held = true } = {}) => {
     const commands: Array<{ query: string; settings?: unknown }> = []
     let at = 0
     const client = {
       command: async ({ query, clickhouse_settings }: { query: string; clickhouse_settings?: unknown }) => {
         commands.push({ query, settings: clickhouse_settings })
-        if (refuse) throw new Error('Timeout error.')
+        if (refuse && query.includes('MATERIALIZE')) throw new Error('Timeout error.')
       },
-      query: async () => ({ json: async () => [{ n: String(lacking[Math.min(at++, lacking.length - 1)]) }] }),
+      query: async ({ query }: { query: string }) => ({
+        json: async () => query.includes('system.parts')
+          ? [{ n: String(lacking[Math.min(at++, lacking.length - 1)]) }]
+          : [{ q: `CREATE TABLE t (a UInt8, ${held ? 'PROJECTION p_old (SELECT a), ' : ''}PROJECTION p_old_2 (SELECT a)) ENGINE = MergeTree` }],
+      }),
     } as unknown as ClickHouseClient
     return { client, commands, sent: () => commands.map(c => c.query) }
   }
+  // The twin may lack a projection its live table has, never the reverse: a fold's
+  // REPLACE PARTITION between the two statements would be refused.
+  const DROPS = ['ALTER TABLE price_data.t_staging DROP PROJECTION IF EXISTS p_old', 'ALTER TABLE price_data.t DROP PROJECTION IF EXISTS p_old']
 
-  it('builds the projection for the parts that lack it, and waits for it', async () => {
+  it('builds the projection, waits for it, then drops the replaced one from the twin first', async () => {
     const d = db([3, 0])
-    expect(await applyProjectionUpgrades(d.client, [U])).toBe(1)
-    expect(d.commands).toEqual([{ query: BUILD, settings: { mutations_sync: '1' } }])
+    expect(await applyProjectionUpgrades(d.client, [U])).toBe(3)
+    expect(d.sent()).toEqual(['ALTER TABLE price_data.t MATERIALIZE PROJECTION p_new', ...DROPS])
+    expect(d.commands[0].settings).toEqual({ mutations_sync: '1' })
   })
 
-  it('sends nothing once every part holds it', async () => {
-    const d = db([0])
+  // Dropping an absent projection would still rewrite every part, on every deploy.
+  it('sends nothing once every part holds it and the replaced one is gone', async () => {
+    const d = db([0], { held: false })
     expect(await applyProjectionUpgrades(d.client, [U])).toBe(0)
     expect(d.sent()).toEqual([])
   })
@@ -535,16 +543,16 @@ describe('projection upgrades', () => {
   it('builds again for a part published without it meanwhile', async () => {
     const d = db([3, 1, 0])
     await applyProjectionUpgrades(d.client, [U])
-    expect(d.sent()).toEqual([BUILD, BUILD])
+    expect(d.sent().filter(q => q.includes('MATERIALIZE'))).toHaveLength(2)
   })
 
-  it('does not fail the bootstrap while a part lacks it', async () => {
-    expect(await applyProjectionUpgrades(db([3], { refuse: true }).client, [U])).toBe(0)
+  it('keeps the replaced projection, and does not fail the bootstrap, while a part lacks the new one', async () => {
+    const d = db([3], { refuse: true })
+    expect(await applyProjectionUpgrades(d.client, [U])).toBe(0)
+    expect(d.sent().some(q => q.includes('DROP'))).toBe(false)
   })
 
-  // A twin may lack a projection its live table has, never the reverse: a fold's REPLACE
-  // PARTITION between the two statements would be refused.
-  it('declares each on the live table and its twin, the live one altered first', () => {
+  it('declares each on the live table and its twin, the live one altered first, and no longer declares what it replaces', () => {
     const statements = selectSchemaFiles(readdirSync(dir)).flatMap(f => splitSqlStatements(readFileSync(new URL(f, dir), 'utf8')))
       .map(q => q.replace(/^[ \t]*--.*$/gm, '').trim())
     for (const u of PROJECTION_UPGRADES) {
@@ -554,6 +562,7 @@ describe('projection upgrades', () => {
         expect(at, table).toBeGreaterThan(statements.indexOf(create))
         const definition = statements[at].split('ADD PROJECTION IF NOT EXISTS ')[1]
         expect(create, table).toContain(`PROJECTION ${definition}`)
+        if (u.replaces) expect(create, table).not.toContain(`PROJECTION ${u.replaces} `)
         return { at, definition }
       })
       expect(definitions[0].at).toBeLessThan(definitions[1].at)
