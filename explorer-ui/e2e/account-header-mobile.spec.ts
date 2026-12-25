@@ -4,7 +4,8 @@ import { expect, test } from './fixtures/test'
 // takes the first row on its own, and every stat — the trading & liquidation
 // volumes, then the account value — shares ONE line below it, clustered right
 // with the value last and largest.
-test.use({ viewport: { width: 390, height: 844 } })
+// Without motion: the page slides in, and boxes read one after another during that differ.
+test.use({ viewport: { width: 390, height: 844 }, contextOptions: { reducedMotion: 'reduce' } })
 
 const FOX = '1L53bUTBopXqDXSXjBdQXFV7jZ8FtdRZS5JoMjGq5z3Cv2zr'
 

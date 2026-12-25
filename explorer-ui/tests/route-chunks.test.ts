@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build, type PluginOption } from 'vite'
@@ -46,5 +46,8 @@ describe('route-chunks.json', () => {
     expect(css('Two')).toEqual(css('One'))
     expect(css('Three')).toHaveLength(1)
     expect(css('Three')).not.toEqual(css('One'))
+    // The shared sheet's own chunk holds no script and is not written: naming it
+    // would send every direct hit for a file that is not there.
+    for (const file of Object.values(pages).flat()) expect(existsSync(join(dir, 'dist', file)), file).toBe(true)
   }, 30_000)
 })

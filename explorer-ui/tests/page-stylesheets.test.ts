@@ -26,7 +26,8 @@ import { describe, expect, it } from 'vitest'
 // page set: the sheet's importers are those pages, which nothing imports
 // statically (each is a lazily loaded entry); its owners are the modules that load
 // with those pages and with nothing else (every entry — main.tsx or a lazily
-// imported module — whose static imports reach them is one of the pages); and every
+// imported module — whose static imports reach them is one of the pages, or a view
+// only such modules import lazily, as a profile page's tabs are); and every
 // selector requires a class only those owners name.
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url))
@@ -149,6 +150,27 @@ const named = (cls: string, text: string) => {
   return [...text.matchAll(/([A-Za-z][\w-]*-)\$\{/g)].some(m => cls.startsWith(m[1]) && cls.length > m[1].length)
 }
 
+/**
+ * The modules that load with these pages and nothing else: their own static imports, and
+ * the views only such modules import lazily (a profile page's tabs).
+ */
+function loadedOnlyWith(pages: readonly string[]): string[] {
+  const entries = new Set(pages)
+  for (;;) {
+    const owned = SOURCES.filter(f => {
+      const loadedBy = ENTRIES.filter(e => LOADS.get(e)!.has(f))
+      return loadedBy.length > 0 && loadedBy.every(e => entries.has(e))
+    })
+    const more = ENTRIES.filter(e => {
+      if (entries.has(e)) return false
+      const importers = SOURCES.filter(f => PARSED.get(f)!.dynamicImports.some(s => moduleOf(s) === e))
+      return importers.length > 0 && importers.every(f => owned.includes(f))
+    })
+    if (!more.length) return owned
+    more.forEach(e => entries.add(e))
+  }
+}
+
 describe('page stylesheets', () => {
   for (const [sheet, { importer, owners }] of Object.entries(SHEETS)) {
     describe(sheet, () => {
@@ -182,11 +204,7 @@ describe('shared stylesheets', () => {
   for (const [sheet, pages] of Object.entries(SHARED_SHEETS)) {
     describe(sheet, () => {
       const css = readFileSync(join(SRC, sheet), 'utf8')
-      // The modules that load with these pages and nothing else.
-      const owners = SOURCES.filter(f => {
-        const loadedBy = ENTRIES.filter(e => LOADS.get(e)!.has(f))
-        return loadedBy.length > 0 && loadedBy.every(e => pages.includes(e))
-      })
+      const owners = loadedOnlyWith(pages)
 
       it('is imported by exactly its pages, each a lazily loaded entry nothing imports statically', () => {
         const importers = SOURCES.filter(f => PARSED.get(f)!.staticImports.some(s => s === sheet))

@@ -10,24 +10,18 @@ import { useIdleGate } from '../hooks/useIdleGate'
 import { markFeedOf, useActivityMarkRefresh } from '../hooks/useActivityMark'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { accountTitle } from '../pageTitles'
-import { Link, paths, redirect, useQueryValue, setQuery } from '../router'
-import { Crumbs, F, Copy, ShortAddr, ProfilePageSkeleton, DetailTabs, moduleName, emojiName, TagIcon, AccountEmoji, UserTagPill, rowNav, EmptyRow } from '../components/ui'
+import { Link, paths, redirect, useQueryValue } from '../router'
+import { Crumbs, F, Copy, ShortAddr, ProfilePageSkeleton, moduleName, emojiName, TagIcon, AccountEmoji, UserTagPill, rowNav, EmptyRow } from '../components/ui'
 import { PortfolioChart, VolumeSection, ProfileStats, moneyMarketDebtUsd, profileTabs, resolveProfileView, ProxyMultisigSection, ContractSection } from '../components/AccountSections'
 import { SectionBoundary } from '../components/SectionBoundary'
-import { OrdersTab } from '../components/positions/OrdersTab'
-import { LiquidityTab } from '../components/positions/LiquidityTab'
-import { BorrowTab } from '../components/positions/BorrowTab'
-import { StrategyPositions } from '../components/positions/StrategyPositions'
+import { ProfileTabs } from '../components/ProfileTabs'
+import { usePreloadedTab, OrdersTab, LiquidityTab, BorrowTab, BalancesTreemap, ScopedActivity, RevenueBreakdownTab, UserRevenueTab } from '../components/profileTabViews'
+import { accountTabCode, StrategyPositions, ContractTab, AccountGovernance } from '../components/accountTabViews'
 import { usePositionsPresence } from '../hooks/usePositions'
-import { BalancesTreemap } from '../components/BalancesTreemap'
 import { CloseAccountsSection } from '../components/CloseAccountsSection'
-import { ScopedActivity } from '../components/ScopedActivity'
 import { NotifyButton } from '../components/NotifyButton'
 import { activityListCount, voteListCount } from '../utils/activityPaging'
-import { AccountGovernance } from '../components/gov/AccountGovernance'
 import { useAccountForumCount } from '../hooks/useGovernance'
-import { RevenueBreakdownTab } from '../components/RevenueBreakdownTab'
-import { UserRevenueTab } from '../components/UserRevenueTab'
 import { useSession } from '../session'
 import { requestConnect } from '../connectDialog'
 import { useAddressLists, useAddressTaggedIn, useMe } from '../hooks/useUser'
@@ -42,11 +36,6 @@ import '../styles/account-governance.css'
 // editor, so it's a route-chunk-style lazy import (matching ConnectDialog from
 // the Topbar) rather than a static one carried by every visitor's entry chunk.
 const EditProfileDialog = lazyView(() => import('../components/EditProfileDialog').then(m => ({ default: m.EditProfileDialog })), null)
-
-// The contract tab (source viewer, verify form, read panel) is only relevant on
-// the few hundred contract accounts — a lazy chunk keeps it (and, one dynamic
-// import deeper, the viem ABI codec) out of every other account page load.
-const ContractTab = lazyView(() => import('../components/ContractTab').then(m => ({ default: m.ContractTab })), null)
 
 // Hydration opens any route with the account preselected, so the app shows this
 // account's balances and positions. Deep-link to the swap page: it is the app's
@@ -91,6 +80,7 @@ export function Account({ address }: { address: string }) {
   // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are
   // first-level views now, so those URLs land on the promoted tab.
   const view = rawView === 'activity' && (legacyAtab === 'extrinsics' || legacyAtab === 'events') ? legacyAtab : rawView
+  usePreloadedTab(accountTabCode, view)
   // Only the Balances treemap reads the per-asset balance history, and it is 98-99%
   // of the history payload — so the Overview asks for the value series alone. The
   // need latches: a reader who lands on `?view=balances` gets the full shape on the
@@ -240,7 +230,7 @@ export function Account({ address }: { address: string }) {
                 <ProfileStats tradingVolumeUsd={data.tradingVolumeUsd} liquidationVolumeUsd={data.liquidationVolumeUsd} revenueUsd={data.revenueUsd} userRevenueUsd={data.userRevenueUsd} valueUsd={data.portfolioUsd - debtUsd} exHdxValueUsd={data.portfolioExHdxUsd == null ? null : data.portfolioExHdxUsd - debtUsd} moneyMarket={mmList} farmRewards={data.farmRewards ?? null} moneyMarketRewards={data.moneyMarketRewards ?? null} balances={data.balances} />
               </div>
 
-              <DetailTabs tabs={tabs} active={activeView} onChange={k => setQuery({ view: k === 'overview' ? null : k })} />
+              <ProfileTabs codeOf={accountTabCode} tabs={tabs} active={activeView} />
               {/* The open tab is the page's next heading level; its sections (h2.sec-title) and cards follow. */}
               <h2 className="sr-only">{tabs.find(t => t.key === activeView)?.label ?? 'Overview'}</h2>
 

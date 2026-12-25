@@ -5,23 +5,18 @@ import { useSession } from '../session'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { tagTitle } from '../pageTitles'
-import { paths, useQueryValue, setQuery, Link } from '../router'
-import { Crumbs, AddrPill, Copy, ProfilePageSkeleton, DetailTabs, TableSkeleton, TagIcon, accountHref, rowNav } from '../components/ui'
+import { paths, useQueryValue, Link } from '../router'
+import { Crumbs, AddrPill, Copy, ProfilePageSkeleton, TableSkeleton, TagIcon, accountHref, rowNav } from '../components/ui'
 import { AccountsTable } from '../components/AccountsTable'
 import { NotifyButton } from '../components/NotifyButton'
-import { ScopedActivity } from '../components/ScopedActivity'
 import { activityListCount, voteListCount } from '../utils/activityPaging'
-import { TagGovernance } from '../components/gov/TagGovernance'
-import { RevenueBreakdownTab } from '../components/RevenueBreakdownTab'
-import { UserRevenueTab } from '../components/UserRevenueTab'
 import { moneyMarketDebtUsd, profileTabs, resolveProfileView, ProfileStats, PortfolioChart, VolumeSection } from '../components/AccountSections'
 import { SectionBoundary } from '../components/SectionBoundary'
-import { OrdersTab } from '../components/positions/OrdersTab'
-import { LiquidityTab } from '../components/positions/LiquidityTab'
-import { BorrowTab } from '../components/positions/BorrowTab'
+import { ProfileTabs } from '../components/ProfileTabs'
+import { usePreloadedTab, OrdersTab, LiquidityTab, BorrowTab, BalancesTreemap, ScopedActivity, RevenueBreakdownTab, UserRevenueTab } from '../components/profileTabViews'
+import { tagTabCode, TagGovernance } from '../components/tagTabViews'
 import { tagBorrowAreas } from '../components/positions/borrowAreas'
 import { usePositionsPresence } from '../hooks/usePositions'
-import { BalancesTreemap } from '../components/BalancesTreemap'
 import { useTagMapVersion } from '../userTags'
 import { useStats } from '../hooks/useExplorerData'
 import type { AccountRef } from '../types'
@@ -82,6 +77,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
   // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are
   // first-level views now, so those URLs land on the promoted tab.
   const view = rawView === 'activity' && (legacyAtab === 'extrinsics' || legacyAtab === 'events') ? legacyAtab : rawView
+  usePreloadedTab(tagTabCode, view)
   const activityCounts = useListTagActivityCounts(listId, tagId)
   const presence = usePositionsPresence({ kind: 'list-tag', listId, tagId }, !!data)
 
@@ -146,7 +142,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
                 <ProfileStats tradingVolumeUsd={data.tradingVolumeUsd} liquidationVolumeUsd={data.liquidationVolumeUsd} revenueUsd={data.revenueUsd} userRevenueUsd={data.userRevenueUsd} valueUsd={data.portfolioUsd - debtUsd} moneyMarket={mmList} farmRewards={data.farmRewards ?? null} moneyMarketRewards={data.moneyMarketRewards ?? null} balances={data.balances} />
               </div>
 
-              <DetailTabs tabs={tabs} active={activeView} onChange={k => setQuery({ view: k === 'overview' ? null : k })} />
+              <ProfileTabs codeOf={tagTabCode} tabs={tabs} active={activeView} />
 
               {activeView === 'overview' && (<>
               {/* The same table /accounts renders — a tag is a slice of the

@@ -29,6 +29,9 @@ const API_PROXY = {
 const routeChunksManifest = {
   name: 'route-chunks-manifest',
   apply: 'build' as const,
+  // After Vite's own CSS pass, which drops a chunk holding nothing but a stylesheet
+  // and hands the stylesheet to the chunks that imported it.
+  enforce: 'post' as const,
   generateBundle(_options: unknown, bundle: Record<string, { type: string; fileName: string; isEntry?: boolean; isDynamicEntry?: boolean; facadeModuleId?: string | null; imports?: string[]; viteMetadata?: { importedCss?: Set<string> } }>) {
     const chunks = Object.values(bundle).filter(c => c.type === 'chunk')
     const byFile = new Map(chunks.map(c => [c.fileName, c]))
