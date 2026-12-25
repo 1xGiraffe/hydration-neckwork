@@ -6,8 +6,9 @@ import type {
 } from '@subsquid/substrate-processor'
 import { SubstrateBatchProcessor } from '@subsquid/substrate-processor'
 import { config } from '../config.js'
+import { withRememberedHeaders } from '../rpc/headerMemo.js'
 
-export const rawProcessor = new SubstrateBatchProcessor()
+export const rawProcessor = withRememberedHeaders(new SubstrateBatchProcessor())
   .setGateway({
     url: config.SQD_GATEWAY,
     apiKey: config.SQD_GATEWAY_API_KEY,

@@ -223,6 +223,40 @@ describe('the live follower\'s one RPC queue', () => {
   })
 })
 
+// The processor's own block source and client, with the endpoint the live follower gives them.
+describe('the finality poll of the raw follower beside its money-market reads', () => {
+  it('asks once for a head that stands still, with every money-market slot taken', async () => {
+    process.env.RAW_MONEY_MARKET_BATCH_SIZE = '1'
+    const head = `0x${'ab'.repeat(32)}`
+    node.answer = call => ({
+      result: call.method === 'eth_call' ? POSITION : call.method === 'chain_getHeader' ? { number: '0x64' } : head,
+    })
+    const { rawProcessor } = await import('../../src/raw/processor.ts')
+    rawProcessor.setRpcEndpoint({ url: node.url, capacity: 4 })
+    const internals = rawProcessor as unknown as {
+      getChain(): { rpc: RpcClient }
+      getRpcDataSource(): { getFinalizedHeight(): Promise<number> }
+    }
+    const { rpc } = internals.getChain()
+    const answerAll = node.hold('eth_call')
+    readMoneyMarketThrough(new MoneyMarketQueue(rpc, 4))
+    const users = Array.from({ length: 12 }, (_, i) => user(i + 1))
+    const reads = Promise.all([positionsOf(users), positionsOf(users)])
+    await vi.waitFor(() => expect(node.openMoneyMarket).toBe(3))
+
+    const source = internals.getRpcDataSource()
+    for (let poll = 0; poll < 3; poll++) expect(await source.getFinalizedHeight()).toBe(100)
+    expect(node.order.filter(method => method !== 'eth_call')).toEqual([
+      'chain_getFinalizedHead', 'chain_getHeader', 'chain_getFinalizedHead', 'chain_getFinalizedHead',
+    ])
+    expect(node.openMoneyMarket).toBe(3)
+    answerAll()
+    await reads
+    expect(node.refused).toBe(0)
+    rpc.close()
+  })
+})
+
 const refuse = (status: number, times: number) => () => {
   let left = times
   return (_body: unknown, res: ServerResponse): boolean => {
