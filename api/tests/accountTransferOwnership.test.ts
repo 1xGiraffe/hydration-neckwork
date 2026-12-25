@@ -284,7 +284,7 @@ describe('ERC-20 transfer candidates', () => {
     expect(arm).toContain('toUInt8(1) AS erc20')
     // After the pallet dedup, never inside it.
     expect(arm.indexOf('transferCandidateSql(accList, bound, potFilters, tokenFilter)')).toBeLessThan(arm.indexOf('args.erc20Candidates'))
-    expect(body('transferCandidatesExceedExactBudget')).toContain('price_data.erc20_transfer_deltas')
+    expect(body('transferCandidateCount')).toContain('price_data.erc20_transfer_deltas')
   })
 
   // The legs come from erc20_transfer_deltas, written after raw_events, so that table is

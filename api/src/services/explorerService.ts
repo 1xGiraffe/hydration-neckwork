@@ -28169,6 +28169,12 @@ const MAX_LOCATED_BLOCK_SOURCE_ROWS = 500_000
 // count that costs ~0.2s, rather than by spending 16s to fail — the arm would fall back
 // to the window either way, and this way the fallback is not preceded by a wasted pass.
 const MAX_EXACT_TRANSFER_CANDIDATES = 6_000_000
+// A history this far past the budget is remembered as over it: the count is of stored
+// rows, which grows with the chain and falls only when a replay's duplicates merge, so
+// past this margin the next ask would read millions of rows for the same answer.
+// Anything nearer the budget, on either side, is counted at every ask.
+export const SETTLED_TRANSFER_CANDIDATES = 7_200_000
+const SETTLED_TRANSFER_CANDIDATES_HOLD_MS = 60 * 60_000
 
 // The asset ids `isShareAssetId` recognises, as a SQL list. Pool-share membership is
 // runtime asset-registry state that ClickHouse does not hold, which is precisely why
@@ -28668,20 +28674,26 @@ async function transferCandidatePotFiltersSql(accCond: string[], opts: { erc20?:
 // `account` is the read model's sort-key prefix, so this is a marks read.
 // The ERC-20 Transfer legs of the accounts' H160s count against the same budget —
 // `holder` is that table's sort-key prefix, so it is a marks read too. Each side stops
-// one row past the budget: whichever side passes it decides the answer alone, and
-// below it both are exact, so the sum is over the budget exactly when the full counts
-// are — while the busiest pots no longer read all of their tens of millions of rows.
-async function transferCandidatesExceedExactBudget(accCond: string[]): Promise<boolean> {
+// one row past the settled margin above the budget: whichever side passes it decides the
+// answer alone, and below it both are exact, so the sum is over the budget (and past the
+// margin) exactly when the full counts are — while the busiest pots never read all of
+// their tens of millions of rows.
+export async function transferCandidatesExceedExactBudget(accCond: string[]): Promise<boolean> {
+  const candidates = await cachedFound(`explorer:transfer-candidates:${accountSetFingerprint(accCond)}`, SETTLED_TRANSFER_CANDIDATES_HOLD_MS,
+    () => transferCandidateCount(accCond), rows => rows > SETTLED_TRANSFER_CANDIDATES)
+  return candidates > MAX_EXACT_TRANSFER_CANDIDATES
+}
+async function transferCandidateCount(accCond: string[]): Promise<number> {
   const holders = [...new Set(accCond.map(evmAddressOfAccount))]
   const res = await client.query({
     query: `SELECT (SELECT count() FROM (SELECT 1 FROM price_data.account_transfer_activity
                     WHERE account IN (${accCond.map(a => `'${a}'`).join(',')}) LIMIT {cap:UInt32}))
                  + (SELECT count() FROM (SELECT 1 FROM price_data.erc20_transfer_deltas
                     WHERE holder IN (${holders.map(h => `'${h}'`).join(',')}) LIMIT {cap:UInt32})) AS c`,
-    query_params: { cap: MAX_EXACT_TRANSFER_CANDIDATES + 1 },
+    query_params: { cap: SETTLED_TRANSFER_CANDIDATES + 1 },
     format: 'JSONEachRow',
   })
-  return Number((await res.json<{ c: string }>())[0]?.c ?? 0) > MAX_EXACT_TRANSFER_CANDIDATES
+  return Number((await res.json<{ c: string }>())[0]?.c ?? 0)
 }
 
 // The candidate transfer events of an account, deduplicated exactly as

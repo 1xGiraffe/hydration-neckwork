@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import type { ClickHouseClient } from '../src/db/client.ts'
+import { initExplorerService, SETTLED_TRANSFER_CANDIDATES, transferCandidatesExceedExactBudget } from '../src/services/explorerService.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 const hdxService = readFileSync(new URL('../src/services/hdxService.ts', import.meta.url), 'utf8')
@@ -39,13 +41,37 @@ describe('the events total', () => {
   })
 })
 
-// Over-budget is a yes/no question: each side stops one row past the budget.
+// Over-budget is a yes/no question: each side stops one row past the margin that settles it.
 describe('the transfer candidate budget', () => {
-  it('reads each side at most one row past the budget', () => {
-    const src = body(explorerService, 'async function transferCandidatesExceedExactBudget(')
-    expect(src.match(/LIMIT \{cap:UInt32\}/g)).toHaveLength(2)
-    expect(src).toContain('cap: MAX_EXACT_TRANSFER_CANDIDATES + 1')
-    expect(src).toContain('> MAX_EXACT_TRANSFER_CANDIDATES')
+  const account = (byte: string) => `0x${byte.repeat(32)}`
+  function stored(rows: number) {
+    const state = { rows, asked: 0 }
+    initExplorerService({
+      query: async ({ query, query_params }: { query: string; query_params: { cap: number } }) => {
+        state.asked++
+        expect(query.match(/LIMIT \{cap:UInt32\}/g)).toHaveLength(2)
+        expect(query_params.cap).toBe(SETTLED_TRANSFER_CANDIDATES + 1)
+        return { json: async () => [{ c: String(Math.min(state.rows, query_params.cap)) }] }
+      },
+    } as unknown as ClickHouseClient)
+    return state
+  }
+
+  it('remembers only a history past the margin as over it', async () => {
+    const state = stored(SETTLED_TRANSFER_CANDIDATES + 1)
+    expect(await transferCandidatesExceedExactBudget([account('a1')])).toBe(true)
+    expect(await transferCandidatesExceedExactBudget([account('a1')])).toBe(true)
+    expect(state.asked).toBe(1)
+  })
+
+  it('counts again at every ask up to the margin, on either side of the budget', async () => {
+    const state = stored(6_000_001)
+    expect(await transferCandidatesExceedExactBudget([account('b2')])).toBe(true)
+    state.rows = 6_000_000
+    expect(await transferCandidatesExceedExactBudget([account('b2')])).toBe(false)
+    state.rows = SETTLED_TRANSFER_CANDIDATES
+    expect(await transferCandidatesExceedExactBudget([account('b2')])).toBe(true)
+    expect(state.asked).toBe(3)
   })
 })
 
