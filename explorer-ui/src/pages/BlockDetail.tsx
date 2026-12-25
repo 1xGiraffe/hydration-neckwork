@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useBlock, useBlockActivity, useStats } from '../hooks/useExplorerData'
+import { useBlock, useBlockActivity, useBlockStats } from '../hooks/useExplorerData'
 import { foldIcePotTrades } from '../utils/extrinsicActivity'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
@@ -60,7 +60,7 @@ function FutureBlock({ height, head, headTime, now, blockSec }: { height: number
 
 export function BlockDetail({ height }: { height: number }) {
   useDocumentTitle(blockTitle(height))
-  const { data: stats } = useStats()
+  const stats = useBlockStats(height)
   const headBlock = stats?.headBlock ?? 0
   const isFuture = headBlock > 0 && height > headBlock
   const now = useNow(1000)

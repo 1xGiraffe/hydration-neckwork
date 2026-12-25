@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { useDcaExecution, useStats } from '../hooks/useExplorerData'
+import { useDcaExecution, useBlockStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { rowTitle } from '../pageTitles'
@@ -15,7 +15,7 @@ import { canonicalDcaExecutionPath } from '../utils/dca'
 // a link up to its owning schedule.
 export function DcaExecution({ height, eventIndex }: { height: number; eventIndex: number }) {
   const { data, isLoading, isError, failureReason } = useDcaExecution(height, eventIndex)
-  const { data: stats } = useStats(!!data)
+  const stats = useBlockStats(data?.blockHeight ?? null)
   const now = useNow()
   useDocumentTitle(rowTitle('DCA execution', `${height}-e${eventIndex}`))
   const canonical = canonicalDcaExecutionPath(height, eventIndex, data)

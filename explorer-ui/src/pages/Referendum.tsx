@@ -237,10 +237,13 @@ function VotesSortHead({ label, value, sort, onSort }: { label: string; value: V
   )
 }
 
+// The voters the section opens on.
+const FIRST_VOTES = { sort: 'power', side: 'all', q: '', page: 0 } as const
+
 /** Every voter, a page at a time from the api: by power or by time, by side, or found by address or name. */
 function VotesSection({ data, now, phone }: { data: ReferendumDetail; now: number; phone: boolean }) {
-  const [sort, setSort] = useState<VoterSortKey>('power')
-  const [side, setSide] = useState<'all' | 'aye' | 'nay' | 'abstain'>('all')
+  const [sort, setSort] = useState<VoterSortKey>(FIRST_VOTES.sort)
+  const [side, setSide] = useState<'all' | 'aye' | 'nay' | 'abstain'>(FIRST_VOTES.side)
   const convictions = useGovConvictions()
   const lockDays = convictions.data?.convictions?.map(c => c.lockDays)
   const [draft, setDraft] = useState('')
@@ -440,11 +443,13 @@ function useScrollToHash(ready: boolean) {
 // Status section does not repeat them there.
 export function Referendum({ pallet, index }: { pallet: 'opengov' | 'democracy'; index: number }) {
   const { data, isLoading, isError } = useReferendum(pallet, index)
-  // Started beside the detail, not after it: the post, the thread and the tally
+  // Started beside the detail, not after it: the post, the thread, the votes and the tally
   // history are all addressed by the referendum's own id (the api resolves a merged
   // thread), so none of them waits on the detail's answer.
   useForumPost(`${pallet}:${index}`)
   useForumThread(`${pallet}:${index}`, 'old', null)
+  // The Votes section's first page, which it refreshes itself while voting is open.
+  useReferendumVotes(pallet, index, FIRST_VOTES, false)
   const clock = useGovClock().data
   const convictions = useGovConvictions()
   const now = useNow()

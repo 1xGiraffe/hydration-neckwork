@@ -42,7 +42,7 @@ const PARAM_KIND_LABEL: Record<string, string> = {
   'peg-source': 'Peg source', 'max-peg-update': 'Peg limit', destroyed: 'Destroyed',
 }
 
-function PoolBody({ d }: { d: PoolDetailData }) {
+function PoolBody({ d, activity }: { d: PoolDetailData; activity: ReturnType<typeof usePoolActivity> }) {
   // Share first: a pool's history is about the balance between its assets, and
   // USD hides that rotation inside the pool's own growth (see compSeries).
   const [compUnit, setCompUnit] = useState<'share' | 'usd'>('share')
@@ -55,10 +55,6 @@ function PoolBody({ d }: { d: PoolDetailData }) {
     ...d.history.composition.map(c => c.asset),
     ...(d.history.pegs ?? []).map(p => p.asset),
   ])
-  // The pool's OWN activity, not its share token's: a swap through this pool
-  // moves its member assets, so an asset-pinned feed on the share token shows
-  // liquidity and share trades while the pool's swaps are invisible.
-  const activity = usePoolActivity(d.poolId, POOL_ACTIVITY_ROWS)
   const volume = usePoolVolume(d.poolId)
   const activityRows = activity.data ?? []
   const hasPegs = d.assets.some(a => a.peg != null && a.peg.price !== 1)
@@ -299,6 +295,16 @@ function PoolLpsSection({ d }: { d: PoolDetailData }) {
 
 export function PoolDetail({ poolId }: { poolId: number }) {
   const { data, isLoading, isError } = usePoolDetail(poolId)
+  // The page's other reads are addressed by the pool's id alone, so they start beside
+  // the detail rather than after it; the sections below read the same queries.
+  const known = isError ? null : poolId
+  // The pool's OWN activity, not its share token's: a swap through this pool
+  // moves its member assets, so an asset-pinned feed on the share token shows
+  // liquidity and share trades while the pool's swaps are invisible.
+  const activity = usePoolActivity(known, POOL_ACTIVITY_ROWS)
+  usePoolVolume(known)
+  usePoolLps(poolId, 0, LPS_PAGE)
+  useYields()
   useDocumentTitle(data ? poolTitle(data.name) : null)
   return (
     <div className="wrap">
@@ -319,7 +325,7 @@ export function PoolDetail({ poolId }: { poolId: number }) {
         ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>Pool not found</div>
         : isLoading || !data
           ? <><div className="detail-card"><ChartSkeleton h={120} /></div><div className="pf-card" style={{ marginTop: 14 }}><ChartSkeleton h={220} /></div></>
-          : <PoolBody d={data} />}
+          : <PoolBody d={data} activity={activity} />}
     </div>
   )
 }

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { overviewListPart, viaOverview } from './scopeOverview'
 import { mergeBreakdownCatchup, mergeDashboardCatchup } from '../utils/userRevenueMerge'
@@ -12,7 +13,7 @@ import { useHeldRows } from './useHeldRows'
 import { markStamp } from './useActivityMark'
 import { getSession } from '../session'
 import { tagMapStatus, hasUserTagMembers, useTagMapVersion } from '../userTags'
-import type { AccountSort, ContractSort, DirectoryActivityCounts, RevenueRange, VolumeScope, WithdrawBreakdownQuery } from '../types'
+import type { AccountSort, ContractSort, DirectoryActivityCounts, ExplorerStats, RevenueRange, VolumeScope, WithdrawBreakdownQuery } from '../types'
 
 // List/feed hooks honour the global Live toggle. When live, they poll on LIVE_MS;
 // when paused, no refetch. The API's single-flight cache keeps DB load O(1) in
@@ -72,6 +73,27 @@ const newestStamp = (offset: number, markFeed?: string) => (offset === 0 ? markS
 export function useStats(enabled = true) {
   const ri = useInterval(LIVE_MS, true)
   return useQuery({ queryKey: ['stats'], queryFn: pushed(({ signal }) => api.stats(signal)), enabled, refetchInterval: enabled ? ri : false, staleTime: 2000 })
+}
+// The stats a page about ONE block needs: whether the block is final and, for a block
+// ahead of the head, the countdown. A final block stays final, so from then on the page
+// stops following the head.
+//
+// Stats left over from an earlier page can prove a block final, but not that it still
+// is not: the head may have passed it since. Unless they are recent they are withheld
+// until the refetch has answered, as on a first load.
+export function useBlockStats(height: number | null, enabled = true): ExplorerStats | undefined {
+  const client = useQueryClient()
+  const cached = client.getQueryState<ExplorerStats>(['stats'])
+  const settled = height != null && height <= (cached?.data?.finalizedBlock ?? -1)
+  const opened = () => {
+    const at = client.getQueryState(['stats'])?.dataUpdatedAt ?? 0
+    return { height, at, recent: Date.now() - at <= 2 * LIVE_MS }
+  }
+  const [start, setStart] = useState(opened)
+  if (start.height !== height) setStart(opened())
+  const { data, dataUpdatedAt } = useStats(enabled && height != null && !settled)
+  if (settled) return cached?.data
+  return start.recent || dataUpdatedAt > start.at ? data : undefined
 }
 export function useBlocks(limit = 25, offset = 0, enabled = true) {
   const ri = useInterval(LIVE_MS, true)
@@ -169,7 +191,7 @@ export function useBlockActivity(height: number | null, enabled = true) {
   // XCM) — so keep asking until the finalized classifier's list replaces them.
   // The rows cannot say that themselves when the list is empty, or when the
   // reader followed a link to a kind this layer does not decode.
-  const { data: stats } = useStats(enabled && height != null)
+  const stats = useBlockStats(height, enabled)
   const beforeFinality = stats != null && height != null && height > stats.finalizedBlock
   return useQuery({
     queryKey: ['block-activity', height],

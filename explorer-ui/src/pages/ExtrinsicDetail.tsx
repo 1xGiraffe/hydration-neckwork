@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useEvmReceipt, useExtrinsic, useExtrinsicActivity, useStats } from '../hooks/useExplorerData'
+import { useEvmReceipt, useExtrinsic, useExtrinsicActivity, useBlockStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { extrinsicTitle } from '../pageTitles'
@@ -145,7 +145,7 @@ export function ExtrinsicDetail({ id }: { id: string }) {
   // (5–10 kB compressed on a busy one) for that one chevron. A 404 on the block's
   // last extrinsic is the answer, and 4xx is never retried (see queryRetry).
   const next = useExtrinsic(data && !inPool ? `${data.blockHeight}-${data.index + 1}` : null)
-  const { data: stats } = useStats(!!data)
+  const stats = useBlockStats(data && !inPool ? data.blockHeight : null)
   const activity = useExtrinsicActivity(id, !!data)
   const now = useNow()
   const [tab, setTab] = useState<'activity' | 'params' | 'events' | 'json'>('activity')

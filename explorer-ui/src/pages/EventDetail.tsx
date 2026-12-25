@@ -1,4 +1,4 @@
-import { useEventAt, useStats } from '../hooks/useExplorerData'
+import { useEventAt, useBlockStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { eventTitle } from '../pageTitles'
@@ -13,7 +13,7 @@ export function EventDetail({ id }: { id: string }) {
   const validId = /^\d+-\d+$/.test(id)
   const { data, isLoading, isError, failureReason } = useEventAt(validId ? id : null)
   const awaiting = useAwaitingBlock(blockOf(id), isError || failureReason != null, failureReason)
-  const { data: stats } = useStats(!!data)
+  const stats = useBlockStats(data?.blockHeight ?? null)
   const now = useNow()
   const args = (data?.args && typeof data.args === 'object') ? data.args as Record<string, unknown> : {}
   const extId = data?.extrinsicIndex != null ? `${data.blockHeight}-${data.extrinsicIndex}` : null

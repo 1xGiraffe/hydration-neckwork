@@ -1,5 +1,5 @@
 import { Fragment, useEffect } from 'react'
-import { useBlockActivity, useEventAt, useExtrinsic, useStats } from '../hooks/useExplorerData'
+import { useBlockActivity, useEventAt, useExtrinsic, useBlockStats } from '../hooks/useExplorerData'
 import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { rowTitle } from '../pageTitles'
@@ -41,7 +41,7 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
   const awaiting = useAwaitingBlock(ref?.height ?? null, isError || failureReason != null || (rows != null && !row), failureReason)
   const extId = row?.extrinsicIndex != null ? `${row.blockHeight}-${row.extrinsicIndex}` : null
   const { data: ext } = useExtrinsic(extId)
-  const { data: stats } = useStats(!!row)
+  const stats = useBlockStats(row?.blockHeight ?? null)
   const now = useNow()
 
   // An id can name an event that IS activity but is not activity of its OWN: the
