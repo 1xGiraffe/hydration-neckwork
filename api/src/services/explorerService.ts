@@ -36255,7 +36255,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     // ~2,000 queries per 50 rows — to a background lane. Rows whose values the
     // row store or the per-row caches hold are served exact; the rest are served
     // at once with what is available, marked `pending` (a persisted value older
-    // than DIRECTORY_ROW_FRESH_MS, the SQL top-asset approximation, no sparkline),
+    // than its fresh span, the SQL top-asset approximation, no sparkline),
     // and the page is rebuilt once the lane has filled them. Every other build (the
     // prewarm, a stale page's background revalidation, that follow-up rebuild)
     // waits for them as before, so a page that is persisted or installed as
@@ -37039,7 +37039,7 @@ export function directoryRowScope(r: { label_id: string; sample: string; gkey?: 
 // the exact top holdings; ~20 statements a row) for every row no per-process cache
 // holds — after every restart, and on every member page and viewer fold. The store keeps each row's two values as the directory last composed
 // them, read for a whole page by one key lookup:
-//  - a row composed within DIRECTORY_ROW_FRESH_MS is served as exact;
+//  - a fresh row is served as exact;
 //  - an older one is served as it stands (a deferred build marks it `pending` and
 //    queues its refresh; a blocking build recomputes it, as it always did);
 //  - an absent one renders without the value (a deferred build) or is computed.
@@ -37053,7 +37053,17 @@ export function directoryRowScope(r: { label_id: string; sample: string; gkey?: 
 // SET's whole life (getAccountHistory buckets min..max block of the set), so per-member
 // series resample onto different grids, and the top four of a sum is not a function of
 // each member's top four. Its rows defer through the per-process caches alone.
-export const DIRECTORY_ROW_FRESH_MS = 15 * 60_000
+//
+// "Fresh" lasts between DIRECTORY_ROW_FRESH_MIN_MS and DIRECTORY_ROW_FRESH_MAX_MS, drawn
+// per row and composition (directoryRowFreshMs). The prewarm composes hundreds of rows
+// within a minute, so on one fixed span they all fell due in the same later pass, which
+// then rebuilt every one of them at once.
+export const DIRECTORY_ROW_FRESH_MIN_MS = 10 * 60_000
+export const DIRECTORY_ROW_FRESH_MAX_MS = 20 * 60_000
+export function directoryRowFreshMs(gkey: string, computedAtMs: number): number {
+  const draw = createHash('sha1').update(`${gkey}:${computedAtMs}`).digest().readUInt32BE(0) / 2 ** 32
+  return Math.round(DIRECTORY_ROW_FRESH_MIN_MS + (DIRECTORY_ROW_FRESH_MAX_MS - DIRECTORY_ROW_FRESH_MIN_MS) * draw)
+}
 
 export interface StoredDirectoryRow {
   accountsFp: string
@@ -37062,6 +37072,7 @@ export interface StoredDirectoryRow {
   topAssets: [string, number][]
   topMm: boolean
   ageMs: number
+  freshMs: number              // directoryRowFreshMs of this composition
 }
 
 export interface DirectoryRowStore {
@@ -37082,13 +37093,14 @@ async function loadDirectoryRows(gkeys: string[]): Promise<Map<string, StoredDir
   const res = await client.query({
     query: `-- explorer:directory-rows
       SELECT gkey, accounts_fp, sparkline, toString(spark_from) AS spark_from, top_assets, top_mm,
-        greatest(0, toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(computed_at)) AS age_ms
+        toUnixTimestamp64Milli(computed_at) AS computed_ms,
+        greatest(0, toUnixTimestamp64Milli(now64(3)) - computed_ms) AS age_ms
       FROM price_data.account_directory_rows FINAL
       WHERE gkey IN {gkeys:Array(String)}`,
     query_params: { gkeys },
     format: 'JSONEachRow',
   })
-  type Row = { gkey: string; accounts_fp: string; sparkline: (number | string)[]; spark_from: string; top_assets: [string | number, number | string][]; top_mm: number | string; age_ms: number | string }
+  type Row = { gkey: string; accounts_fp: string; sparkline: (number | string)[]; spark_from: string; top_assets: [string | number, number | string][]; top_mm: number | string; computed_ms: number | string; age_ms: number | string }
   for (const r of await res.json<Row>()) {
     out.set(r.gkey, {
       accountsFp: r.accounts_fp,
@@ -37097,6 +37109,7 @@ async function loadDirectoryRows(gkeys: string[]): Promise<Map<string, StoredDir
       topAssets: r.top_assets.map(([id, usd]) => [String(id), Number(usd)]),
       topMm: Number(r.top_mm) === 1,
       ageMs: Number(r.age_ms),
+      freshMs: directoryRowFreshMs(r.gkey, Number(r.computed_ms)),
     })
   }
   return out
@@ -37152,7 +37165,7 @@ export function directoryRowWrites(store: DirectoryRowStore, raw: { last_block: 
     const key = store.keys[i]
     if (!top || !key) continue
     const held = storedDirectoryRow(store, i)
-    if (held && held.topMm === top.mm && held.ageMs <= DIRECTORY_ROW_FRESH_MS) continue
+    if (held && held.topMm === top.mm && held.ageMs <= held.freshMs) continue
     values.push({
       gkey: key,
       accounts_fp: store.fps[i],
@@ -37177,9 +37190,9 @@ export function directoryRowWrites(store: DirectoryRowStore, raw: { last_block: 
 //  - `stale` / `none` (a deferred build): serve the stored value or no value, mark the
 //    row pending and queue the fill, after which the page is rebuilt.
 export type DirectoryRowPlan = 'cache' | 'store' | 'compute' | 'stale' | 'none'
-export function directoryRowPlan(cached: boolean, stored: { ageMs: number } | undefined, deferred: boolean): DirectoryRowPlan {
+export function directoryRowPlan(cached: boolean, stored: { ageMs: number; freshMs: number } | undefined, deferred: boolean): DirectoryRowPlan {
   if (cached) return 'cache'
-  if (stored && stored.ageMs <= DIRECTORY_ROW_FRESH_MS) return 'store'
+  if (stored && stored.ageMs <= stored.freshMs) return 'store'
   if (!deferred) return 'compute'
   return stored ? 'stale' : 'none'
 }
@@ -37272,8 +37285,8 @@ async function enrichTopAssets(
   // full raw_evm_logs scan, so scanning only real MM holders keeps this ~3× faster
   // than scanning the whole page; non-MM rows keep the SQL wallet approximation.
   const hasMmRow = (i: number): boolean => rows[i].suppliedUsd != null || rows[i].borrowedUsd != null
-  // A row whose exact set is cached (TOP_ASSETS_ROW_TTL_MS) or stored within
-  // DIRECTORY_ROW_FRESH_MS takes it. Otherwise a blocking build computes it below,
+  // A row whose exact set is cached (TOP_ASSETS_ROW_TTL_MS) or stored
+  // and still fresh takes it. Otherwise a blocking build computes it below,
   // and a deferred one (a cold page build) serves the stored set, else the SQL
   // approximation, marked pending, while the background lane computes it (each with
   // its own money-market reconstruction) and the page is rebuilt.
@@ -37823,7 +37836,7 @@ async function enrichAccountSparklines(
         const { scopeKey } = directoryRowScope(raw[i], foldMembersByKey)
         const usdTotal = Number(raw[i].usd_total ?? 0)
         // A reconstruction someone already made is used as it stands; else a row the
-        // store composed within DIRECTORY_ROW_FRESH_MS. Past that a blocking build
+        // store holds fresh. Past that a blocking build
         // reconstructs, and a deferred one (a cold page build) serves the stored
         // series or nothing — never the wallet-only stand-in — marked pending, while
         // the background lane reconstructs it and the page is rebuilt.

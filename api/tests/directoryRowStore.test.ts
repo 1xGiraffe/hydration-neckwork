@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
-  DIRECTORY_ROW_FRESH_MS, SPARK_WEEKS, composeAccountBlocks, directoryRowPlan, directoryRowScope, directoryRowSeries,
+  DIRECTORY_ROW_FRESH_MAX_MS, DIRECTORY_ROW_FRESH_MIN_MS, SPARK_WEEKS, composeAccountBlocks, directoryRowFreshMs, directoryRowPlan, directoryRowScope, directoryRowSeries,
   directoryRowStoreMode, directoryRowWrites, pinnedDirectorySparkline, resampleValueSeriesToTrailingYear,
   sparklineGridFrom, storedDirectorySparkline,
   type AccountsPage, type AssetRef, type DirectoryRowStore, type TopAccountRow,
@@ -92,15 +92,16 @@ describe('a stored directory row states the detail reconstruction exactly (parit
 })
 
 describe('a persisted row is served, and refreshed once stale', () => {
-  const fresh = { ageMs: DIRECTORY_ROW_FRESH_MS }
-  const stale = { ageMs: DIRECTORY_ROW_FRESH_MS + 1 }
+  const freshMs = DIRECTORY_ROW_FRESH_MIN_MS
+  const fresh = { ageMs: freshMs, freshMs }
+  const stale = { ageMs: freshMs + 1, freshMs }
 
   it('serves a cached or fresh stored value as exact in every build', () => {
     for (const deferred of [true, false]) {
       expect(directoryRowPlan(true, stale, deferred)).toBe('cache')
       expect(directoryRowPlan(true, undefined, deferred)).toBe('cache')
       expect(directoryRowPlan(false, fresh, deferred)).toBe('store')
-      expect(directoryRowPlan(false, { ageMs: 0 }, deferred)).toBe('store')
+      expect(directoryRowPlan(false, { ageMs: 0, freshMs }, deferred)).toBe('store')
     }
   })
 
@@ -147,10 +148,10 @@ describe('a persisted row is served, and refreshed once stale', () => {
   })
 
   it('leaves a fresh stored row alone and rewrites a stale, re-keyed or re-moded one', () => {
-    const held = (ageMs: number, accountsFp = 'fp-a', topMm = true) => ({ accountsFp, sparkline: [], sparkFrom: '2025-12-15', topAssets: [], topMm, ageMs })
+    const held = (ageMs: number, accountsFp = 'fp-a', topMm = true) => ({ accountsFp, sparkline: [], sparkFrom: '2025-12-15', topAssets: [], topMm, ageMs, freshMs: DIRECTORY_ROW_FRESH_MIN_MS })
     const gkeys = (s: DirectoryRowStore) => directoryRowWrites(s, raw, at).map(v => v.gkey)
     expect(gkeys(store({ stored: new Map([['addr:0xaa', held(1_000)]]) }))).toEqual(['tag:treasury'])
-    expect(gkeys(store({ stored: new Map([['addr:0xaa', held(DIRECTORY_ROW_FRESH_MS + 1)]]) }))).toEqual(['addr:0xaa', 'tag:treasury'])
+    expect(gkeys(store({ stored: new Map([['addr:0xaa', held(DIRECTORY_ROW_FRESH_MIN_MS + 1)]]) }))).toEqual(['addr:0xaa', 'tag:treasury'])
     // Another account set (a tag's membership changed) or the other top-holdings mode.
     expect(gkeys(store({ stored: new Map([['addr:0xaa', held(1_000, 'fp-old')]]) }))).toEqual(['addr:0xaa', 'tag:treasury'])
     expect(gkeys(store({ stored: new Map([['addr:0xaa', held(1_000, 'fp-a', false)]]) }))).toEqual(['addr:0xaa', 'tag:treasury'])
@@ -159,6 +160,24 @@ describe('a persisted row is served, and refreshed once stale', () => {
   it('writes a row only once both of its values were composed this build', () => {
     expect(directoryRowWrites(store({ top: new Map([[1, { entries: [], mm: false }]]) }), raw, at).map(v => v.gkey)).toEqual(['tag:treasury'])
     expect(directoryRowWrites(store({ spark: new Map() }), raw, at)).toEqual([])
+  })
+})
+
+describe('how long a stored row is fresh', () => {
+  it('spreads the rows of one pass over later passes, inside the bounds', () => {
+    const at = Date.UTC(2026, 11, 20, 12)
+    const spans = Array.from({ length: 400 }, (_, i) => directoryRowFreshMs(`addr:0x${i}`, at + i))
+    expect(Math.min(...spans)).toBeGreaterThanOrEqual(DIRECTORY_ROW_FRESH_MIN_MS)
+    expect(Math.max(...spans)).toBeLessThanOrEqual(DIRECTORY_ROW_FRESH_MAX_MS)
+    // Due by the 15-minute pass, or by the 20-minute one: neither takes them all.
+    const early = spans.filter(ms => ms < 15 * 60_000).length
+    expect(early).toBeGreaterThan(140)
+    expect(early).toBeLessThan(260)
+  })
+
+  it('answers the same for one composition, and draws again for the next', () => {
+    expect(directoryRowFreshMs('addr:0xaa', 1_000)).toBe(directoryRowFreshMs('addr:0xaa', 1_000))
+    expect(directoryRowFreshMs('addr:0xaa', 1_000)).not.toBe(directoryRowFreshMs('addr:0xaa', 2_000))
   })
 })
 
