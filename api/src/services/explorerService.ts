@@ -20393,6 +20393,9 @@ const INTENT_VALUE_LEGS: EventValueFilterLeg[] = [
   { assetExpr: INTENT_ASSET_SQL, rawAmountExpr: INTENT_AMOUNT_SQL, alias: 'intent_price', hasAmountExpr: INTENT_HAS_AMOUNT_SQL },
 ]
 type RawIntentFeedEvent = RawIntentEvent & { intent_id: string }
+// The moment no intent event lies before: an undated read's closes start there instead of
+// at the first candle, years earlier.
+const FIRST_INTENT_SQL = '(SELECT min(block_timestamp) FROM price_data.intent_events)'
 // Windowed intent feed — the shape of getRecentBonds over intent_events joined to
 // intent_orders. Action, account, token/asset and USD-minimum predicates are pushed
 // into SQL; the built rows are re-checked with the same predicates so the event-time
@@ -20438,7 +20441,7 @@ export async function getRecentIntents(limit: number, from?: string, to?: string
     // subset this window's rows match (intentWindowCloses); the predicate is the same.
     const run = async (bound: string, pageLimit: number, pageOffset: number, relation?: string) => {
       const valueFilter = pushValue
-        ? eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from), relation })
+        ? eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from) ?? FIRST_INTENT_SQL, relation })
         : { joinSql: '', predicateSql: '' }
       const rowFilter = [
         acctList ? `AND owner != '' AND owner IN (${acctList})` : '',

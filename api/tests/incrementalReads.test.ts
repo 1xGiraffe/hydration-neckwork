@@ -91,8 +91,10 @@ describe('closes relation with a lower bound', () => {
     expect(joinSql).not.toContain('max(interval_start)')
   })
 
-  it('is bounded by the intent feed only where its own read is dated', () => {
-    expect(explorerService).toContain("eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from), relation })")
+  // No intent is older than the first one, so an undated list needs no older closes.
+  it('is bounded by the intent feed’s window, or by the first intent without one', () => {
+    expect(explorerService).toContain("const FIRST_INTENT_SQL = '(SELECT min(block_timestamp) FROM price_data.intent_events)'")
+    expect(explorerService).toContain("eventValueAlternativesFilterSql(INTENT_VALUE_LEGS, 'block_timestamp', filters, { since: timeWindowSinceSql(from) ?? FIRST_INTENT_SQL, relation })")
   })
 })
 
