@@ -75,7 +75,7 @@ describe('the chunked reads are not serial', () => {
     const paramSites = explorerService.match(/mapParamChunks\(/g) ?? []
     const bound = explorerService.match(/CHUNK_QUERY_CONCURRENCY/g) ?? []
 
-    expect(sites).toHaveLength(35)
+    expect(sites).toHaveLength(37)
     expect(paramSites).toHaveLength(20)
     // The shared bound, plus its own declaration. Every site takes it: a site with
     // a hand-rolled concurrency is the thing this count exists to catch.

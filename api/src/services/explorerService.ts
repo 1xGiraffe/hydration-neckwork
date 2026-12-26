@@ -20421,8 +20421,8 @@ const FIRST_INTENT_SQL = '(SELECT min(block_timestamp) FROM price_data.intent_ev
 //    with no event passing those is empty without the ASOF join over every asset's
 //    closes, which costs ~180k rows a read whatever the window holds; one read of the
 //    window's events per head (intentWindowOrders) answers that for every group.
-export async function getRecentIntents(limit: number, from?: string, to?: string, accounts?: string[], offset = 0, filters: ValueListFilters = {}, assetId?: number, action?: string): Promise<ActivityRow[]> {
-  const tw = timeWindow(from, to)
+export async function getRecentIntents(limit: number, from?: string, to?: string, accounts?: string[], offset = 0, filters: ValueListFilters = {}, assetId?: number, action?: string, atBlocks?: number[]): Promise<ActivityRow[]> {
+  const tw = atBlocks ? `block_height IN (${atBlocks.join(',') || '0'})` : timeWindow(from, to)
   const acctList = accounts && accounts.length ? sqlAccountList(accounts) : null
   // Every supplied account malformed degrades the list to "''", and '' is exactly the
   // owner the LEFT JOIN gives an event whose order is unknown — so that list would
@@ -20430,7 +20430,7 @@ export async function getRecentIntents(limit: number, from?: string, to?: string
   if (acctList === "''") return []
   const head = await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))
   const ttlMs = tw ? 30000 : LIVE_CACHE_MS
-  const shape = `${from ?? ''}:${to ?? ''}:${acctList ?? ''}:${assetId ?? ''}:${filterKey(filters)}:${action ?? ''}`
+  const shape = `${from ?? ''}:${to ?? ''}:${acctList ?? ''}:${assetId ?? ''}:${filterKey(filters)}:${action ?? ''}:${atBlocks?.join(',') ?? ''}`
   return cached(`explorer:intent-activity:${head}:${limit}:${offset}:${shape}`, ttlMs, async () => {
     const prices = await ensurePrices()
     const actions = resolveIntentActions(action)
@@ -26011,7 +26011,8 @@ async function assetActivityPage(assetId: number, type = 'all', limit = 40, offs
   }
   return cached(key, tw ? 30000 : 8000, async () => {
     const build = (above?: AssetPageAbove) => assetActivityRows(assetId, type, offset + limit, action, filters, from, to, above)
-    const rows = tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)
+    const rows = assetTradeFloorApplies(type, action, filters) ? await flooredAssetTradeRows(assetId, type, offset + limit, action, filters, from, to)
+      : tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)
     return enrichAssetActivityPage(rows.slice(offset, offset + limit))
   })
 }
@@ -26027,12 +26028,121 @@ export function assetPageAboveSql(above: { block: number; day: string }, alias?:
   return DATE_RE.test(above.day) ? `${block} AND ${a}block_timestamp >= '${above.day} 00:00:00'` : block
 }
 
+// ── An asset's trades over a USD floor ───────────────────────────────────────
+//
+// On a busy asset few swaps clear a floor, so the newest thousand candidates hold a
+// handful of the page and widening them values swaps by the hundred thousand. The
+// blocks holding a swap whose either leg clears the floor are found in SQL instead
+// (a superset of the qualifying trades: a trade is valued by one of its legs), and the
+// page is built from every swap of those blocks, so routes group and fold as they do
+// unfiltered. Every other source is read whole from the oldest of those blocks on.
+interface AssetTradeFloor { blocks: number[]; fetchN: number }
+interface FlooredSwap { block_height: number; ts: string }
+// Blocks under the newest boundary the search steps back over, widest last.
+const FLOORED_SWAP_SPANS = [256_000, 2_048_000, 8_192_000] as const
+const FLOORED_SWAP_GRID = 25_000
+const FLOORED_SWAP_SETTLED = 300
+const MAX_FLOORED_SWAPS = 10_000
+
+// Only a trade view that shows swaps: the other trade actions are read from their own source.
+export function assetTradeFloorApplies(type: string, action: string | undefined, filters: ValueListFilters): boolean {
+  return normalizeActivityTypeKey(type) === 'trade' && filters.min != null && filters.unit !== 'token'
+    && action !== 'dca-failed' && !otcOnlyActivityAction(action) && !isIntentOnlyTradeRequest(type, action) && !isXcswapOnlyTradeRequest(type, action)
+}
+
+// The block ranges the search reads, newest first: the live one above a boundary that
+// moves every FLOORED_SWAP_GRID blocks, then settled ones whose answer can be kept.
+export function flooredSwapRanges(head: number): { above: number; upTo: number | null }[] {
+  const boundary = Math.max(0, Math.floor((head - FLOORED_SWAP_SETTLED) / FLOORED_SWAP_GRID) * FLOORED_SWAP_GRID)
+  const ranges: { above: number; upTo: number | null }[] = [{ above: boundary, upTo: null }]
+  let upTo = boundary
+  for (const span of [...FLOORED_SWAP_SPANS, boundary]) {
+    if (upTo <= 0) break
+    const above = Math.max(0, boundary - span)
+    ranges.push({ above, upTo })
+    upTo = above
+  }
+  return ranges
+}
+
+// The newest swaps with a leg at or over `min`: range by range until `enough` are found
+// (at most twice as many). `more`: older ones may exist, so what was found is complete
+// only from its oldest block on.
+async function flooredSwaps(assetId: number, min: number, enough: number, from?: string, to?: string): Promise<{ swaps: FlooredSwap[]; more: boolean }> {
+  const limit = enough * 2
+  const tw = timeWindow(from, to)
+  const lower = windowLowerTimestamp(from)
+  const prices = await ensurePrices()
+  const day = (block: number) => cached(`explorer:block-day:${block}`, 3_600_000, () => blockDay(block))
+  const out: FlooredSwap[] = []
+  for (const { above, upTo } of flooredSwapRanges(await indexedRawHead())) {
+    const [firstDay, lastDay] = await Promise.all([above > 0 ? day(above) : null, upTo != null ? day(upTo) : null])
+    if (lower && lastDay && lastDay < lower.slice(0, 10)) break
+    const since = [lower, firstDay && `${firstDay} 00:00:00`].filter((t): t is string => !!t).sort().at(-1)
+    const bound = [
+      tw ? `(${tw})` : '', `block_height > ${above}`, upTo != null ? `block_height <= ${upTo}` : '',
+      firstDay ? `block_timestamp >= '${firstDay} 00:00:00'` : '',
+    ].filter(Boolean).join(' AND ')
+    const options = {
+      since: since ? `toDateTime('${since}')` : undefined,
+      until: lastDay ? `toDateTime('${lastDay} 00:00:00') + INTERVAL 1 DAY` : undefined,
+    }
+    const legs = [
+      eventValueFilterSql('asset_out', 'amount_out', 'block_timestamp', { min }, prices, 'floor_out_price', options),
+      eventValueFilterSql('asset_in', 'amount_in', 'block_timestamp', { min }, prices, 'floor_in_price', options),
+    ]
+    const need = limit - out.length
+    const read = async (): Promise<FlooredSwap[]> => (await client.query({
+      query: `
+        SELECT block_height, toString(block_timestamp) AS ts
+        FROM (
+          SELECT block_height, event_index, block_timestamp, asset_in, asset_out, amount_in, amount_out
+          FROM price_data.asset_swap_activity
+          WHERE ${bound} AND asset_id = {assetId:UInt32} AND who != '${ROUTER_PALLET_ACCT}'
+            AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%')
+        ) AS swaps
+        ${legs.map(leg => leg.joinSql).join('\n')}
+        WHERE ${legs.map(leg => `(1 ${leg.predicateSql})`).join(' OR ')}
+        ORDER BY block_height DESC, event_index DESC
+        LIMIT {n:UInt32}`,
+      query_params: { n: need, assetId }, format: 'JSONEachRow',
+    })).json<FlooredSwap>()
+    out.push(...upTo == null ? await read()
+      : await cached(`explorer:floored-swaps:${assetId}:${min}:${above}:${upTo}:${need}:${from ?? ''}:${to ?? ''}`, 600_000, read))
+    if (out.length >= enough) return { swaps: out, more: above > 0 || out.length >= limit }
+  }
+  return { swaps: out, more: false }
+}
+
+async function flooredAssetTradeRows(assetId: number, type: string, want: number, action: string | undefined, filters: ValueListFilters, from?: string, to?: string): Promise<ActivityRow[]> {
+  let enough = want
+  let fetchN = Math.max(want * 5, 1000)
+  for (;;) {
+    const { swaps, more } = await flooredSwaps(assetId, filters.min!, enough, from, to)
+    const oldest = more ? swaps.at(-1)! : null
+    const blocks = [...new Set(swaps.map(swap => swap.block_height))]
+    try {
+      const rows = await assetActivityRows(assetId, type, want, action, filters, oldest ? `${oldest.ts}#${oldest.block_height}` : from, to, undefined, { blocks, fetchN })
+      if (rows.length >= want || !oldest) return rows
+      if (enough >= MAX_FLOORED_SWAPS) throw activityQueryTooBroad()
+      enough = Math.min(enough * 4, MAX_FLOORED_SWAPS)
+    } catch (error) {
+      if (!(error instanceof AssetTradeFloorSaturated)) throw error
+      if (fetchN >= MAX_ACTIVITY_SOURCE_ROWS) throw activityQueryTooBroad()
+      fetchN = Math.min(fetchN * 4, MAX_ACTIVITY_SOURCE_ROWS)
+    }
+  }
+}
+class AssetTradeFloorSaturated extends Error {}
+
 // The asset feed's classified, filtered rows, newest first — at least the newest
 // `want` of them when the feed holds that many. With `above`, only the rows in blocks
 // above `above.block` (heldAssetFirstPage's incremental read): every source is read
 // over that range alone and must hold all of its rows there, or the read throws
-// AssetPageAboveSaturated and the caller builds the page whole.
-async function assetActivityRows(assetId: number, type: string, want: number, action: string | undefined, filters: ValueListFilters, from?: string, to?: string, above?: AssetPageAbove): Promise<ActivityRow[]> {
+// AssetPageAboveSaturated and the caller builds the page whole. With `floored`, the swaps
+// are those of its blocks (flooredAssetTradeRows) and every other source must hold all
+// of the window's rows, or the read throws AssetTradeFloorSaturated.
+async function assetActivityRows(assetId: number, type: string, want: number, action: string | undefined, filters: ValueListFilters, from?: string, to?: string, above?: AssetPageAbove, floored?: AssetTradeFloor): Promise<ActivityRow[]> {
   const tw = timeWindow(from, to)
   const prices = await ensurePrices()
   const aboveBound = above ? assetPageAboveSql(above) : null
@@ -26044,7 +26154,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   // Sources either push value predicates below LIMIT or cursor-walk enriched
   // rows. This count is therefore pagination/classification capacity, never
   // probabilistic headroom for a post-filter.
-  const fetchN = Math.max(want * 5, 1000)
+  const fetchN = floored?.fetchN ?? Math.max(want * 5, 1000)
   // Event-time USD filters are exact post-filters over bounded, asset-indexed
   // candidates. Pushing the ASOF price join below each source LIMIT makes a
   // cold asset page value its complete source history before it can stop.
@@ -26188,9 +26298,11 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   // Router.Executed net summary that touches this asset. Nothing may collapse the
   // rows per extrinsic before `swapRouteReps` splits them, or a batch dispatching
   // two routes over this asset would show only one of them.
+  const legacyHops = (above && above.block >= ROUTER_NET_RENAME_BLOCK) || floored?.blocks.every(block => block >= ROUTER_NET_RENAME_BLOCK)
+    ? '' : NOT_LEGACY_DCA_HOP
   const tradesP: Promise<ActivityRow[]> = wantTrades ? (async () => {
     const tradeValueFilter = eventValueFilterSql('asset_out', 'amount_out', 'block_timestamp', fixedAssetFilters, prices, 'asset_trade_price')
-    const rows = await newestCandidates(async (rangeBound, limit) => (await client.query({
+    const readSwaps = async (rangeBound: () => string, limit: number) => (await client.query({
       query: `
         SELECT block_height, toString(block_timestamp) AS ts, event_index, extrinsic_index, event_name,
           who, asset_in, asset_out, amount_in, amount_out
@@ -26198,12 +26310,15 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
         ${tradeValueFilter.joinSql}
         WHERE ${rangeBound()} AND asset_id = {assetId:UInt32}
           AND who != '${ROUTER_PALLET_ACCT}'
-          AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%') ${above && above.block >= ROUTER_NET_RENAME_BLOCK ? '' : NOT_LEGACY_DCA_HOP}
+          AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%') ${legacyHops}
           ${tradeValueFilter.predicateSql}
         ORDER BY block_height DESC, extrinsic_index DESC, event_name IN (${ROUTER_NET_EVENTS_SQL}) DESC, event_index DESC
         LIMIT {n:UInt32}`,
       query_params: { n: limit, assetId }, format: 'JSONEachRow',
-    })).json<RawSwapEventRow>())
+    })).json<RawSwapEventRow>()
+    const rows = floored
+      ? (await mapChunksConcurrently(floored.blocks, 2_000, CHUNK_QUERY_CONCURRENCY, chunk => readSwaps(() => `block_height IN (${chunk.join(',')})`, MAX_QUERY_RESULT_ROWS))).flat()
+      : await newestCandidates(readSwaps)
     if (!rows.length) return []
     // DCA owner attribution (executions are unsigned block hooks). Every
     // candidate is kept and claimed by adjacency, as the trade feed does: one
@@ -26309,6 +26424,12 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
         row => activityRowMatchesFilters(row, fixedAssetFilters),
         row => row.blockHeight, row => row.eventIndex ?? -1,
         row => `${row.blockHeight}:${row.eventIndex}`)
+    }
+    // Under a floor the liquidity acts only classify the trades: those of the blocks where
+    // a swap moved a pool share are all that dropShareRoutedTrades can match.
+    if (floored) {
+      const shareBlocks = [...new Set((await tradesP).filter(t => [t.assetIn, t.assetOut].some(a => a && isShareAssetId(a.assetId))).map(t => t.blockHeight))]
+      return (await mapChunksConcurrently(shareBlocks, 2_000, CHUNK_QUERY_CONCURRENCY, async chunk => buildPage(await readPage(`block_height IN (${chunk.join(',')})`, MAX_QUERY_RESULT_ROWS)))).flat()
     }
     return buildPage(await newestCandidates((rangeBound, limit) => readPage(rangeBound(), limit)))
   })() : Promise.resolve([])
@@ -26560,7 +26681,18 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   // admits the asset as assetIn or assetOut). An intent-only request pushes its
   // action into the read, so the one source it has cannot saturate on rows the
   // action then drops.
-  const intentsP: Promise<ActivityRow[]> = wantIntents ? getRecentIntents(fetchN, sourceFrom, sourceTo, undefined, 0, queryFilters, assetId, intentOnly ? action : undefined).then(aboveRows) : Promise.resolve([])
+  // Under a floor the source applies it itself; the intents settled beside the pot's own
+  // swaps are read whatever their size, since any of them folds the swap.
+  const intentsP: Promise<ActivityRow[]> = floored ? (async () => {
+    const potBlocks = [...new Set((await tradesP).filter(t => t.who?.accountId.toLowerCase() === ICE_POT_ACCOUNT).map(t => t.blockHeight))]
+    const [qualifying, ...beside] = await Promise.all([
+      getRecentIntents(fetchN, sourceFrom, sourceTo, undefined, 0, { ...fixedAssetFilters, min: filters.min }, assetId),
+      potBlocks.length ? getRecentIntents(MAX_ACTIVITY_SOURCE_ROWS, undefined, undefined, undefined, 0, queryFilters, assetId, undefined, potBlocks) : [],
+    ])
+    if (qualifying.length >= fetchN) throw new AssetTradeFloorSaturated()
+    const seen = new Set(qualifying.map(r => `${r.blockHeight}:${r.eventIndex}`))
+    return [...qualifying, ...beside.flat().filter(r => !seen.has(`${r.blockHeight}:${r.eventIndex}`))]
+  })() : wantIntents ? getRecentIntents(fetchN, sourceFrom, sourceTo, undefined, 0, queryFilters, assetId, intentOnly ? action : undefined).then(aboveRows) : Promise.resolve([])
   // A cross-chain swap SELLS a registry asset, so it belongs on that asset's
   // feed; the destination it delivers is not a registry asset and has no feed.
   const xcswapsP: Promise<ActivityRow[]> = wantXcswaps ? getRecentXcswaps(fetchN, sourceFrom, sourceTo, undefined, 0, assetId).then(aboveRows) : Promise.resolve([])
@@ -26628,6 +26760,10 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
                     : STRATEGY_TYPES.has(type) ? [strategies]
                     : type === 'intent' ? [intents]
                       : [votes]
+  if (floored) {
+    if ([dcaFailures, otc, v3Trades, hsmTrades].some(source => source.length >= fetchN)) throw new AssetTradeFloorSaturated()
+    return rows
+  }
   // Above a block every source was read whole (or the read threw), so a short
   // result there is the range's real content, never a cut.
   if (!above && rows.length < want && saturationSources.some(source => source.length >= fetchN)) throw activityQueryTooBroad()

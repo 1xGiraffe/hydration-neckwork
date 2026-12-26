@@ -283,7 +283,7 @@ describe('asset feed recent window first', () => {
     expect(body(explorerService, 'async function heldAssetPageRows(')).toContain('await recentWindowFirst(head, limit, build, swapFloor)')
     const page = body(explorerService, 'async function assetActivityPage(')
     expect(page).toContain('await recentWindowFirst(head, offset + limit, above => assetActivityRows(')
-    expect(page).toContain('const rows = tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)')
+    expect(page).toContain(': tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)')
   })
 })
 
