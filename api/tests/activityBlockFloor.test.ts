@@ -63,4 +63,15 @@ describe('block floor bound', () => {
     const trades = body(explorerService, 'async function getRecentTrades(')
     expect(trades).toContain("(parseBlockFloor(from)?.height ?? 0) >= ROUTER_NET_RENAME_BLOCK ? '' : NOT_LEGACY_DCA_HOP")
   })
+
+  // The deep walk's own reads state no floor: a page filled above the rename needs no
+  // clause, a re-read of one block needs it only below the rename, and only a page the
+  // blocks above the rename leave short reads on with it.
+  it('reads below the rename, with the clause, only for a page the blocks above it leave short', () => {
+    const trades = body(explorerService, 'async function getRecentTrades(')
+    expect(trades).toContain("if (atBlock != null) return readSwaps(bound, pageLimit, atBlock >= ROUTER_NET_RENAME_BLOCK ? '' : legacyHops)")
+    expect(trades).toContain("const rows = await readSwaps(`(${bound}) AND block_height >= ${ROUTER_NET_RENAME_BLOCK}`, pageLimit, '')\n        if (rows.length >= pageLimit) return rows")
+    expect(trades).toContain('return readSwaps(bound, pageLimit, legacyHops)')
+    expect(body(explorerService, 'async function completeBoundaryBlock<')).toContain('BOUNDARY_BLOCK_ROW_CAP, boundary)')
+  })
 })

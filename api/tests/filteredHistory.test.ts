@@ -178,4 +178,14 @@ describe('getRecentTrades deep walk', () => {
     expect(fn).toContain('fetchFilteredDeep(tw, want,')
     expect(fn).not.toMatch(/pageSize: 25_000/)
   })
+
+  // The swaps table is keyed asset-first: only a key prefix fixed to one value lets the
+  // newest-first read stop at its LIMIT.
+  it('names a single asset by equality, and several as a list', () => {
+    const src = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
+    const at = src.indexOf('async function getRecentTrades(')
+    const fn = src.slice(at, src.indexOf('\n}\n', at))
+    expect(fn).toContain('tokenIds.length === 1\n      ? `AND asset_id = ${tokenIds[0]}`')
+    expect(fn).toContain("`AND asset_id IN (${tokenIds.join(',')})`")
+  })
 })

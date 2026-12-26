@@ -752,11 +752,11 @@ async function completeBoundaryBlock<T extends { block_height: number; event_ind
   raw: T[],
   pageLimit: number,
   tw: string | null,
-  runRaw: (bound: string, limit: number) => Promise<T[]>,
+  runRaw: (bound: string, limit: number, atBlock?: number) => Promise<T[]>,
 ): Promise<{ rows: T[]; boundary: number | null }> {
   if (raw.length < pageLimit) return { rows: raw, boundary: null }
   const boundary = raw.at(-1)!.block_height
-  const boundaryRows = await runRaw(`(${tw ?? '1'}) AND block_height = ${boundary}`, BOUNDARY_BLOCK_ROW_CAP)
+  const boundaryRows = await runRaw(`(${tw ?? '1'}) AND block_height = ${boundary}`, BOUNDARY_BLOCK_ROW_CAP, boundary)
   const byEvent = new Map(raw.map(row => [`${row.block_height}:${row.event_index}`, row]))
   for (const row of boundaryRows) byEvent.set(`${row.block_height}:${row.event_index}`, row)
   const rows = [...byEvent.values()].sort((left, right) =>
@@ -12255,9 +12255,12 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
     const tokenIds = assetIdsForToken(filters.token)
     const useAssetSwapReadModel = tokenIds != null
     const swapTable = useAssetSwapReadModel ? 'asset_swap_activity' : 'swap_activity'
-    const tokenFilter = tokenIds == null ? '' : tokenIds.length
-      ? `AND asset_id IN (${tokenIds.join(',')})`
-      : 'AND 0'
+    // One asset is an equality: the table is keyed asset-first, and only a key prefix
+    // fixed to one value lets the newest-first read stop at its LIMIT. `IN (0)` reads and
+    // sorts every swap the asset ever had.
+    const tokenFilter = tokenIds == null ? '' : tokenIds.length === 1
+      ? `AND asset_id = ${tokenIds[0]}`
+      : tokenIds.length ? `AND asset_id IN (${tokenIds.join(',')})` : 'AND 0'
     const assetOutExpr = 'asset_out'
     const amountOutExpr = 'amount_out'
     const postUsdFilter = filters.min != null && filters.unit !== 'token'
@@ -12273,8 +12276,8 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
     // keeps it.
     const legacyHops = (parseBlockFloor(from)?.height ?? 0) >= ROUTER_NET_RENAME_BLOCK ? '' : NOT_LEGACY_DCA_HOP
     const feedWindowAboveRename = (await indexedRawHead()) > ROUTER_NET_RENAME_BLOCK + 2_000_000
-    const notDcaFeeLeg = (bound: string) =>
-      `AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%') ${feedWindowAboveRename && bound === feedWindowBoundSql() ? '' : legacyHops}`
+    const notDcaFeeLeg = (hops: string) =>
+      `AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%') ${hops}`
     const want = offset + limit
     // Several swap events can collapse into one user trade (a batch extrinsic's
     // swaps, an old multi-hop route), so the scan over-fetches. Measured over the
@@ -12285,7 +12288,7 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
     // guard leaves ≥ 2× headroom at every window the activity feed asks for, and
     // a scan that genuinely does not reach `want` is still reported below.
     const scanLimit = Math.min(Math.max(want * 8, 200), MAX_QUERY_RESULT_ROWS)
-    const fetchRaw = async (bound: string, pageLimit: number): Promise<RawSwapEventRow[]> => {
+    const readSwaps = async (bound: string, pageLimit: number, hops: string): Promise<RawSwapEventRow[]> => {
       const res = await client.query({
         query: `
           SELECT block_height, toString(block_timestamp) AS ts, event_index, extrinsic_index, event_name,
@@ -12296,7 +12299,7 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
             amount_out AS amount_out
           FROM price_data.${swapTable}
           ${amountFilter.joinSql}
-          WHERE ${bound} AND event_name IN (${names}) ${notRouterHop} ${notDcaFeeLeg(bound)}
+          WHERE ${bound} AND event_name IN (${names}) ${notRouterHop} ${notDcaFeeLeg(hops)}
             ${tokenFilter}
             ${amountFilter.predicateSql}
           ORDER BY block_height DESC, event_index DESC
@@ -12304,6 +12307,18 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
         query_params: { limit: pageLimit }, format: 'JSONEachRow',
       })
       return res.json<RawSwapEventRow>()
+    }
+    // A page the blocks since the rename fill on their own is the page: rows come newest
+    // first, so none below it could enter. Only a page they leave short reads on below the
+    // rename, with the clause.
+    const fetchRaw = async (bound: string, pageLimit: number, atBlock?: number): Promise<RawSwapEventRow[]> => {
+      if (!legacyHops || (feedWindowAboveRename && bound === feedWindowBoundSql())) return readSwaps(bound, pageLimit, '')
+      if (atBlock != null) return readSwaps(bound, pageLimit, atBlock >= ROUTER_NET_RENAME_BLOCK ? '' : legacyHops)
+      if (feedWindowAboveRename) {
+        const rows = await readSwaps(`(${bound}) AND block_height >= ${ROUTER_NET_RENAME_BLOCK}`, pageLimit, '')
+        if (rows.length >= pageLimit) return rows
+      }
+      return readSwaps(bound, pageLimit, legacyHops)
     }
     const buildRows = async (rows: RawSwapEventRow[], maxRows?: number): Promise<TradeRow[]> => {
       if (!rows.length) return []
@@ -26173,7 +26188,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
         ${tradeValueFilter.joinSql}
         WHERE ${rangeBound()} AND asset_id = {assetId:UInt32}
           AND who != '${ROUTER_PALLET_ACCT}'
-          AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%') ${NOT_LEGACY_DCA_HOP}
+          AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%') ${above && above.block >= ROUTER_NET_RENAME_BLOCK ? '' : NOT_LEGACY_DCA_HOP}
           ${tradeValueFilter.predicateSql}
         ORDER BY block_height DESC, extrinsic_index DESC, event_name IN (${ROUTER_NET_EVENTS_SQL}) DESC, event_index DESC
         LIMIT {n:UInt32}`,
