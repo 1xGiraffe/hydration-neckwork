@@ -2512,15 +2512,20 @@ async function historicalCloses(pairs: { assetId: number; ts: string }[]): Promi
     historicalCloseByHour.clear()
     historicalCloseFillGeneration = oracleFillGeneration()
   }
-  const requested = new Map<string, { priceId: number; hour: string; hourKey: string }>()
+  const requested = new Map<string, string>()
+  // The closes this request needs, held apart from the bounded cache: caching what was
+  // missing can evict an hour the same request already found there.
+  const closes = new Map<string, string | null>()
   const missingHours = new Map<string, { priceId: number; ts: string }>()
   for (const p of pairs) {
     const priceId = historicalPriceAssetId(p.assetId)
     const ts = normalizeTs(p.ts)
     const hour = historicalPriceHour(ts)
     const hourKey = `${priceId}|${hour}`
-    requested.set(`${priceId}|${ts}`, { priceId, hour, hourKey })
-    if (!historicalCloseByHour.has(hourKey)) missingHours.set(hourKey, { priceId, ts: hour })
+    requested.set(`${priceId}|${ts}`, hourKey)
+    const held = historicalCloseByHour.get(hourKey)
+    if (held === undefined) missingHours.set(hourKey, { priceId, ts: hour })
+    else closes.set(hourKey, held)
   }
   if (!requested.size) return new Map()
   const out = new Map<string, string>()
@@ -2556,11 +2561,13 @@ async function historicalCloses(pairs: { assetId: number; ts: string }[]): Promi
   for (const rows of closeChunks) {
     for (const r of rows) {
       const key = `${r.asset_id}|${r.ts}`
-      cacheHistoricalClose(key, Number(r.close) > 0 ? r.close : null)
+      const close = Number(r.close) > 0 ? r.close : null
+      closes.set(key, close)
+      cacheHistoricalClose(key, close)
     }
   }
-  for (const [key, request] of requested) {
-    const close = historicalCloseByHour.get(request.hourKey)
+  for (const [key, hourKey] of requested) {
+    const close = closes.get(hourKey)
     if (close) out.set(key, close)
   }
   return out
