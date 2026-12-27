@@ -177,10 +177,11 @@ describe('the API-side OTC mirrors resolve the same two sides', () => {
     expect(accountTradeVolume).toContain('t.taker = e.swapper, e.swapper')
     expect(accountTradeVolume).toContain('t.taker = e.filler_acct, e.filler_acct')
     expect(accountTradeVolume).toContain('AS passive')
-    // The maker's two arms carry the OPPOSITE signs to the principal's.
-    expect(accountTradeVolume).toContain('-toDecimal256(${outAmount}, 0)')
-    expect(accountTradeVolume).toContain('toDecimal256(${inAmount}, 0)')
-    expect([...accountTradeVolume.matchAll(/WHERE passive != ''/g)]).toHaveLength(2)
+    // The maker's legs carry the OPPOSITE signs to the principal's.
+    expect(accountTradeVolume).toContain('arrayMap(x -> (principal, x.1, x.2), outs)')
+    expect(accountTradeVolume).toContain('arrayMap(x -> (principal, x.1, -x.2), ins)')
+    expect(accountTradeVolume).toContain("if(passive = '', [], arrayMap(x -> (passive, x.1, -x.2), outs))")
+    expect(accountTradeVolume).toContain("if(passive = '', [], arrayMap(x -> (passive, x.1, x.2), ins))")
   })
 
   // The legs table is MV-fed, and an insert-trigger MV cannot read the sibling

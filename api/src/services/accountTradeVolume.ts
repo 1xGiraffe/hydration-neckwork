@@ -227,7 +227,9 @@ export function accountTradeVolumeInsertSql(
   const legacyKey = `if(s.extrinsic_index IS NULL, ${anchor} + if(x.exec_marker > 0, x.exec_index, s.event_index), toUInt64(s.extrinsic_index))`
   // exec_marker is event_index + 1, so the ASOF LEFT JOIN's zero-filled miss is
   // distinguishable from a genuine execution at event index 0.
-  const legacyLegs = `
+  // Only a bucket reaching below the Broadcast era can hold one.
+  const hasLegacy = buckets.some(b => Number(b.bucket) * BUCKET_BLOCKS < BROADCAST_MIN_BLOCK)
+  const legacyCte = !hasLegacy ? '' : `
 legacy AS (
   SELECT s.block_height AS block_height, s.block_timestamp AS block_timestamp, s.who AS who,
          s.event_name AS event_name, s.args_json AS args_json, ${legacyKey} AS trade_key
@@ -241,7 +243,7 @@ legacy AS (
     FROM price_data.raw_events FINAL
     WHERE event_name = 'DCA.TradeExecuted' AND block_height < ${BROADCAST_MIN_BLOCK} AND ${pf}
   ) x ON s.block_height = x.block_height AND s.who = x.who AND s.event_index <= x.exec_index
-)`
+),`
   // Broadcast.Swapped (v1) reported inverted amounts for single-leg ExactOut
   // XYK/LBP fills; Swapped2+ fixed it. Mirror decodeRawTrade: swap the input and
   // output amounts for exactly that case (Swapped2/3 never match).
@@ -414,11 +416,28 @@ v3_direct AS (
       SELECT block_height, ifNull(extrinsic_index, 4294967295) FROM price_data.raw_events FINAL
       WHERE event_name = 'Broadcast.Swapped3' AND JSONExtractString(args_json, 'fillerType', '__kind') = 'UniswapV3' AND ${pf})
 )`
+  const legacyLegs = !hasLegacy ? '' : `
+  UNION ALL
+  SELECT who AS account, block_height, trade_key,
+         block_timestamp, toUInt32(greatest(0, JSONExtractInt(args_json,'assetIn'))),
+         -toDecimal256(multiIf(event_name IN ('XYK.SellExecuted','LBP.SellExecuted'), JSONExtractString(args_json,'amount'),
+                               event_name = 'XYK.BuyExecuted', JSONExtractString(args_json,'buyPrice'),
+                               event_name = 'LBP.BuyExecuted', JSONExtractString(args_json,'amount'),
+                               JSONExtractString(args_json,'amountIn')), 0), toUInt8(0)
+  FROM legacy
+  UNION ALL
+  SELECT who, block_height, trade_key,
+         block_timestamp, toUInt32(greatest(0, JSONExtractInt(args_json,'assetOut'))),
+         toDecimal256(multiIf(event_name IN ('XYK.SellExecuted','LBP.SellExecuted'), JSONExtractString(args_json,'salePrice'),
+                              event_name = 'XYK.BuyExecuted', JSONExtractString(args_json,'amount'),
+                              event_name = 'LBP.BuyExecuted', JSONExtractString(args_json,'buyPrice'),
+                              JSONExtractString(args_json,'amountOut')), 0), toUInt8(0)
+  FROM legacy`
   return `
 INSERT INTO ${targetTable}
   (account, block_height, trade_key, volume_usd, net_in_usd, net_out_usd, trade_count, registry_fp, computed_at)
 WITH ${V3_TOKEN_ASSETS_CTE},
-${V3_POOLS_CTE},${legacyLegs},${intentFills},${v3Direct},
+${V3_POOLS_CTE},${legacyCte}${intentFills},${v3Direct},
 bcast AS (
   SELECT e.block_height AS block_height, e.event_index AS event_index, e.block_timestamp AS block_time,
          e.event_name AS event_name, e.args_json AS args_json, e.rid AS rid,
@@ -462,59 +481,28 @@ bcast AS (
   ) t ON t.block_height = e.block_height AND t.bc_index = e.event_index
 ),
 legs AS (
-  SELECT principal AS account, block_height, ${bcastKey} AS trade_key,
-         block_time, JSONExtractInt(leg,'asset') AS asset_id,
-         toDecimal256(${outAmount}, 0) AS samt, is_aave AS aave
-  FROM bcast
-  ARRAY JOIN JSONExtractArrayRaw(args_json,'outputs') AS leg
+  -- One pass over the fills, each stating all its signed legs. A maker's are the
+  -- mirror image of the same fill: it gave up what the order put OUT and received
+  -- what came IN. Only OTC resolves a passive side, so every pool venue has none.
+  SELECT tupleElement(l, 1) AS account, block_height, ${bcastKey} AS trade_key,
+         block_time, tupleElement(l, 2) AS asset_id, tupleElement(l, 3) AS samt, is_aave AS aave
+  FROM (
+    SELECT block_height, rid, event_index, block_time, is_aave, principal, passive,
+           arrayMap(leg -> (JSONExtractInt(leg,'asset'), toDecimal256(${outAmount}, 0)), JSONExtractArrayRaw(args_json,'outputs')) AS outs,
+           arrayMap(leg -> (JSONExtractInt(leg,'asset'), toDecimal256(${inAmount}, 0)), JSONExtractArrayRaw(args_json,'inputs')) AS ins
+    FROM bcast
+  )
+  ARRAY JOIN arrayConcat(
+    arrayMap(x -> (principal, x.1, x.2), outs), arrayMap(x -> (principal, x.1, -x.2), ins),
+    if(passive = '', [], arrayMap(x -> (passive, x.1, -x.2), outs)), if(passive = '', [], arrayMap(x -> (passive, x.1, x.2), ins))) AS l${legacyLegs}
   UNION ALL
-  SELECT principal, block_height, ${bcastKey},
-         block_time, JSONExtractInt(leg,'asset'), -toDecimal256(${inAmount}, 0), is_aave
-  FROM bcast
-  ARRAY JOIN JSONExtractArrayRaw(args_json,'inputs') AS leg
-  UNION ALL
-  -- The maker's mirror image of the same fill: it gave up what the order put OUT
-  -- and received what came IN. Only OTC resolves a passive side, so these two arms
-  -- are empty for every pool venue.
-  SELECT passive, block_height, ${bcastKey},
-         block_time, JSONExtractInt(leg,'asset'), -toDecimal256(${outAmount}, 0), is_aave
-  FROM bcast
-  ARRAY JOIN JSONExtractArrayRaw(args_json,'outputs') AS leg
-  WHERE passive != ''
-  UNION ALL
-  SELECT passive, block_height, ${bcastKey},
-         block_time, JSONExtractInt(leg,'asset'), toDecimal256(${inAmount}, 0), is_aave
-  FROM bcast
-  ARRAY JOIN JSONExtractArrayRaw(args_json,'inputs') AS leg
-  WHERE passive != ''
-  UNION ALL
-  SELECT who AS account, block_height, trade_key,
-         block_timestamp, toUInt32(greatest(0, JSONExtractInt(args_json,'assetIn'))),
-         -toDecimal256(multiIf(event_name IN ('XYK.SellExecuted','LBP.SellExecuted'), JSONExtractString(args_json,'amount'),
-                               event_name = 'XYK.BuyExecuted', JSONExtractString(args_json,'buyPrice'),
-                               event_name = 'LBP.BuyExecuted', JSONExtractString(args_json,'amount'),
-                               JSONExtractString(args_json,'amountIn')), 0), toUInt8(0)
-  FROM legacy
-  UNION ALL
-  SELECT who, block_height, trade_key,
-         block_timestamp, toUInt32(greatest(0, JSONExtractInt(args_json,'assetOut'))),
-         toDecimal256(multiIf(event_name IN ('XYK.SellExecuted','LBP.SellExecuted'), JSONExtractString(args_json,'salePrice'),
-                              event_name = 'XYK.BuyExecuted', JSONExtractString(args_json,'amount'),
-                              event_name = 'LBP.BuyExecuted', JSONExtractString(args_json,'buyPrice'),
-                              JSONExtractString(args_json,'amountOut')), 0), toUInt8(0)
-  FROM legacy
-  UNION ALL
-  SELECT account, block_height, ${anchor} + event_index AS trade_key, block_time, asset_in, -amount_in, toUInt8(0)
+  SELECT account, block_height, ${anchor} + event_index, block_time, tupleElement(l, 1), tupleElement(l, 2), toUInt8(0)
   FROM intent_trades
+  ARRAY JOIN [(asset_in, -amount_in), (asset_out, amount_out)] AS l
   UNION ALL
-  SELECT account, block_height, ${anchor} + event_index, block_time, asset_out, amount_out, toUInt8(0)
-  FROM intent_trades
-  UNION ALL
-  SELECT account, block_height, ${anchor} + event_index AS trade_key, block_time, asset_in, -amount_in, toUInt8(0)
+  SELECT account, block_height, ${anchor} + event_index, block_time, tupleElement(l, 1), tupleElement(l, 2), toUInt8(0)
   FROM v3_direct
-  UNION ALL
-  SELECT account, block_height, ${anchor} + event_index, block_time, asset_out, amount_out, toUInt8(0)
-  FROM v3_direct
+  ARRAY JOIN [(asset_in, -amount_in), (asset_out, amount_out)] AS l
 ),
 net AS (
   SELECT account, block_height, trade_key, any(block_time) AS block_time, asset_id, sum(samt) AS net_amt, min(aave) AS all_aave

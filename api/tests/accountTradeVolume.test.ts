@@ -27,10 +27,11 @@ describe('accountVolumeSource', () => {
 describe('accountTradeVolumeInsertSql', () => {
   it('deduplicates every replayable raw_events read with FINAL', () => {
     // raw_events is ReplacingMergeTree — a replayed range holds duplicate row
-    // versions until merges collapse them. All four reads (2× broadcast legs,
-    // legacy legs, and the DCA executions the legacy legs are keyed on) must read
-    // FINAL or a mid-replay recompute doubles trade legs.
-    const sql = sqlFor('202601')
+    // versions until merges collapse them. Every read (the fills, their OTC takers,
+    // the routed v3 hops and, below the Broadcast era, the legacy legs and the DCA
+    // executions they are keyed on) must read FINAL or a mid-replay recompute
+    // doubles trade legs.
+    const sql = sqlFor('197109')
     expect(sql.match(/FROM price_data\.raw_events FINAL/g)).toHaveLength(5)
     expect(sql).not.toMatch(/FROM price_data\.raw_events(?! FINAL)/)
   })
@@ -141,6 +142,16 @@ describe('legacy swap identity', () => {
     expect(cte).not.toContain('x.exec_index > 0')
   })
 
+  it('is read only by a recompute that reaches below the Broadcast era', () => {
+    const b = (bucket: number) => ({ bucket: String(bucket), fingerprint: '7' })
+    const sql = (...bs: number[]) => accountTradeVolumeInsertSql(bucketPartition(bs[0]), bs.map(b), 't', { computedAt: '2026-10-02 12:00:00' })
+    const edge = Math.floor(6_837_788 / ACCOUNT_TRADE_VOLUME_BUCKET_BLOCKS)
+    expect(bucketPartition(edge)).toBe(bucketPartition(edge + 1))
+    expect(sql(edge)).toContain('\nlegacy AS (')
+    expect(sql(edge + 1, edge)).toContain('\nlegacy AS (')
+    expect(sql(edge + 1)).not.toMatch(/legacy|DCA\.TradeExecuted/)
+  })
+
   it('keys both legacy legs from that one source', () => {
     // Each legacy event contributes an assetIn leg and an assetOut leg. Rekeying
     // only one of them would split a hop's own two sides across keys and nothing
@@ -154,8 +165,8 @@ describe('legacy swap identity', () => {
   it('bounds the execution lookup to the buckets it keys', () => {
     // The lookup is a second raw_events read; unbounded it would scan the whole
     // table per recompute.
-    const cte = legacyCte(sqlFor('197501'))
-    expect(cte.match(/block_height >= 13147200 AND block_height < 13149000/g)).toHaveLength(2)
+    const cte = legacyCte(sqlFor('197109'))
+    expect(cte.match(/block_height >= 4377600 AND block_height < 4379400/g)).toHaveLength(2)
   })
 })
 
@@ -250,10 +261,12 @@ describe('buckets', () => {
 
   it('bound every source read of the recompute', () => {
     const sql = sqlFor('197501')
-    // Four raw_events reads, the intent fills, the pot's settlement legs, the direct
-    // v3 swap read and its routed-hop exclusion.
-    expect(sql.match(/block_height >= 13147200 AND block_height < 13149000/g)).toHaveLength(8)
-    expect(sql.match(/intDiv\(block_height, 1800\) IN \(7304\)/g)).toHaveLength(8)
+    // The fills and their OTC takers, the intent fills, the pot's settlement legs, the
+    // direct v3 swap read and its routed-hop exclusion.
+    expect(sql.match(/block_height >= 13147200 AND block_height < 13149000/g)).toHaveLength(6)
+    expect(sql.match(/intDiv\(block_height, 1800\) IN \(7304\)/g)).toHaveLength(6)
+    // Two more below the Broadcast era: the legacy legs and their executions.
+    expect(sqlFor('197109').match(/block_height >= \d+ AND block_height < \d+/g)).toHaveLength(8)
   })
 
   it('reject a bucket of another partition, a malformed one, or none rather than scanning everything', () => {
@@ -286,14 +299,14 @@ describe('ICE intent fills as owner trades', () => {
       expect(sql, name).toContain(`'${name}'`)
     }
     expect(sql).toContain('block_height >= 14362830')
-    // Still only the four raw_events reads: the fills come from their own tables.
-    expect(sql.match(/FROM price_data\.raw_events FINAL/g)).toHaveLength(5)
+    // No raw_events read of their own: the fills come from their own tables.
+    expect(sql.match(/FROM price_data\.raw_events FINAL/g)).toHaveLength(3)
   })
 
   it('nets an owner\'s fill as one trade keyed on its Intent event: asset_in out, asset_out in', () => {
-    expect(sql.match(/FROM intent_trades\n/g)).toHaveLength(2)
-    expect(sql).toContain('1099511627776 + event_index AS trade_key, block_time, asset_in, -amount_in')
-    expect(sql).toContain('1099511627776 + event_index, block_time, asset_out, amount_out')
+    expect(sql).toContain(`1099511627776 + event_index, block_time, tupleElement(l, 1), tupleElement(l, 2), toUInt8(0)
+  FROM intent_trades
+  ARRAY JOIN [(asset_in, -amount_in), (asset_out, amount_out)] AS l`)
   })
 
   it('reads a completion\'s amounts from the pot\'s settlement legs, for a single claimant only', () => {
@@ -344,6 +357,18 @@ describe('ICE intent fills as owner trades', () => {
   })
 })
 
+// The fills' operation stacks are the wide part of the read, so each is parsed once
+// for every leg it states.
+describe('fill legs', () => {
+  const legs = (sql: string) => sql.slice(sql.indexOf('\nlegs AS ('), sql.indexOf('\nnet AS ('))
+  it('come from one pass: the swapper\'s two sides, and an OTC maker\'s mirror image where one resolves', () => {
+    const cte = legs(sqlFor('202609'))
+    expect(cte.match(/FROM bcast/g)).toHaveLength(1)
+    expect(cte).toContain('arrayMap(x -> (principal, x.1, x.2), outs), arrayMap(x -> (principal, x.1, -x.2), ins)')
+    expect(cte).toContain("if(passive = '', [], arrayMap(x -> (passive, x.1, -x.2), outs)), if(passive = '', [], arrayMap(x -> (passive, x.1, x.2), ins))")
+  })
+})
+
 // An AAVE-filler swap is an aToken mint or redeem. A trade made of nothing else is
 // a 1:1 money-market wrap, not a swap (the Treasury's share→aToken wraps in block
 // 14,672,012 read as $3.27M of trading); an aave hop inside a routed swap is a real
@@ -356,7 +381,7 @@ describe('aToken wraps', () => {
     expect(sql).toContain('HAVING volume_usd > 0 AND min(all_aave) = 0')
     // Every non-Broadcast arm states a non-wrap, so a legacy, intent or direct v3
     // trade is never dropped by it.
-    expect(sql.match(/, toUInt8\(0\)\n  FROM (legacy|intent_trades|v3_direct)/g)).toHaveLength(6)
+    expect(sqlFor('197109').match(/, toUInt8\(0\)\n  FROM (legacy|intent_trades|v3_direct)/g)).toHaveLength(4)
   })
 })
 
