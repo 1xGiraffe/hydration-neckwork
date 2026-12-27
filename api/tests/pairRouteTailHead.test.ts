@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetCacheForTests } from '../src/services/cache.ts'
 import {
-  lastClosedBucketStart, pricePipelineHead, publishRouteTailHead, queryRouteCandles, resetRouteTailForTests, settledHead, settledRouteHead, tailInputsAt, type TailInputs,
+  lastClosedBucketStart, priceAndSettledHead, pricePipelineHead, publishRouteTailHead, queryRouteCandles, resetRouteTailForTests, settledHead, settledRouteHead, tailInputsAt, type TailInputs,
 } from '../src/services/pairPriceSource.ts'
 
 // The route-priced live tail is keyed on the raw head, not on a timer: it is
@@ -161,6 +161,24 @@ describe('closed buckets by the finalized head', () => {
     rawHead = 104
     nextProbe()
     expect(await settledHead(client, price)).toBe(price)
+  })
+
+  it('probes the two heads side by side', async () => {
+    const asked: string[] = []
+    let answer = () => {}
+    const answered = new Promise<void>(resolve => { answer = resolve })
+    const both = {
+      query: async ({ query }: { query: string }) => {
+        const raw = query.includes('raw_ingestion_state')
+        asked.push(raw ? 'raw' : 'price')
+        if (asked.length === 2) answer()
+        // Neither is answered before both are asked.
+        await answered
+        return { json: async () => raw ? [{ h: 103 }] : [{ b: 103, t: 1_791_020_600 }] }
+      },
+    }
+    expect(await priceAndSettledHead(both as never)).toEqual({ head: { block: 103, time: 1_791_020_600 }, settled: { block: 103, time: 1_791_020_600 } })
+    expect(asked.sort()).toEqual(['price', 'raw'])
   })
 
   it('settles nothing while no raw checkpoint is known', async () => {

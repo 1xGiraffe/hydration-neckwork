@@ -8,7 +8,7 @@ import { AMOUNT_SCALE, queryPairVolume, reachesPairVolumeTail, scaledText, settl
 import type { OHLCVInterval } from '../../services/ohlcvService.ts'
 import { carryCandleOpens, queryOHLCV } from '../../services/ohlcvService.ts'
 import { CROSS_SCALE, CrossWindowTooWideError, pairCandlesRead, readCarriedAndRest, readCarriedBefore, usdQuotedRouteCandlesRead, type CrossCandle, type PairSeriesRead } from '../../services/crossPair.ts'
-import { lastClosedBucketStart, pairPriceSource, pricePipelineHead, settledHead, settledRouteHead, type CandlePriceSource, type Sourced } from '../../services/pairPriceSource.ts'
+import { lastClosedBucketStart, pairPriceSource, priceAndSettledHead, pricePipelineHead, settledRouteHead, type CandlePriceSource, type Sourced } from '../../services/pairPriceSource.ts'
 import type { OHLCVCandle } from '../../types.ts'
 import { iso, zAssetId, zBucket, zIsoTimestamp } from '../schemas/common.ts'
 import { KRAKEN_PAIRS, ONE_CLICK_PLATFORMS, loadForeignCandles, platformForOneClickAsset, type ForeignCandle } from '../../services/foreignCandles.ts'
@@ -396,9 +396,8 @@ export const pricesRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = as
     // it ends. Both heads count in every price-source mode and for USD-quoted pairs
     // alike: prices come from the price pipeline, the route tail and the pair volume's
     // swap legs from the raw one.
-    const head = await pricePipelineHead(opts.client)
+    const { head, settled: indexed } = await priceAndSettledHead(opts.client)
     const source = pairPriceSource()
-    const indexed = await settledHead(opts.client, head)
     // What a job adds after the blocks are in counts too: a v3 swap's legs, and the
     // route fold where the live tail does not reach back to it.
     const [volumed, routed] = await Promise.all([

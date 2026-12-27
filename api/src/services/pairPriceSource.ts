@@ -359,6 +359,16 @@ export async function settledHead(client: ClickHouseClient, price: PriceHead): P
   return { block: raw, time }
 }
 
+/**
+ * The price head and the settledHead of it. The raw checkpoint is probed beside the
+ * price head: read a moment earlier it can only name an older block, which closes a
+ * bucket later, never too early.
+ */
+export async function priceAndSettledHead(client: ClickHouseClient): Promise<{ head: PriceHead; settled: PriceHead }> {
+  const [head] = await Promise.all([pricePipelineHead(client), rawHead(client)])
+  return { head, settled: await settledHead(client, head) }
+}
+
 /** What the route fold has written, by its hour watermarks. */
 interface FoldReach {
   /** Every block up to this one is folded: its hour, and all the known hours before it. */
