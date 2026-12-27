@@ -305,6 +305,8 @@ export function createStatementFor(statements: readonly string[], name: string):
  *   /juicer page read (018_juicer.sql); the first is at block 16,630,305.
  *   xcm_nested_call_destinations — the destination of each PolkadotXcm call made inside
  *   another call (030_xcm_nested_calls.sql).
+ *   transfer_call_dests — the receiver each local token-transfer call names
+ *   (031_transfer_call_dests.sql).
  *   xcswap_intent_orders / xcswap_intent_fills — the two logs of a cross-chain swap an
  *   ICE intent placed (029_xcswap_v2.sql); the first is at block 17,187,994.
  *   bil_logs — the BIL vault's, its deposit zap's and the Decentral pool's logs and the
@@ -495,6 +497,20 @@ export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
     where: "raw_calls.call_address != 'root' AND startsWith(raw_calls.call_name, 'PolkadotXcm.') AND raw_calls.extrinsic_index IS NOT NULL AND ifNull(raw_calls.success, 1) = 1 AND (JSONHas(raw_calls.args_json, 'dest') OR raw_calls.call_name = 'PolkadotXcm.execute')",
     fromBlock: 2_000_000,
     select: "block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, call_address, block_timestamp, call_name, JSONExtractRaw(args_json, 'dest') AS dest_json, JSONExtractRaw(args_json, 'beneficiary') AS beneficiary_json, JSONExtractRaw(args_json, 'customXcmOnDest') AS custom_xcm_on_dest_json, JSONExtractRaw(args_json, 'message') AS message_json, ingested_at",
+  },
+  {
+    // Whom each local transfer call names (031_transfer_call_dests.sql): the receiver and
+    // the extrinsic are the whole answer, so a call's repeats in one extrinsic are one row.
+    table: 'price_data.transfer_call_dests',
+    source: 'raw_calls',
+    key: {
+      raw: "JSONExtractString(args_json, 'dest') AS dest, block_height, ifNull(extrinsic_index, 4294967295) AS xi",
+      columns: 'dest, block_height, xi',
+      tableWhere: 'block_height >= {lo:UInt32} AND block_height < {hi:UInt32}',
+    },
+    where: "raw_calls.call_name IN ('Balances.transfer', 'Balances.transfer_keep_alive', 'Balances.transfer_all', 'Balances.transfer_allow_death', 'Tokens.transfer', 'Tokens.transfer_all', 'Tokens.transfer_keep_alive', 'Currencies.transfer', 'Currencies.transfer_native_currency')",
+    fromBlock: 0,
+    select: "JSONExtractString(args_json, 'dest') AS dest, block_height, ifNull(extrinsic_index, 4294967295) AS xi, ingested_at",
   },
   {
     table: 'price_data.xcswap_intent_orders',
