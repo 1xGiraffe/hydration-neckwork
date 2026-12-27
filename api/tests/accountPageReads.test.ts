@@ -22,7 +22,7 @@ function chain(answer: (query: string) => unknown[] | Error | undefined = () => 
       state.running--
       const rows = answer(query) ?? []
       if (rows instanceof Error) throw rows
-      return { text: async () => rows.map(r => JSON.stringify(r)).join('\n'), query_id: '', response_headers: {} }
+      return { text: async () => rows.map(r => `${JSON.stringify(r)}\n`).join(''), query_id: '', response_headers: {} }
     },
   } as unknown as ClickHouseClient
   const drained = drainQueryResponses(client)
@@ -71,6 +71,39 @@ describe('the reads of one account page', () => {
       ? new Error(query.includes('account_trade_volume') ? 'volume' : 'balances') : undefined)
     await expect(getAddress(nextAccount())).rejects.toThrow('balances')
     await tick()
+  })
+})
+
+// Until the account-value snapshot is up, the page reads the newest stored position per
+// market itself. The account-first history it reads carries no time.
+describe('the stored lending positions of one account page', () => {
+  beforeEach(() => { resetCacheForTests() })
+  const position = {
+    pool_address: '0x1b02e051683b5cfac5929c25e84adb26ecf87b38', lb: 14_000_123, total_collateral_base: '5000000000', total_debt_base: '1000000000',
+    available_borrows_base: '2000000000', current_liquidation_threshold: '8000', ltv: '7500', health_factor: '4000000000000000000',
+  }
+
+  it('are read account-first and dated by the winning block', async () => {
+    const asked: string[] = []
+    chain(query => {
+      asked.push(query)
+      if (query.includes('argMax(health_factor')) return [position]
+      if (query.includes('FROM price_data.raw_blocks WHERE block_height IN')) return [{ block_height: 14_000_123, ts: '2026-08-30 10:11:12' }]
+      return undefined
+    })
+    const page = await getAddress(nextAccount())
+    expect(page?.moneyMarket).toMatchObject([{ marketKey: 'core', blockHeight: 14_000_123, timestamp: '2026-08-30 10:11:12', totalDebtBase: '1000000000', healthFactor: '4000000000000000000' }])
+    const read = asked.find(q => q.includes('argMax(health_factor'))
+    expect(read).toContain('FROM price_data.account_money_market_position_history')
+    expect(read).toMatch(/WHERE account_id IN \('0x45544800[0-9a-f]{56}'\)/)
+  })
+
+  it('ask for no block time when nothing is stored', async () => {
+    const asked: string[] = []
+    chain(query => { asked.push(query); return undefined })
+    await getAddress(nextAccount())
+    expect(asked.some(q => q.includes('argMax(health_factor'))).toBe(true)
+    expect(asked.some(q => q.includes('FROM price_data.raw_blocks'))).toBe(false)
   })
 })
 

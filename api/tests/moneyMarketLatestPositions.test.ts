@@ -130,13 +130,13 @@ describe('money-market current-state readers', () => {
     expect(explorerService.match(/FROM price_data\.money_market_latest_positions/g)).toHaveLength(1)
   })
 
-  // Exactly one raw read survives, by necessity: the account-detail fallback picks
-  // ONE winner across a whole alias group (not per holder). The history carry-in reads
-  // the account-first twin like the history buckets do.
-  it('leaves only the read a per-key projection cannot serve', () => {
-    expect(explorerService.match(/FROM price_data\.raw_money_market_positions/g)).toHaveLength(1)
-    // The fallback's seven columns, and the one argMax both history reads take their amounts from.
-    expect(explorerService.match(/\$\{moneyMarketPositionOrderSql\(\)\}/g)).toHaveLength(8)
+  // What a per-key projection cannot serve reads the account-first history: the history's
+  // buckets and carry-in, and the account-detail fallback, which picks ONE winner across
+  // a whole alias group (not per holder).
+  it('never re-aggregates the block-ordered raw table', () => {
+    expect(explorerService).not.toContain('FROM price_data.raw_money_market_positions')
+    // The fallback's six columns, and the one argMax both history reads take their amounts from.
+    expect(explorerService.match(/\$\{moneyMarketPositionOrderSql\(\)\}/g)).toHaveLength(7)
     expect(explorerService).toContain('const newestAmounts = `argMax((total_collateral_base, total_debt_base), ${moneyMarketPositionOrderSql()})`\n')
     // Which amount is which, and the scale of each, is stated nowhere else.
     expect(explorerService).toContain([

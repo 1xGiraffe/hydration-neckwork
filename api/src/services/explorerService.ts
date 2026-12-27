@@ -5520,6 +5520,40 @@ function ahead<T>(read: Promise<T>): Promise<T> {
   return read
 }
 
+interface StoredMmPosition { pool_address: string; lb: number; ts: string; total_collateral_base: string; total_debt_base: string; available_borrows_base: string; current_liquidation_threshold: string; ltv: string; health_factor: string }
+/**
+ * The newest stored position per market over a set of accounts, `accountList` being their
+ * quoted SQL list. Alone among the current-state readers this collapses every account into
+ * ONE row per market, so its winner is chosen across holders and it cannot read the
+ * per-(holder, market) projection. It reads the account-first history, which carries no
+ * time: a position is dated by its block, and raw_blocks holds that block before any
+ * position read at it lands.
+ */
+async function newestStoredPositions(accountList: string): Promise<StoredMmPosition[]> {
+  const rows = await (await client.query({
+    query: `
+      SELECT pool_address,
+             max(block_height) AS lb,
+             argMax(total_collateral_base, ${moneyMarketPositionOrderSql()}) AS total_collateral_base,
+             argMax(total_debt_base, ${moneyMarketPositionOrderSql()}) AS total_debt_base,
+             argMax(available_borrows_base, ${moneyMarketPositionOrderSql()}) AS available_borrows_base,
+             argMax(current_liquidation_threshold, ${moneyMarketPositionOrderSql()}) AS current_liquidation_threshold,
+             argMax(ltv, ${moneyMarketPositionOrderSql()}) AS ltv,
+             argMax(health_factor, ${moneyMarketPositionOrderSql()}) AS health_factor
+      FROM price_data.account_money_market_position_history
+      WHERE account_id IN (${accountList})
+      GROUP BY pool_address`,
+    format: 'JSONEachRow',
+  })).json<Omit<StoredMmPosition, 'ts'>>()
+  if (!rows.length) return []
+  const times = await (await client.query({
+    query: `SELECT block_height, toString(block_timestamp) AS ts FROM price_data.raw_blocks WHERE block_height IN {hs:Array(UInt32)}`,
+    query_params: { hs: rows.map(r => r.lb) }, format: 'JSONEachRow',
+  })).json<{ block_height: number; ts: string }>()
+  const timeOf = new Map(times.map(t => [t.block_height, t.ts]))
+  return rows.map(r => ({ ...r, ts: timeOf.get(r.lb) ?? '' }))
+}
+
 export async function getAddress(addressInput: string, opts: { summary?: boolean } = {}): Promise<AddressDetail | null> {
   const resolved = await resolveRelatedAccounts(addressInput)
   if (!resolved) return null
@@ -5549,25 +5583,7 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     const openingReads = ahead(Promise.all([
       queryAggregatedBalances(list),
       summary ? Promise.resolve(new Map<number, AssetLockBreakdown>()) : queryLockBreakdownsSafe(list),
-      // Alone among the current-state readers this one collapses every related
-      // account into ONE row per market, so its winner is chosen across holders
-      // and it cannot read the per-(holder, market) projection.
-      moneyMarketAccountValuesReady ? Promise.resolve(null) : client.query({
-        query: `
-          SELECT pool_address,
-                 max(block_height) AS lb,
-                 toString(argMax(block_timestamp, ${moneyMarketPositionOrderSql()})) AS ts,
-                 argMax(total_collateral_base, ${moneyMarketPositionOrderSql()}) AS total_collateral_base,
-                 argMax(total_debt_base, ${moneyMarketPositionOrderSql()}) AS total_debt_base,
-                 argMax(available_borrows_base, ${moneyMarketPositionOrderSql()}) AS available_borrows_base,
-                 argMax(current_liquidation_threshold, ${moneyMarketPositionOrderSql()}) AS current_liquidation_threshold,
-                 argMax(ltv, ${moneyMarketPositionOrderSql()}) AS ltv,
-                 argMax(health_factor, ${moneyMarketPositionOrderSql()}) AS health_factor
-          FROM price_data.raw_money_market_positions
-          WHERE account_id IN (${mmList})
-          GROUP BY pool_address`,
-        format: 'JSONEachRow',
-      }),
+      moneyMarketAccountValuesReady ? Promise.resolve([]) : newestStoredPositions(mmList),
       ensureAccountValuePrices(),
     ]))
     // Every read that needs none of the others' rows starts here, at the price
@@ -5595,7 +5611,7 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     void ahead(farmRewardSnapshot([...related]))
     void ahead(mmIncentiveSnapshot(mmH160s))
 
-    const [balanceRows, lockBreakdowns, mmRes, prices] = await openingReads
+    const [balanceRows, lockBreakdowns, mmRows, prices] = await openingReads
     const rawBalances = valueAccountBalances(balanceRows, prices)
     // Wallet-held pool shares double as LP display rows (see stableswapLpPositions) —
     // captured before the fold below hides them behind their underlying.
@@ -5603,7 +5619,6 @@ export async function getAddress(addressInput: string, opts: { summary?: boolean
     let balances: AddressBalance[] = foldShareBalances(rawBalances)
 
     // Latest indexed position per market (pool_address). Unknown pools are ignored.
-    const mmRows = mmRes ? await mmRes.json<{ pool_address: string; lb: number; ts: string; total_collateral_base: string; total_debt_base: string; available_borrows_base: string; current_liquidation_threshold: string; ltv: string; health_factor: string }>() : []
     const storedByMarket = new Map<string, MoneyMarketPosition>()
     for (const r of mmRows) {
       if (r.total_collateral_base === '0' && r.total_debt_base === '0') continue
