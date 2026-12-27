@@ -4,6 +4,11 @@ import type { ClickHouseClient } from '../src/db/client.ts'
 
 const account = `0x${'a1'.repeat(32)}`
 const HEAD = 10_000
+let filed = 0
+vi.mock('../src/db/accountSwapQueue.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/db/accountSwapQueue.ts')>(),
+  swapsFiledHead: () => filed,
+}))
 
 // The first page asked for after a mark moved is built from the snapshot the move
 // superseded, and may lack the row the mark moved for. Nothing moves the mark again when
@@ -12,6 +17,9 @@ describe('an activity page that may lack a row at its mark', () => {
   let now = 1_000_000_000
   const pass = (ms: number) => vi.setSystemTime(now += ms)
   let mark: number
+  // Swaps queued and not filed yet, and a statement that cannot be answered.
+  let waitingSwaps = 0
+  let failing: string | null = null
   let asked: string[]
   let service: typeof import('../src/services/explorerService.ts')
 
@@ -20,13 +28,17 @@ describe('an activity page that may lack a row at its mark', () => {
     vi.useFakeTimers({ toFake: ['Date'], now })
     mark = HEAD - 500
     asked = []
+    waitingSwaps = 0
+    filed = 0
+    failing = null
     service = await import('../src/services/explorerService.ts')
     const client = {
       query: async ({ query }: { query: string }) => {
         asked.push(query)
+        if (failing && query.includes(failing)) throw new Error('unavailable')
         const rows = query.includes('raw_ingestion_state') ? [{ head: HEAD }]
           : query.includes('account_activity_bounds') ? [{ w: mark }]
-            : query.includes('account_swap_activity_queue') ? [{ n: 0 }] : []
+            : query.includes('account_swap_activity_queue') ? [{ n: waitingSwaps }] : []
         return { json: async () => rows }
       },
     } as unknown as ClickHouseClient
@@ -99,6 +111,51 @@ describe('an activity page that may lack a row at its mark', () => {
     expect(once).toBeGreaterThan(before)
     // The snapshot now stands at the mark: a page read next is finished at once.
     expect((await read()).unfinished).toBe(false)
+  })
+
+  // An alert is sent once: a row of a block the page is not whole for may still change.
+  describe('read to settle', () => {
+    async function settled(): Promise<number | null> {
+      let whole: number | null = null
+      await service.getAddressActivity(account, 'xcm', 25, 0, undefined, {}, undefined, undefined, { settle: true, onUnfinished: block => { whole = block } })
+      return whole
+    }
+
+    it('waits for the snapshot the mark superseded', async () => {
+      await settled()
+      pass(200_000)
+      mark = HEAD - 100
+      const snapshots = asked.filter(q => q.includes('raw_xcm_activity')).length
+      expect(await settled()).toBeNull()
+      const once = asked.filter(q => q.includes('raw_xcm_activity')).length - snapshots
+      expect(once).toBeGreaterThan(0)
+      // The one re-read the page starts anyway, joined.
+      await refreshed()
+      pass(3_000)
+      expect((await read()).unfinished).toBe(false)
+      expect(asked.filter(q => q.includes('raw_xcm_activity')).length - snapshots).toBe(once)
+    })
+
+    it('says up to which block it is whole when that cannot be read', async () => {
+      await settled()
+      pass(200_000)
+      mark = HEAD - 100
+      failing = 'raw_xcm_activity'
+      expect(await settled()).toBe(HEAD - 500)
+    })
+
+    it('is whole up to the block whose swaps are filed', async () => {
+      waitingSwaps = 1
+      expect(await settled()).toBe(0)
+      filed = HEAD - 520
+      pass(5_000)
+      expect(await settled()).toBe(HEAD - 520)
+      // A reader of the page is not told: its mark moves when they are.
+      expect((await read()).unfinished).toBe(false)
+      waitingSwaps = 0
+      pass(5_000)
+      expect(await settled()).toBeNull()
+    })
   })
 
   it('tells the browser and keeps shared caches to a second', async () => {

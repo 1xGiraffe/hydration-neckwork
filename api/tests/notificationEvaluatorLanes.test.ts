@@ -19,6 +19,8 @@ const scopeLogComment = (): string | undefined =>
 const activityCalls: ActivityCall[] = []
 let activityRows: Record<string, unknown>[] = []
 let failAddress: string | null = null
+// The block a watched account's page is whole up to, when it says so.
+let wholeTo: number | null = null
 let failRecent: ((filters: Record<string, unknown>) => boolean) | null = null
 // The batched activity check, for the tests that drive it: the addresses it names as
 // holding something, or null for the real one (which vouches for nothing here).
@@ -34,7 +36,8 @@ vi.mock('../src/services/explorerService.ts', async importOriginal => {
       const above = scopesAbove([...scopes.values()].map(s => s.address), floor)
       return new Set([...scopes].filter(([, s]) => above.includes(s.address)).map(([key]) => key))
     },
-    getAddressActivity: async (address: string, type: string, _limit: number, _offset: number, action?: string, filters?: Record<string, unknown>, since?: string) => {
+    getAddressActivity: async (address: string, type: string, _limit: number, _offset: number, action?: string, filters?: Record<string, unknown>, since?: string, _to?: string, opts?: { settle?: boolean; onUnfinished?: (wholeTo: number) => void }) => {
+      if (opts?.settle && wholeTo != null) opts.onUnfinished?.(wholeTo)
       activityCalls.push({ kind: 'address', address, type, action, filters, from: since })
       if (failAddress != null && address === failAddress) throw new Error('Field value too long')
       return activityRows
@@ -109,6 +112,7 @@ const trade = (blockHeight: number, eventIndex: number, valueUsd: number, assetI
 
 beforeEach(async () => {
   resetEvaluatorForTests()
+  wholeTo = null
   resetDeliveryStateForTests()
   timeline.length = 0
   activityCalls.length = 0
@@ -330,6 +334,48 @@ describe('activity source fan-out', () => {
     activityCalls.length = 0
     await runEvaluatorTick()
     expect(activityCalls.map(c => c.logComment)).toEqual(['notifications:large-trade'])
+  })
+
+  // In a block the page is not whole for, a swap still reads as the transfers it made, under
+  // another identity than the swap's: sent, it would be told twice.
+  it('matches a watched account up to the block its page is whole for, and waits two ticks for the rest', async () => {
+    await createRule(OWNER, { kind: 'account-activity', params: { address: `0x${'42'.repeat(20)}` } })
+    await runEvaluatorTick()                       // seeds at 1000
+    const cursor = () => evaluatorCursors()['account-activity']
+    const alerts = () => inbox().map(r => r.block_height)
+    setHead(1_004)
+    activityRows = [{ ...trade(1_004, 2, 50), type: 'transfer' }, trade(1_002, 1, 50)]
+    wholeTo = 1_003
+    await runEvaluatorTick()
+    expect(alerts()).toEqual([1_002])
+    expect(cursor()).toBe(1_000)
+    expect(evaluatorCounters().unfinishedGroups).toBe(1)
+    wholeTo = null
+    activityRows = [trade(1_004, 3, 50), trade(1_002, 1, 50)]
+    await runEvaluatorTick()
+    expect(alerts()).toEqual([1_002, 1_004])
+    expect(cursor()).toBe(1_004)
+
+    // A page that stays unfinished is matched as it is from the third tick on.
+    setHead(1_006)
+    activityRows = [trade(1_006, 1, 50)]
+    wholeTo = 1_005
+    await runEvaluatorTick()
+    await runEvaluatorTick()
+    expect(alerts()).toEqual([1_002, 1_004])
+    expect(cursor()).toBe(1_004)
+    await runEvaluatorTick()
+    expect(alerts()).toEqual([1_002, 1_004, 1_006])
+    expect(cursor()).toBe(1_006)
+    // Once finished, the next one waits anew.
+    setHead(1_007)
+    wholeTo = null
+    await runEvaluatorTick()
+    setHead(1_008)
+    activityRows = [trade(1_008, 1, 50)]
+    wholeTo = 1_007
+    await runEvaluatorTick()
+    expect(alerts()).toHaveLength(3)
   })
 
   // The cap bounds one tick; the rotation is what keeps the groups it skipped

@@ -7,7 +7,7 @@ import {
   accountRef, activityRowMatchesAction, activityTypeMatchesFamily, assetIdFromMmAddress, blockFloorBound, ensurePrices,
   activityScopesAbove, getAddressActivity, getListTagActivity, getMarketHealthFactor, getRecentActivity, getTagActivity, isIntentFillAction,
   mmMarketByKey, mmReserveIdsForAsset,
-  type AccountRef, type ActivityRow,
+  type AccountRef, type ActivityPageOptions, type ActivityRow,
   type ActivityScope,
 } from '../services/explorerService.ts'
 import { capChangesInWindow, capIsFull, moneyMarketCapStates, tokenAmount, type CapChange, type ReserveCapState } from '../services/moneyMarketCaps.ts'
@@ -1530,7 +1530,7 @@ export function renderDigest(rule: NotificationRule, entries: readonly RenderInp
 const counters = {
   ticks: 0, errors: 0, seeded: 0, skippedBlocks: 0, truncatedPages: 0,
   matches: 0, delivered: 0, coalesced: 0, cooldownSuppressed: 0,
-  deferredGroups: 0, quietGroups: 0, quietCheckFailures: 0, failedGroups: 0, sourceFetches: 0, digested: 0, outboundDuplicates: 0,
+  deferredGroups: 0, unfinishedGroups: 0, quietGroups: 0, quietCheckFailures: 0, failedGroups: 0, sourceFetches: 0, digested: 0, outboundDuplicates: 0,
 }
 export function evaluatorCounters(): Readonly<typeof counters> { return { ...counters } }
 // When the last tick STARTED and the live head it read — the stall signals the
@@ -1873,6 +1873,7 @@ export function resetEvaluatorForTests(): void {
   void stopNotificationEvaluator()
   client = null
   inFlight = false
+  unfinishedTicks.clear()
   tick = 0
   lastSecurityGeneration = -1
   lastSendAtMs.clear()
@@ -2243,7 +2244,7 @@ function activitySourceKey(rule: NotificationRule): string | null {
 async function fetchTargetActivity(
   target: RuleParams['account-activity']['target'], viewer: string,
   limit: number, filters: { min?: number; unit?: 'usd' }, type = 'all',
-  opts: { revenue?: boolean } = { revenue: false },
+  opts: Pick<ActivityPageOptions, 'revenue' | 'settle' | 'onUnfinished'> = { revenue: false },
   since?: string,
 ): Promise<ActivityRow[] | null> {
   switch (target.kind) {
@@ -2303,8 +2304,7 @@ async function liquidationMatches(
   })
 }
 
-async function accountActivityMatches(rules: NotificationRule[], window: BlockWindow, budget: FetchBudget): Promise<{ matches: RuleMatch[]; groups: GroupVisit }> {
-  const bounds = await windowDayBounds(window)
+function accountActivityGroups(rules: readonly NotificationRule[]): Map<string, NotificationRule[]> {
   const groups = new Map<string, NotificationRule[]>()
   for (const rule of rules) {
     const key = activitySourceKey(rule)
@@ -2312,47 +2312,87 @@ async function accountActivityMatches(rules: NotificationRule[], window: BlockWi
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key)!.push(rule)
   }
+  return groups
+}
+
+async function accountActivityMatches(rules: NotificationRule[], window: BlockWindow, budget: FetchBudget): Promise<{ matches: RuleMatch[]; groups: GroupVisit }> {
+  const bounds = await windowDayBounds(window)
+  const groups = accountActivityGroups(rules)
   const quiet = await quietActivityGroups(groups, window)
-  return visitGroups('account-activity', groups, budget, async group => {
-    const params = group.map(r => r.params as RuleParams['account-activity'])
-    // The type and the action cannot be merged — two rules can name different
-    // families — but a USD floor can: when EVERY rule in the group has one, the
-    // page is fetched at the lowest of them, which cannot hide a match and keeps
-    // a busy target from saturating the page with rows nobody subscribed to.
-    const floors = params.map(p => p.minUsd)
-    const min = floors.every(f => f != null) ? Math.min(...floors as number[]) : null
-    const filters = min == null ? {} : { min, unit: 'usd' as const }
-    const rows = await fetchActivityPage(limit => fetchTargetActivity(params[0].target, group[0].accountId, limit, filters, 'all', { revenue: false }, bounds?.from), window)
-    const matches = evaluateAccountActivity(rows, group, window)
-    // NOTIFICATIONS_DEBUG=1 prints what a group's page actually contained for the
-    // window it was matched against — the one thing no unit test can show, because
-    // the page is only as fresh as the moment the lane asked for it. The watched
-    // target is a rule parameter, so only its kind and the group's digest (the
-    // same one a failure line carries) are printed — and COUNTS only: a block height
-    // of the watched account's activity (the window's, a row's) narrows the account
-    // down to a handful of candidates, so no height is logged.
-    if (process.env.NOTIFICATIONS_DEBUG === '1') {
-      const inWin = rows.filter(r => r.blockHeight > window.from && r.blockHeight <= window.to)
-      const groupKey = activitySourceKey(group[0])
-      const inWindowTypes: Record<string, number> = {}
-      for (const r of inWin) {
-        const t = `${r.type}${(r as { otcAction?: string }).otcAction ? ':' + (r as { otcAction?: string }).otcAction : ''}`
-        inWindowTypes[t] = (inWindowTypes[t] ?? 0) + 1
-      }
-      console.log('[notifications:debug] account-activity group', JSON.stringify({
-        target: params[0].target.kind,
-        group: groupKey == null ? null : groupDigest('account-activity', groupKey),
-        windowBlocks: window.to - window.from,
-        rows: rows.length,
-        aboveWindow: rows.filter(r => r.blockHeight > window.to).length,
-        belowWindow: rows.filter(r => r.blockHeight <= window.from).length,
-        inWindow: inWin.length,
-        inWindowTypes,
-        matches: matches.length,
-      }))
-    }
-    return matches
+  for (const key of unfinishedTicks.keys()) if (!groups.has(key) || quiet.has(key)) unfinishedTicks.delete(key)
+  const unfinished = new Set<string>()
+  const { matches, groups: visit } = await visitGroups('account-activity', groups, budget, async group => {
+    const key = activitySourceKey(group[0])!
+    const waited = unfinishedTicks.get(key) ?? 0
+    const read = await accountGroupMatches(group, window, bounds, waited < UNFINISHED_TICKS)
+    if (read.unfinished) unfinishedTicks.set(key, waited + 1)
+    else unfinishedTicks.delete(key)
+    if (read.unfinished && waited < UNFINISHED_TICKS) unfinished.add(key)
+    return read.matches
   }, quiet)
+  counters.unfinishedGroups += unfinished.size
+  return { matches, groups: { all: visit.all, visited: visit.visited.filter(key => !unfinished.has(key)) } }
+}
+
+// How many ticks in a row a target's newest blocks may wait for its page to be whole for
+// them, and how many each target has waited. Past that they are matched as the page has
+// them: an alert that reads wrong is better than none while the filing stands still.
+const UNFINISHED_TICKS = 2
+const unfinishedTicks = new Map<string, number>()
+
+/**
+ * One watched target's page, matched against every rule on it.
+ *
+ * In a block the page is not whole for (ActivityPageOptions.settle) a row can still change
+ * its kind, and with it its identity: a swap reads as the transfers it made until it is
+ * filed, and would be told twice. So those blocks are left out, unless `wait` is off, and
+ * reported: the target is kept unvisited, which holds its cursor, and the next tick
+ * matches them.
+ */
+async function accountGroupMatches(
+  group: NotificationRule[], window: BlockWindow, bounds: { from: string } | null, wait = true,
+): Promise<{ matches: RuleMatch[]; unfinished: boolean }> {
+  const params = group.map(r => r.params as RuleParams['account-activity'])
+  // The type and the action cannot be merged — two rules can name different
+  // families — but a USD floor can: when EVERY rule in the group has one, the
+  // page is fetched at the lowest of them, which cannot hide a match and keeps
+  // a busy target from saturating the page with rows nobody subscribed to.
+  const floors = params.map(p => p.minUsd)
+  const min = floors.every(f => f != null) ? Math.min(...floors as number[]) : null
+  const filters = min == null ? {} : { min, unit: 'usd' as const }
+  let wholeTo = Infinity
+  const opts = { revenue: false, settle: true, onUnfinished: (block: number) => { wholeTo = Math.min(wholeTo, block) } }
+  const rows = await fetchActivityPage(limit => fetchTargetActivity(params[0].target, group[0].accountId, limit, filters, 'all', opts, bounds?.from), window)
+  const unfinished = wholeTo < window.to
+  const matches = evaluateAccountActivity(rows, group, unfinished && wait ? { from: window.from, to: Math.max(window.from, wholeTo) } : window)
+  // NOTIFICATIONS_DEBUG=1 prints what a group's page actually contained for the
+  // window it was matched against — the one thing no unit test can show, because
+  // the page is only as fresh as the moment the lane asked for it. The watched
+  // target is a rule parameter, so only its kind and the group's digest (the
+  // same one a failure line carries) are printed — and COUNTS only: a block height
+  // of the watched account's activity (the window's, a row's) narrows the account
+  // down to a handful of candidates, so no height is logged.
+  if (process.env.NOTIFICATIONS_DEBUG === '1') {
+    const inWin = rows.filter(r => r.blockHeight > window.from && r.blockHeight <= window.to)
+    const groupKey = activitySourceKey(group[0])
+    const inWindowTypes: Record<string, number> = {}
+    for (const r of inWin) {
+      const t = `${r.type}${(r as { otcAction?: string }).otcAction ? ':' + (r as { otcAction?: string }).otcAction : ''}`
+      inWindowTypes[t] = (inWindowTypes[t] ?? 0) + 1
+    }
+    console.log('[notifications:debug] account-activity group', JSON.stringify({
+      target: params[0].target.kind,
+      group: groupKey == null ? null : groupDigest('account-activity', groupKey),
+      windowBlocks: window.to - window.from,
+      rows: rows.length,
+      aboveWindow: rows.filter(r => r.blockHeight > window.to).length,
+      belowWindow: rows.filter(r => r.blockHeight <= window.from).length,
+      inWindow: inWin.length,
+      inWindowTypes,
+      matches: matches.length,
+    }))
+  }
+  return { matches, unfinished }
 }
 
 // The groups whose target certainly has no row inside the window: one batched read of
@@ -2367,14 +2407,7 @@ async function accountActivityMatches(rules: NotificationRule[], window: BlockWi
 // and every group when the check fails are read as if there were no check.
 async function quietActivityGroups(groups: ReadonlyMap<string, NotificationRule[]>, window: BlockWindow): Promise<ReadonlySet<string>> {
   try {
-    const scopes = new Map<string, ActivityScope>()
-    for (const [key, group] of groups) {
-      const { target } = group[0].params as RuleParams['account-activity']
-      scopes.set(key, target.kind === 'address' ? { kind: 'address', address: target.address }
-        : target.kind === 'tag' ? { kind: 'tag', tagId: target.tagId }
-          : { kind: 'members', members: resolveActivityTarget(group[0].accountId, target)?.members ?? [] })
-    }
-    const above = await activityScopesAbove(scopes, window.from)
+    const above = await activityScopesAbove(activityGroupScopes(groups), window.from)
     return new Set([...groups.keys()].filter(key => !above.has(key)))
   } catch (err) {
     // Not a lane failure: the lane reads every group's page instead. The error's class
@@ -2383,6 +2416,18 @@ async function quietActivityGroups(groups: ReadonlyMap<string, NotificationRule[
     console.error(`[notifications] activity check failed; every group is read: ${describeError(err)}`)
     return new Set()
   }
+}
+
+/** The account set behind each group, as the batched check asks for it. */
+function activityGroupScopes(groups: ReadonlyMap<string, NotificationRule[]>): Map<string, ActivityScope> {
+  const scopes = new Map<string, ActivityScope>()
+  for (const [key, group] of groups) {
+    const { target } = group[0].params as RuleParams['account-activity']
+    scopes.set(key, target.kind === 'address' ? { kind: 'address', address: target.address }
+      : target.kind === 'tag' ? { kind: 'tag', tagId: target.tagId }
+        : { kind: 'members', members: resolveActivityTarget(group[0].accountId, target)?.members ?? [] })
+  }
+  return scopes
 }
 
 // One fetch per ASSET, at the lowest floor any of that asset's rules asked for —

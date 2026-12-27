@@ -143,7 +143,7 @@ describe('a scoped page is held past its backstop only when nothing under its ke
     expect(scoped).toContain('const page = await cachedFor(key, async () => {')
     // Revenue moves with a derivation cycle, not with the mark: only a page without it.
     expect(scoped).toContain('const settled = opts.revenue === false && filters.minRevenue == null && await activityWatermarkSettled(mark)')
-    expect(scoped.indexOf('await activityWatermarkSettled(mark)')).toBeLessThan(scoped.indexOf('await getAccountActivity('))
+    expect(scoped.indexOf('await activityWatermarkSettled(mark)')).toBeLessThan(scoped.indexOf('await build()'))
     expect(scoped).toContain('getAccountActivity(accounts, limit, type, offset, action, filters, from, to, opts, provenance)')
     expect(scoped).toContain('scopedActivityPageTtlMs({ settled, mark, provenance, rows, dated: Boolean(window) })')
     // The member set is part of the key, so a membership edit is a new key at once.
@@ -160,7 +160,9 @@ describe('a scoped page is held past its backstop only when nothing under its ke
   // The page shape that is held is the one the account-activity lane asks for, which is
   // where the re-reads came from; the liquidation lane asks with revenue and keeps 30s.
   it('is the page the account-activity lane reads', () => {
-    expect(bodyOf(evaluator, 'async function accountActivityMatches')).toContain("'all', { revenue: false }")
+    const lane = bodyOf(evaluator, 'async function accountGroupMatches')
+    expect(lane).toContain('const opts = { revenue: false, settle: true,')
+    expect(lane).toContain("filters, 'all', opts,")
     expect(bodyOf(evaluator, 'async function liquidationMatches')).toContain("'mm', { revenue: true }")
   })
 })

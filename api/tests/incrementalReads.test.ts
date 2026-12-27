@@ -295,7 +295,7 @@ describe('notification lanes read the scoped feed from the window’s first day'
     const fetch = body(evaluator, 'async function fetchTargetActivity(')
     expect(fetch.match(/filters, since, undefined, opts\)/g)).toHaveLength(3)
     expect(body(evaluator, 'async function accountActivityMatches(')).toContain('const bounds = await windowDayBounds(window)')
-    expect(evaluator).toContain("fetchTargetActivity(params[0].target, group[0].accountId, limit, filters, 'all', { revenue: false }, bounds?.from)")
+    expect(evaluator).toContain("fetchTargetActivity(params[0].target, group[0].accountId, limit, filters, 'all', opts, bounds?.from)")
     expect(evaluator).toContain("fetchTargetActivity(target, group[0].accountId, limit, {}, 'mm', { revenue: true }, bounds?.from)")
   })
 })

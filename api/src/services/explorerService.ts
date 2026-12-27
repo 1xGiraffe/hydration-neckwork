@@ -4,7 +4,7 @@ import { NEAR_WORMHOLE_CHAIN_ID, nearAccountUrl, nearArrivalOrigin, nearRecipien
 import { ZEC_GATEWAY, ZEC_WITHDRAW_TOPIC, ZecGatewayStore, decodeZecWithdrawal, isWithdrawalSend, type ZecGatewaySend, type ZecWithdrawal } from './zecGateway.ts'
 import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { chunkByParamBytes, inChunkedSql, mapParamChunks } from '../db/queryParams.ts'
-import { liveSwapsFiled } from '../db/accountSwapQueue.ts'
+import { liveSwapsFiled, swapsFiledHead } from '../db/accountSwapQueue.ts'
 import { rayMul, settledAmount } from './aaveMath.ts'
 import { onBehalfActorsFor } from './onBehalfActors.ts'
 import { liquidationContexts, liquidationEventKey, type LiquidationContextEvent } from './mmLiquidationContext.ts'
@@ -22663,7 +22663,13 @@ function activityReadFailure(error: unknown): Error {
 //
 // `onUnfinished` hears that a scoped page may lack a row of a moment ago, and that asking
 // again shortly answers with it (scopedActivityPageTtlMs). It changes nothing in the page.
-export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean; onUnfinished?: () => void }
+// It is told the block the page is whole up to.
+//
+// `settle` is for a reader that acts on a scoped page once and cannot take it back (an
+// alert): in a block the page is not whole for, a swap still reads as the transfers it
+// made. It waits, for a moment, for the re-read a superseded snapshot is due, and hears
+// onUnfinished as well while the newest block's swaps are not filed.
+export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean; settle?: boolean; onUnfinished?: (wholeTo: number) => void }
 
 // The part of a page's cache key the options decide. Every option that changes what
 // a page holds is in it: revenue enrichment, the forward-only window and the
@@ -31961,8 +31967,12 @@ async function swapsFiledTo(height: number): Promise<boolean> {
   return drained
 }
 
-// The cached pages that may lack a row at or below their mark, for whoever answers with one.
-const unfinishedActivityPages = new WeakSet<ActivityRow[]>()
+// The cached pages that may lack a row at or below their mark, and the block each is whole
+// up to, for whoever answers with one.
+const unfinishedActivityPages = new WeakMap<ActivityRow[], number>()
+// How long a page read to `settle` waits for its snapshot. The read is well under a second
+// for nearly every scope; one that takes longer goes on, and serves the next asking.
+const SETTLE_WAIT_MS = 3_000
 async function getScopedAccountActivity(
   accounts: string[],
   cacheScope: string,
@@ -31994,12 +32004,24 @@ async function getScopedAccountActivity(
     // the build reads (the drain inserts its rows before it moves its cursor).
     const settled = opts.revenue === false && filters.minRevenue == null && await activityWatermarkSettled(mark)
     const provenance: ActivityPageProvenance = {}
-    const rows = await getAccountActivity(accounts, limit, type, offset, action, filters, from, to, opts, provenance)
+    const build = () => getAccountActivity(accounts, limit, type, offset, action, filters, from, to, opts, provenance)
+    let rows = await build()
+    if (opts.settle && !builtAtWatermark(provenance.generation, mark)) {
+      // The re-read the build has just started behind itself, joined.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const refreshed = supersededSnapshotRefreshed(accounts, normalizeActivityTypeKey(type), from, to).catch(() => undefined)
+      await Promise.race([refreshed, new Promise(resolve => { timer = setTimeout(resolve, SETTLE_WAIT_MS) })])
+      clearTimeout(timer)
+      rows = await build()
+    }
     const ttlMs = scopedActivityPageTtlMs({ settled, mark, provenance, rows, dated: Boolean(window) })
-    if (ttlMs === UNFINISHED_ACTIVITY_PAGE_MS) unfinishedActivityPages.add(rows)
+    if (ttlMs === UNFINISHED_ACTIVITY_PAGE_MS) unfinishedActivityPages.set(rows, provenance.generation ?? 0)
     return { value: rows, ttlMs }
   })
-  if (unfinishedActivityPages.has(page)) opts.onUnfinished?.()
+  const wholeTo = Math.min(unfinishedActivityPages.get(page) ?? Infinity,
+    // Half a block under its height the mark waits for swaps, and so may blocks before it.
+    opts.settle && !Number.isInteger(mark) ? Math.min(Math.floor(mark), Math.max(swapsFiledHead(), swapsDrainedTo)) : Infinity)
+  if (wholeTo < Infinity) opts.onUnfinished?.(wholeTo)
   return page
 }
 
