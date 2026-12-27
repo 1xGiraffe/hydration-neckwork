@@ -35,7 +35,7 @@ import { reconcileCandleVolume } from '../utils/reconcile'
 import { candleVolume, formatVolumeAxis, formatVolumeReadout } from '../utils/volume'
 import { pairKeyString } from '../utils/pairs'
 import { candleEndTimestamp, previousCandleRange, recentCandleRange } from '../utils/candleTime'
-import { headStreamHealthy, subscribeHead } from '../live'
+import { headStreamHealthy, subscribeCrossPair, subscribeHead } from '../live'
 import { useModalShell } from '../hooks/useModalShell'
 import AccountPill, { AccountIcon } from './AccountPill'
 import { accountText } from '../utils/account'
@@ -335,6 +335,10 @@ export default function Chart({
   const initialLoadAbortRef = useRef<AbortController | null>(null)
   const loadMoreAbortRef = useRef<AbortController | null>(null)
   const livePollAbortRef = useRef<AbortController | null>(null)
+  // A push that lands while a candle request runs: that request may have been
+  // answered before the block, so the poll runs once more after it.
+  const repollRef = useRef(false)
+  const pollRef = useRef<(() => void) | null>(null)
   const inspectionAbortRef = useRef<AbortController | null>(null)
   const volumeDetailsAbortRef = useRef<AbortController | null>(null)
   const activeDataScopeRef = useRef<string | null>(dataScopeKey)
@@ -430,8 +434,8 @@ export default function Chart({
     }
   }, [abortCandleRequests, dataScopeKey])
 
-  const fetchData = useCallback(async (from: number, to: number, signal?: AbortSignal) => {
-    return fetchCandles({ baseId, quoteId, interval, from, to, quoteAsset }, signal)
+  const fetchData = useCallback(async (from: number, to: number, signal?: AbortSignal, live = false) => {
+    return fetchCandles({ baseId, quoteId, interval, from, to, quoteAsset, live }, signal)
   }, [baseId, quoteId, quoteAsset, interval])
 
   // The price axis is canvas-drawn inside the chart, so only the chart can
@@ -1093,6 +1097,7 @@ export default function Chart({
     }).finally(() => {
       if (initialLoadAbortRef.current === controller) {
         initialLoadAbortRef.current = null
+        if (repollRef.current) pollRef.current?.()
       }
     })
 
@@ -1108,6 +1113,7 @@ export default function Chart({
   useEffect(() => {
     const poll = async () => {
       if (initialLoadAbortRef.current != null || livePollAbortRef.current != null) return
+      repollRef.current = false
 
       const now = Math.floor(Date.now() / 1000)
       const currentData = allDataRef.current
@@ -1119,7 +1125,7 @@ export default function Chart({
       livePollAbortRef.current = controller
 
       try {
-        const recent = await fetchData(range.from, range.to, controller.signal)
+        const recent = await fetchData(range.from, range.to, controller.signal, true)
         if (controller.signal.aborted || activeDataScopeRef.current !== requestScope) return
         if (recent.length === 0) {
           if (allDataRef.current.length === 0) setLoadError(null)
@@ -1152,22 +1158,34 @@ export default function Chart({
       } finally {
         if (livePollAbortRef.current === controller) {
           livePollAbortRef.current = null
+          if (repollRef.current) void poll()
         }
       }
     }
+    pollRef.current = () => { void poll() }
 
     // A pushed head means new candles may exist RIGHT NOW; the interval keeps
     // running as the fallback but skips its tick while the stream is healthy —
     // with a live stream, requests happen only when a block actually lands.
-    const unsubscribeHead = subscribeHead(() => { void poll() })
+    const onPush = () => {
+      repollRef.current = true
+      void poll()
+    }
+    // A cross pair is also priced from what the raw pipeline writes; a dollar pair
+    // follows the price head alone.
+    const unsubscribeHead = pairVolume
+      ? subscribeCrossPair(onPush, () => allDataRef.current.at(-1)?.priceSource === 'route')
+      : subscribeHead(onPush)
     const timer = window.setInterval(() => { if (!headStreamHealthy()) void poll() }, POLL_INTERVAL_MS)
     return () => {
       unsubscribeHead()
       window.clearInterval(timer)
       livePollAbortRef.current?.abort()
       livePollAbortRef.current = null
+      repollRef.current = false
+      pollRef.current = null
     }
-  }, [applyLiveTail, dataScopeKey, fetchData, interval, replaceAllData, restoreVisibleRange, showLatestCandles])
+  }, [applyLiveTail, dataScopeKey, fetchData, interval, pairVolume, replaceAllData, restoreVisibleRange, showLatestCandles])
 
   // Countdown line on the price axis
   useEffect(() => {

@@ -287,9 +287,10 @@ export async function settledVolumeHead(client: ClickHouseClient, settled: Price
 /**
  * The price head a tail is built to and, where the reader calls buckets closed, the
  * head it does so by (settledVolumeHead). Legs land after their block's prices: a
- * build that lacked some must not answer once they are settled.
+ * build that lacked some must not answer once they are settled. Readers that name no
+ * time share one tail per pair of blocks.
  */
-export interface PairVolumeHead extends PriceHead { settled?: PriceHead }
+export interface PairVolumeHead extends PriceHead { settled?: { block: number; time?: number } }
 
 /**
  * Every pair's volume past the fold's last hour, up to the head block's time —
@@ -298,7 +299,7 @@ export interface PairVolumeHead extends PriceHead { settled?: PriceHead }
  * LIVE_TAIL_MAX_SECONDS).
  */
 function liveTail(client: ClickHouseClient, head: PairVolumeHead): Promise<LiveTail> {
-  return cached(`pair-volume:tail:h${head.block}${head.settled ? `:s${head.settled.block}-${head.settled.time}` : ''}`, 30_000, async () => {
+  return cached(`pair-volume:tail:h${head.block}${head.settled ? `:s${head.settled.block}${head.settled.time == null ? '' : `-${head.settled.time}`}` : ''}`, 30_000, async () => {
     const from = Math.max(await storedThrough(client, head.time), tailReach(head.time))
     if (from > head.time) return { from, rows: [] }
     const res = await client.query({

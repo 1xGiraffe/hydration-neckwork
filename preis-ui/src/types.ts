@@ -79,6 +79,8 @@ export interface ApiCandle {
   pairVolumeUsd?: number
   pairVolumeBase?: number
   pairVolumeQuote?: number
+  // Asset pairs only: 'route' where the pair's on-chain trade route priced the candle.
+  priceSource?: 'route' | 'usd-ratio' | 'usd-ratio-fallback'
 }
 
 export const INTERVALS = ['5min', '15min', '30min', '1h', '4h', '1d', '1w', '1M'] as const

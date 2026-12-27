@@ -1,30 +1,66 @@
 import { describe, expect, it } from 'vitest'
-import { HEAD_SILENCE_LIMIT_MS, headStreamFresh, parseHeadEvent } from '../src/live'
+import { crossPairRefetchGate, HEAD_SILENCE_LIMIT_MS, headStreamFresh, parseHeads } from '../src/live'
 
 // A pushed head only counts when it advances: reconnects replay the current
-// head, which must not re-trigger the chart's candle poll. preis follows the
-// MAIN (price indexer) watermark — the raw head advances before candles for
-// that block can exist.
-describe('parseHeadEvent', () => {
-  it('follows the main watermark, not the raw head', () => {
-    expect(parseHeadEvent('{"head":13488202,"main":13488200}', 13488199)).toBe(13488200)
-    // raw advanced but main did not — no refetch, the candles are not there yet
-    expect(parseHeadEvent('{"head":13488205,"main":13488200}', 13488200)).toBeNull()
+// heads, which must not re-trigger the chart's candle poll.
+describe('parseHeads', () => {
+  const at = (price: number, raw: number) => ({ price, raw })
+
+  it('reads the price head and the raw head apart', () => {
+    expect(parseHeads('{"head":13488202,"main":13488200}', at(13488199, 13488199))).toEqual(at(13488200, 13488202))
+    expect(parseHeads('{"head":13488205,"main":13488200}', at(13488200, 13488202))).toEqual(at(13488200, 13488205))
   })
 
-  it('falls back to head when main is absent', () => {
-    expect(parseHeadEvent('{"head":13488200}', 13488199)).toBe(13488200)
+  it('counts head for both when main is absent', () => {
+    expect(parseHeads('{"head":13488200}', at(13488199, 13488199))).toEqual(at(13488200, 13488200))
   })
 
-  it('ignores replayed or regressed heads', () => {
-    expect(parseHeadEvent('{"head":13488201,"main":13488200}', 13488200)).toBeNull()
-    expect(parseHeadEvent('{"head":13488199}', 13488200)).toBeNull()
+  it('ignores replayed heads and never steps back', () => {
+    expect(parseHeads('{"head":13488201,"main":13488200}', at(13488200, 13488201))).toBeNull()
+    expect(parseHeads('{"head":13488199}', at(13488200, 13488200))).toBeNull()
+    expect(parseHeads('{"head":13488203,"main":13488199}', at(13488200, 13488201))).toEqual(at(13488200, 13488203))
   })
 
   it('ignores malformed frames', () => {
-    expect(parseHeadEvent('not json', 0)).toBeNull()
-    expect(parseHeadEvent('{"head":"soon"}', 0)).toBeNull()
-    expect(parseHeadEvent('{}', 0)).toBeNull()
+    for (const data of ['not json', '{"head":"soon"}', '{}']) expect(parseHeads(data, at(0, 0))).toBeNull()
+  })
+})
+
+// Two pipelines feed a cross-pair chart. A block is worth one request once both have
+// written it, and never waits longer than the next price push.
+describe('crossPairRefetchGate', () => {
+  /** The refetches a run of [price, raw] heads causes. */
+  const run = (routePriced: boolean, start: [number, number], ...frames: Array<[number, number]>) => {
+    const due = crossPairRefetchGate({ price: start[0], raw: start[1] })
+    let seen = start[0]
+    return frames.map(([price, raw]) => {
+      const priceMoved = price > seen
+      seen = price
+      return due({ price, raw }, priceMoved, routePriced)
+    })
+  }
+
+  it('refetches once when both heads arrive together, or the raw one first', () => {
+    for (const routePriced of [true, false]) {
+      expect(run(routePriced, [100, 100], [103, 103])).toEqual([true])
+      expect(run(routePriced, [100, 100], [100, 103], [103, 103])).toEqual([false, true])
+    }
+  })
+
+  it('holds a route-priced chart back until the raw head has reached the price head', () => {
+    expect(run(true, [100, 100], [103, 100], [103, 102], [103, 103], [103, 104])).toEqual([false, false, true, false])
+  })
+
+  it('shows any other cross pair its price at once, then the volume', () => {
+    expect(run(false, [100, 100], [103, 100], [103, 103])).toEqual([true, true])
+  })
+
+  it('stops waiting for a raw head that is still short at the next price push', () => {
+    expect(run(true, [100, 100], [103, 100], [106, 100], [109, 100], [109, 109])).toEqual([false, true, true, true])
+  })
+
+  it('refetches for the raw head a chart opened between the two still lacks', () => {
+    expect(run(true, [103, 100], [103, 103])).toEqual([true])
   })
 })
 

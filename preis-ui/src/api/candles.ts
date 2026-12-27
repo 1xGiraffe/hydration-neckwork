@@ -8,6 +8,9 @@ interface FetchCandlesParams {
   to: number
   // Price against the USD-pegged quote asset itself instead of reading it as USD.
   quoteAsset?: boolean
+  // A live poll: its URL only changes with the second, while the answer changes with
+  // the block, so it must not be served from the browser's cache.
+  live?: boolean
 }
 
 export async function fetchCandles(params: FetchCandlesParams, signal?: AbortSignal): Promise<ApiCandle[]> {
@@ -19,7 +22,7 @@ export async function fetchCandles(params: FetchCandlesParams, signal?: AbortSig
     to: String(params.to),
   })
   if (params.quoteAsset) qs.set('quoteAsset', '1')
-  const res = await fetch(`/api/candles?${qs}`, { signal })
+  const res = await fetch(`/api/candles?${qs}`, { signal, ...(params.live ? { cache: 'no-store' as const } : {}) })
   if (!res.ok) {
     throw new Error(`Failed to fetch candles: ${res.status}`)
   }

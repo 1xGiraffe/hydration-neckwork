@@ -112,4 +112,37 @@ describe('head stream reconnect', () => {
     doc.dispatchEvent(new Event('visibilitychange'))
     expect(heads).toEqual([100, 104])
   })
+
+  it('tells a cross pair about a raw head on its own, and a dollar pair only about prices', async () => {
+    const heads: number[] = []
+    const { live } = await connected(head => heads.push(head))
+    let refetches = 0
+    live.subscribeCrossPair(() => { refetches++ }, () => true)
+    const both = (price: number, raw: number) => streams()[0]!.emit('head', JSON.stringify({ head: raw, main: price }))
+    both(100, 100)
+    both(103, 100)
+    expect([heads, refetches]).toEqual([[100, 103], 1])
+    both(103, 103)
+    expect([heads, refetches]).toEqual([[100, 103], 2])
+  })
+
+  it('refetches a cross pair once when shown, for a block completed while it was hidden', async () => {
+    const doc = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', doc)
+    const { live } = await connected()
+    let refetches = 0
+    live.subscribeCrossPair(() => { refetches++ }, () => true)
+    const at = (price: number, raw: number) => { streams()[0]!.emit('head', JSON.stringify({ head: raw, main: price })); return refetches }
+    const show = () => { doc.hidden = false; doc.dispatchEvent(new Event('visibilitychange')); return refetches }
+    expect(at(100, 100)).toBe(1)
+    doc.hidden = true
+    // Several blocks, the newest of which the raw pipeline has not reached.
+    expect([at(103, 103), at(106, 106), at(109, 106)]).toEqual([1, 1, 1])
+    expect(show()).toBe(2)
+    expect(at(109, 109)).toBe(3)
+    // Hidden over a push that is still waiting for its raw block: nothing new to show.
+    doc.hidden = true
+    at(112, 109)
+    expect(show()).toBe(3)
+  })
 })

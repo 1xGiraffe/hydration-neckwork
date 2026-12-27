@@ -6,7 +6,7 @@ import type { OHLCVInterval } from '../services/ohlcvService.ts'
 import { getAssetById } from '../services/assetsService.ts'
 import { queryPairCandles } from '../services/crossPair.ts'
 import type { CrossCandle } from '../services/crossPair.ts'
-import { pairPriceSource, PAIR_PRICE_SOURCES, pricePipelineHead, resolvePairPriceSource, type Sourced } from '../services/pairPriceSource.ts'
+import { pairPriceSource, PAIR_PRICE_SOURCES, pricePipelineHead, resolvePairPriceSource, settledHead, type Sourced } from '../services/pairPriceSource.ts'
 import { AMOUNT_SCALE, queryPairVolume, reachesPairVolumeTail, scaledText, type PairVolumeBucket } from '../services/pairVolume.ts'
 import { queryTradeVolumeDetails, queryTradeVolumeSummaries } from '../services/tradeVolumeService.ts'
 import type { ApiCandle } from '../types.ts'
@@ -194,15 +194,20 @@ export async function candlesRoutes(fastify: FastifyInstance, opts: { client: Cl
           interval: interval as OHLCVInterval,
         }),
         // The pair's own volume, built to the price head for the bucket in
-        // progress (the tail is shared per head; a past window never reads it).
-        queryPairVolume(opts.client, {
+        // progress (a past window never reads it). The tail is shared per pair of
+        // heads: legs land after their block's prices, and a build that lacked some
+        // must not answer once the raw pipeline has written them.
+        (reachesPairVolumeTail(to + MAX_INTERVAL_SECONDS[interval as OHLCVInterval], head.time)
+          ? settledHead(opts.client, head).then(({ block }) => ({ head: { ...head, settled: { block } } }))
+          : Promise.resolve({})
+        ).then(tail => queryPairVolume(opts.client, {
           baseId: baseAsset.assetId,
           quoteId: quoteAsset.assetId,
           interval: interval as OHLCVInterval,
           fromSec: from,
           toSec: to,
-          ...(reachesPairVolumeTail(to + MAX_INTERVAL_SECONDS[interval as OHLCVInterval], head.time) ? { head } : {}),
-        }),
+          ...tail,
+        })),
       ])
       return attachOmniwatchSummaries(withPairVolume(candles, pairVolume), summaries)
     }
