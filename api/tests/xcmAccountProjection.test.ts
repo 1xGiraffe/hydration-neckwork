@@ -92,8 +92,9 @@ describe('the account-scoped XCM readers use the account-first projection', () =
     // the NTT arrival candidates' global arm, the executed-send arm's global
     // withdrawal decode, the asset surface's reserve-transfer candidates (their
     // join to the send event), the barrier condition of the global candidate walks and
-    // the blocks a revenue-floored asset tab moved its asset in. One definition + eleven call sites — the hook-context
-    // inbound deposit run moved to the block-first projection below.
+    // the blocks a revenue-floored asset tab moved its asset in, and the withdrawals that
+    // name a token's sends (xcmTokenSendKeysSql). The hook-context inbound deposit run is
+    // on the block-first projection below.
     //
     // The executed-send decode names an event family with no asset, so this table's
     // key cannot reach block_height and it reads more ROWS than raw_events would
@@ -101,7 +102,7 @@ describe('the account-scoped XCM readers use the account-first projection', () =
     // raw_events drags a whole granule of args_json in for every claimed block —
     // 898 MiB against 24.6 MiB for the same rows, and a cold DOT asset feed ran it
     // ~60 times. Rows are not the cost of this read; bytes are.
-    expect(occurrences(explorerService, 'xcmEventActivityTable(')).toBe(18)
+    expect(occurrences(explorerService, 'xcmEventActivityTable(')).toBe(19)
     expect(functionBody('xcmExecutedRowsForBlocks')).toContain('FROM ${xcmEventActivityTable()}')
     expect(functionBody('xcmExecutedRowsForBlocks')).not.toContain('FROM price_data.raw_events')
     expect(functionBody('xcmInRowsForBlocks')).not.toContain('xcmEventActivityByAccountTable')
@@ -258,9 +259,12 @@ describe('the outbound XCM page reads its payload for one page of keys', () => {
   it('selects the payload once, and bounds that read by the page keys when unscoped', () => {
     // The decode and the legacy-pairs read live in buildOutboundXcmRows, which the
     // block page shares with this page; what stays here is the page's own read.
-    expect(occurrences(body, 'args_json')).toBe(2) // the projection and its row type
+    expect(occurrences(body, 'args_json')).toBe(1) // the projection
     expect(occurrences(body, 'FROM price_data.raw_xcm_activity')).toBe(2) // payload, keys
     expect(occurrences(body, '(block_height, event_index) IN (')).toBe(1)
+    // The rest of the extrinsic a page's LIMIT cut is read by its own block and extrinsic.
+    expect(occurrences(body, 'await readSends(')).toBe(2)
+    expect(body).toContain('block_height = ${cut.block_height} AND extrinsic_index = ${cut.extrinsic_index} AND event_index < ${cut.event_index}')
     // The account-scoped page is already key-bounded through the account index, so it
     // keeps the single read rather than resolving the same keys twice.
     expect(occurrences(body, 'const rowBound = acctList\n        ? candidateBound')).toBe(1)
@@ -271,10 +275,11 @@ describe('the outbound XCM page reads its payload for one page of keys', () => {
     expect(occurrences(body, '${pageOrder}')).toBe(2)
     expect(occurrences(body, 'ORDER BY block_height DESC, event_index DESC')).toBe(1)
     expect(occurrences(body, 'const xcmRows =')).toBe(1)
-    expect(occurrences(body, '${xcmRows}')).toBe(2)
+    expect(occurrences(body, '${xcmRows}')).toBe(3) // candidates, payload, a cut extrinsic's rest
     // One page-size parameter for both passes: a key pass with a different limit would
     // hand the payload pass a set that does not cover its own page.
-    expect(occurrences(body, 'query_params: { limit: pageLimit }')).toBe(1)
+    expect(occurrences(body, 'readSends(rowBound, pageLimit)')).toBe(1)
+    expect(occurrences(body, 'query_params: { limit: sendLimit }')).toBe(1)
     expect(occurrences(body, '{limit:UInt32}')).toBe(1)
   })
 

@@ -15745,6 +15745,30 @@ async function buildOutboundXcmRows(
   return out
 }
 
+// The keys of the sends that can show one of these tokens. A row takes its asset from a leg
+// of its own extrinsic (withdrawn, or moved into a sibling's sovereign account) whose amount
+// the message names (xcmLegAssets, reserveTransferLegs), so a send naming no such amount has
+// no row of the token. A withdrawal alone proves nothing: most extrinsics withdraw HDX for
+// their fee. A Transact names no amount but decides what the sends beside it paid for
+// (outboundXcmFeeLegs), so it stays with an extrinsic that has a leg. `sendBound` limits the
+// sends read, `legBound` the blocks of their legs.
+export function xcmTokenSendKeysSql(tokenIds: number[], sendBound: string, legBound: string): string {
+  const token = assetIdFilterSql('asset_id', tokenIds)
+  const extrinsicKey = 'block_height, ifNull(extrinsic_index, 4294967295) AS extrinsic_key'
+  return `SELECT DISTINCT s.block_height AS block_height, s.event_index AS event_index
+             FROM (SELECT ${extrinsicKey}, event_index, args_json FROM price_data.raw_xcm_activity WHERE ${sendBound}) AS s
+             INNER JOIN (
+               SELECT ${extrinsicKey}, amount FROM ${xcmEventActivityTable()}
+               WHERE ${legBound} AND event_name = 'Currencies.Withdrawn' ${token}
+                 AND (block_height, extrinsic_key) IN (SELECT ${extrinsicKey} FROM price_data.raw_xcm_activity WHERE ${sendBound})
+               UNION ALL
+               SELECT ${extrinsicKey}, amount FROM price_data.transfer_activity
+               WHERE ${legBound} AND event_name = 'Currencies.Transferred' ${token}
+                 AND startsWith(to_account, '0x7369626c') AND extrinsic_index IS NOT NULL
+             ) AS l ON l.block_height = s.block_height AND l.extrinsic_key = s.extrinsic_key
+             WHERE position(s.args_json, concat('"value":"', l.amount, '"')) > 0 OR position(s.args_json, '"Transact"') > 0`
+}
+
 // Outbound cross-chain (XCM) transfers as activity rows. `XTokens.TransferredAssets`
 // carries sender + dest parachain + per-asset amounts; the substrate asset_id is
 // recovered by matching each leg amount to the same-extrinsic Currencies.Withdrawn
@@ -15754,19 +15778,15 @@ async function buildOutboundXcmRows(
 async function getRecentXcm(limit: number, from?: string, to?: string, accounts?: string[], offset = 0, filters: ValueListFilters = {}): Promise<ActivityRow[]> {
   // Every XCM row references REGISTRY assets, so a token that resolves to no
   // registry asset — a typo, a delisted symbol, or a cross-chain destination like
-  // ZEC that Hydration never holds — can match none of them. This is the one
-  // source that carries its token filter entirely on built rows (the walk below
-  // post-filters with activityRowMatchesFilters), so without this it proves the
-  // emptiness by reading the whole XCM history: measured 44.7 s on its own, and it
-  // was the dominant cost of a merged `type=all&token=…` page that can match
-  // nothing. Every other source already expresses the same emptiness in SQL
-  // (`assetIdFilterSql` → `AND 0`).
+  // ZEC that Hydration never holds — can match none of them. This source decides its
+  // token filter on built rows (activityRowMatchesFilters), and its first page does not
+  // narrow by token in SQL. Every other source already expresses the same emptiness in
+  // SQL (`assetIdFilterSql` → `AND 0`).
   const tokenIds = assetIdsForToken(filters.token)
   if (tokenIds?.length === 0) return []
   // The same proof for a token that IS a registry asset but never travels over XCM
-  // (ZEC, bridged by Wormhole NTT): the walk post-filters, so it reads to genesis to
-  // show it has nothing. No row of an asset predates its registration, so the walk
-  // stops there — ZEC's walk is days of blocks instead of all of history.
+  // (ZEC, bridged by Wormhole NTT). No row of an asset predates its registration, so
+  // the walk stops there — ZEC's walk is days of blocks instead of all of history.
   const tokenFloor = tokenIds ? await assetsRegisteredFloor(tokenIds) : 0
   const tw = timeWindow(from, to)
   const acctList = accounts && accounts.length ? sqlAccountList(accounts) : null
@@ -15795,20 +15815,33 @@ async function getRecentXcm(limit: number, from?: string, to?: string, accounts?
       const pageOrder = 'ORDER BY block_height DESC, event_index DESC LIMIT {limit:UInt32}'
       const xcmRows = `source_kind='event' AND name IN (${XCM_SENT_EVENTS_SQL}) AND event_index IS NOT NULL`
       const candidateBound = `${pageBound} ${senderRefsFilter} AND ${xcmRows} ${senderFilter}${tokenFloor > 0 ? ` AND block_height >= ${tokenFloor}` : ''}`
+      // A token most sends carry fills the first page as it stands. Once one did not, only
+      // sends that can carry the token are read.
+      const keys = tokenIds && pageState.cursor
+        ? xcmTokenSendKeysSql(tokenIds, candidateBound,
+          `(${tw ?? '1'}) AND block_height <= ${pageState.cursor.blockHeight} AND block_height >= ${tokenFloor}`)
+        : `SELECT block_height, event_index FROM price_data.raw_xcm_activity WHERE ${candidateBound}`
       const rowBound = acctList
         ? candidateBound
         : `(block_height, event_index) IN (
-             SELECT block_height, event_index FROM price_data.raw_xcm_activity
-             WHERE ${candidateBound} ${pageOrder}
+             ${keys} ${pageOrder}
            ) AND ${xcmRows}`
-      const res = await client.query({
+      const readSends = async (where: string, sendLimit: number) => (await client.query({
         query: `SELECT block_height, toString(block_timestamp) AS ts, extrinsic_index, event_index, name, args_json
                 FROM price_data.raw_xcm_activity
-                WHERE ${rowBound}
+                WHERE ${where}
                   ${pageOrder}`,
-        query_params: { limit: pageLimit }, format: 'JSONEachRow',
-      })
-      const evs = await res.json<{ block_height: number; ts: string; extrinsic_index: number | null; event_index: number; name: string; args_json: string }>()
+        query_params: { limit: sendLimit }, format: 'JSONEachRow',
+      })).json<OutboundXcmSendEvent>()
+      const evs = await readSends(rowBound, pageLimit)
+      // A Transact beside a payload makes the payload that call's fee, so an extrinsic's
+      // sends are built together: a full page also takes what its LIMIT cut off its last one.
+      const cut = evs.length >= pageLimit ? evs[evs.length - 1] : undefined
+      if (cut?.extrinsic_index != null) {
+        evs.push(...await readSends(
+          `block_height = ${cut.block_height} AND extrinsic_index = ${cut.extrinsic_index} AND event_index < ${cut.event_index} AND ${xcmRows} ${senderFilter}`,
+          MAX_QUERY_RESULT_ROWS))
+      }
       const last = evs.at(-1)
       pageState = { scanned: evs.length, cursor: last ? { blockHeight: last.block_height, eventIndex: last.event_index } : null }
       if (!evs.length) return []
