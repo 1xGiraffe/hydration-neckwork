@@ -128,8 +128,8 @@ describe('money-market reserve indices', () => {
 
     expect(reads.length).toBe(2)
     for (const read of reads) expect(read, read).not.toContain('FINAL')
-    // The dedup must still be explicit wherever the table is read.
-    expect((sources.match(/argMax\([a-z_]+, tuple\(block_height,\s*event_index,\s*ingested_at\)\)/g) ?? []).length)
+    // The dedup must still be explicit wherever the table is read, finalised there or not.
+    expect((sources.match(/argMax(?:State)?\([a-z_]+, tuple\(block_height,\s*event_index,\s*ingested_at\)\)/g) ?? []).length)
       .toBeGreaterThanOrEqual(reads.length)
   })
 })

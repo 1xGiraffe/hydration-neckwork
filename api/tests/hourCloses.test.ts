@@ -203,6 +203,9 @@ describe('hour-close readers match the observation readers', () => {
     expect(res).toContain(`toUInt32(greatest(3, ${bk.ofTs('hour + toIntervalHour(1)')}))`)
     expect(res).toContain(`hour < toDateTime(${T0})`)
     expect(res).toContain(`block_timestamp > toDateTime(${T0}) AND block_height > 4321`)
-    expect(res).toContain('argMaxMerge(liquidity_index_state)')
+    // One merge per bucket, over the stored states and the tail's, on one ordering key.
+    expect(res).toContain('toString(argMaxMerge(li)) AS liquidity_index')
+    expect(res).toContain('hour, liquidity_index_state AS li')
+    expect(res).toContain('argMaxState(liquidity_index, tuple(block_height, event_index, ingested_at)) AS li')
   })
 })

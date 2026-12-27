@@ -111,21 +111,22 @@ export function balanceRangeSql(accountList: string): string {
  * Each reserve's liquidity index at every bucket end it changed in, as
  * `pool, reserve, b, liquidity_index` rows, buckets before `floorBucket` folded into it.
  * Parameters `{pools:Array(String)}`, `{reserves:Array(String)}`, `{maxBlock:UInt32}`;
- * `cut` as in balanceBucketsSql, over money_market_reserve_indices.
+ * `cut` as in balanceBucketsSql, over money_market_reserve_indices. The hours' stored
+ * states merge straight into the bucket: they are keyed by (block, event, ingest), which
+ * rises with the hour, so the newest update of a bucket is its newest hour's.
  */
 export function reserveIndexBucketsSql(bk: Bucketing, floorBucket: number, cut: HourCloseCut | null): string {
   if (cut != null && !hourClosesFit(bk)) throw new RangeError('hour closes need an hour-aligned bucketing')
   const closes = cut == null ? '' : `
-      SELECT pool_address AS pool, reserve_address AS reserve, hour, argMaxMerge(liquidity_index_state) AS li
+      SELECT pool_address AS pool, reserve_address AS reserve, hour, liquidity_index_state AS li
       FROM price_data.reserve_hour_closes
       WHERE pool_address IN ({pools:Array(String)}) AND reserve_address IN ({reserves:Array(String)}) AND hour < toDateTime(${cut.sec})
-      GROUP BY pool, reserve, hour
       UNION ALL`
-  return `SELECT pool, reserve, toUInt32(greatest(${floorBucket}, ${hourBucketSql(bk)})) AS b, toString(argMax(li, hour)) AS liquidity_index
+  return `SELECT pool, reserve, toUInt32(greatest(${floorBucket}, ${hourBucketSql(bk)})) AS b, toString(argMaxMerge(li)) AS liquidity_index
     FROM (${closes}
       -- No FINAL: the argMax key is the table's replacement key plus its version column.
       SELECT pool_address AS pool, reserve_address AS reserve, ${HOUR_CLOSE_SQL} AS hour,
-        argMax(liquidity_index, tuple(block_height, event_index, ingested_at)) AS li
+        argMaxState(liquidity_index, tuple(block_height, event_index, ingested_at)) AS li
       FROM price_data.money_market_reserve_indices
       WHERE pool_address IN ({pools:Array(String)}) AND reserve_address IN ({reserves:Array(String)})${afterCutSql(cut)}
         AND block_height <= {maxBlock:UInt32}
