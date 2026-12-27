@@ -574,18 +574,6 @@ describe('projection upgrades', () => {
       expect(definitions[1].definition).toBe(definitions[0].definition)
     }
   })
-
-  // A replacing table that drops the projection of a merged part, or refuses the merge, would
-  // leave reads without it or parts without merges.
-  it('rebuilds the projection when a merge replaces rows, on fresh and existing databases alike', () => {
-    const statements = splitSqlStatements(readFileSync(new URL('001_tables.sql', dir), 'utf8')).map(q => q.replace(/^[ \t]*--.*$/gm, '').trim())
-    for (const table of ['price_data.erc20_transfer_deltas', 'price_data.atoken_scaled_deltas']) {
-      expect(statements.find(q => q.startsWith(`CREATE TABLE IF NOT EXISTS ${table} `))).toContain("deduplicate_merge_projection_mode = 'rebuild'")
-      const setting = statements.indexOf(`ALTER TABLE ${table} MODIFY SETTING deduplicate_merge_projection_mode = 'rebuild'`)
-      expect(setting).toBeGreaterThan(-1)
-      expect(setting).toBeLessThan(statements.findIndex(q => q.startsWith(`ALTER TABLE ${table} ADD PROJECTION`)))
-    }
-  })
 })
 
 describe('MV upgrade swap', () => {

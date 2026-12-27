@@ -1409,8 +1409,6 @@ export interface ProjectionUpgrade { table: string; projection: string; replaces
 export const PROJECTION_UPGRADES: ReadonlyArray<ProjectionUpgrade> = [
   { table: 'price_data.account_trade_volume', projection: 'by_account' },
   { table: 'price_data.account_user_revenue_daily', projection: 'by_account_month_1024', replaces: 'by_account_month' },
-  { table: 'price_data.erc20_transfer_deltas', projection: 'newest_by_holder' },
-  { table: 'price_data.atoken_scaled_deltas', projection: 'newest_by_holder' },
 ]
 
 async function partsLackingProjection(client: ClickHouseClient, u: ProjectionUpgrade): Promise<number> {
