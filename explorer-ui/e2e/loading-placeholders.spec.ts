@@ -8,23 +8,26 @@ import type { Page } from '@playwright/test'
 // column — the table placeholder collapsed to a single ~60px bar against a ~203px
 // card. Both are measured here against the real thing in the same page load.
 
-// Hold the API long enough to observe the placeholders, then let the fixture
-// answer. The matcher is anchored at the origin root for the same reason as the
-// fixture's: a loose `**/api/**` also catches Vite's `/src/api/*` modules.
-const holdApi = (page: Page, ms: number) =>
-  page.route(/^https?:\/\/[^/]+\/api(?:\/|$)/, async route => {
-    await new Promise(resolve => setTimeout(resolve, ms))
+// Hold every answer until the placeholders have been measured; the returned function
+// then lets the fixture answer. The matcher is anchored at the origin root for the
+// same reason as the fixture's: a loose `**/api/**` also catches Vite's `/src/api/*`
+// modules.
+const holdApi = async (page: Page) => {
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(/^https?:\/\/[^/]+\/api(?:\/|$)/, async route => {
+    await held
     await route.fallback()
   })
-
-const HOLD_MS = 2500
+  return () => release()
+}
 
 for (const motion of ['no-preference', 'reduce'] as const) {
   test.describe(`phone card placeholder (prefers-reduced-motion: ${motion})`, () => {
     test.use({ viewport: { width: 390, height: 844 }, reducedMotion: motion })
 
     test('a blocks skeleton row is the size of the card it becomes', async ({ page }) => {
-      await holdApi(page, HOLD_MS)
+      const release = await holdApi(page)
       await page.goto('/blocks')
 
       const skeleton = page.locator('tbody tr.sk-tr').first()
@@ -34,6 +37,7 @@ for (const motion of ['no-preference', 'reduce'] as const) {
       const placeholder = (await skeleton.boundingBox())!.height
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
         'no sideways scroll while loading').toBe(0)
+      release()
 
       const row = page.locator('tbody tr.clickable').first()
       await expect(row).toBeVisible()
@@ -52,7 +56,7 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
     test.use({ viewport })
 
     test('reserves the chart card height so the table below holds still', async ({ page }) => {
-      await holdApi(page, HOLD_MS)
+      const release = await holdApi(page)
       await page.goto('/blocks')
 
       // Layout position, not the painted one: page content rises into place on
@@ -61,6 +65,7 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
 
       await expect(page.locator('.chart-card-skeleton')).toBeVisible()
       const loading = await panelTop()
+      release()
 
       // The placeholder is itself a `.pf-card` — it is built out of the loaded
       // card's chrome so its height needs no constant — so wait for the real one.
@@ -139,7 +144,7 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
 
     for (const [what, route] of [['account portfolio', `/account/${ACCOUNT}`], ['asset price', '/asset/5']] as const) {
       test(`the ${what} placeholder is never shorter than the card it becomes`, async ({ page }) => {
-        await holdApi(page, HOLD_MS)
+        const release = await holdApi(page)
         await page.goto(route)
 
         const placeholder = page.locator('.chart-card-skeleton')
@@ -151,6 +156,7 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
         const reserved = (await placeholder.boundingBox())!.height
         // Read while it is still mounted; it is gone once the card resolves.
         const drawn = await placeholder.locator('.pf-head .perf').count()
+        release()
 
         const card = page.locator('.pf-card:not(.chart-card-skeleton)').first()
         await expect(card).toBeVisible()

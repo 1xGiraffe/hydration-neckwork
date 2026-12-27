@@ -17,6 +17,8 @@ const PAGE = 25
 
 async function advancingBlocks(page: Page) {
   const state = { advance: 0, servedSince: 0 }
+  // A clock the test can move past the page's six-second poll.
+  await page.clock.install()
   await page.route(/\/api\/explorer\/blocks(\?|$)/, async route => {
     const params = new URL(route.request().url()).searchParams
     const limit = Number(params.get('limit') ?? 25)
@@ -31,6 +33,7 @@ async function advancingBlocks(page: Page) {
     async advanceHead(by: number) {
       state.advance += by
       state.servedSince = 0
+      await page.clock.fastForward(7_000)
       await expect.poll(() => state.servedSince, { timeout: 20_000 }).toBeGreaterThan(0)
       await page.waitForTimeout(400)
     },
@@ -147,6 +150,7 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
       await page.locator('.pager').getByRole('button', { name: 'Next page' }).click()
 
       await expect(page).toHaveURL(/page=1/)
+      await expect(page.locator('.panel table.tbl tbody tr')).toHaveCount(PAGE)
       const second = await heights(page)
       expect(second).toHaveLength(PAGE)
       expect(second[0], 'page two starts where page one ended').not.toBe('')

@@ -34,9 +34,8 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
     test.use({ viewport: { width: viewport.width, height: viewport.height } })
 
     test('describe, seed from a discussion, keep the draft, and stop at the call without a chain', async ({ page }) => {
-      // The wizard waits 15 s for an unreachable node before it says so.
-      test.setTimeout(60_000)
       await setup(page)
+      await page.clock.install()
       await page.goto('/governance/propose')
       await expect(page.getByRole('heading', { level: 1 })).toContainText('New proposal')
       await expect(page.locator('.pp-steps [aria-current="step"]')).toContainText('Describe')
@@ -72,7 +71,12 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
       await expect(page.getByLabel('Days from now')).toHaveValue('30')
       expect((await stored()).block).toBe(fixed)
       // No node: the call cannot be built against the runtime, and the wizard says so.
-      await expect(page.locator('.vote-review-bad')).toContainText(/could not be reached|chain/i, { timeout: 20_000 })
+      // It waits 15 s for the node, counted from when it starts building the call: move the
+      // clock past that until the answer shows.
+      await expect(async () => {
+        await page.clock.fastForward(15_000)
+        await expect(page.locator('.vote-review-bad')).toContainText(/could not be reached|chain/i, { timeout: 500 })
+      }).toPass({ timeout: 20_000 })
       await expect(page.getByRole('button', { name: 'Next: the preimage' })).toBeDisabled()
       // Earlier steps stay one click away; later ones are not reachable yet.
       await expect(page.locator('.pp-steps button', { hasText: 'Describe' })).toBeVisible()
