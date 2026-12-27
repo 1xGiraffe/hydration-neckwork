@@ -4,16 +4,9 @@ import { api } from '../api/explorer'
 import { navigate, paths } from '../router'
 import { forumPostPath } from '../governanceSubjects'
 import type { SearchResult } from '../types'
-import { searchUserTags, useTagMapVersion } from '../userTags'
+import { mixSearchHits, type Hit } from '../searchMix'
+import { resolveTag, searchUserTags, useTagMapVersion } from '../userTags'
 import { AccountEmoji, AssetIcon, F, ShortAddr, TagIcon, noAutofill } from './ui'
-
-// A viewer's own list tag, resolved client-side (see userTags.searchUserTags)
-// rather than through the shared, anonymous /explorer/search — that endpoint is
-// cached across every viewer and cannot know a private tag's name. Carries its
-// own `type` so it merges into the same rendered list as a server SearchResult
-// without pretending to be one.
-interface UserTagHit { type: 'user-tag'; listId: string; listName: string; tagId: string; name: string; color: string; icon: string }
-type Hit = SearchResult | UserTagHit
 
 // `value` is the canonical AccountId32 (public-key hex); `label` carries the
 // human SS58/EVM form. Account links and display must use the latter.
@@ -75,6 +68,7 @@ export function SearchResultBody({ r }: { r: Hit }) {
     // an identity-name hit; `value` is the canonical accountId32.
     const addr = srLooksAddr(r.label) ? r.label! : r.value
     const ident = r.identity
+    const tag = resolveTag({ accountId: r.value, tag: null })
     return (
       <span className="sr-acct">
         <AccountEmoji account={{ emoji: r.emoji, emojiName: r.emojiName, emojiUrl: r.emojiUrl, accountId: r.value }} className="sr-emoji" />
@@ -82,6 +76,7 @@ export function SearchResultBody({ r }: { r: Hit }) {
         {ident?.display
           ? <span className="sr-acct-identity">{ident.display}{ident.verified && <span className="id-verified" title="Verified identity"> ✓</span>}</span>
           : null}
+        {tag && <span className="sr-desc" style={tag.color ? { color: tag.color } : undefined}>{tag.name}</span>}
       </span>
     )
   }
@@ -177,7 +172,7 @@ export function SearchResultBody({ r }: { r: Hit }) {
 }
 
 export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
-  useTagMapVersion()   // re-render when the viewer's tag map (thus its searchable tags) changes
+  const tagMapVersion = useTagMapVersion()
   const [value, setValue] = useState('')
   const [results, setResults] = useState<SearchResult[]>([])
   const [open, setOpen] = useState(false)
@@ -206,7 +201,8 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
     try {
       const r = await api.search(q, controller.signal)
       if (controller.signal.aborted || sequence !== searchSequence.current) return
-      if (options.openFirst && r[0]) { go(r[0]); return }
+      const first = options.openFirst ? mixSearchHits(searchUserTags(q), r)[0] : undefined
+      if (first) { go(first); return }
       setResults(r); setResultsQuery(q); setActive(0); setOpen(true); setSearched(true); setFailed(false)
     } catch {
       if (controller.signal.aborted || sequence !== searchSequence.current) return
@@ -234,22 +230,18 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
     searchAbort.current?.abort()
     navigate(routeFor(r)); setOpen(false); setValue(''); setResults([]); setResultsQuery(''); setSearched(false)
   }
-  // The viewer's own list tags matching the typed text, prepended ahead of the
-  // server's shared results — computed straight off `value` (no debounce, no
-  // network) since it's a pure local lookup over the tag map already in memory.
-  const userTagHits: UserTagHit[] = useMemo(
-    () => searchUserTags(value).map(hit => ({ type: 'user-tag' as const, ...hit })),
-    [value],
-  )
   // Server hits for the text currently in the box; empty while a keystroke is still
-  // debouncing, so Enter re-runs the search instead of opening a stale hit. The
-  // local tag hits above stay regardless — they never go stale.
-  const serverResults: SearchResult[] = resultsQuery === value.trim() ? results : []
-  const currentResults: Hit[] = [...userTagHits, ...serverResults]
+  // debouncing. The viewer's own tags need no request, so they are matched at once,
+  // and again when the tag map arrives or changes under the same text.
+  const answered = resultsQuery === value.trim()
+  const currentResults: Hit[] = useMemo(
+    () => { void tagMapVersion; return mixSearchHits(searchUserTags(value), answered ? results : []) },
+    [value, answered, results, tagMapVersion],
+  )
   function onKey(e: React.KeyboardEvent) {
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(a + 1, currentResults.length - 1)) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)) }
-    else if (e.key === 'Enter') { if (currentResults[active]) go(currentResults[active]); else void runSearch(value, { openFirst: true }) }
+    else if (e.key === 'Enter') { if (answered && currentResults[active]) go(currentResults[active]); else void runSearch(value, { openFirst: true }) }
     else if (e.key === 'Escape') { setOpen(false) }
   }
 

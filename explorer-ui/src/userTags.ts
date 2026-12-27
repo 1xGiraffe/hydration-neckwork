@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { TagMapResponse, AccountRef } from './types'
+import { nameRank, typoRank } from './searchNames'
 
 // Viewer-side tag resolution. The server ships each account's SYSTEM tag on
 // its accountRef (shared-cacheable); the viewer's own lists arrive once
@@ -141,52 +142,29 @@ export function listForTag(tagId: string): { listId: string; listName: string } 
   return null
 }
 
-export interface UserTagSearchHit { listId: string; listName: string; tagId: string; name: string; color: string; icon: string }
-
-// Case-insensitive rank for a name substring match: exact, then prefix, then
-// a word start ("spend" in "Treasury spend for X"), then any other substring —
-// mirrors nameMatchRank in api/src/services/explorerService.ts (the server's
-// tag and referendum-title matchers use the identical tiering; kept as a
-// small local copy since explorer-ui and api don't share a code package).
-// Without it, an exact "Treasury" list tag sorted below "Moonbeam Treasury"
-// merely because it was created later.
-function nameMatchRank(name: string, ql: string): number {
-  const t = name.toLowerCase()
-  if (t === ql) return 0
-  if (t.startsWith(ql)) return 1
-  const idx = t.indexOf(ql)
-  if (idx < 0) return -1
-  return /[a-z0-9]/i.test(name[idx - 1]) ? 3 : 2
-}
+export interface UserTagSearchHit { listId: string; listName: string; tagId: string; name: string; color: string; icon: string; rank: number }
 
 // Client-side search over the viewer's OWN visible list tags — never the
 // server's shared, anonymous /explorer/search, which cannot know a viewer's
 // private tag names without becoming per-viewer (and losing its cache). Skips
 // the 'system' slot (it carries no tags of its own; the built-in directory has
 // its own /tag/:id search hit already). Logged out or before the tag map has
-// loaded, there is nothing to search. Ranked exact/prefix/word-start/substring
-// (ties broken by name) before the limit is applied, so the closest match is
-// never crowded out by an earlier-created tag that merely also matches.
-// The viewer's own tags are the most specific thing a query can match — they named
-// them — and they are prepended ahead of the shared results, so the cap is what
-// stops a broad query burying everything else rather than a cost bound (the lookup
-// is a pure in-memory scan). Three was too tight to be useful: a personal library
-// that tags a whole org spells the org's name many times over.
-export const MAX_USER_TAG_RESULTS = 8
+// loaded, there is nothing to search. Ranked on the scale the server ranks its
+// hits on (searchNames.ts), best first, and tags of one rank by name; a tag
+// with a typing error in it is offered only when no tag matches as written.
+// The lookup is a pure in-memory scan; the limit keeps the dropdown short.
+export const MAX_USER_TAG_RESULTS = 20
 
 export function searchUserTags(q: string, limit = MAX_USER_TAG_RESULTS): UserTagSearchHit[] {
-  const needle = q.trim().toLowerCase()
-  if (!needle || !indexes) return []
-  const hits: { hit: UserTagSearchHit; rank: number }[] = []
-  for (const lib of indexes) {
-    if (lib.listId === 'system') continue
-    for (const t of lib.tags) {
-      const rank = nameMatchRank(t.name, needle)
-      if (rank >= 0) hits.push({ hit: { listId: lib.listId, listName: lib.name, tagId: t.tagId, name: t.name, color: t.color, icon: t.icon }, rank })
-    }
-  }
-  return hits
-    .sort((a, b) => a.rank - b.rank || a.hit.name.localeCompare(b.hit.name))
+  if (!q.trim() || !indexes) return []
+  const ranked = (rankOf: (name: string, query: string) => number | null): UserTagSearchHit[] => (indexes ?? [])
+    .filter(lib => lib.listId !== 'system')
+    .flatMap(lib => lib.tags.flatMap(t => {
+      const rank = rankOf(t.name, q)
+      return rank == null ? [] : [{ listId: lib.listId, listName: lib.name, tagId: t.tagId, name: t.name, color: t.color, icon: t.icon, rank }]
+    }))
+  const asWritten = ranked(nameRank)
+  return (asWritten.length ? asWritten : ranked(typoRank))
+    .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name, undefined, { numeric: true }))
     .slice(0, limit)
-    .map(x => x.hit)
 }

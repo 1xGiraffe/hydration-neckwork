@@ -945,6 +945,8 @@ export interface SearchResult {
   // the pool id ('omnipool' for the Omnipool itself), `asset` the icon.
   poolKind?: 'omnipool' | 'stableswap' | 'xyk' | 'uniswapv3'
   tvlUsd?: number | null
+  // How good a hit is across all kinds, lower is better (api searchNames.ts); hits arrive in this order.
+  rank?: number
 }
 
 // Directory row for /explorer/tags. Members themselves come from the tag detail

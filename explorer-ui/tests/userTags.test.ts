@@ -158,27 +158,24 @@ describe('searchUserTags', () => {
       { listId: 'lib2', name: 'Sub', tags: [theirs] },            // 'Their CEX'
     ] })
     const hits = searchUserTags('exch')
-    expect(hits).toEqual([{ listId: 'lib1', listName: 'Personal', tagId: 't1', name: 'My Exchange', color: '#0f0', icon: '' }])
+    expect(hits).toEqual([{ listId: 'lib1', listName: 'Personal', tagId: 't1', name: 'My Exchange', color: '#0f0', icon: '', rank: 14 }])
   })
 
-  // The cap exists to stop a broad query burying the shared results these are
-  // prepended to, not to bound cost — the lookup is an in-memory scan. It was 3,
-  // which a library that tags a whole org blows past on the org's own name: 17
-  // personal tags spell "Parity", and a reader saw three of them.
+  // The cap keeps the dropdown short; the lookup is an in-memory scan. A library that
+  // tags a whole org has some twenty tags with the org's own name in them.
   it('caps results at MAX_USER_TAG_RESULTS, and honours an explicit limit', () => {
-    const many = Array.from({ length: 12 }, (_, i) => ({ tagId: `g${i}`, name: `Giraffe ${i}`, color: '#0f0', icon: '', members: [] }))
+    const many = Array.from({ length: 25 }, (_, i) => ({ tagId: `g${i}`, name: `Giraffe ${i}`, color: '#0f0', icon: '', members: [] }))
     setTagMap({ lists: [{ listId: 'lib1', name: 'Personal', tags: many }] })
-    expect(MAX_USER_TAG_RESULTS).toBeGreaterThan(3)
     expect(searchUserTags('giraffe')).toHaveLength(MAX_USER_TAG_RESULTS)
     expect(searchUserTags('giraffe', 2)).toHaveLength(2)
-    expect(searchUserTags('giraffe', 20)).toHaveLength(12)
+    expect(searchUserTags('giraffe', 50)).toHaveLength(25)
+    expect(searchUserTags('giraffe', 3).map(t => t.name)).toEqual(['Giraffe 0', 'Giraffe 1', 'Giraffe 2'])
   })
 
   // Regression: hits used to come back in list-then-insertion order, so an
   // exact "Kraken" tag created after "HDX Kraken LP" rendered below it. Ranks
   // exact match first, then a prefix, then a word-start match, mirroring the
-  // server's tag/referendum-title tiering (nameMatchRank in
-  // api/src/services/explorerService.ts).
+  // server's ranking (searchNames.ts).
   it('ranks an exact tag name first, then a prefix, then a word-start match — not creation order', () => {
     const lpTag = { tagId: 'hdx-kraken-lp', name: 'HDX Kraken LP', color: '#0f0', icon: '', members: [] }
     const exactTag = { tagId: 'kraken', name: 'Kraken', color: '#0f0', icon: '', members: [] }
