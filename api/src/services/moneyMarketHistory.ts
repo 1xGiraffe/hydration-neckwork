@@ -745,17 +745,23 @@ export async function loadCollateralFlagHistory(client: ClickHouseClient, h160s:
  * The flag per bucket for each holder and reserve, keyed `holder|pool:reserve`, over its
  * whole length: before its first observation it is what that one implies. An event is a
  * change, so the bit was the other way round until then; a read just found it.
+ * That first observation may lie after the grid's end — the bitmap read keeps only the
+ * newest per reserve, and some reserves have no event at all —, so the observations past
+ * the end are read as well, in a bucket of their own that only ever states `before`.
+ * Otherwise a window ending before a reserve's one read would call it never collateral
+ * where the full history, over the same blocks, knows better.
  */
 export async function loadHolderCollateralBits(client: ClickHouseClient, h160s: readonly string[], bk: Bucketing): Promise<Map<string, boolean[]>> {
   const hs = normH160s(h160s)
   const rows = (await mapParamChunks(hs, async chunk => (await client.query(tagged({
     query: `-- mm:collateral-bits-by-holder
-            SELECT user_address AS holder, pool_address AS pool, reserve_address AS reserve, ${bk.ofHeightCarry('block_height')} AS b,
+            SELECT user_address AS holder, pool_address AS pool, reserve_address AS reserve,
+                   if(block_height > {end:UInt32}, ${bk.N + 1}, ${bk.ofHeightCarry('block_height')}) AS b,
                    argMax(enabled, observed) AS enabled_last,
                    argMin(if(tupleElement(observed, 2) = 0, 1 - enabled, enabled), observed) AS before
             FROM (${COLLATERAL_OBSERVERS_SQL})
             GROUP BY holder, pool, reserve, b ORDER BY holder, pool, reserve, b`,
-    query_params: { hs: chunk, maxb: bk.endHeight(bk.N) }, format: 'JSONEachRow',
+    query_params: { hs: chunk, end: bk.endHeight(bk.N), maxb: 0xffff_ffff }, format: 'JSONEachRow',
   }))).json<{ holder: string; pool: string; reserve: string; b: number; enabled_last: number; before: number }>())).flat()
   const observed = new Map<string, { before: boolean; at: Map<number, boolean> }>()
   for (const r of rows) {
