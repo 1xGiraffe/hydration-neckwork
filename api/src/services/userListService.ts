@@ -84,6 +84,53 @@ const foldCache = new Map<string, { atMutation: number; fold: DirectoryFold | nu
 export function initUserListService(c: ClickHouseClient): void {
   client = c; lists.clear(); byOwner.clear(); subsByList.clear(); subsByAccount.clear(); orderByAccount.clear()
   mutationCounter = 0; foldCache.clear()
+  activeEdits = 0; editsDone = null; reloading = null
+}
+
+// Edits and a reload exclude each other. An edit changes memory first and
+// writes its rows after, in several inserts, so a reload that read between
+// them would put back the state before the edit. A reload therefore waits for
+// the edits under way, and an edit that arrives during one waits for it. Every
+// exported function that writes runs its whole body through `edit`; none of
+// them calls another, since the inner one would wait for a reload that waits
+// for the outer.
+let activeEdits = 0
+let editsDone: (() => void) | null = null
+let reloading: Promise<unknown> | null = null
+
+async function edit<T>(run: () => Promise<T>): Promise<T> {
+  while (reloading) await reloading.catch(() => {})
+  activeEdits++
+  try {
+    return await run()
+  } finally {
+    if (--activeEdits === 0) editsDone?.()
+  }
+}
+
+export interface UserListCounts { lists: number; tags: number; members: number }
+
+// Takes in rows written to the user list tables by something other than this
+// process, without a restart (server.ts runs it on SIGHUP). Requests keep
+// reading the old lists until the new ones are complete, and a failed read
+// leaves the old ones in place. A call during a reload waits and reads again,
+// since the rows it is about may be newer than the read under way.
+export async function reloadUserLists(): Promise<UserListCounts> {
+  while (reloading) await reloading.catch(() => {})
+  const run = (async () => {
+    if (activeEdits) await new Promise<void>(resolve => { editsDone = resolve })
+    editsDone = null
+    await loadUserLists()
+    let tags = 0
+    for (const list of lists.values()) tags += list.tags.size
+    return { lists: lists.size, tags, members: totalMembershipCount() }
+  })()
+  reloading = run
+  try {
+    return await run
+  } finally {
+    reloading = null
+  }
 }
 
 // AGENTS.md's idempotent-schema rule: `CREATE TABLE IF NOT EXISTS` never
@@ -100,7 +147,6 @@ export async function ensureTagMemberPositionColumn(c: ClickHouseClient): Promis
 }
 
 export async function loadUserLists(): Promise<void> {
-  lists.clear(); byOwner.clear(); subsByList.clear(); subsByAccount.clear(); orderByAccount.clear()
   const [listRes, tagRes, memberRes, subRes, orderRes] = [
     await client.query({ query: `SELECT list_id, owner_account_id, name, note, visibility, is_personal FROM price_data.user_lists FINAL WHERE deleted = 0`, format: 'JSONEachRow' }),
     await client.query({ query: `SELECT list_id, tag_id, name, color, icon, note FROM price_data.user_tags FINAL WHERE deleted = 0`, format: 'JSONEachRow' }),
@@ -108,7 +154,16 @@ export async function loadUserLists(): Promise<void> {
     await client.query({ query: `SELECT list_id, account_id, status, origin FROM price_data.user_list_subscriptions FINAL WHERE deleted = 0`, format: 'JSONEachRow' }),
     await client.query({ query: `SELECT account_id, list_ids FROM price_data.user_list_order FINAL WHERE deleted = 0`, format: 'JSONEachRow' }),
   ]
-  for (const r of await listRes.json<{ list_id: string; owner_account_id: string; name: string; note: string; visibility: string; is_personal: number }>()) {
+  const listRows = await listRes.json<{ list_id: string; owner_account_id: string; name: string; note: string; visibility: string; is_personal: number }>()
+  const tagRows = await tagRes.json<{ list_id: string; tag_id: string; name: string; color: string; icon: string; note: string }>()
+  const membershipRows = await memberRes.json<{ list_id: string; tag_id: string; account_id: string; position: number }>()
+  const subRows = await subRes.json<{ list_id: string; account_id: string; status: string; origin: string }>()
+  const orderRows = await orderRes.json<{ account_id: string; list_ids: string[] }>()
+
+  // Nothing below waits, so no request sees the lists half filled.
+  lists.clear(); byOwner.clear(); subsByList.clear(); subsByAccount.clear(); orderByAccount.clear()
+  bumpMutation()
+  for (const r of listRows) {
     const list: UserList = {
       listId: r.list_id, owner: r.owner_account_id, name: r.name, note: r.note ?? '',
       visibility: r.visibility === 'public' ? 'public' : 'private', isPersonal: r.is_personal === 1,
@@ -118,7 +173,7 @@ export async function loadUserLists(): Promise<void> {
     if (!byOwner.has(list.owner)) byOwner.set(list.owner, new Set())
     byOwner.get(list.owner)!.add(list.listId)
   }
-  for (const r of await tagRes.json<{ list_id: string; tag_id: string; name: string; color: string; icon: string; note: string }>()) {
+  for (const r of tagRows) {
     lists.get(r.list_id)?.tags.set(r.tag_id, { tagId: r.tag_id, name: r.name, color: r.color ?? '', icon: r.icon ?? '', note: r.note ?? '', members: new Set(), order: [], nextPosition: 0 })
   }
   // The SQL ORDER BY above already sorts by position, but a re-sort here
@@ -126,7 +181,7 @@ export async function loadUserLists(): Promise<void> {
   // the query text — every row a pre-migration deployment left at the
   // column's DEFAULT 0 still comes out in a deterministic (tag, account)
   // order rather than whatever order ClickHouse happened to return them in.
-  const memberRows = [...await memberRes.json<{ list_id: string; tag_id: string; account_id: string; position: number }>()]
+  const memberRows = [...membershipRows]
     .sort((a, b) => a.list_id.localeCompare(b.list_id) || a.tag_id.localeCompare(b.tag_id) || Number(a.position) - Number(b.position) || a.account_id.localeCompare(b.account_id))
   const maxPositionByTag = new Map<UserTagDef, number>()
   for (const r of memberRows) {
@@ -139,11 +194,11 @@ export async function loadUserLists(): Promise<void> {
     maxPositionByTag.set(tag, Math.max(maxPositionByTag.get(tag) ?? -1, Number(r.position)))
   }
   for (const [tag, maxPosition] of maxPositionByTag) tag.nextPosition = maxPosition + 1
-  for (const r of await subRes.json<{ list_id: string; account_id: string; status: string; origin: string }>()) {
+  for (const r of subRows) {
     if (!lists.has(r.list_id)) continue
     setSub(r.list_id, r.account_id, { status: r.status as Subscription['status'], origin: r.origin as Subscription['origin'] }, false)
   }
-  for (const r of await orderRes.json<{ account_id: string; list_ids: string[] }>()) orderByAccount.set(r.account_id, r.list_ids)
+  for (const r of orderRows) orderByAccount.set(r.account_id, r.list_ids)
 }
 
 export function getList(listId: string): UserList | null { return lists.get(listId) ?? null }
@@ -274,83 +329,101 @@ function addList(list: UserList): void {
   byOwner.get(list.owner)!.add(list.listId)
 }
 
-export async function ensurePersonalList(accountId: string): Promise<UserList> {
-  const existing = [...(byOwner.get(accountId) ?? [])].map(id => lists.get(id)!).find(l => l.isPersonal)
-  if (existing) return existing
-  const list: UserList = { listId: randomUUID(), owner: accountId, name: 'Personal', note: '', visibility: 'private', isPersonal: true, tags: new Map(), memberTag: new Map() }
-  addList(list)
-  await persistList(list)
-  return list
+export function ensurePersonalList(accountId: string): Promise<UserList> {
+  return edit(async () => {
+    const existing = [...(byOwner.get(accountId) ?? [])].map(id => lists.get(id)!).find(l => l.isPersonal)
+    if (existing) return existing
+    const list: UserList = { listId: randomUUID(), owner: accountId, name: 'Personal', note: '', visibility: 'private', isPersonal: true, tags: new Map(), memberTag: new Map() }
+    addList(list)
+    await persistList(list)
+    return list
+  })
 }
 
-export async function createList(owner: string, name: string, note: string, visibility: 'private' | 'public'): Promise<UserList> {
-  if ((byOwner.get(owner)?.size ?? 0) >= LIMITS.listsPerUser) throw new UserDataError(422, `Limited to ${LIMITS.listsPerUser} lists`)
-  const list: UserList = {
-    listId: randomUUID(), owner, name: checkText(name, LIMITS.nameLen, 'list name'),
-    note: checkText(note, LIMITS.noteLen, 'list note'), visibility, isPersonal: false, tags: new Map(), memberTag: new Map(),
-  }
-  addList(list)
-  await persistList(list)
-  return list
+export function createList(owner: string, name: string, note: string, visibility: 'private' | 'public'): Promise<UserList> {
+  return edit(async () => {
+    if ((byOwner.get(owner)?.size ?? 0) >= LIMITS.listsPerUser) throw new UserDataError(422, `Limited to ${LIMITS.listsPerUser} lists`)
+    const list: UserList = {
+      listId: randomUUID(), owner, name: checkText(name, LIMITS.nameLen, 'list name'),
+      note: checkText(note, LIMITS.noteLen, 'list note'), visibility, isPersonal: false, tags: new Map(), memberTag: new Map(),
+    }
+    addList(list)
+    await persistList(list)
+    return list
+  })
 }
 
-export async function updateList(owner: string, listId: string, patch: { name?: string; note?: string; visibility?: 'private' | 'public' }): Promise<UserList> {
-  const list = requireOwned(owner, listId)
-  if (patch.name !== undefined) list.name = checkText(patch.name, LIMITS.nameLen, 'list name')
-  if (patch.note !== undefined) list.note = checkText(patch.note, LIMITS.noteLen, 'list note')
-  // Visibility only governs who can find and newly subscribe to the list:
-  // going private keeps every existing subscriber, whether they arrived by
-  // invite or through Discover. The owner removes one explicitly (revokeShare).
-  if (patch.visibility !== undefined) list.visibility = patch.visibility
-  await persistList(list)
-  return list
+export function updateList(owner: string, listId: string, patch: { name?: string; note?: string; visibility?: 'private' | 'public' }): Promise<UserList> {
+  return edit(async () => {
+    const list = requireOwned(owner, listId)
+    if (patch.name !== undefined) list.name = checkText(patch.name, LIMITS.nameLen, 'list name')
+    if (patch.note !== undefined) list.note = checkText(patch.note, LIMITS.noteLen, 'list note')
+    // Visibility only governs who can find and newly subscribe to the list:
+    // going private keeps every existing subscriber, whether they arrived by
+    // invite or through Discover. The owner removes one explicitly (revokeShare).
+    if (patch.visibility !== undefined) list.visibility = patch.visibility
+    await persistList(list)
+    return list
+  })
 }
 
-export async function deleteList(owner: string, listId: string): Promise<void> {
-  const list = requireOwned(owner, listId)
-  if (list.isPersonal) throw new UserDataError(403, 'The personal list cannot be deleted')
-  lists.delete(listId)
-  byOwner.get(owner)?.delete(listId)
-  for (const account of [...(subsByList.get(listId)?.keys() ?? [])]) await setSub(listId, account, null)
-  await persistList(list, 1)
+export function deleteList(owner: string, listId: string): Promise<void> {
+  return edit(async () => {
+    const list = requireOwned(owner, listId)
+    if (list.isPersonal) throw new UserDataError(403, 'The personal list cannot be deleted')
+    lists.delete(listId)
+    byOwner.get(owner)?.delete(listId)
+    for (const account of [...(subsByList.get(listId)?.keys() ?? [])]) await setSub(listId, account, null)
+    await persistList(list, 1)
+  })
 }
 
-export async function inviteToList(owner: string, listId: string, grantee: string): Promise<void> {
-  const list = requireOwned(owner, listId)
-  if (grantee === owner) throw new UserDataError(422, 'You already own this list')
-  const existing = subsByList.get(listId)?.get(grantee)
-  if (existing?.status === 'active') return
-  await setSub(list.listId, grantee, { status: 'invited', origin: 'invite' })
+export function inviteToList(owner: string, listId: string, grantee: string): Promise<void> {
+  return edit(async () => {
+    const list = requireOwned(owner, listId)
+    if (grantee === owner) throw new UserDataError(422, 'You already own this list')
+    const existing = subsByList.get(listId)?.get(grantee)
+    if (existing?.status === 'active') return
+    await setSub(list.listId, grantee, { status: 'invited', origin: 'invite' })
+  })
 }
 
-export async function revokeShare(owner: string, listId: string, grantee: string): Promise<void> {
-  requireOwned(owner, listId)
-  await setSub(listId, grantee, null)
+export function revokeShare(owner: string, listId: string, grantee: string): Promise<void> {
+  return edit(async () => {
+    requireOwned(owner, listId)
+    await setSub(listId, grantee, null)
+  })
 }
 
-export async function respondToInvite(accountId: string, listId: string, accept: boolean): Promise<void> {
-  const sub = subsByList.get(listId)?.get(accountId)
-  if (!sub || sub.status !== 'invited') throw new UserDataError(404, 'No pending invite')
-  if (!accept) { await setSub(listId, accountId, null); return }
-  if (activeSubscriptionCount(accountId) >= LIMITS.subscriptionsPerUser) throw new UserDataError(422, `Limited to ${LIMITS.subscriptionsPerUser} subscriptions`)
-  await setSub(listId, accountId, { status: 'active', origin: 'invite' })
+export function respondToInvite(accountId: string, listId: string, accept: boolean): Promise<void> {
+  return edit(async () => {
+    const sub = subsByList.get(listId)?.get(accountId)
+    if (!sub || sub.status !== 'invited') throw new UserDataError(404, 'No pending invite')
+    if (!accept) { await setSub(listId, accountId, null); return }
+    if (activeSubscriptionCount(accountId) >= LIMITS.subscriptionsPerUser) throw new UserDataError(422, `Limited to ${LIMITS.subscriptionsPerUser} subscriptions`)
+    await setSub(listId, accountId, { status: 'active', origin: 'invite' })
+  })
 }
 
-export async function subscribePublic(accountId: string, listId: string): Promise<void> {
-  const list = lists.get(listId)
-  if (!list) throw new UserDataError(404, 'List not found')
-  if (list.owner === accountId) throw new UserDataError(422, 'You already own this list')
-  if (list.visibility !== 'public') throw new UserDataError(403, 'This list is not public')
-  const existing = subsByList.get(listId)?.get(accountId)
-  if (existing?.status === 'active') return
-  if (activeSubscriptionCount(accountId) >= LIMITS.subscriptionsPerUser) throw new UserDataError(422, `Limited to ${LIMITS.subscriptionsPerUser} subscriptions`)
-  await setSub(listId, accountId, { status: 'active', origin: existing?.origin === 'invite' ? 'invite' : 'public' })
+export function subscribePublic(accountId: string, listId: string): Promise<void> {
+  return edit(async () => {
+    const list = lists.get(listId)
+    if (!list) throw new UserDataError(404, 'List not found')
+    if (list.owner === accountId) throw new UserDataError(422, 'You already own this list')
+    if (list.visibility !== 'public') throw new UserDataError(403, 'This list is not public')
+    const existing = subsByList.get(listId)?.get(accountId)
+    if (existing?.status === 'active') return
+    if (activeSubscriptionCount(accountId) >= LIMITS.subscriptionsPerUser) throw new UserDataError(422, `Limited to ${LIMITS.subscriptionsPerUser} subscriptions`)
+    await setSub(listId, accountId, { status: 'active', origin: existing?.origin === 'invite' ? 'invite' : 'public' })
+  })
 }
 
-export async function unsubscribe(accountId: string, listId: string): Promise<void> {
-  const sub = subsByList.get(listId)?.get(accountId)
-  if (!sub || sub.status !== 'active') throw new UserDataError(404, 'Not subscribed')
-  await setSub(listId, accountId, null)
+export function unsubscribe(accountId: string, listId: string): Promise<void> {
+  return edit(async () => {
+    const sub = subsByList.get(listId)?.get(accountId)
+    if (!sub || sub.status !== 'active') throw new UserDataError(404, 'Not subscribed')
+    await setSub(listId, accountId, null)
+  })
 }
 
 function activeSubscriptionCount(accountId: string): number {
@@ -470,40 +543,46 @@ export function canView(accountId: string, listId: string): boolean {
   return subsByList.get(listId)?.get(accountId)?.status === 'active'
 }
 
-export async function createTag(owner: string, listId: string, def: { name: string; color?: string; icon?: string; note?: string }): Promise<UserTagDef> {
-  const list = requireOwned(owner, listId)
-  if (list.tags.size >= LIMITS.tagsPerList) throw new UserDataError(422, `Limited to ${LIMITS.tagsPerList} tags per list`)
-  const tag: UserTagDef = {
-    tagId: randomUUID(), name: checkText(def.name, LIMITS.nameLen, 'tag name'),
-    color: checkText(def.color ?? '', 32, 'tag color'), icon: checkIcon(def.icon ?? ''),
-    note: checkText(def.note ?? '', LIMITS.noteLen, 'tag note'), members: new Set(), order: [], nextPosition: 0,
-  }
-  list.tags.set(tag.tagId, tag)
-  await persistTag(listId, tag)
-  return tag
+export function createTag(owner: string, listId: string, def: { name: string; color?: string; icon?: string; note?: string }): Promise<UserTagDef> {
+  return edit(async () => {
+    const list = requireOwned(owner, listId)
+    if (list.tags.size >= LIMITS.tagsPerList) throw new UserDataError(422, `Limited to ${LIMITS.tagsPerList} tags per list`)
+    const tag: UserTagDef = {
+      tagId: randomUUID(), name: checkText(def.name, LIMITS.nameLen, 'tag name'),
+      color: checkText(def.color ?? '', 32, 'tag color'), icon: checkIcon(def.icon ?? ''),
+      note: checkText(def.note ?? '', LIMITS.noteLen, 'tag note'), members: new Set(), order: [], nextPosition: 0,
+    }
+    list.tags.set(tag.tagId, tag)
+    await persistTag(listId, tag)
+    return tag
+  })
 }
 
-export async function updateTag(owner: string, listId: string, tagId: string, patch: { name?: string; color?: string; icon?: string; note?: string }): Promise<UserTagDef> {
-  const list = requireOwned(owner, listId)
-  const tag = list.tags.get(tagId)
-  if (!tag) throw new UserDataError(404, 'Tag not found')
-  if (patch.name !== undefined) tag.name = checkText(patch.name, LIMITS.nameLen, 'tag name')
-  if (patch.color !== undefined) tag.color = checkText(patch.color, 32, 'tag color')
-  if (patch.icon !== undefined) tag.icon = checkIcon(patch.icon)
-  if (patch.note !== undefined) tag.note = checkText(patch.note, LIMITS.noteLen, 'tag note')
-  await persistTag(listId, tag)
-  return tag
+export function updateTag(owner: string, listId: string, tagId: string, patch: { name?: string; color?: string; icon?: string; note?: string }): Promise<UserTagDef> {
+  return edit(async () => {
+    const list = requireOwned(owner, listId)
+    const tag = list.tags.get(tagId)
+    if (!tag) throw new UserDataError(404, 'Tag not found')
+    if (patch.name !== undefined) tag.name = checkText(patch.name, LIMITS.nameLen, 'tag name')
+    if (patch.color !== undefined) tag.color = checkText(patch.color, 32, 'tag color')
+    if (patch.icon !== undefined) tag.icon = checkIcon(patch.icon)
+    if (patch.note !== undefined) tag.note = checkText(patch.note, LIMITS.noteLen, 'tag note')
+    await persistTag(listId, tag)
+    return tag
+  })
 }
 
-export async function deleteTag(owner: string, listId: string, tagId: string): Promise<void> {
-  const list = requireOwned(owner, listId)
-  const tag = list.tags.get(tagId)
-  if (!tag) throw new UserDataError(404, 'Tag not found')
-  const members = [...tag.order]
-  list.tags.delete(tagId)
-  for (const m of members) list.memberTag.delete(m)
-  await persistTag(listId, tag, 1)
-  await persistMembers(listId, tagId, tombstoneRows(members), 1)
+export function deleteTag(owner: string, listId: string, tagId: string): Promise<void> {
+  return edit(async () => {
+    const list = requireOwned(owner, listId)
+    const tag = list.tags.get(tagId)
+    if (!tag) throw new UserDataError(404, 'Tag not found')
+    const members = [...tag.order]
+    list.tags.delete(tagId)
+    for (const m of members) list.memberTag.delete(m)
+    await persistTag(listId, tag, 1)
+    await persistMembers(listId, tagId, tombstoneRows(members), 1)
+  })
 }
 
 let membershipCeiling: number = LIMITS.membersTotal
@@ -542,77 +621,79 @@ async function bareSuiAddresses(texts: string[], list: UserList): Promise<Set<st
   return new Set(open.filter(({ id }) => !known.has(id)).map(({ text }) => text))
 }
 
-export async function setTagMembers(owner: string, listId: string, tagId: string, add: string[], remove: string[]): Promise<UserTagDef> {
-  const owned = requireOwned(owner, listId)
-  const sui = await bareSuiAddresses(add, owned)
-  // Read again after the lookup: nothing below waits before memory is changed.
-  const list = requireOwned(owner, listId)
-  const tag = list.tags.get(tagId)
-  if (!tag) throw new UserDataError(404, 'Tag not found')
-  const bad: string[] = []
-  // Canonicalize exactly like login/accountRef: a bound-EVM member must be
-  // stored under the SAME accountId pills carry, or a tag on a bound-EVM
-  // account never matches any pill on the page.
-  // Deduped: `trulyNew` below filters against the PRE-mutation Set, so a
-  // caller-supplied duplicate (e.g. a double-submitted `add`) would otherwise
-  // pass the "not already a member" check twice and get pushed into `order`
-  // (and persisted with two different positions) for one Set entry — order
-  // and membership silently desync until the next full reload.
-  const memberId = (a: string): string => {
-    const foreign = parseForeignAddress(a)
-    if (foreign) return foreign.id
-    const n = normalizeAddress(a)
-    if (!n) bad.push(a)
-    return n ? resolveDisplayAccountId(n.accountId) : ''
-  }
-  const addIds = [...new Set(add.map(a => memberId(sui.has(a) ? `sui:${a.trim()}` : a)).filter(Boolean))]
-  // A removal names what the tag holds.
-  const heldAsSui = (a: string): boolean => tag.members.has(`sui:${a.trim().toLowerCase()}`) && !tag.members.has(a.trim().toLowerCase())
-  const removeIds = [...new Set(remove.map(a => memberId(heldAsSui(a) ? `sui:${a.trim()}` : a)).filter(Boolean))]
-  if (bad.length) throw new UserDataError(400, `Not valid addresses: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? '…' : ''}`)
-  const trulyNew = addIds.filter(id => !tag.members.has(id))
-  if (tag.members.size + trulyNew.length > LIMITS.membersPerTag) throw new UserDataError(422, `Limited to ${LIMITS.membersPerTag} accounts per tag`)
-  const netNew = trulyNew.filter(id => !list.memberTag.has(id))
-  if (list.memberTag.size + netNew.length > LIMITS.membersPerList) throw new UserDataError(422, `Limited to ${LIMITS.membersPerList} accounts per list`)
-  if (netNew.length) {
-    if (ownedMembershipCount(owner) + netNew.length > membersPerAccountCap) {
-      throw new UserDataError(422, `Limited to ${membersPerAccountCap.toLocaleString('en-US')} tagged accounts across all your lists`)
+export function setTagMembers(owner: string, listId: string, tagId: string, add: string[], remove: string[]): Promise<UserTagDef> {
+  return edit(async () => {
+    const owned = requireOwned(owner, listId)
+    const sui = await bareSuiAddresses(add, owned)
+    // Read again after the lookup: nothing below waits before memory is changed.
+    const list = requireOwned(owner, listId)
+    const tag = list.tags.get(tagId)
+    if (!tag) throw new UserDataError(404, 'Tag not found')
+    const bad: string[] = []
+    // Canonicalize exactly like login/accountRef: a bound-EVM member must be
+    // stored under the SAME accountId pills carry, or a tag on a bound-EVM
+    // account never matches any pill on the page.
+    // Deduped: `trulyNew` below filters against the PRE-mutation Set, so a
+    // caller-supplied duplicate (e.g. a double-submitted `add`) would otherwise
+    // pass the "not already a member" check twice and get pushed into `order`
+    // (and persisted with two different positions) for one Set entry — order
+    // and membership silently desync until the next full reload.
+    const memberId = (a: string): string => {
+      const foreign = parseForeignAddress(a)
+      if (foreign) return foreign.id
+      const n = normalizeAddress(a)
+      if (!n) bad.push(a)
+      return n ? resolveDisplayAccountId(n.accountId) : ''
     }
-    if (totalMembershipCount() + netNew.length > membershipCeiling) {
-      throw new UserDataError(503, 'Lists cannot take more tagged accounts right now — try again later')
+    const addIds = [...new Set(add.map(a => memberId(sui.has(a) ? `sui:${a.trim()}` : a)).filter(Boolean))]
+    // A removal names what the tag holds.
+    const heldAsSui = (a: string): boolean => tag.members.has(`sui:${a.trim().toLowerCase()}`) && !tag.members.has(a.trim().toLowerCase())
+    const removeIds = [...new Set(remove.map(a => memberId(heldAsSui(a) ? `sui:${a.trim()}` : a)).filter(Boolean))]
+    if (bad.length) throw new UserDataError(400, `Not valid addresses: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? '…' : ''}`)
+    const trulyNew = addIds.filter(id => !tag.members.has(id))
+    if (tag.members.size + trulyNew.length > LIMITS.membersPerTag) throw new UserDataError(422, `Limited to ${LIMITS.membersPerTag} accounts per tag`)
+    const netNew = trulyNew.filter(id => !list.memberTag.has(id))
+    if (list.memberTag.size + netNew.length > LIMITS.membersPerList) throw new UserDataError(422, `Limited to ${LIMITS.membersPerList} accounts per list`)
+    if (netNew.length) {
+      if (ownedMembershipCount(owner) + netNew.length > membersPerAccountCap) {
+        throw new UserDataError(422, `Limited to ${membersPerAccountCap.toLocaleString('en-US')} tagged accounts across all your lists`)
+      }
+      if (totalMembershipCount() + netNew.length > membershipCeiling) {
+        throw new UserDataError(503, 'Lists cannot take more tagged accounts right now — try again later')
+      }
     }
-  }
 
-  // One tag per account per list: adding an account MOVES it out of its
-  // current tag in this list (tombstoning that membership row). New
-  // members always land at the END of display order, at a position past
-  // every row already persisted for this tag (see UserTagDef.nextPosition).
-  const moves = new Map<string, string[]>()   // fromTagId -> accountIds
-  const added: { accountId: string; position: number }[] = []
-  for (const id of trulyNew) {
-    const from = list.memberTag.get(id)
-    if (from && from !== tagId) {
-      const fromTag = list.tags.get(from)
-      if (fromTag) { fromTag.members.delete(id); fromTag.order = fromTag.order.filter(m => m !== id) }
-      if (!moves.has(from)) moves.set(from, [])
-      moves.get(from)!.push(id)
+    // One tag per account per list: adding an account MOVES it out of its
+    // current tag in this list (tombstoning that membership row). New
+    // members always land at the END of display order, at a position past
+    // every row already persisted for this tag (see UserTagDef.nextPosition).
+    const moves = new Map<string, string[]>()   // fromTagId -> accountIds
+    const added: { accountId: string; position: number }[] = []
+    for (const id of trulyNew) {
+      const from = list.memberTag.get(id)
+      if (from && from !== tagId) {
+        const fromTag = list.tags.get(from)
+        if (fromTag) { fromTag.members.delete(id); fromTag.order = fromTag.order.filter(m => m !== id) }
+        if (!moves.has(from)) moves.set(from, [])
+        moves.get(from)!.push(id)
+      }
+      tag.members.add(id)
+      tag.order.push(id)
+      added.push({ accountId: id, position: tag.nextPosition++ })
+      list.memberTag.set(id, tagId)
     }
-    tag.members.add(id)
-    tag.order.push(id)
-    added.push({ accountId: id, position: tag.nextPosition++ })
-    list.memberTag.set(id, tagId)
-  }
-  const removedHere = removeIds.filter(id => tag.members.delete(id))
-  if (removedHere.length) {
-    const removedSet = new Set(removedHere)
-    tag.order = tag.order.filter(id => !removedSet.has(id))
-  }
-  for (const id of removedHere) list.memberTag.delete(id)
+    const removedHere = removeIds.filter(id => tag.members.delete(id))
+    if (removedHere.length) {
+      const removedSet = new Set(removedHere)
+      tag.order = tag.order.filter(id => !removedSet.has(id))
+    }
+    for (const id of removedHere) list.memberTag.delete(id)
 
-  await persistMembers(listId, tagId, added, 0)
-  await persistMembers(listId, tagId, tombstoneRows(removedHere), 1)
-  for (const [fromTag, ids] of moves) await persistMembers(listId, fromTag, tombstoneRows(ids), 1)
-  return tag
+    await persistMembers(listId, tagId, added, 0)
+    await persistMembers(listId, tagId, tombstoneRows(removedHere), 1)
+    for (const [fromTag, ids] of moves) await persistMembers(listId, fromTag, tombstoneRows(ids), 1)
+    return tag
+  })
 }
 
 // Owner-only reorder: `accountIds` must name exactly the tag's current
@@ -623,30 +704,34 @@ export async function setTagMembers(owner: string, listId: string, tagId: string
 // replaces by (list_id, tag_id, account_id), so this is a full rewrite of
 // the tag's positions, not an addition — and `nextPosition` resets to the
 // list length so the next plain append still lands after every reordered row.
-export async function setMemberOrder(owner: string, listId: string, tagId: string, accountIds: string[]): Promise<UserTagDef> {
-  const list = requireOwned(owner, listId)
-  const tag = list.tags.get(tagId)
-  if (!tag) throw new UserDataError(404, 'Tag not found')
-  const seen = new Set<string>()
-  const isPermutation = accountIds.length === tag.members.size && accountIds.every(id => tag.members.has(id) && !seen.has(id) && seen.add(id))
-  if (!isPermutation) throw new UserDataError(400, 'Member order must list every current member exactly once')
-  tag.order = [...accountIds]
-  tag.nextPosition = accountIds.length
-  await persistMembers(listId, tagId, accountIds.map((accountId, position) => ({ accountId, position })), 0)
-  return tag
+export function setMemberOrder(owner: string, listId: string, tagId: string, accountIds: string[]): Promise<UserTagDef> {
+  return edit(async () => {
+    const list = requireOwned(owner, listId)
+    const tag = list.tags.get(tagId)
+    if (!tag) throw new UserDataError(404, 'Tag not found')
+    const seen = new Set<string>()
+    const isPermutation = accountIds.length === tag.members.size && accountIds.every(id => tag.members.has(id) && !seen.has(id) && seen.add(id))
+    if (!isPermutation) throw new UserDataError(400, 'Member order must list every current member exactly once')
+    tag.order = [...accountIds]
+    tag.nextPosition = accountIds.length
+    await persistMembers(listId, tagId, accountIds.map((accountId, position) => ({ accountId, position })), 0)
+    return tag
+  })
 }
 
-export async function setListOrder(accountId: string, listIds: string[]): Promise<string[]> {
-  if (listIds.length > 500) throw new UserDataError(422, 'Order list too long')
-  // An order is a permutation, so a repeated id is meaningless. A repeated
-  // ORDINARY id is also harmless (the second pass fails the `visible` check
-  // below), but SYSTEM_LIST_ID bypasses `visible` entirely and would emit the
-  // system slot twice — client-controlled, and persisted.
-  const order = [...new Set(listIds)]
-  orderByAccount.set(accountId, order)
-  bumpMutation()
-  await client.insert({ table: 'price_data.user_list_order', values: [{ account_id: accountId, list_ids: order, deleted: 0 }], format: 'JSONEachRow' })
-  return listOrderFor(accountId)
+export function setListOrder(accountId: string, listIds: string[]): Promise<string[]> {
+  return edit(async () => {
+    if (listIds.length > 500) throw new UserDataError(422, 'Order list too long')
+    // An order is a permutation, so a repeated id is meaningless. A repeated
+    // ORDINARY id is also harmless (the second pass fails the `visible` check
+    // below), but SYSTEM_LIST_ID bypasses `visible` entirely and would emit the
+    // system slot twice — client-controlled, and persisted.
+    const order = [...new Set(listIds)]
+    orderByAccount.set(accountId, order)
+    bumpMutation()
+    await client.insert({ table: 'price_data.user_list_order', values: [{ account_id: accountId, list_ids: order, deleted: 0 }], format: 'JSONEachRow' })
+    return listOrderFor(accountId)
+  })
 }
 
 // The RESOLVED order: stored entries that are still visible (or 'system'),

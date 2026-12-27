@@ -119,7 +119,7 @@ import { initCrosschainJourneys } from './services/crosschainJourneys.ts'
 import { startCrosschainFlights } from './services/crosschainFlights.ts'
 import { initUserAuthService, loadUserSessions, ensureSessionDeviceColumns, onSessionRevoked } from './services/userAuthService.ts'
 import { initUserProfileService, loadUserProfiles } from './services/userProfileService.ts'
-import { initUserListService, loadUserLists, ensureTagMemberPositionColumn } from './services/userListService.ts'
+import { initUserListService, loadUserLists, reloadUserLists, ensureTagMemberPositionColumn } from './services/userListService.ts'
 import { notificationRoutes } from './routes/notifications.ts'
 import { initNotifications, loadNotifications, removeChannelsOfSession } from './notifications/notificationStore.ts'
 import { startTelegramBot, stopTelegramBot, dropTelegramLinksOfSession } from './notifications/telegramBot.ts'
@@ -614,5 +614,12 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
 
 process.once('SIGTERM', () => { void shutdown('SIGTERM') })
 process.once('SIGINT', () => { void shutdown('SIGINT') })
+// ops/reload-user-lists.sh sends this and waits for one of the two lines.
+process.on('SIGHUP', () => {
+  reloadUserLists().then(
+    counts => fastify.log.info(counts, 'user lists reloaded'),
+    err => fastify.log.error(err, 'user lists reload failed'),
+  )
+})
 
 void start()
