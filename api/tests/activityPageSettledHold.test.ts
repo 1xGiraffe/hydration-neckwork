@@ -53,7 +53,7 @@ describe('every source of a scoped page moves its watermark', () => {
     const reads: Record<ActivityMarkArm, string[]> = {
       indexed: ['FROM price_data.account_activity_bounds WHERE account IN'],
       dca: ['FROM price_data.dca_events_by_account'],
-      erc20: ['FROM price_data.erc20_transfer_deltas WHERE holder IN', 'FROM price_data.atoken_scaled_deltas WHERE holder IN'],
+      erc20: ['FROM price_data.erc20_transfer_deltas', 'FROM price_data.atoken_scaled_deltas'],
       mm: ['FROM price_data.account_money_market_activity'],
       strategy: ['f.watermarkSql(strategyH160s)'],
       v3: ['v3PartyMark(accounts)'],
@@ -62,7 +62,8 @@ describe('every source of a scoped page moves its watermark', () => {
     const used = new Set(Object.values(ACTIVITY_PAGE_MARK_COVERAGE).flat())
     for (const arm of used) for (const read of reads[arm]) expect(mark, arm).toContain(read)
     // The arms are maxed into the one mark the page key carries.
-    expect(mark).toContain('return Math.max(0, ...marks.map(m => m.w), ...erc20Mark, ...strategyMarks, v3Mark, trappedMark)')
+    expect(mark).toContain('const rowMark = Math.max(0, ...marks.map(m => m.w))')
+    expect(mark).toContain('return Math.max(rowMark, ...strategyMarks, v3Mark, trappedMark)')
   })
 
   // The batched check asks the blocks' own events and signers whether they name an account,

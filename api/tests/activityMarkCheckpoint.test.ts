@@ -18,9 +18,12 @@ describe('the activity mark against the ingestion checkpoint', () => {
 
   async function explorer(chain: { mark: number | Error; checkpoint: number | Error }) {
     const asked: string[] = []
+    // The floor each read of the marks starts from.
+    const floors: unknown[] = []
     const client = {
-      query: async ({ query }: { query: string }) => {
+      query: async ({ query, query_params: params }: { query: string; query_params?: Record<string, unknown> }) => {
         asked.push(query)
+        if (query.includes('account_activity_bounds') && params?.reached !== undefined) floors.push(params.reached)
         const of = (value: number | Error, column: string): unknown[] => {
           if (value instanceof Error) throw value
           return [{ [column]: value }]
@@ -34,7 +37,7 @@ describe('the activity mark against the ingestion checkpoint', () => {
     } as unknown as ClickHouseClient
     const service = await import('../src/services/explorerService.ts')
     service.initExplorerService(client)
-    return { service, asked, mark: () => service.getAddressActivityMark(account) }
+    return { service, asked, floors, mark: (of = account) => service.getAddressActivityMark(of) }
   }
 
   it('leaves a mark at or below the checkpoint as it is, whatever the head does', async () => {
@@ -76,6 +79,34 @@ describe('the activity mark against the ingestion checkpoint', () => {
     const reads = asked.length
     expect(await mark()).toBe(102)
     expect(asked.slice(reads).filter(q => q.includes('account_activity_bounds'))).toEqual([])
+  })
+
+  it('looks only above the height it read last, which a failed read leaves where it was', async () => {
+    const chain: { mark: number | Error; checkpoint: number } = { mark: 90, checkpoint: 100 }
+    const { mark, floors } = await explorer(chain)
+    await mark()
+    later()
+    // Above the checkpoint: the mark waits, the height read is still where the next one starts.
+    chain.mark = 101
+    expect(await mark()).toBe(100)
+    later()
+    chain.mark = new Error('unavailable')
+    chain.checkpoint = 300
+    expect(await mark()).toBe(300)
+    later()
+    chain.mark = 101
+    expect(await mark()).toBe(101)
+    expect(floors).toEqual([0, 90, 101, 101])
+  })
+
+  it('starts each account from the height read for that account', async () => {
+    const chain = { mark: 90, checkpoint: 100 }
+    const { mark, floors } = await explorer(chain)
+    expect(await mark()).toBe(90)
+    // Its newest row is far below the first account's: read above that, it would have none.
+    chain.mark = 40
+    expect(await mark(`0x${'b2'.repeat(20)}`)).toBe(40)
+    expect(floors).toEqual([0, 0])
   })
 
   it('counts a tab badge again once the block it was counted in is complete', async () => {

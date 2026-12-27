@@ -31686,6 +31686,17 @@ async function v3PartyMark(accounts: readonly string[]): Promise<number> {
   return mark
 }
 
+// The newest height read for a scope from the tables keyed by its accounts, so the next
+// read starts there. Keyed by the exact accounts, so a scope that gains one starts over.
+const ROW_MARKS_MAX = 5_000
+const rowMarks = new Map<string, number>()
+function noteRowMark(scope: string, mark: number): void {
+  const reached = Math.max(mark, rowMarks.get(scope) ?? 0)
+  rowMarks.delete(scope)
+  rowMarks.set(scope, reached)
+  if (rowMarks.size > ROW_MARKS_MAX) rowMarks.delete(rowMarks.keys().next().value!)
+}
+
 // The H160s each strategy's logs can name, one set per family (venueParticipants.ts).
 const strategyParticipants = STRATEGY_FAMILIES.map(() => new VenueParticipants())
 // The mark is never above the checkpoint. The tables one block's rows go to land one after
@@ -31706,30 +31717,34 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
       // exact: a DCA height a chunk keeps only because it beats that chunk's
       // indexed height either beats the overall indexed height too or is
       // dominated by it.
-      const holders = erc20WatermarkHolders(accounts)
-      // The aTokens' BalanceTransfer legs (the aToken candidates' source rows, written by
-      // the same raw_evm_logs insert as atoken_party_transfers) under the same holders.
-      const erc20MarkP = holders.length ? mapParamChunks(holders, async chunk => {
-        const res = await client.query({
-          query: `SELECT greatest(
-                    (SELECT max(block_height) FROM price_data.erc20_transfer_deltas WHERE holder IN {holders:Array(String)}),
-                    (SELECT max(block_height) FROM price_data.atoken_scaled_deltas WHERE holder IN {holders:Array(String)} AND event_name = 'BalanceTransfer')) AS w`,
-          query_params: { holders: chunk }, format: 'JSONEachRow',
-        })
-        return Number((await res.json<{ w: number | null }>())[0]?.w ?? 0)
-      }, { concurrency: CHUNK_QUERY_CONCURRENCY }) : Promise.resolve([] as number[])
+      //
+      // The arms look only above a floor the scope's mark has already reached: the indexed
+      // height, or the one this process read last. A row's height never moves, so the
+      // greatest of the floor and what lies above it is the greatest of all. The floor's
+      // block time leaves out the partitions that end before it, which a busy holder's
+      // key alone cannot: under it come the contracts, and only then the heights.
+      const scope = membershipFingerprint(accounts)
+      const reached = rowMarks.get(scope) ?? 0
       const marksP = mapParamChunks(accounts, async chunk => {
+        // The aTokens' BalanceTransfer legs (the aToken candidates' source rows, written by
+        // the same raw_evm_logs insert as atoken_party_transfers) under the same holders.
+        const holders = erc20WatermarkHolders(chunk)
         const res = await client.query({
-          query: `WITH (SELECT maxMerge(last_block_state) FROM price_data.account_activity_bounds WHERE account IN {accounts:Array(String)}) AS indexed
+          query: `WITH greatest({reached:UInt32}, (SELECT maxMerge(last_block_state) FROM price_data.account_activity_bounds WHERE account IN {accounts:Array(String)})) AS floor,
+                    (SELECT max(block_timestamp) FROM price_data.blocks WHERE block_height = floor) AS since
                   SELECT greatest(
-                    indexed,
+                    floor,
                     (SELECT max(block_height) FROM price_data.dca_events_by_account
-                     WHERE who IN {accounts:Array(String)} AND block_height > indexed),
+                     WHERE who IN {accounts:Array(String)} AND block_height > floor AND block_timestamp >= since),
                     (SELECT max(block_height) FROM price_data.account_money_market_activity
-                     WHERE account_id IN {accounts:Array(String)} AND block_height > indexed)
+                     WHERE account_id IN {accounts:Array(String)} AND block_height > floor AND block_timestamp >= since)${holders.length ? `,
+                    (SELECT max(block_height) FROM price_data.erc20_transfer_deltas
+                     WHERE holder IN {holders:Array(String)} AND block_height > floor AND block_timestamp >= since),
+                    (SELECT max(block_height) FROM price_data.atoken_scaled_deltas
+                     WHERE holder IN {holders:Array(String)} AND block_height > floor AND event_name = 'BalanceTransfer')` : ''}
                   ) AS w,
                   [${STRATEGY_FAMILIES.map(f => `(${venueMarkSql(f.logsTable)})`).join(', ')}] AS venues`,
-          query_params: { accounts: chunk }, format: 'JSONEachRow',
+          query_params: { accounts: chunk, reached, ...(holders.length ? { holders } : {}) }, format: 'JSONEachRow',
         })
         const row = (await res.json<{ w: number | null; venues?: string[] }>())[0]
         return { w: Number(row?.w ?? 0), venues: row?.venues }
@@ -31755,8 +31770,10 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
       // Read without waiting on a cold first build: until it lands the feed's own read of
       // the set is the one that waits, so a page built meanwhile holds MORE than its mark says.
       const trappedMark = trappedArrivalMark(trappedArrivalsKnown(client), accounts)
-      const [marks, erc20Mark, strategyMarks, v3Mark] = await Promise.all([marksP, erc20MarkP, strategyMarksP, v3PartyMark(accounts)])
-      return Math.max(0, ...marks.map(m => m.w), ...erc20Mark, ...strategyMarks, v3Mark, trappedMark)
+      const [marks, strategyMarks, v3Mark] = await Promise.all([marksP, strategyMarksP, v3PartyMark(accounts)])
+      const rowMark = Math.max(0, ...marks.map(m => m.w))
+      noteRowMark(scope, rowMark)
+      return Math.max(rowMark, ...strategyMarks, v3Mark, trappedMark)
     } catch {
       // A failed watermark must not serve a stale page: fall back to a value
       // that changes every block, which restores the old rebuild-always

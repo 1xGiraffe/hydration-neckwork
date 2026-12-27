@@ -293,7 +293,7 @@ describe('ERC-20 transfer candidates', () => {
     expect(erc20WatermarkHolders([HELPER, TREASURY, '0x45544800000000000000000000000000000000000000090a0000000000000000', 'not-an-account'])).toEqual([
       '0xa164ea6810862da9f0df01b9443f877f08934dee',
     ])
-    expect(body('accountActivityWatermark')).toContain('FROM price_data.erc20_transfer_deltas WHERE holder IN {holders:Array(String)}')
+    expect(body('accountActivityWatermark')).toMatch(/FROM price_data\.erc20_transfer_deltas\s+WHERE holder IN \{holders:Array\(String\)\}/)
     expect(explorerService).toContain("erc20: { table: 'price_data.erc20_transfer_deltas', column: 'holder', idsOf: erc20WatermarkHolders,")
     expect(explorerService).toContain("activity: sum('activity') + sum('erc20')")
   })
@@ -472,7 +472,7 @@ describe('aToken transfers', () => {
   })
 
   it('move the page watermark and the swept source mark through their BalanceTransfer legs', () => {
-    expect(body('accountActivityWatermark')).toContain("(SELECT max(block_height) FROM price_data.atoken_scaled_deltas WHERE holder IN {holders:Array(String)} AND event_name = 'BalanceTransfer')")
+    expect(body('accountActivityWatermark')).toMatch(/FROM price_data\.atoken_scaled_deltas\s+WHERE holder IN \{holders:Array\(String\)\} AND block_height > floor AND event_name = 'BalanceTransfer'/)
     expect(explorerService).toContain("atoken: { table: 'price_data.atoken_scaled_deltas', column: 'holder', idsOf: erc20WatermarkHolders, where: \"event_name = 'BalanceTransfer'\",")
     expect(explorerService).toContain("activity: sum('activity') + sum('erc20') + sum('atoken')")
   })
