@@ -7,7 +7,7 @@ import { expect, test } from './fixtures/test'
 
 test('lists every pool that holds something, largest first', async ({ page }) => {
   await page.goto('/liquidity')
-  const rows = page.locator('table.liq-tbl tbody tr')
+  const rows = page.locator('table.liq-tbl tbody tr:not(.sk-tr)')
   await expect(rows.first()).toBeVisible()
 
   const tvls = await rows.locator('td[data-label="TVL"]').allInnerTexts()
@@ -33,22 +33,23 @@ test('each row draws the pool it is, not just what it is worth', async ({ page }
 
 test('the long tail is named and unfolds in place', async ({ page }) => {
   await page.goto('/liquidity')
-  const rows = page.locator('table.liq-tbl tbody tr')
-  await expect(rows.first()).toBeVisible()      // count the loaded table, not the skeleton
+  const rows = page.locator('table.liq-tbl tbody tr:not(.sk-tr)')      // the loaded table, not the skeleton
+  await expect(rows.first()).toBeVisible()
   const before = await rows.count()
   const dust = page.locator('.liq-dust')
 
   // It says what is folded rather than simply hiding it.
   await expect(dust).toContainText(/\d+ pools hold/)
   await dust.getByRole('button', { name: 'show them' }).click()
-  expect(await page.locator('table.liq-tbl tbody tr').count()).toBeGreaterThan(before)
+  expect(await rows.count()).toBeGreaterThan(before)
   await dust.getByRole('button', { name: 'hide them' }).click()
-  expect(await page.locator('table.liq-tbl tbody tr').count()).toBe(before)
+  expect(await rows.count()).toBe(before)
 })
 
 test('a row opens the pool it names', async ({ page }) => {
   await page.goto('/liquidity')
-  await page.locator('table.liq-tbl tbody tr', { hasText: 'Omnipool' }).first().click()
+  // The pool's name, not the row's middle: a figure there takes the click to copy itself.
+  await page.locator('table.liq-tbl tbody tr', { hasText: 'Omnipool' }).first().locator('.liq-title').click()
   await expect(page).toHaveURL(/\/omnipool$/)
 })
 
