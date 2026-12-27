@@ -48,15 +48,16 @@ describe('every dated feed cache', () => {
   it('tells its tag helper which window it is caching, so today-touching reads stay head-keyed', () => {
     const dated = [...explorerService.matchAll(/live(?:Feed|Head)Tag\(Boolean\(tw\)[^)]*\)/g)].map(m => m[0])
 
-    // 27 = the three `liveFeedTag` feeds plus twenty-four `liveHeadTag` ones, the
-    // newest being the bond feed's LBP purchases while a sale can still fill
+    // 28 = the three `liveFeedTag` feeds plus twenty-five `liveHeadTag` ones, the
+    // newest being an asset tab's blocks that paid the protocol (assetPayingBlocks),
+    // then the bond feed's LBP purchases while a sale can still fill
     // (bondSaleTradeRows), then its OTC primary-sale acts (bondSaleActivityRows) after the
     // transfers list's ERC-20 send read (shared by its display page and
     // classification context) and getRecentHsmTrades (direct HSM trades),
     // getRecentNttErc20Legs (a locking NTT manager's ERC-20 legs), getRecentFastRelayIn
     // and getRecentXcswaps: a feed keyed without the head is the same permanent loss for
     // a forward-only reader as any other lane's.
-    expect(dated.length).toBe(27)
+    expect(dated.length).toBe(28)
     for (const call of dated) {
       expect(call).toMatch(/datedWindowIsClosed\(/)
     }

@@ -924,7 +924,24 @@ export function blockFloorBound(floor: BlockFloor): string | null {
 }
 export function parseBlockFloor(from?: string): BlockFloor | null {
   const m = from ? BLOCK_FLOOR_RE.exec(from) : null
-  return m ? { height: Number(m[3]), timestamp: `${m[1]} ${m[2]}` } : null
+  if (m) return { height: Number(m[3]), timestamp: `${m[1]} ${m[2]}` }
+  const set = parseBlockSet(from)
+  return set && { height: Math.min(...set.blocks), timestamp: set.timestamp }
+}
+/**
+ * A BLOCK SET: a floor that also names the only blocks the window holds, `YYYY-MM-DD
+ * HH:MM:SS#=<height>,<height>…`, the timestamp at or before the oldest of them. Every
+ * source that bounds its SQL by timeWindow reads those blocks alone; one that checks its
+ * rows in memory keeps every row from the timestamp on, so the caller holds the result to
+ * the set. Built by the server only (assetRevenueRows), never accepted from a request.
+ */
+const BLOCK_SET_RE = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})#=(\d{1,10}(?:,\d{1,10})*)$/
+export function blockSetBound(day: string, blocks: readonly number[]): string {
+  return `${day} 00:00:00#=${blocks.join(',')}`
+}
+function parseBlockSet(from?: string): { timestamp: string; blocks: number[] } | null {
+  const m = from?.includes('#=') ? BLOCK_SET_RE.exec(from) : null
+  return m ? { timestamp: m[1], blocks: m[2].split(',').map(Number) } : null
 }
 // The `YYYY-MM-DD HH:MM:SS` a `from` bound opens at: a day's midnight or a floor's block.
 function windowLowerTimestamp(from?: string): string | null {
@@ -964,7 +981,9 @@ function dateWindowMs(from?: string, to?: string): { fromMs: number; toMs: numbe
 export function timeWindow(from?: string, to?: string): string | null {
   const parts: string[] = []
   const floor = parseBlockFloor(from)
-  if (floor) parts.push(`block_timestamp >= '${floor.timestamp}' AND block_height >= ${floor.height}`)
+  const set = parseBlockSet(from)
+  if (set) parts.push(`block_timestamp >= '${set.timestamp}' AND block_height IN (${set.blocks.join(',')})`)
+  else if (floor) parts.push(`block_timestamp >= '${floor.timestamp}' AND block_height >= ${floor.height}`)
   else if (from && DATE_RE.test(from)) parts.push(`block_timestamp >= '${from} 00:00:00'`)
   const ceiling = parseBlockCeiling(to)
   if (ceiling) parts.push(`block_timestamp <= '${ceiling.timestamp}' AND block_height <= ${ceiling.height}`)
@@ -26244,19 +26263,135 @@ async function assetActivityPage(assetId: number, type = 'all', limit = 40, offs
   }
   return cached(key, tw ? 30000 : 8000, async () => {
     const build = (above?: AssetPageAbove) => buildRows(offset + limit, above)
-    const rows = assetTradeFloorApplies(type, action, filters) ? await flooredAssetTradeRows(assetId, type, offset + limit, action, filters, from, to)
+    const rows = filters.minRevenue != null ? await assetRevenueRows(assetId, type, offset + limit, action, filters, from, to)
+      : assetTradeFloorApplies(type, action, filters) ? await flooredAssetTradeRows(assetId, type, offset + limit, action, filters, from, to)
       : tw || type === 'transfer' ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)
     return enrichAssetActivityPage(rows.slice(offset, offset + limit))
   })
 }
 
 // The asset's transfers, by the transfer feed's own rule and read (transferFeedRows).
-// The page's asset is fixed, so its token filter means nothing here; nor is a revenue
-// floor asked of an asset page's rows.
+// The page's asset is fixed, so its token filter means nothing here; a revenue floor is
+// decided by the caller (assetRevenueRows).
 async function assetTransferRows(assetId: number, want: number, action: string | undefined, filters: ValueListFilters, from?: string, to?: string, above?: AssetPageAbove): Promise<ActivityRow[]> {
   const rows = await transferFeedRows(want, above ? `${above.day} 00:00:00#${above.block + 1}` : from, above ? undefined : to,
     { ...filters, token: undefined, minRevenue: undefined }, action, assetId)
   return rows.map(row => ({ ...row, linkBlock: row.blockHeight, linkIndex: row.extrinsicIndex }))
+}
+
+// ── An asset's rows over a protocol-revenue floor ────────────────────────────
+//
+// What a row earned is known only once it is built, and rows that clear a floor can lie
+// months apart. The blocks that earned at least the floor and moved the asset are found
+// first (a superset: a row's revenue is its own extrinsic's), and the asset's own rows are
+// built for exactly those blocks, newest first, until the page is full. Revenue is attached
+// to the tab's whole row set of a block, as it is on a feed, so a row clears the floor here
+// exactly when it does on the unfiltered tab.
+//
+// A low floor is cleared by thousands of blocks, and on a tab of few rows (an asset's
+// cross-chain transfers beside its swaps) next to none of them holds one of its rows. Past
+// one chunk of blocks the tab's own newest rows are therefore judged first; they are the
+// whole answer when they fill the page or are all the tab has, and the blocks are read
+// only from where they end.
+const ASSET_REVENUE_TAB_ROWS = 1_000
+const ASSET_REVENUE_BLOCKS = 5_000
+const ASSET_REVENUE_CHUNK = 400
+// Rows asked of one chunk's blocks: every source then reads up to MAX_ACTIVITY_SOURCE_ROWS,
+// far past what so few blocks hold, so none is cut short.
+const ASSET_REVENUE_CHUNK_ROWS = MAX_ACTIVITY_SOURCE_ROWS / 5
+interface PayingBlock { block: number; day: string }
+async function assetRevenueRows(assetId: number, type: string, want: number, action: string | undefined, filters: ValueListFilters, from?: string, to?: string): Promise<ActivityRow[]> {
+  const min = filters.minRevenue!
+  let paying = await assetPayingBlocks(assetId, min, from, to)
+  const allPaying = paying.length
+  const source: ValueListFilters = { market: filters.market }
+  const out: ActivityRow[] = []
+  const build = (rows: number, rowsFrom?: string, rowsTo?: string): Promise<ActivityRow[]> => type === 'transfer'
+    ? assetTransferRows(assetId, rows, undefined, source, rowsFrom, rowsTo)
+    : assetActivityRows(assetId, type, rows, undefined, source, rowsFrom, rowsTo)
+  // The action and the value floor are applied after the revenue: which row of an
+  // extrinsic carries it is decided among all of the tab's rows.
+  const keepPaying = async (built: ActivityRow[], inBlock: (height: number) => boolean): Promise<void> => {
+    const rows = built.filter(row => inBlock(row.blockHeight)).map(row => ({ ...row }))
+    await applyActivityRevenue(rows)
+    const passing = rows.filter(row => revenueFloorPasses(row, min) && activityRowMatchesAction(row, action))
+    if (filters.min != null && filters.unit !== 'token') await applyHistoricalUsd(passing, activityHistPick)
+    out.push(...passing.filter(row => activityRowMatchesFilters(row, { ...filters, token: undefined })))
+  }
+  if (paying.length > ASSET_REVENUE_CHUNK) {
+    const tab = await build(ASSET_REVENUE_TAB_ROWS, from, to)
+    const whole = tab.length < ASSET_REVENUE_TAB_ROWS
+    // The block the newest rows end in may hold more of them: it is left to the blocks.
+    const end = whole ? -1 : tab[ASSET_REVENUE_TAB_ROWS - 1].blockHeight
+    await keepPaying(tab, height => height > end)
+    if (whole || out.length >= want) return out
+    paying = paying.filter(p => p.block <= end)
+  }
+  for (let at = 0, size = Math.min(Math.max(want, 50), ASSET_REVENUE_CHUNK); at < paying.length && out.length < want; at += size, size = ASSET_REVENUE_CHUNK) {
+    const chunk = paying.slice(at, at + size)
+    const heights = new Set(chunk.map(p => p.block))
+    const days = chunk.map(p => p.day).sort()
+    await keepPaying(await build(ASSET_REVENUE_CHUNK_ROWS, blockSetBound(days[0], [...heights]), days.at(-1)!), height => heights.has(height))
+  }
+  if (out.length < want && allPaying >= ASSET_REVENUE_BLOCKS) throw activityQueryTooBroad()
+  return out
+}
+
+// The newest blocks that earned at least `min` and moved the asset: by a transfer, a swap
+// leg, a cross-chain leg or a money-market act, or, where the revenue is not a pool fee
+// (a network fee, a liquidation), whatever the block moved. The hours revenue_events has not
+// booked yet are read from their own events, as the rows' figures are.
+async function assetPayingBlocks(assetId: number, min: number, from?: string, to?: string): Promise<PayingBlock[]> {
+  const tw = timeWindow(from, to)
+  const key = `${assetId}:${min}:${from ?? ''}:${to ?? ''}`
+  const reserves = [...mmReserveScope(assetId).byAddress].map(([address]) => `'${address}'`)
+  const booked = cached(`explorer:asset-paying:${await liveFeedTag(Boolean(tw), datedWindowIsClosed(to))}:${key}`, tw ? 30_000 : LIVE_CACHE_MS, async () => {
+    const read = async (since: string): Promise<PayingBlock[]> => {
+      const bound = `${tw ?? '1'} ${since}`
+      const res = await client.query({
+        query: `SELECT block_height AS block, toString(toDate(min(block_timestamp))) AS day
+                FROM price_data.revenue_events
+                WHERE ${bound} AND block_height > 0 AND ${PROTOCOL_REVENUE_PREDICATE_SQL}
+                GROUP BY block
+                HAVING sum(amount_usd) >= {min:Float64} AND (block IN (
+                    SELECT block_height FROM price_data.transfer_activity WHERE ${bound} AND asset_id = {assetId:UInt32}
+                    UNION ALL SELECT block_height FROM price_data.asset_swap_activity WHERE ${bound} AND asset_id = {assetId:UInt32}
+                    UNION ALL SELECT block_height FROM ${xcmEventActivityTable()} WHERE ${bound} AND asset_id = {assetId:UInt32} AND event_name IN ('Currencies.Withdrawn', ${sqlEventNameList(XCM_IN_DEPOSIT_EVENTS)})
+                    ${reserves.length ? `UNION ALL SELECT block_height FROM price_data.raw_money_market_events WHERE ${bound} AND lower(ifNull(asset_address, '')) IN (${reserves.join(',')})` : ''})
+                  OR sumIf(amount_usd, stream NOT IN ('omnipool_asset_fee', 'omnipool_protocol_fee')) >= {min:Float64})
+                ORDER BY block DESC LIMIT {n:UInt32}`,
+        query_params: { min, assetId, n: ASSET_REVENUE_BLOCKS }, format: 'JSONEachRow',
+      })
+      return res.json<PayingBlock>()
+    }
+    // A low floor fills the list from the newest month; only a rarer one reads on.
+    if (!tw) {
+      const recent = await read('AND block_timestamp >= now() - INTERVAL 30 DAY')
+      if (recent.length >= ASSET_REVENUE_BLOCKS) return recent
+    }
+    return read('')
+  })
+  const [older, tail] = await Promise.all([booked, datedWindowIsClosed(to) ? [] : unbookedPayingBlocks(min)])
+  const inWindow = timeWindowMatcher(from, to)
+  const newest = older[0]?.block ?? 0
+  return [...tail.filter(p => p.block > newest && inWindow(`${p.day} 00:00:00`)), ...older]
+}
+// The blocks past revenue_events' newest that earned at least `min`, newest first.
+async function unbookedPayingBlocks(min: number): Promise<PayingBlock[]> {
+  const bookedThrough = await revenueBookedThroughBlock()
+  if (!bookedThrough) return []
+  const earned = await cached(`explorer:unbooked-paying:${bookedThrough}`, 30_000, async () => {
+    const perStream = await Promise.all(EVENTFUL_REVENUE_STREAMS.map(async stream => (await client.query({
+      query: `SELECT r.block_height AS block, toString(toDate(min(r.block_timestamp))) AS day, toFloat64(sum(r.amount_usd)) AS usd
+              FROM (${buildRevenueEventRowsSql(stream, `block_height > ${bookedThrough}`)}) AS r
+              WHERE ${PROTOCOL_REVENUE_PREDICATE_SQL} GROUP BY block`,
+      query_params: { anchor: revenueTailAnchor(), hours: REVENUE_TAIL_WINDOW_HOURS }, format: 'JSONEachRow',
+    })).json<PayingBlock & { usd: number }>()))
+    const out = new Map<number, PayingBlock & { usd: number }>()
+    for (const p of perStream.flat()) out.set(Number(p.block), { block: Number(p.block), day: p.day, usd: (out.get(Number(p.block))?.usd ?? 0) + Number(p.usd) })
+    return [...out.values()].sort((a, b) => b.block - a.block)
+  })
+  return earned.filter(p => p.usd >= min)
 }
 
 // A read above a block, stated as the block and the day it was produced in. No row above
