@@ -34,10 +34,10 @@ import type { MoneyMarketOraclePriceRow } from './moneyMarketPrices.js'
  * For the raw_events and raw_evm_logs inserts of the live follower: those two fire most of
  * the schema's views, one after another by default, and each block waits for all of them. An
  * insert still returns only once every view has written, so what follows it in a flush
- * finds them complete. Three threads bound what one insert takes from the server's readers.
+ * finds them complete. Six threads bound what one insert takes from the server's readers.
  * Range workers run several inserts at once and leave their views in line.
  */
-export const LIVE_VIEWS_INSERT_SETTINGS = { parallel_view_processing: 1, max_threads: 3 } as const
+export const LIVE_VIEWS_INSERT_SETTINGS = { parallel_view_processing: 1, max_threads: 6 } as const
 
 /**
  * The logs that announce a Uniswap v3 pool (PoolCreated) or a Gamma vault

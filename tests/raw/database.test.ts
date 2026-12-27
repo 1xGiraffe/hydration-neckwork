@@ -205,7 +205,7 @@ describe('RawDatabase insert settings', () => {
     }
 
     const usual = pipeline === 'live' ? { async_insert: '0', workload: 'live' } : {}
-    const parallel = pipeline === 'live' ? { ...usual, parallel_view_processing: '1', max_threads: '3' } : usual
+    const parallel = pipeline === 'live' ? { ...usual, parallel_view_processing: '1', max_threads: '6' } : usual
     expect(Object.fromEntries(inserts)).toEqual({
       raw_blocks: usual, raw_events: parallel, raw_balance_observations: usual, raw_evm_logs: holding === 'logs' ? parallel : usual, raw_ingestion_state: usual,
     })
