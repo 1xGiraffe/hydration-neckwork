@@ -386,9 +386,9 @@ CREATE TABLE IF NOT EXISTS price_data.pool_swap_hourly_staging (`venue` LowCardi
 -- (the legs must be deduplicated before they are summed) plus a cross-row ASOF
 -- price join and the Omnipool's next-fill window. The same hourly fold as
 -- pool_swap_hourly, on the same watermarks and the same month republication, so
--- readers need no FINAL. Only hours below the cut are written — the newest leg's
--- hour is still filling, and an hour past the price pipeline's head (the older of
--- its newest block and its newest price row) has no whole candle yet — so every
+-- readers need no FINAL. Only hours below the cut are written — the newest raw
+-- row's hour is still filling, and the hour of the price pipeline's newest block
+-- has no whole candle yet — so every
 -- row is a closed, priced hour, each folded on the first cycle after it closes
 -- and is priced, and readers end at the cut (max(hour) + 1 hour); no raw tail. A
 -- late or backfilled leg below the cut is missing until the watermark re-marks its

@@ -8,7 +8,7 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { ACCOUNT_TRADE_VOLUME_BUCKET_BLOCKS } from '../services/accountTradeVolume.ts'
 import { XCM_BARRIER_EVENTS } from '../services/xcmWalkEvents.ts'
-import { ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE, POOL_SWAP_HOUR_WATERMARKS_TABLE, XYK_LP_SHARE_WATERMARKS_TABLE, XYK_SHARE_TOKENS_SQL } from './jobs.ts'
+import { ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE, POOL_SWAP_HOUR_WATERMARKS_TABLE, REVENUE_HOUR_WATERMARKS_TABLE, XYK_LP_SHARE_WATERMARKS_TABLE, XYK_SHARE_TOKENS_SQL } from './jobs.ts'
 
 /** A job's input as last read: the job runs when this moves. Absent while its input cannot be computed yet. */
 export type LiveMarks = Map<string, string>
@@ -23,7 +23,7 @@ interface LiveSourcesRow {
   lp_ingest: string; lp_rows: string; lp_block: number
   xcm_ingest: string; xcm_rows: string; xcm_block: number
   shares_ingest: string
-  legs_hour: string; block_hour: string; candle_hour: string
+  legs_hour: string; raw_hour: string; raw_hour_block: number; block_hour: string
 }
 
 // Row counts beside the newest ingest time: the clock is whole seconds, so a second
@@ -39,8 +39,8 @@ export const LIVE_SOURCES_SQL = `
     toString(x.i) AS xcm_ingest, x.n AS xcm_rows, x.b AS xcm_block,
     toString((SELECT max(src_ingest) FROM ${XYK_LP_SHARE_WATERMARKS_TABLE} WHERE asset_id IN (${XYK_SHARE_TOKENS_SQL}))) AS shares_ingest,
     toString((SELECT max(hour) FROM ${POOL_SWAP_HOUR_WATERMARKS_TABLE} WHERE hour >= {time:DateTime})) AS legs_hour,
-    toString(toStartOfHour(b.t)) AS block_hour,
-    toString((SELECT max(interval_start) FROM price_data.ohlc_1h WHERE interval_start >= {time:DateTime})) AS candle_hour
+    toString(h.t) AS raw_hour, h.b AS raw_hour_block,
+    toString(toStartOfHour(b.t)) AS block_hour
   FROM (SELECT max(block_height) AS head, max(block_timestamp) AS t FROM price_data.blocks WHERE block_height >= {block:UInt32}) AS b
   CROSS JOIN (SELECT max(src_ingest) AS i, max(src_maxb) AS b FROM ${ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE}
               WHERE bucket >= intDiv({block:UInt32}, ${ACCOUNT_TRADE_VOLUME_BUCKET_BLOCKS})) AS t
@@ -49,7 +49,8 @@ export const LIVE_SOURCES_SQL = `
   CROSS JOIN (SELECT max(ingested_at) AS i, count() AS n, max(block_height) AS b FROM price_data.lp_lifecycle_events
               WHERE block_height >= {block:UInt32}) AS l
   CROSS JOIN (SELECT max(ingested_at) AS i, count() AS n, max(block_height) AS b FROM price_data.raw_xcm_activity
-              WHERE block_height >= {block:UInt32} AND name IN (${XCM_BARRIER_EVENTS.map(n => `'${n}'`).join(', ')})) AS x`
+              WHERE block_height >= {block:UInt32} AND name IN (${XCM_BARRIER_EVENTS.map(n => `'${n}'`).join(', ')})) AS x
+  CROSS JOIN (SELECT max(hour) AS t, max(src_maxb) AS b FROM ${REVENUE_HOUR_WATERMARKS_TABLE} WHERE hour >= {time:DateTime}) AS h`
 
 /** The first read's cursor; null while nothing is priced yet. */
 export async function readLiveCursor(client: ClickHouseClient): Promise<LiveCursor | null> {
@@ -62,7 +63,7 @@ export async function readLiveCursor(client: ClickHouseClient): Promise<LiveCurs
 }
 
 // Whole buckets, so the window the row counts are taken over moves once an hour, not
-// with every block; a day of hours, so a price feed that is behind still has a candle.
+// with every block; a day of hours, so a chain quiet for hours still shows its newest legs' hour.
 function liveCursor(block: number, time: number): LiveCursor {
   const B = ACCOUNT_TRADE_VOLUME_BUCKET_BLOCKS
   return { block: Math.max(0, (Math.floor(block / B) - 1) * B), time: Math.max(0, (Math.floor(time / 3_600) - 24) * 3_600) }
@@ -92,10 +93,14 @@ export function liveMarks(r: LiveSourcesRow): LiveMarks {
   // account_trade_volume computes a bucket only once its newest block is priced.
   if (Number(r.priced_head) >= Number(r.trades_block)) marks.set('account_trade_volume', `${r.trades_ingest}|${r.trades_block}`)
   marks.set('uniswap_v3_legs', `${r.v3_ingest}|${r.v3_rows}|${r.hop_ingest}`)
-  // The hourly folds write closed hours only: they have something new when the cut moves (hourlyFoldCutSql).
-  marks.set('pool_swap_hourly', r.legs_hour)
-  const valued = [r.legs_hour, r.block_hour, r.candle_hour].sort()[0]
-  for (const model of ['pool_volume_hourly', 'asset_volume_hourly', 'routed_volume_hourly', 'pair_volume_5min']) marks.set(model, valued)
+  // The hourly folds write closed hours only: they have something new when the cut moves (hourlyFoldCutSql), and the
+  // hour before it is whole once the batch that moved it has landed.
+  if (Number(r.raw_hour_block) <= landed) {
+    const open = [r.legs_hour, r.raw_hour].sort()[1]
+    marks.set('pool_swap_hourly', open)
+    const valued = [open, r.block_hour].sort()[0]
+    for (const model of ['pool_volume_hourly', 'asset_volume_hourly', 'routed_volume_hourly', 'pair_volume_5min']) marks.set(model, valued)
+  }
   for (const model of ['omnipool_owner_intervals', 'xyk_farm_intervals']) marks.set(model, `${r.lp_ingest}|${r.lp_rows}`)
   marks.set('xyk_total_shares', r.shares_ingest)
   marks.set('xcm_arrivals', `${r.xcm_ingest}|${r.xcm_rows}`)

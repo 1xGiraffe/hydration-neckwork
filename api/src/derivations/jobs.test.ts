@@ -974,16 +974,17 @@ describe('hourlyFoldStaleHoursSql', () => {
 })
 
 describe('hourlyFoldCutSql', () => {
-  it('cuts a raw fold at the newest leg hour', () => {
-    expect(hourlyFoldCutSql(POOL_SWAP_HOURLY_FOLD)).toBe('(SELECT max(hour) FROM price_data.pool_swap_hour_watermarks)')
+  const open = 'greatest((SELECT max(hour) FROM price_data.pool_swap_hour_watermarks), (SELECT max(hour) FROM price_data.revenue_hour_watermarks))'
+  it('cuts a raw fold at the hour raw has reached, whether or not it holds a leg yet', () => {
+    expect(hourlyFoldCutSql(POOL_SWAP_HOURLY_FOLD)).toBe(open)
+    expect(hourlyFoldCutSql({ watermarks: REVENUE_HOUR_WATERMARKS_TABLE, valued: false })).toBe('(SELECT max(hour) FROM price_data.revenue_hour_watermarks)')
   })
 
-  // The price head is the older of the newest block and the newest price row,
-  // read from part metadata and the 1h candle MV instead of the 190 M-row prices.
-  it('also cuts a valued fold at the price head', () => {
+  // A priced block proves its price rows (they are written first). The newest candle
+  // must not cut: an hour's first blocks often move no pool and so have none.
+  it('also cuts a valued fold at the newest priced block, never at the newest candle', () => {
     const flat = hourlyFoldCutSql(POOL_VOLUME_HOURLY_FOLD).replace(/\s+/g, ' ')
-    expect(flat).toBe('least((SELECT max(hour) FROM price_data.pool_swap_hour_watermarks), toStartOfHour((SELECT max(block_timestamp) FROM price_data.blocks)), (SELECT max(interval_start) FROM price_data.ohlc_1h))')
-    expect(flat).not.toContain('price_data.prices')
+    expect(flat).toBe(`least(${open}, toStartOfHour((SELECT max(block_timestamp) FROM price_data.blocks)))`)
   })
 })
 

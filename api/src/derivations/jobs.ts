@@ -468,14 +468,17 @@ async function republishBuckets<T extends StaleBucket>(
 //    per hour the newest leg ingest time and the hour's asset set; the uniswap_v3_legs
 //    job stamps its legs a cycle after the chain wrote their block, which the
 //    settle margin absorbs.
-//  * The cut. Every row is a CLOSED hour: the hour the newest leg sits in is still
+//  * The cut. Every row is a CLOSED hour: the hour the newest raw row sits in is still
 //    filling and never written. A volume fold also stops at the price pipeline's
-//    head hour, the older of its newest block and its newest price row: a leg is
-//    valued at the candle closed by its own time, and writing it before that
-//    candle exists would bake a 0 USD. Coverage only grows upward, so each newly
-//    closed (and priced) hour is folded on the next cycle, and the oldest stale
-//    month is published first, so the folded set stays a contiguous prefix below
-//    the cut and readers split at max(hour) + 1 hour. For the same reason a
+//    head hour, its newest block's: a leg is valued at the candle closed by its own
+//    time, and writing it before that candle exists would bake a 0 USD. The block is
+//    the proof because the pipeline writes a batch's price rows, and with them the
+//    candles, before its blocks. The newest candle is none: a block that moves no
+//    pool has no price row, so an hour may start with minutes of blocks and no
+//    candle, and its trades carry the last close. Coverage only grows upward, so
+//    each newly closed (and priced) hour is folded on the next cycle, and the
+//    oldest stale month is published first, so the folded set stays a contiguous
+//    prefix below the cut and readers split at max(hour) + 1 hour. For the same reason a
 //    volume fold never writes an hour below the price pipeline's FLOOR
 //    (PRICED_FLOOR_SQL): on a fresh database, or while price backfill trails
 //    the legs, such an hour waits until the priced range descends past it.
@@ -504,17 +507,18 @@ export interface HourlyFold {
   heldRows?: string
 }
 
-/** The first hour a fold does not write: the newest leg's (still filling), or for a valued fold the price head's if older. */
+/**
+ * The first hour a fold does not write: the one the chain is in (still filling), or
+ * for a valued fold the newest priced block's if older. Every raw_events row moves
+ * revenue_hour_watermarks, so its newest hour is the raw head's: a quiet hour closes
+ * with the next hour's first block, not with its first swap.
+ */
 export function hourlyFoldCutSql(fold: Pick<HourlyFold, 'watermarks' | 'valued'>): string {
-  const openHour = `(SELECT max(hour) FROM ${fold.watermarks})`
+  const rawHour = `(SELECT max(hour) FROM ${REVENUE_HOUR_WATERMARKS_TABLE})`
+  const openHour = fold.watermarks === REVENUE_HOUR_WATERMARKS_TABLE ? rawHour : `greatest((SELECT max(hour) FROM ${fold.watermarks}), ${rawHour})`
   if (!fold.valued) return openHour
-  // toStartOfHour(least(a, b)) = least(toStartOfHour(a), toStartOfHour(b)), and
-  // ohlc_1h is the MV of price_data.prices keyed on toStartOfHour(block_timestamp),
-  // so its newest interval_start IS the newest price row's hour — read from a
-  // 1 M-row table instead of a 190 M-row one. blocks is partitioned on
-  // block_timestamp, so its max is answered from part metadata.
-  return `least(${openHour}, toStartOfHour((SELECT max(block_timestamp) FROM price_data.blocks)),
-    (SELECT max(interval_start) FROM price_data.ohlc_1h))`
+  // blocks is partitioned on block_timestamp, so its max is answered from part metadata.
+  return `least(${openHour}, toStartOfHour((SELECT max(block_timestamp) FROM price_data.blocks)))`
 }
 
 /**

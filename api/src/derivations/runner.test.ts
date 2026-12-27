@@ -299,7 +299,7 @@ describe('liveMarks', () => {
     raw_head: 100, priced_head: 100, head_time: 1, trades_ingest: 't', trades_block: 99,
     v3_ingest: 'v', v3_rows: '1', v3_block: 98, hop_ingest: 'h', lp_ingest: 'l', lp_rows: '1', lp_block: 97,
     xcm_ingest: 'x', xcm_rows: '1', xcm_block: 96, shares_ingest: 's',
-    legs_hour: '2026-12-25 12:00:00', block_hour: '2026-12-25 12:00:00', candle_hour: '2026-12-25 11:00:00',
+    legs_hour: '2026-12-25 12:00:00', raw_hour: '2026-12-25 12:00:00', raw_hour_block: 100, block_hour: '2026-12-25 11:00:00',
   }
 
   it('marks every job of the live lane', () => {
@@ -313,9 +313,19 @@ describe('liveMarks', () => {
     expect(unpriced.has('uniswap_v3_legs')).toBe(true)
   })
 
-  it('moves the valued folds with the oldest of the legs, the blocks and the candles', () => {
+  it('moves the valued folds with the older of the legs and the priced blocks', () => {
     expect(liveMarks(row).get('pool_volume_hourly')).toBe('2026-12-25 11:00:00')
     expect(liveMarks(row).get('pool_swap_hourly')).toBe('2026-12-25 12:00:00')
+  })
+
+  it('moves the hourly folds with the first raw block of an hour, once its batch has landed, not with its first swap', () => {
+    const next = { ...row, raw_hour: '2026-12-25 13:00:00', block_hour: '2026-12-25 13:00:00' }
+    expect(liveMarks(next).get('pool_swap_hourly')).toBe('2026-12-25 13:00:00')
+    expect(liveMarks(next).get('pool_volume_hourly')).toBe('2026-12-25 13:00:00')
+    const landing = liveMarks({ ...next, raw_hour_block: 101 })
+    expect(landing.has('pool_swap_hourly')).toBe(false)
+    expect(landing.has('pair_volume_5min')).toBe(false)
+    expect(landing.has('account_trade_volume')).toBe(true)
   })
 })
 
