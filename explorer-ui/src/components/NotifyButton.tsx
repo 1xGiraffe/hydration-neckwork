@@ -80,7 +80,7 @@ export function NotifyButton({ rule, label = 'Get notified', title, variant = 'b
       >
         {variant === 'icon'
           ? <><BellIcon /><span className="sr-only">{existing ? subscribedLabel(label) : (title ?? label)}</span></>
-          : <><BellIcon /> {existing ? subscribedLabel(label) : label}</>}
+          : <><BellIcon /> <span className="lb-word">{existing ? subscribedLabel(label) : label}</span></>}
       </button>
       {existing && manage && (
         <Link to={paths.notifications('alerts')} className="notify-manage" title="Manage your alerts">Manage</Link>

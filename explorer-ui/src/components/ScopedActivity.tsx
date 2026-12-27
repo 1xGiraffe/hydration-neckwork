@@ -188,8 +188,8 @@ export function ScopedActivity({ scope, tab, markFeed }: { scope: ActivityScope;
   return (
     <>
       {activeTab === 'activity' && <>
-        <ActivityChips value={activityType} onChange={setActivityType} />
         <FilterZone
+          tabs={<ActivityChips value={activityType} onChange={setActivityType} />}
           fields={activityFilterFields(activityType, assets.data ?? [], true, marketField)}
           values={{ ...activityFilters.values, action: activityAction }}
           onChange={activityFilters.onChange}

@@ -2316,12 +2316,23 @@ export function ActivityChips({ value, onChange, action, onAction }: {
 }) {
   const active = normalizeActivityType(value)
   const actions = ACTIVITY_ACTIONS[active]
+  // The tabs scroll sideways where they do not fit, so the chosen one is brought into
+  // view: a shared link can open on a tab that starts outside it.
+  const bar = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const show = () => {
+      const el = bar.current
+      const tab = el?.querySelector<HTMLElement>('.seg-btn.active')
+      if (el && tab && el.scrollWidth > el.clientWidth) el.scrollTo({ left: tab.offsetLeft - (el.clientWidth - tab.offsetWidth) / 2 })
+    }
+    show()
+    // The tabs grow when the web font replaces the fallback.
+    if (document.fonts?.status === 'loading') void document.fonts.ready.then(show)
+  }, [active])
   return (
     <div className="activity-chips">
-      {/* Preis-style segmented bar: one full-width rounded track, the accent
-          pill glides between segments (tabsInk writes --ink-left/--ink-width).
-          On phones the track keeps its shape and scrolls horizontally. */}
-      <div className="seg-bar" role="group" aria-label="Activity type">
+      {/* The accent pill glides between the tabs (tabsInk writes --ink-left/--ink-width). */}
+      <div className="seg-bar" ref={bar} role="group" aria-label="Activity type">
         {ACTIVITY_CHIPS.map(c => <button key={c.v} type="button" aria-pressed={active === c.v} className={`seg-btn${active === c.v ? ' active' : ''}`} onClick={() => onChange(c.v)}>{c.label}</button>)}
       </div>
       {actions && onAction && (

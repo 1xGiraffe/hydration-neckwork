@@ -506,23 +506,53 @@ svg { display: block; }
 
 /* live-refresh toggle */
 
-/* collapsible filter zone */
-.filter-zone { margin-bottom: 14px; }
-.filter-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-/* "smol" toggle — hides sub-$10 activity; while hiding, the word itself wears
-   the dim+strike treatment the rows it hides would get. */
-.smol-toggle { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 13px; border: 1px solid var(--border); border-radius: 9999px; background: var(--panel); font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; letter-spacing: 0.06em; color: var(--text-medium); transition: var(--tr-colors), transform 90ms ease; }
-.smol-toggle:hover { color: var(--text-high); }
-.smol-toggle svg { width: 13px; height: 13px; }
-.smol-toggle.hiding .smol-word { opacity: .5; text-decoration: line-through; }
-.filter-toggle { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border: 1px solid var(--border); border-radius: 9999px; background: var(--panel); font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-medium); transition: var(--tr-colors), transform 90ms ease; }
-.filter-toggle:hover { color: var(--text-high); }
-.filter-toggle.open, .filter-toggle.has { color: var(--text-high); border-color: var(--sky); }
-.filter-toggle svg { width: 13px; height: 13px; }
-.filter-toggle .fb { background: var(--accent-fill); color: #fff; border-radius: 9999px; padding: 1px 6px; font-size: 10px; }
-.filter-toggle .chev { color: var(--text-low); }
-.filters.hidden { display: none; }
-.filters { margin-top: 12px; }
+/* The bar over a list (FilterZone): one frame holding the list's tabs on the left and
+   Filters, smol and Notify on the right, with the filter fields opening inside it. All
+   of it wears the site menu's lettering. Without tabs the frame hugs its controls, and
+   the fields open to their left on the same line. */
+.list-bar { margin-bottom: 14px; border: 1px solid var(--border); border-radius: 21px; background: var(--panel); }
+.list-bar.solo { display: flex; flex-direction: row-reverse; align-items: flex-start; width: fit-content; margin-left: auto; }
+.list-bar-row { display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 3px; }
+.list-bar .activity-chips { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; margin: 0; }
+.list-bar .seg-bar { padding: 0 24px 0 0; border: 0; background: none;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.list-bar .seg-bar.has-ink::before { top: 0; bottom: 0; }
+.list-bar .seg-btn:focus-visible { outline-offset: -2px; }
+.filter-toggle, .smol-toggle, .filter-extra .btn.notify-btn {
+  display: inline-flex; align-items: center; flex: 0 0 auto; gap: 7px; height: 34px; padding: 0 12px; border: 0; border-radius: 9999px; background: none;
+  font-family: 'Geist', system-ui, sans-serif; font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; white-space: nowrap;
+  color: var(--text-medium); transition: var(--tr-colors), transform 90ms ease;
+}
+.filter-toggle:hover, .smol-toggle:hover, .filter-extra .btn.notify-btn:hover { color: var(--text-high); background: var(--panel-hover); }
+.filter-extra .btn.notify-btn.on { color: var(--accent-text); background: var(--accent-soft); }
+:is(.filter-toggle, .smol-toggle, .filter-extra .notify-btn) svg { width: 14px; height: 14px; }
+/* A short line between the tabs and the controls. */
+.activity-chips + .filter-toggle { position: relative; margin-left: 9px; }
+.activity-chips + .filter-toggle::before { content: ''; position: absolute; left: -7px; top: 8px; bottom: 8px; width: 1px; background: var(--border); }
+.filter-toggle.has { color: var(--text-high); }
+.filter-toggle.open { color: var(--accent-text); background: var(--accent-soft); }
+.filter-toggle .fb { min-width: 17px; padding: 0 5px; border-radius: 9999px; background: var(--accent-fill); color: var(--accent-on); font-size: 11px; line-height: 17px; text-align: center; }
+.filter-toggle .chev { font-size: 11px; color: var(--text-low); }
+/* "smol" hides sub-$10 activity; while hiding, the word itself wears the dim and
+   strike the rows it hides would get. */
+.smol-toggle.hiding .smol-word { opacity: .6; text-decoration: line-through; }
+.list-bar .filters { justify-content: flex-end; margin: 0; padding: 10px; border-top: 1px solid var(--separator); }
+.list-bar .filters :is(.combo-input, select, input, .filter-date, .fclear) { font-family: 'Geist', system-ui, sans-serif; font-size: 13px; letter-spacing: 0; text-transform: none; }
+.list-bar.solo .filters { padding: 3px; border: 0; }
+@media (max-width: 720px) {
+  .list-bar.solo.open { display: block; width: auto; }
+  .list-bar.solo .filters { padding: 10px; border-top: 1px solid var(--separator); }
+  .list-bar .seg-btn, .filter-toggle, .smol-toggle, .filter-extra .btn.notify-btn { height: 38px; }
+  .filter-toggle, .smol-toggle, .filter-extra .btn.notify-btn { padding: 0 11px; }
+  /* Beside tabs the controls are icons; their words stay for screen readers. */
+  .activity-chips ~ * .lb-word, .activity-chips ~ .filter-toggle .lb-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .activity-chips ~ .filter-toggle .chev, .filter-extra .notify-manage { display: none; }
+  .list-bar .filters > * { flex: 1 1 calc(50% - 4px); min-width: 0; }
+  .list-bar .filters :is(.combo, .fclear) { flex-basis: 100%; }
+  .list-bar .filters :is(.combo-input, select, input) { width: 100% !important; min-width: 0; }
+  .list-bar .combo-pop { right: 0; }
+}
+.list-bar .filters.hidden { display: none; }
 [data-theme="light"] .theme-toggle .ic-sun { display: none; }
 [data-theme="light"] .theme-toggle .ic-moon { display: block; }
 
@@ -1015,19 +1045,19 @@ svg { display: block; }
 .activity-chip:hover { color: var(--text-high); }
 .activity-chip.on { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
 
-/* The activity type filter as one segmented control (preis's interval picker
-   look): a full-width rounded track whose accent pill glides between segments.
+/* A row of tabs as one rounded track whose accent pill glides between them.
    tabsInk.ts writes --ink-left/--ink-width off the .active button, exactly as
-   for .tabs — only this bar's ::before draws a pill, not an underline. On
-   narrow screens the track scrolls sideways instead of wrapping, so it keeps
-   its rounded left/right edges. */
+   for .tabs — only this bar's ::before draws a pill, not an underline. Where the
+   tabs do not fit, the track scrolls sideways instead of wrapping. */
 .seg-bar { position: relative; flex: 1 1 100%; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 9999px; background: var(--panel); overflow-x: auto; scrollbar-width: none; }
 .seg-bar::-webkit-scrollbar { display: none; }
 .seg-bar.has-ink::before { content: ''; position: absolute; top: 3px; bottom: 3px;
   left: var(--ink-left, 0); width: var(--ink-width, 0);
   border-radius: 9999px; background: var(--accent-fill); pointer-events: none; }
 .seg-bar.ink-live::before { transition: left 200ms var(--ease-standard), width 200ms var(--ease-standard); }
-.seg-btn { position: relative; z-index: 1; flex: 1 0 auto; padding: 6px 13px; border-radius: 9999px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; letter-spacing: 0.04em; color: var(--text-medium); white-space: nowrap; text-align: center; transition: color 160ms, transform 90ms ease; }
+.seg-btn { position: relative; z-index: 1; display: inline-flex; align-items: center; flex: 0 0 auto; height: 34px; padding: 0 14px; border-radius: 9999px; font-family: 'Geist', system-ui, sans-serif; font-size: 13px; font-weight: 500; color: var(--text-medium); white-space: nowrap; transition: color 160ms, transform 90ms ease; }
+/* Beside a heading or inside a card the bar is a size smaller. */
+:is(.ipc-seg, .ord-seg, .sec-wl-controls) .seg-btn { height: 28px; padding: 0 11px; }
 .seg-btn:hover { color: var(--text-high); }
 .seg-btn:active { transform: scale(0.96); }
 .seg-btn.active { color: #fff; }
@@ -2081,7 +2111,8 @@ a.apx-mark-go:hover, a.apx-mark-go:active { text-decoration: underline; }
 .acct-head-skeleton .sk-bal-label { width: 54px; height: 9px; }
 .acct-head-skeleton .sk-bal-value { width: 132px; height: 24px; }
 .sec-title-skeleton .sk-bar { width: 104px; height: 10px; }
-.activity-chips-skeleton .sk-bar { height: 34px; border-radius: 9999px; }
+.activity-chips-skeleton { margin-bottom: 14px; }
+.activity-chips-skeleton .sk-bar { height: 42px; border-radius: 21px; }
 .exp-skeleton .exp-h .sk-bar { width: 86px; height: 9px; }
 .exp-kv-skeleton { grid-template-columns: 120px 1fr; }
 .exp-kv-skeleton .sk-bar { height: 11px; }
@@ -2320,14 +2351,8 @@ h2.sec-title, h3.sec-title { font-weight: 400; }
   font-family: 'GeistMono', ui-monospace, monospace; font-size: 10.5px; line-height: 1;
 }
 .notify-count:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
-/* The filter zone's `extra` slot, when it holds more than one control — one
-   flex child keeps .filter-head's space-between layout intact. */
-.filter-extra { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-/* The smol toggle and the Notify pill sit side by side here, so they share the
-   toggle's height and pill radius — .btn.sm is 26px, which read as a shorter button
-   beside a 34px one. Scoped to this row: elsewhere a .notify-btn sits among other
-   .btn.sm and should keep matching THEM. */
-.filter-extra .notify-btn { height: 34px; padding: 0 13px; border-radius: 9999px; }
+/* The list bar's `extra` slot: the list's own controls, right of Filters. */
+.filter-extra { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 4px; }
 .notif-chip {
   display: inline-flex; align-items: center; margin: 0 4px 4px 0; padding: 2px 8px; border-radius: 9999px;
   background: var(--panel); border: 1px solid var(--border);

@@ -60,7 +60,7 @@ export function SmolToggle({ hiding, onToggle }: { hiding: boolean; onToggle: ()
       {hiding
         ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" /><line x1="1" y1="1" x2="23" y2="23" /></svg>
         : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>}
-      <span className="smol-word">smol</span>
+      <span className="smol-word lb-word">smol</span>
     </button>
   )
 }
@@ -146,11 +146,9 @@ export function Activity() {
       {/* The histogram wears whatever category is filtered, so the chart and the
           rows under it agree on what you are looking at. */}
       <DayBarChart data={daily ?? []} color={categoryColor(type)} label="Daily activity" selected={f.from === f.to ? f.from : undefined} onSelect={setDay} fmt={F.int} loading={!daily} />
-      <ActivityChips value={type} onChange={v => setQuery({ tab: v === 'all' ? null : v, action: null, market: null, page: null })} />
-      <FilterZone fields={activityFilterFields(type, assets.data ?? [], true, marketFilterField(markets.data, market))} values={shownFilters} onChange={onChange} onClear={onClear}
+      <FilterZone tabs={<ActivityChips value={type} onChange={v => setQuery({ tab: v === 'all' ? null : v, action: null, market: null, page: null })} />}
+        fields={activityFilterFields(type, assets.data ?? [], true, marketFilterField(markets.data, market))} values={shownFilters} onChange={onChange} onClear={onClear}
         extra={
-          // One wrapper, not two siblings: .filter-head is a space-between
-          // flex row, so a third child would push the smol toggle to the middle.
           <span className="filter-extra">
             <SmolToggle hiding={hideSmol} onToggle={toggleSmol} />
             {notifiable && <NotifyButton rule={notifiable} label="Notify"

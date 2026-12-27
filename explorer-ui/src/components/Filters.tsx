@@ -220,16 +220,20 @@ export function Combo({ value, placeholder, label, width, options, onChange, fre
   )
 }
 
-export function FilterZone({ fields, values, onChange, onClear, extra }: { fields: FilterField[]; values: FilterValues; onChange: (k: string, v: string) => void; onClear: () => void; extra?: ReactNode }) {
+// The bar over a list: its tabs (when it has any) on the left, Filters and the list's
+// own controls on the right, and the filter fields opening inside the same frame. A
+// list without tabs shows only the controls until its filters are opened.
+export function FilterZone({ fields, values, onChange, onClear, tabs, extra }: { fields: FilterField[]; values: FilterValues; onChange: (k: string, v: string) => void; onClear: () => void; tabs?: ReactNode; extra?: ReactNode }) {
   const [open, setOpen] = useState(false)
   const filtersId = useId()
   const active = Object.entries(values).filter(([, v]) => v).length
   return (
-    <div className="filter-zone">
-      <div className="filter-head">
-        <button className={`filter-toggle ${active ? 'has' : ''} ${open ? 'open' : ''}`} onClick={() => setOpen(o => !o)} aria-expanded={open} aria-controls={filtersId}>
+    <div className={`list-bar${tabs ? '' : ' solo'}${open ? ' open' : ''}`}>
+      <div className="list-bar-row">
+        {tabs}
+        <button type="button" className={`filter-toggle ${active ? 'has' : ''} ${open ? 'open' : ''}`} onClick={() => setOpen(o => !o)} aria-expanded={open} aria-controls={filtersId}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>
-          Filters{active ? <span className="fb">{active}</span> : null}
+          <span className="lb-word">Filters</span>{active ? <span className="fb">{active}</span> : null}
           <span className="chev">{open ? '▴' : '▾'}</span>
         </button>
         {extra}

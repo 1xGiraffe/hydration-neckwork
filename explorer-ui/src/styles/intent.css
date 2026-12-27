@@ -19,6 +19,7 @@
 .ipc-last { margin-left: 8px; font-size: 13px; }
 .ipc-seg { flex: 0 0 auto; }
 .ipc-auto { margin-left: 3px; color: var(--accent-text); }
+.seg-btn.active .ipc-auto { color: inherit; }
 .ipc-sub { margin: 8px 0 6px; font-size: 12px; }
 .ipc-limit-v { color: var(--amber-text); }
 .ipc-plot { position: relative; }
