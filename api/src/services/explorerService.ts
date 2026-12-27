@@ -30990,7 +30990,11 @@ function oldestWindowBlock<T>(rows: T[], blockOf: (row: T) => number): number | 
 // frontier is absent by construction and the result is the whole feed inside those
 // blocks. It is the same assembly either way — one classifier, one set of
 // suppression rules, for every surface.
-async function collectAccountActivity(accounts: string[], type: string, catFetch: number, action?: string, filters: ValueListFilters = {}, from?: string, to?: string, exact?: ExactActivityBound): Promise<AccountActivityWindow> {
+//
+// `recent` hands over the enumerated sources of an unfiltered window, read under the same
+// `from`, so a caller can start them beside the reads here (recentAccountActivityPage).
+// Null when one of them filled its own limit: the window then proves nothing.
+async function collectAccountActivity(accounts: string[], type: string, catFetch: number, action?: string, filters: ValueListFilters = {}, from?: string, to?: string, exact?: ExactActivityBound, recent?: Promise<EnumeratedActivity | null>): Promise<AccountActivityWindow> {
   type = normalizeActivityTypeKey(type)
   const tw = timeWindow(from, to)
   const bound = exact ? `block_height IN (${exact.blocks.join(',') || '0'})` : tw ?? '1'
@@ -31143,8 +31147,10 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
   // The enumerated sources come from the plan when a page is located, so the rows the
   // page renders are literally the rows its total was counted from — reading them again
   // at a different depth is the one way this path could publish a number it cannot
-  // serve. Without a plan they are read here exactly as before.
-  const otc = exact ? exact.enumerated.otc
+  // serve. Without a plan they are the caller's own read of the window, or read here.
+  const given = exact?.enumerated ?? await recent
+  if (given === null) return { rows: [], complete: false, frontierBlock: null }
+  const otc = given ? given.otc
     : wantOtc ? await getRecentOtc(catFetch, from, to, 0, queryFilters, type === 'otc' ? action : undefined, accounts) : []
   noteSource(otc.length, oldestWindowBlock(otc, r => r.blockHeight))
   const otcExt = activityExtrinsicSet(otc)
@@ -31377,7 +31383,7 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
   // Every read that emits one row per execution needs `FINAL`: dca_events replaces on
   // (event_name, block_height, event_index, id), so a re-inserted raw range holds an
   // execution twice until its parts merge and the feed renders that block twice.
-  const dcaTrades: ActivityRow[] = exact ? [...exact.enumerated.dcaFailures]
+  const dcaTrades: ActivityRow[] = given ? [...given.dcaFailures]
     : wantDca ? await getRecentDcaFailures(catFetch, from, to, accounts, tokenIds)
     : []
   noteSource(dcaTrades.length, oldestWindowBlock(dcaTrades, r => r.blockHeight))
@@ -31581,7 +31587,7 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
   // 6. Cross-chain (XCM) transfers sent (outbound) or received (inbound) by this account.
   // Each XCM leg has its own window, so saturation is per leg: the concatenation
   // reaching catFetch says nothing about whether any single leg was exhausted.
-  const xcmLegs = exact ? [exact.enumerated.xcm, exact.enumerated.ntt]
+  const xcmLegs = given ? [given.xcm, given.ntt]
     : wantXcm
     ? await Promise.all([
       getRecentXcm(catFetch, from, to, accounts, 0, queryFilters),
@@ -31594,50 +31600,50 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
     : []
   for (const leg of xcmLegs) noteSource(leg.length, oldestWindowBlock(leg, r => r.blockHeight))
   const xcm = xcmLegs.flat()
-  const staking = exact ? exact.enumerated.staking
+  const staking = given ? given.staking
     : wantStaking ? await getRecentStaking(catFetch, from, to, accounts, 0, queryFilters, undefined, action) : []
   noteSource(staking.length, oldestWindowBlock(staking, r => r.blockHeight))
   // The located path hands over the enumerated bond rows; a `bond` feed's LBP purchases
   // are trade rows no enumerated source holds, so they join here (the count's LBP arm).
-  const bonds = exact ? [...exact.enumerated.bonds, ...(type === 'bond' ? await accountBondSaleTradeRows(accounts, from, to, action, queryFilters, exact.blocks) : [])]
+  const bonds = given ? [...given.bonds, ...(exact && type === 'bond' ? await accountBondSaleTradeRows(accounts, from, to, action, queryFilters, exact.blocks) : [])]
     : wantBonds ? await getRecentBonds(catFetch, from, to, accounts, 0, queryFilters, undefined, action, type === 'bond') : []
   noteSource(bonds.length, oldestWindowBlock(bonds, r => r.blockHeight))
-  const strategies = exact ? exact.enumerated.strategies
+  const strategies = given ? given.strategies
     : await getRecentStrategies(wantStrategies, catFetch, from, to, accounts, 0, queryFilters, undefined, STRATEGY_TYPES.has(type) ? action : undefined)
   noteSource(strategies.length, oldestWindowBlock(strategies, r => r.blockHeight))
-  const intents = exact ? exact.enumerated.intents
+  const intents = given ? given.intents
     : wantIntents ? await getRecentIntents(catFetch, from, to, accounts, 0, queryFilters, undefined, action) : []
   noteSource(intents.length, oldestWindowBlock(intents, r => r.blockHeight))
   // The account's cross-chain swaps out through NEAR Intents. Not part of an exact
   // plan's enumeration: the orders table is its own model, read here directly.
-  const xcswaps = exact ? exact.enumerated.xcswaps
+  const xcswaps = given ? given.xcswaps
     : wantXcswaps ? await getRecentXcswaps(catFetch, from, to, accounts, 0) : []
   noteSource(xcswaps.length, oldestWindowBlock(xcswaps, r => r.blockHeight))
   // Concentrated-liquidity acts of the accounts: swaps under the trade family, position and
   // vault acts under liquidity. Under an exact plan they are the plan's own enumerated
   // read (the `v3` slot), so the count and the page cannot differ on them; a scope that
   // IS a venue contract reads as that venue (see getRecentV3Rows).
-  const v3Rows = exact ? exact.enumerated.v3
+  const v3Rows = given ? given.v3
     : !(type === 'all' || type === 'trade' || type === 'liquidity') ? []
       : await getRecentV3Rows(type === 'trade' ? 'swap' : type === 'liquidity' ? 'liquidity' : 'all', catFetch, from, to, 0, queryFilters, { accounts, action })
   noteSource(v3Rows.length, oldestWindowBlock(v3Rows, r => r.blockHeight))
   const accountTradeExtrinsics = new Set(trades.filter(t => t.extrinsicIndex != null).map(t => `${t.blockHeight}:${t.extrinsicIndex}`))
   const v3Acts = v3Rows.filter(r => !(r.type === 'trade' && r.extrinsicIndex != null && accountTradeExtrinsics.has(`${r.blockHeight}:${r.extrinsicIndex}`)))
-  const govVotes = exact || !wantVotes ? []
+  const govVotes = given || !wantVotes ? []
     : (await getRecentVotes(catFetch, from, to, 0, {}, accounts, queryFilters)).map(voteActivityRow)
   // Collective (Council / Technical Committee) votes are a source of their own,
   // read newest-first under its own limit — so it contributes its own frontier
   // rather than borrowing the indexed source's. Skipped under a filter no
   // amountless row can satisfy (collectiveVotesAdmitted).
-  const collectiveVotes = exact || !wantVotes || !collectiveVotesAdmitted(queryFilters) ? []
+  const collectiveVotes = given || !wantVotes || !collectiveVotesAdmitted(queryFilters) ? []
     : (await getCollectiveVotes(accounts, catFetch, from, to)).map(voteActivityRow)
-  const voteRows: ActivityRow[] = exact ? exact.enumerated.votes : [...govVotes, ...collectiveVotes]
-  if (exact) noteSource(voteRows.length, oldestWindowBlock(voteRows, r => r.blockHeight))
+  const voteRows: ActivityRow[] = given ? given.votes : [...govVotes, ...collectiveVotes]
+  if (given) noteSource(voteRows.length, oldestWindowBlock(voteRows, r => r.blockHeight))
   else {
     noteSource(govVotes.length, oldestWindowBlock(govVotes, r => r.blockHeight))
     noteSource(collectiveVotes.length, oldestWindowBlock(collectiveVotes, r => r.blockHeight))
   }
-  const rewards = exact ? exact.enumerated.rewards
+  const rewards = given ? given.rewards
     : (type === 'all' || type === 'transfer' || type === 'liquidity' || type === 'mm')
     ? await getRecentRewardClaims(catFetch, from, to, accounts, tokenIds, undefined, undefined, queryFilters)
     : []
@@ -31804,7 +31810,8 @@ async function heldLocatedActivityPage(
   const keep = (located: LocatedActivityPage | null) => located != null && builtAtWatermark(located.generation, mark)
   // Past the hold, kept while the scope's source marks stand (markRevalidated).
   const located = await cachedFound(key, ACTIVITY_WATERMARK_HOLD_MS,
-    () => markRevalidated(key, accounts, mark, () => locatedAccountActivityPage(accounts, type, limit, offset, action, filters, from, to),
+    () => markRevalidated(key, accounts, mark, async () => await recentAccountActivityPage(accounts, type, limit, offset, action, filters, from, to)
+      ?? await locatedAccountActivityPage(accounts, type, limit, offset, action, filters, from, to),
       located => keep(located) && !located!.rows.some(awaitsSettlement)),
     keep)
   return located
@@ -31813,7 +31820,101 @@ async function heldLocatedActivityPage(
 // One located page and the watermark its plan's snapshot was read for (see
 // EnumeratedActivity.generation), so the hold above can tell a page built at the
 // scope's watermark from one built while a superseded snapshot was still being served.
+// Absent for a page of the scope's recent blocks, which reads its sources live.
 interface LocatedActivityPage { rows: ActivityRow[]; generation?: number }
+
+// ── The first page, read from the scope's recent blocks ──────────────────────
+//
+// The located page below plans over the scope's whole history: every enumerated source is
+// read to its beginning and the exact store is checked or built before a rank is found. The
+// newest rows need neither. Above a block every source holds the rows it holds unbounded,
+// and a row is classified by its own block alone (see activityWindowRecentFirst), so the
+// feed above a block that holds a page of rows starts with that page.
+//
+// The floor only decides how much is read, never which rows are right: a window that comes
+// back short of the page, or with a source at its limit, is not used.
+const RECENT_PAGE_ROWS = 100
+const RECENT_PAGE_ACCOUNTS = 24
+// The newest references read to place the floor: of one account, and of all of them.
+const RECENT_PAGE_ACCOUNT_REFS = 6_000
+const RECENT_PAGE_REFS = 24_000
+const RECENT_PAGE_SOURCE_ROWS = 20_000
+
+// Whether a request may be answered from the scope's recent blocks: the first page of the
+// whole feed, unfiltered. Every other shape is sparse in the scope's blocks, or deep.
+export function recentPageRequest(type: string, limit: number, offset: number, action: string | undefined, filters: ValueListFilters, from?: string, to?: string): boolean {
+  return normalizeActivityTypeKey(type) === 'all' && offset + limit <= RECENT_PAGE_ROWS && from == null && to == null
+    && filters.min == null && activityWindowRecentFirst('all', filters, action)
+}
+
+// The names that move a balance or carry a call without saying what was done. A block an
+// account knows only by them seldom holds a row of its feed.
+const PLUMBING_REF_EVENT_RE = '^(Balances|Broadcast|Currencies|Duster|EVM|EVMAccounts|Ethereum|FeeProcessor|MultiTransactionPayment|Multisig|Proxy|System|Tokens|TransactionPayment|Uniques|Utility|Vesting)[.]|^Referrals[.](Asset|Code)'
+
+// The block to read a page of `want` rows from: the scope's (want × 1.5)-th newest block
+// likely to hold a row — one with an act of the account's, a deposit from a block hook (an
+// arrival), a transfer that is no part of a swap, or a swap of its own. `floor` is undefined
+// for a scope whose whole history is small enough to be read; null = the newest references
+// do not hold that many such blocks, so the page is not worth trying here.
+async function recentPageFloor(accounts: string[], want: number): Promise<{ floor?: string } | null> {
+  const list = [...new Set(accounts.map(a => a.toLowerCase()))].filter(a => ACCOUNT_RE.test(a))
+  if (!list.length || list.length > RECENT_PAGE_ACCOUNTS) return null
+  const refs = Math.min(RECENT_PAGE_ACCOUNT_REFS, Math.floor(RECENT_PAGE_REFS / list.length))
+  // One arm per account: each stops at its newest references, in the table's own order.
+  const newest = (table: string, columns: string, order: string) => list.map(a => `SELECT * FROM (
+      SELECT ${columns} FROM price_data.${table} WHERE account = '${a}' ORDER BY ${order} DESC LIMIT {refs:UInt32})`).join(' UNION ALL ')
+  const res = await client.query({
+    query: `SELECT max(edge) AS below, arrayElement(arrayReverseSort(groupArrayIf((block_height, ts), telling AND block_height >= edge)), {nth:UInt32}) AS at
+      FROM (
+        SELECT block_height, toString(any(block_timestamp)) AS ts, any(cut) AS edge,
+               countIf(NOT match(event_name, '${PLUMBING_REF_EVENT_RE}')) > 0
+               OR countIf(extrinsic_index IS NULL AND event_name LIKE '%.Deposit%') > 0
+               OR (countIf(event_name IN ('Balances.Transfer', 'Tokens.Transfer') AND is_module_transfer = 0) > 0
+                   AND countIf(startsWith(event_name, 'Broadcast.')) = 0)
+               OR block_height IN (SELECT block_height FROM (${newest('account_swap_activity', 'block_height', 'block_height')})) AS telling
+        -- Below the oldest reference of an account cut at the limit, blocks are missing.
+        FROM (SELECT *, max(oldest) OVER () AS cut
+              FROM (SELECT *, if(count() OVER (PARTITION BY account) >= {refs:UInt32}, min(block_height) OVER (PARTITION BY account) + 1, 0) AS oldest
+                    FROM (${newest('account_activity_v3', 'account, block_height, block_timestamp, event_name, extrinsic_index, is_module_transfer', 'block_height DESC, event_index')})))
+        GROUP BY block_height
+      )`,
+    query_params: { refs, nth: Math.ceil(want * 1.5) }, format: 'JSONEachRow',
+  })
+  const row = (await res.json<{ below: number; at: [number, string] }>())[0]
+  if (!row) return {}
+  const [height, ts] = row.at
+  if (Number(height) > 0) return { floor: `${ts}#${height}` }
+  return Number(row.below) === 0 ? {} : null
+}
+
+// Null when the request, the scope or the window read leaves the page to the located path.
+async function recentAccountActivityPage(
+  accounts: string[], type: string, limit: number, offset: number,
+  action: string | undefined, filters: ValueListFilters, from?: string, to?: string,
+): Promise<LocatedActivityPage | null> {
+  if (!recentPageRequest(type, limit, offset, action, filters, from, to)) return null
+  // A snapshot held for the scope's present state is most of the located page's cost.
+  const freshUntil = cacheFreshUntil(enumeratedActivityKey(accounts, 'all'), await enumeratedActivityGeneration(accounts))
+  if (freshUntil != null && freshUntil > Date.now()) return null
+  const want = offset + limit
+  try {
+    const start = await recentPageFloor(accounts, want)
+    if (!start) return null
+    const enumerated = enumeratedActivityRowsUncached(accounts, 'all', start.floor)
+    enumerated.catch(() => {}) // awaited in the assembly; not an unhandled rejection meanwhile
+    const window = await collectAccountActivity(accounts, 'all', RECENT_PAGE_SOURCE_ROWS, undefined, {}, start.floor, undefined, undefined, enumerated)
+    if (!window.complete) return null
+    const height = parseBlockFloor(start.floor)?.height
+    // A source that takes the floor by its time may return rows under it.
+    const rows = height == null ? window.rows : window.rows.filter(row => row.blockHeight >= height)
+    if (height != null && rows.length < want) return null
+    return { rows: rows.slice(offset, want) }
+  } catch (error) {
+    if (!exactActivityRefusal(error)) throw error
+    console.warn('[explorer] recent activity page unavailable', { limit, offset, accounts: accounts.length }, (error as Error).message)
+    return null
+  }
+}
 
 // Null when this request has no exact plan, when the located blocks and the classifier
 // disagreed, or when a count arm was too heavy to run — the windowed path answers in

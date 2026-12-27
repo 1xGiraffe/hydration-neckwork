@@ -73,11 +73,14 @@ describe('the enumerated activity snapshot is one shared read', () => {
     expect(sites(/enumerated: plan\.enumerated/g)).toBe(1)
     // One read per enumerated source, all six out of the plan's array — a source the page
     // pass read for itself instead would be counted from one set and rendered from another.
-    expect(sites(/exact\.enumerated\.(otc|dcaFailures|rewards|staking|votes|xcm)\b/g)).toBe(6)
-    // Only the snapshot loader may run the read itself — definition plus that one call —
-    // and both the cache load and the background refresh go through the loader, which is
-    // what stamps the snapshot with the generation it is installed under.
-    expect(sites(/enumeratedActivityRowsUncached\(/g)).toBe(2)
+    expect(body('async function collectAccountActivity')).toContain('const given = exact?.enumerated ?? await recent')
+    expect(sites(/\bgiven \? (\[\.\.\.|\[)?given\.(otc|dcaFailures|rewards|staking|bonds|strategies|intents|xcswaps|votes|xcm|v3)\b/g)).toBe(11)
+    // Only the snapshot loader may run the read for a plan, and both the cache load and the
+    // background refresh go through the loader, which is what stamps the snapshot with the
+    // generation it is installed under. The one other caller reads a page's own window of
+    // recent blocks, which no plan or cache entry shares.
+    expect(sites(/enumeratedActivityRowsUncached\(/g)).toBe(3)
+    expect(body('async function recentAccountActivityPage')).toContain("enumeratedActivityRowsUncached(accounts, 'all', start.floor)")
     expect(body('async function readEnumeratedActivitySnapshot')).toContain('await enumeratedActivityRowsUncached(accounts, type, from, to)')
     expect(body('async function readEnumeratedActivitySnapshot')).toContain('return snapshot && { ...snapshot, generation }')
     expect(sites(/readEnumeratedActivitySnapshot\(/g)).toBe(3)   // definition, cache load, background refresh
