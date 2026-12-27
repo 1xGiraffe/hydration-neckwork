@@ -2602,7 +2602,7 @@ export function pairRouteStaleHoursSql(slip: PairRouteSlipEvents): string {
     -- every hour the asset was priced in).
     dec_assets AS (
       SELECT o.asset_id AS a, toUnixTimestamp(min(o.interval_start)) AS first_t, cityHash64(o.asset_id, any(r.decimals)) AS h
-      FROM (SELECT DISTINCT asset_id, interval_start FROM price_data.ohlc_1h) AS o
+      FROM price_data.ohlc_1h AS o
       INNER JOIN (SELECT asset_id, argMax(decimals, observed_block) AS decimals FROM price_data.assets GROUP BY asset_id) AS r ON r.asset_id = o.asset_id
       GROUP BY o.asset_id
     ),
