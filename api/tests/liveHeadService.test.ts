@@ -9,8 +9,9 @@ vi.mock('../src/services/pendingHeadService.ts', async importOriginal => ({
 let filed = 0
 const filedListeners = new Set<() => void>()
 let liveCheckpoint = 0
+let offers = 0
 vi.mock('../src/db/accountSwapQueue.ts', () => ({
-  publishLiveCheckpoint: (block: number) => { liveCheckpoint = block },
+  publishLiveCheckpoint: (block: number) => { liveCheckpoint = block; offers++ },
   swapsFiledHead: () => filed,
   onSwapsFiled: (listener: () => void) => { filedListeners.add(listener); return () => { filedListeners.delete(listener) } },
 }))
@@ -149,25 +150,72 @@ describe('the head poller', () => {
   let row: { head: number; live: number; main: number }
   let reads: number
   let statements: string[]
-  const heads = (written: string[]) => written.filter(f => f.startsWith('event: head')).map(f => JSON.parse(f.split('data: ')[1]) as { head: number; pool: number; filed: number })
+  let settings: Record<string, unknown>[]
+  const heads = (written: string[]) => written.filter(f => f.startsWith('event: head')).map(f => JSON.parse(f.split('data: ')[1]) as { head: number; main: number; pool: number; filed: number })
   beforeEach(() => {
     vi.useFakeTimers()
-    row = { head: 100, live: 100, main: 90 }; reads = 0; poolGeneration = 0; statements = []
-    initLiveHeadService({ query: async ({ query }: { query: string }) => { reads++; statements.push(query); return { json: async () => [{ ...row }] } } } as unknown as ClickHouseClient)
+    row = { head: 100, live: 100, main: 90 }; reads = 0; poolGeneration = 0; statements = []; settings = []
+    initLiveHeadService({ query: async ({ query, clickhouse_settings }: { query: string; clickhouse_settings: Record<string, unknown> }) => { reads++; statements.push(query); settings.push(clickhouse_settings); return { json: async () => [{ ...row }] } } } as unknown as ClickHouseClient)
   })
   afterEach(() => { stopLiveHeadService(); vi.useRealTimers() })
 
-  it('sends one frame per head, within a quarter of a second of it', async () => {
+  it('sends one frame per head, within a tenth of a second of it', async () => {
     const tab = fakeClient()
     addLiveHeadClient(tab.res, '192.0.2.1')
     await vi.advanceTimersByTimeAsync(3_000)
     const settled = heads(tab.written).length
     expect(heads(tab.written).at(-1)?.head).toBe(100)
-    row = { head: 101, live: 101, main: 90 }
-    await vi.advanceTimersByTimeAsync(250)
-    expect(heads(tab.written).slice(settled).map(f => f.head)).toEqual([101])
+    // At every phase of the slower comparisons, not only where the two fall together.
+    for (let head = 101; head <= 110; head++) {
+      row = { head, live: head, main: 90 }
+      await vi.advanceTimersByTimeAsync(100)
+      expect(heads(tab.written).slice(settled).map(f => f.head)).toEqual(Array.from({ length: head - 100 }, (_, i) => 101 + i))
+      expect(liveCheckpoint).toBe(head)
+    }
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(heads(tab.written)).toHaveLength(settled + 1)
+    expect(heads(tab.written)).toHaveLength(settled + 10)
+  })
+
+  it('compares everything but the raw head four times a second', async () => {
+    const tab = fakeClient()
+    addLiveHeadClient(tab.res, '192.0.2.1')
+    await vi.advanceTimersByTimeAsync(3_000)
+    const [asked, offered, sent] = [reads, offers, tab.written.length]
+    // The price indexer alone moves, on every tick.
+    for (let i = 0; i < 100; i++) { row = { ...row, main: row.main + 1 }; await vi.advanceTimersByTimeAsync(100) }
+    expect(reads - asked).toBe(100)
+    expect(tab.written.length - sent).toBeGreaterThanOrEqual(39)
+    expect(tab.written.length - sent).toBeLessThanOrEqual(41)
+    // A block the swap filing still owes is offered again no more often either.
+    expect(offers - offered).toBeGreaterThanOrEqual(39)
+    expect(offers - offered).toBeLessThanOrEqual(41)
+  })
+
+  it('sends the price indexer\'s block with the raw one that follows it', async () => {
+    const tab = fakeClient()
+    addLiveHeadClient(tab.res, '192.0.2.1')
+    await vi.advanceTimersByTimeAsync(3_000)
+    // Straight after a comparison, so the next tick is not one.
+    const main = 100_000
+    for (let i = 0, sent = tab.written.length; i < 10 && tab.written.length === sent; i++) {
+      row = { ...row, main }
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    const from = heads(tab.written).length
+    row = { ...row, main: main + 1 }
+    await vi.advanceTimersByTimeAsync(100)
+    expect(heads(tab.written)).toHaveLength(from)
+    row = { head: 1_000, live: 1_000, main: main + 1 }
+    await vi.advanceTimersByTimeAsync(100)
+    expect(heads(tab.written).slice(from).map(f => [f.head, f.main])).toEqual([[1_000, main + 1]])
+  })
+
+  // The statement log takes a share of these reads, under a name of their own and with
+  // the share beside it, so what they cost can still be read from it.
+  it('names its read and has a share of it logged', async () => {
+    addLiveHeadClient(fakeClient().res, '192.0.2.1')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settings[0]).toMatchObject({ log_comment: 'live-head:poll', log_queries_probability: 0.4 })
   })
 
   // A repair writes checkpoints of its own, above blocks the live pipeline has not reached:

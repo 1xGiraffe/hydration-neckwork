@@ -28,11 +28,23 @@ import { onSwapsFiled, publishLiveCheckpoint, swapsFiledHead } from '../db/accou
 // to the account swap filing, which then neither asks for itself nor waits for
 // its own turn.
 //
-// A tab refetches when a watermark MOVES, so the cadence decides how soon it
-// does and not how often. The transaction pool is the exception, whose generation
-// can move on every tick: it is compared here once a second.
-const POLL_MS = 250
-const POOL_POLL_TICKS = 4
+// How often the heads are read. A raw head that moved is acted on in the tick that
+// read it, so this is how long a finished block waits to be noticed. Nothing else
+// follows this cadence: see REST_MS.
+const POLL_MS = 100
+// How often a tick does the rest although the raw head stands still: compares the
+// other watermarks, and offers the swap filing a block it has not filed yet. The
+// price indexer usually lands just before the raw checkpoint, so a frame for each
+// would have a cross-pair chart refetch twice for one block; at this cadence many
+// of the two still share a frame. Every one of these ticks compares the price
+// generation, and every POOL_REST_TICKS-th the transaction pool's, which can have
+// moved each time: once a second.
+const REST_MS = 250
+const POOL_REST_TICKS = 4
+// The share of the head reads system.query_log records, drawn at random: about four
+// a second, where all of them would be a seventh of the log. Counts and sums over
+// the `live-head:poll` rows are divided by it; averages and quantiles hold as they are.
+const POLL_LOG_SHARE = 0.4
 // The transaction pool moves many times between blocks, so it gets its own
 // much faster push — and it needs no ClickHouse read at all: the generation
 // counter lives in memory, and the heads it rides along with are the ones the
@@ -66,6 +78,7 @@ const clients = new Map<ServerResponse, string>()
 const streamsPerClient = new Map<string, number>()
 let lastHead = 0
 let lastMain = 0
+let lastLive = 0
 let lastPrice = 0
 let lastBest = 0
 let lastPool = -1
@@ -75,7 +88,8 @@ let pollTimer: NodeJS.Timeout | null = null
 let poolTimer: NodeJS.Timeout | null = null
 let keepaliveTimer: NodeJS.Timeout | null = null
 let polling = false
-let polls = 0
+let restAt = 0
+let restTicks = 0
 let stopFiledWatch: (() => void) | null = null
 
 export function sseHeadFrame(head: number, main: number, best = 0, pool = 0, price = 0, filed = 0): string {
@@ -99,6 +113,14 @@ function takeFiled(): boolean {
   return true
 }
 
+// Whether this tick is one of the REST_MS ones. The next is due from when this one was,
+// not from when it ran, so ticks that do not divide REST_MS still average it.
+function restDue(now: number): boolean {
+  if (now < restAt) return false
+  restAt = restAt + REST_MS > now ? restAt + REST_MS : now + REST_MS
+  return true
+}
+
 async function pollOnce(): Promise<void> {
   if (polling) return
   polling = true
@@ -108,19 +130,23 @@ async function pollOnce(): Promise<void> {
                 (SELECT max(block_height) FROM price_data.blocks) AS main
               FROM price_data.raw_ingestion_state`,
       // A few granules: more threads only add their own start.
-      clickhouse_settings: { max_threads: 1 },
+      clickhouse_settings: { max_threads: 1, log_comment: 'live-head:poll', log_queries_probability: POLL_LOG_SHARE },
       format: 'JSONEachRow',
     })
     const row = (await res.json<{ head: number | null; live: number | null; main: number | null }>())[0]
     const head = Number(row?.head ?? 0)
     const main = Number(row?.main ?? 0)
+    const live = Number(row?.live ?? 0)
     publishPolledHeads(head, main)
-    publishLiveCheckpoint(Number(row?.live ?? 0))
-    const poolTick = polls++ % POOL_POLL_TICKS === 0
+    const rest = restDue(performance.now())
+    if (head <= lastHead && live <= lastLive && !rest) return
+    lastLive = Math.max(lastLive, live)
+    publishLiveCheckpoint(live)
+    const poolTick = rest && restTicks++ % POOL_REST_TICKS === 0
     // A moved price head recomposes the price map before anything is pushed
     // (one ~2 ms read; requests at this head then hit it), so the frame
     // carries the generation the refetch it triggers will be served.
-    // The price generation is compared on EVERY tick, not only when the price head
+    // The price generation is compared whenever this is reached, not only when the price head
     // moves: a recompose that finished after the tick that saw its head (or one that
     // joined an older head's) changes the generation with no new head to trigger
     // it. At an unchanged head this is the cached generation (no read).
@@ -242,5 +268,6 @@ export function stopLiveHeadService(): void {
   for (const c of clients.keys()) { try { c.end() } catch { /* already closing */ } }
   clients.clear()
   streamsPerClient.clear()
-  polls = 0
+  restAt = 0
+  restTicks = 0
 }
