@@ -1781,6 +1781,8 @@ a.apx-mark-go:hover, a.apx-mark-go:active { text-decoration: underline; }
 }
 .day-chart { width: 100%; height: auto; display: block; }
 .day-chart .ax-lbl { font-family: 'GeistMono', ui-monospace, monospace; font-size: 9px; }
+/* An axis figure inside the plot: the card's own ground keeps it readable over a line. */
+.day-chart .ax-in { stroke: var(--bg-elev); stroke-width: 3px; paint-order: stroke; }
 .day-bar { fill: var(--bar, var(--accent)); opacity: 0.4; cursor: pointer; transition: opacity 0.12s; }
 .day-bar:hover { opacity: 0.78; }
 .day-bar.on { opacity: 1; }
