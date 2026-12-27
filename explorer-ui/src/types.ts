@@ -45,6 +45,7 @@ export interface AccountRef {
   isContract?: boolean                // deployed EVM smart contract — pills wear the </> glyph
   contractName?: string               // the contract's display label (verified name, or "X (proxy)" / "X (implementation)") — the pill's label, like an identity display; the verified name itself is contract.verification.name
   displayName?: string                // a system account's own name inside a generic tag (the Bonds pot in Pallet Pot)
+  foreign?: { chain: string; url: string }   // a tag member on Solana or Sui: `address` is that chain's own, with its explorer
 }
 
 export interface ExplorerStats {
@@ -1106,6 +1107,8 @@ export interface ActivityRow {
     kind: 'AccountId32' | 'AccountKey20'; accountId?: string; address: string; raw: string; subscanUrl: string | null
     emoji?: string; emojiName?: string; emojiUrl?: string
     tag?: TagRef | null
+    /** On Solana and Sui: the id a user tag holds this address under. */
+    tagKey?: string
     /** A far end with no single address, in words (a shielded Zcash sender). */
     label?: string
     identity?: { display: string; verified: boolean } | null
@@ -2117,6 +2120,8 @@ export interface TagDetail {
   note: string
   icon: string
   members: AccountRef[]
+  // A list tag's addresses on Solana and Sui: listed, never part of a figure.
+  foreignMembers?: AccountRef[]
   balances: AddressBalance[]
   // Up to 4 largest combined holdings (see AddressDetail.topAssets).
   topAssets: { asset: AssetRef; valueUsd: number }[]

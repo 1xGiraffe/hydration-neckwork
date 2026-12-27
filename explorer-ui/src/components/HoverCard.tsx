@@ -333,6 +333,7 @@ function ListTagHover({ listId, tagId, vote }: { listId: string; tagId: string; 
   const { data, isError } = useListTagSummary(listId, tagId)
   if (!data) return <HoverPending isError={isError} what="this tag" />
   const debtUsd = data.moneyMarket.reduce((s, p) => s + Number(p.totalDebtBase) / 1e8, 0)
+  const accounts = data.members.length + (data.foreignMembers?.length ?? 0)
   const topAssets = data.topAssets
   return (
     <>
@@ -340,11 +341,11 @@ function ListTagHover({ listId, tagId, vote }: { listId: string; tagId: string; 
         <TagIcon icon={data.icon} title={data.name} className="hc-emoji" />
         <div>
           <div className="hc-title">{data.name}<span className="em" style={{ color: data.color }}> · tag</span></div>
-          <div className="hc-sub mono">{data.members.length} account{data.members.length === 1 ? '' : 's'}</div>
+          <div className="hc-sub mono">{accounts} account{accounts === 1 ? '' : 's'}</div>
         </div>
       </div>
       <VoteContextRows vote={vote} />
-      <ProfileMetrics {...data} debtUsd={debtUsd} topAssets={topAssets} />
+      {data.members.length > 0 && <ProfileMetrics {...data} debtUsd={debtUsd} topAssets={topAssets} />}
     </>
   )
 }

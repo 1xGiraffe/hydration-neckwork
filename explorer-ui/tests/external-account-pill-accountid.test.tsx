@@ -36,3 +36,19 @@ describe('ExternalAccountPill keys the viewer tag lookup on the resolved account
     expect(html).not.toContain('My Bound Wallet')
   })
 })
+
+describe('ExternalAccountPill on another chain', () => {
+  const KEY = 'solana:So11111111111111111111111111111111111111112'
+  const solana = { ...account, kind: 'AccountId32' as const, accountId: '0x' + 'cc'.repeat(32), address: KEY.slice(7), tagKey: KEY }
+  const tagWith = (member: string) => setTagMap({ lists: [{ listId: 'l', name: 'Mine', tags: [{ tagId: 't', name: 'Bridge desk', color: '#0f0', icon: '🐳', members: [member] }] }] })
+
+  it('wears the tag that holds its address on that chain', () => {
+    tagWith(KEY)
+    expect(renderToStaticMarkup(<ExternalAccountPill account={solana} />)).toContain('Bridge desk')
+  })
+
+  it('does not take a tag that holds the same text on a different chain', () => {
+    tagWith(KEY.replace('solana:', 'sui:'))
+    expect(renderToStaticMarkup(<ExternalAccountPill account={solana} />)).not.toContain('Bridge desk')
+  })
+})

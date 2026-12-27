@@ -943,6 +943,15 @@ export function ContractGlyph({ show }: { show?: boolean }) {
   return <span className="contract-glyph mono" title="Smart contract">{'</>'}</span>
 }
 
+// A tag member on another chain: its address, opened in that chain's explorer.
+export function ForeignPill({ account }: { account: AccountRef }) {
+  const body = <><AccountEmoji account={account} /><span className="a mono"><ShortAddr addr={account.address} /></span></>
+  const chain = account.foreign?.chain
+  return account.foreign?.url
+    ? <a className="addr-pill ext-account" href={account.foreign.url} target="_blank" rel="noopener" title={`${account.address} on ${chain}`} data-no-hover="true">{body}<span className="ext-site">{chain}</span></a>
+    : <span className="addr-pill" title={account.address}>{body}</span>
+}
+
 export function AddrPill({ account, full, noCopy, noTag, noFocus, tagToAccount }: { account: AccountRef; full?: boolean; noCopy?: boolean; noTag?: boolean; noFocus?: boolean; tagToAccount?: boolean }) {
   useTagMapVersion()   // re-render when the viewer's tag map changes
   // Inside the tag already (its page, or a member's page): the member opens itself.

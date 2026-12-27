@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test'
-import { E2E_TOKEN, INVALID_TAG_MEMBER_ADDRESS, expect, seedSession, test } from './fixtures/test'
+import { E2E_TOKEN, INVALID_TAG_MEMBER_ADDRESS, SUI_ADDRESS, expect, seedSession, test } from './fixtures/test'
 import type { UserMockState } from './fixtures/test'
 import { MOCK_LISTS } from '../tests/fixtures/mockApi'
 import type { AccountRef } from '../src/types'
@@ -1149,3 +1149,46 @@ test.describe('mobile', () => {
     await assertDropdownReadsLikeSearchDropdown(tagPanel)
   })
 })
+
+// A tag may hold addresses on Solana and Sui, so that cross-chain transfers show who is
+// at the far end. Each goes in as it is pasted; the server tells a Sui address from a raw
+// Hydration key, and the chip names the chain.
+const SOLANA_ADDRESS = 'So11111111111111111111111111111111111111112'
+for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['mobile', { width: 390, height: 844 }]] as const) {
+  test(`a tag takes Solana and Sui addresses (${name})`, async ({ page, userMock }) => {
+    await page.setViewportSize(viewport)
+    await seedSession(page, userMock)
+    seedOneTagList(userMock)
+    userMock.state.lists[0].tags[0].tagId = USER_TAG_ID
+    userMock.state.tagMap = { lists: [{ listId: 'lib1', name: 'My list', tags: [{ tagId: USER_TAG_ID, name: 'Watch', color: '#22c55e', icon: '👀', members: [] }] }] }
+
+    await page.goto('/list/lib1')
+    const panel = page.locator('.panel', { hasText: 'Watch' })
+    const input = panel.locator('.acct-picker input')
+    const chips = panel.locator('.tag-member-chips .addr-pill')
+
+    await input.fill(SOLANA_ADDRESS)
+    await input.press('Enter')
+    await expect(chips).toHaveCount(1)
+    await expect(chips.first()).toHaveAttribute('href', `https://orbmarkets.io/address/${SOLANA_ADDRESS}`)
+
+    await input.fill(SUI_ADDRESS)
+    await input.press('Enter')
+    await expect(chips).toHaveCount(2)
+    await expect(chips.last()).toContainText('Sui')
+
+    await input.fill(FOX_ACCOUNT_ID)
+    await input.press('Enter')
+    await expect(chips).toHaveCount(3)
+    await expect(chips.last()).not.toContainText('Sui')
+
+    await page.goto(`/tag/${USER_TAG_ID}`)
+    await expect(page.getByText('On other chains · 2')).toBeVisible()
+    await expect(page.locator('.acct-head')).toContainText('3 accounts')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+
+    await page.goto('/list/lib1')
+    await panel.getByRole('button', { name: `Remove ${SOLANA_ADDRESS}` }).click()
+    await expect(chips).toHaveCount(2)
+  })
+}

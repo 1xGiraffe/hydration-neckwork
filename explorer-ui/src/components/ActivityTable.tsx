@@ -108,7 +108,7 @@ export function ExternalAccountPill({ account }: { account: NonNullable<Activity
   // silently failed to match either. Fall back to `raw`/`address` only for a
   // response that predates this field (old cache entry or test fixture).
   const iconSeed = account.accountId || account.raw || account.address
-  const resolved = resolveTag({ accountId: iconSeed, tag: account.tag ?? null })
+  const resolved = resolveTag({ accountId: iconSeed, tag: account.tag ?? null, tagKey: account.tagKey })
   const identity = account.identity
   const profile = account.profile
   // Same pubkey, same Hydration tag/identity/profile, even on another chain —

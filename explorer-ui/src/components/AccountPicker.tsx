@@ -30,7 +30,7 @@ import { tokenizeAddresses } from './accountTokens'
 //    Invite/Revoke), and whatever comes back is restored into the input as
 //    text rather than silently dropped.
 
-const looksAddr = (s?: string) => !!s && (s.startsWith('0x') || /^[1-9A-HJ-NP-Za-km-z]{40,}$/.test(s))
+const looksAddr = (s?: string) => !!s && (/^(0x|sui:0x|solana:)/i.test(s) || /^[1-9A-HJ-NP-Za-km-z]{40,}$/.test(s))
 
 export function AccountPicker({ values = [], onChange, onCommit, chips, placeholder, disabled, inputId }: {
   values?: string[]
@@ -109,7 +109,9 @@ export function AccountPicker({ values = [], onChange, onCommit, chips, placehol
   }
 
   function pick(r: SearchResult) {
-    const addr = looksAddr(r.label) ? r.label! : r.value
+    // A typed 32-byte key goes out as typed: whether it is Sui's or Hydration's is the server's to say.
+    const typed = text.trim()
+    const addr = onCommit && /^0x[0-9a-fA-F]{64}$/.test(typed) ? typed : looksAddr(r.label) ? r.label! : r.value
     const identity = r.identity?.display ?? (looksAddr(r.label) ? undefined : r.label)
     addChips([addr], identity ? { [addr]: identity } : undefined)
     inputRef.current?.focus()

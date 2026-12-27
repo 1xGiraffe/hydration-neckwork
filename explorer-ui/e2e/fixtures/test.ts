@@ -27,7 +27,14 @@ function freshAccount(): AccountRef {
 // server-side too: an account ref with nothing beyond the address itself —
 // no tag, no identity, no profile. Good enough for "does a member row
 // appear", which is all the list-management flow checks.
+// The one 32-byte key the mock takes for a Sui address, as the server does with a key Hydration does not know.
+export const SUI_ADDRESS = `0x${'5a'.repeat(32)}`
 function accountRefFromAddress(address: string): AccountRef {
+  // An address on another chain, by its shape (foreignAddress.ts).
+  const sui = address === SUI_ADDRESS ? address : undefined
+  const solana = address.match(/^(?:solana:)?([1-9A-HJ-NP-Za-km-z]{43,44})$/)?.[1]
+  if (sui) return { accountId: `sui:${sui}`, address: sui, emoji: '👤', tag: null, foreign: { chain: 'Sui', url: `https://suiscan.xyz/mainnet/account/${sui}` } }
+  if (solana) return { accountId: `solana:${solana}`, address: solana, emoji: '👤', tag: null, foreign: { chain: 'Solana', url: `https://orbmarkets.io/address/${solana}` } }
   return { accountId: address, address, emoji: '👤', tag: null }
 }
 
@@ -247,7 +254,7 @@ function buildListTagDetail(state: UserMockState, listId: string, tagId: string)
     // The aggregate view is display-only — mirror the real API's
     // visibleTagMembers and ship the DERIVED icon under `icon` here.
     tagId: tag.tagId, name: tag.name, color: tag.color, note: tag.note, icon: tag.displayIcon,
-    members: tag.members, balances: [], topAssets: [], portfolioUsd: 0,
+    members: tag.members.filter(m => !m.foreign), foreignMembers: tag.members.filter(m => m.foreign), balances: [], topAssets: [], portfolioUsd: 0,
     moneyMarket: [], liquidityPositions: [], activeDcas: [], portfolioSeries: [], portfolioDates: [], balanceHistory: [],
   }
 }
@@ -654,8 +661,8 @@ async function handleUserApi(state: UserMockState, route: Route): Promise<void> 
     if (!lib || !tag) { await fulfillJson(route, 404, { error: 'not found' }); return }
     const { add, remove } = bodyOf(route) as { add?: string[]; remove?: string[] }
     if ((add ?? []).includes(INVALID_TAG_MEMBER_ADDRESS)) { await fulfillJson(route, 400, { error: 'not a recognized address' }); return }
-    for (const addr of remove ?? []) tag.members = tag.members.filter(mm => mm.address !== addr)
-    for (const addr of add ?? []) if (!tag.members.some(mm => mm.address === addr)) tag.members.push(accountRefFromAddress(addr))
+    for (const addr of remove ?? []) tag.members = tag.members.filter(mm => (mm.foreign ? mm.accountId : mm.address) !== addr)
+    for (const addr of add ?? []) { const ref = accountRefFromAddress(addr); if (!tag.members.some(mm => mm.accountId === ref.accountId)) tag.members.push(ref) }
     lib.accountCount = new Set(lib.tags.flatMap(t => t.members.map(mm => mm.accountId))).size
     tag.displayIcon = mockDisplayIcon(tag.icon, tag.members)
     await fulfillJson(route, 200, tag)

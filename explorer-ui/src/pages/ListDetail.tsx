@@ -10,7 +10,7 @@ import { useList, useTagMembersMutation, useUserMutation } from '../hooks/useUse
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { listTitle } from '../pageTitles'
 import { Link, navigate, paths, setQuery, useQueryValue } from '../router'
-import { AddrPill, Crumbs, DetailTabs, ProfilePageSkeleton, TagIcon, noAutofill } from '../components/ui'
+import { AddrPill, Crumbs, ForeignPill, DetailTabs, ProfilePageSkeleton, TagIcon, noAutofill } from '../components/ui'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import type { AccountRef, ListSummaryRef, ListTagDetail } from '../types'
 
@@ -302,7 +302,7 @@ function TagPanel({ listId, tag, isOwner }: { listId: string; tag: ListTagDetail
           <AccountPicker
             inputId={`add-members-${tag.tagId}`}
             onCommit={addMembers}
-            placeholder="Search accounts or paste addresses"
+            placeholder="Account or address, also Solana and Sui"
             disabled={chipsLocked}
             chips={
               <div className="tag-member-chips">
@@ -324,8 +324,8 @@ function TagPanel({ listId, tag, isOwner }: { listId: string; tag: ListTagDetail
                       onDrop={e => { e.preventDefault(); dropOn(m.accountId) }}
                       onKeyDown={e => onChipKeyDown(e, m.accountId)}
                     >
-                      <AddrPill account={m} noTag noCopy />
-                      <button type="button" className="acct-chip-x" aria-label={`Remove ${m.address}`} disabled={membersMutation.isPending} onClick={() => void removeMember(m.address)}>×</button>
+                      {m.foreign ? <ForeignPill account={m} /> : <AddrPill account={m} noTag noCopy />}
+                      <button type="button" className="acct-chip-x" aria-label={`Remove ${m.address}`} disabled={membersMutation.isPending} onClick={() => void removeMember(m.foreign ? m.accountId : m.address)}>×</button>
                     </span>
                   ))}
               </div>
@@ -337,7 +337,7 @@ function TagPanel({ listId, tag, isOwner }: { listId: string; tag: ListTagDetail
               ? <div className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12 }}>No accounts yet</div>
               : tag.members.map(m => (
                 <span key={m.accountId} className="acct-chip tag-member-chip">
-                  <AddrPill account={m} noTag noCopy />
+                  {m.foreign ? <ForeignPill account={m} /> : <AddrPill account={m} noTag noCopy />}
                 </span>
               ))}
           </div>

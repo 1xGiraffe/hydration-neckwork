@@ -18,7 +18,7 @@ interface Values {
 }
 interface Series { portfolioSeries: number[]; portfolioDates: string[] }
 interface Detail extends Values { proxy?: { isPure: unknown } | null; multisig?: { threshold: number; signatories: unknown[] } | null }
-interface TagDetail extends Values, Series { name: string; icon: string; members: Ref[]; balanceHistory?: unknown }
+interface TagDetail extends Values, Series { name: string; icon: string; members: Ref[]; foreignMembers?: (Ref & { foreign?: { chain: string } })[]; balanceHistory?: unknown }
 interface List { listId: string; name: string; note: string; tagCount: number; accountCount: number; subscriberCount: number; owner: Ref }
 interface Directory { total: number; rows: { account: Ref | null; tag: Tag | null; portfolioUsd: number | null }[] }
 interface Contracts { total: number; contracts: { account: Ref }[] }
@@ -71,9 +71,9 @@ function figures(v: Values | null, since: string | undefined): Stat[] {
 
 const NAME_X = 232
 /** The top row of an account or a tag, with room `under` the name for a line; returns that line's baseline. */
-function top(g: G, f: Face, name: string, value: number | null, moved: ReturnType<typeof valueChange>, under = true): number {
+function top(g: G, f: Face, name: string, value: number | null | undefined, moved: ReturnType<typeof valueChange>, under = true): number {
   drawFace(g, f, 130, 190, 74)
-  const figure = usd(value), max = W - PAD - NAME_X - measure(g, figure, 'monoBold', 72) - 40, y = under ? 184 : 212
+  const figure = value === undefined ? '' : usd(value), max = W - PAD - NAME_X - measure(g, figure, 'monoBold', 72) - 40, y = under ? 184 : 212
   text(g, figure, W - PAD, y, 'monoBold', 72, T.high, { align: 'right' })
   const note = changeNote(moved?.change, moved?.over ?? ''); if (note.valueNote) words(g, note.valueNote, W - PAD, 234, 30, note.valueColor!, { font: 'bodyMedium', align: 'right' })
   // A name too long for one line takes two.
@@ -110,13 +110,15 @@ function fullAddress(g: G, a: string, note: string | null): void {
 
 async function tag(path: string, now: Date): Promise<Canvas> {
   const d = await get<TagDetail>(path); delete d.balanceHistory // Megabytes the card has no use for, else kept with the answer.
-  const { canvas, g } = frame('explorer', now), y = top(g, await tagFace(d.icon), plain(d.name) || 'Tag', d.portfolioUsd - debtUsd(d), valueChange(d))
-  let x = NAME_X + 2; for (const m of d.members.slice(0, 7)) x += text(g, m.emoji, x, y + 2, 'emoji', 32, T.high) + 6
-  words(g, many(d.members.length, 'account'), x + (d.members.length ? 10 : 0), y, 28, T.mid)
+  const { canvas, g } = frame('explorer', now), y = top(g, await tagFace(d.icon), plain(d.name) || 'Tag', d.members.length ? d.portfolioUsd - debtUsd(d) : undefined, valueChange(d))
+  // Addresses on other chains are counted, as on the page; no figure includes them.
+  const elsewhere = d.foreignMembers ?? [], all = [...d.members, ...elsewhere]
+  let x = NAME_X + 2; for (const m of all.slice(0, 7)) x += text(g, m.emoji, x, y + 2, 'emoji', 32, T.high) + 6
+  words(g, many(all.length, 'account'), x + (all.length ? 10 : 0), y, 28, T.mid)
   const charted = d.portfolioSeries.length > 1, small = figures(d, charted ? d.portfolioDates[0] : undefined)
   if (charted) history(g, d)
   else if (d.members.length === 1) fullAddress(g, d.members[0]!.address, small.length ? null : 'Nothing held on Hydration yet')
-  else text(g, 'No history on Hydration yet', PAD, 420, 'body', 36, T.mid)
+  else text(g, elsewhere.length && !d.members.length ? `On ${[...new Set(elsewhere.map(m => m.foreign?.chain))].join(' and ')}` : 'No history on Hydration yet', PAD, 420, 'body', 36, T.mid)
   stats(g, small)
   return canvas
 }

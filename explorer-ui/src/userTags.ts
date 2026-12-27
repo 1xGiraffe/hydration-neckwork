@@ -100,7 +100,8 @@ function systemTag(account: Pick<AccountRef, 'tag'>): ResolvedTag | null {
   return account.tag ? { kind: 'system', id: account.tag.id, name: account.tag.name, color: account.tag.color, icon: account.tag.icon, memberCount: account.tag.memberCount } : null
 }
 
-export function resolveTag(account: Pick<AccountRef, 'accountId' | 'tag'>): ResolvedTag | null {
+// `tagKey` is the id a tag holds an address on another chain under (`solana:…`, `sui:…`).
+export function resolveTag(account: Pick<AccountRef, 'accountId' | 'tag'> & { tagKey?: string }): ResolvedTag | null {
   if (!indexes) return systemTag(account)
   for (const lib of indexes) {
     if (lib.listId === 'system') {
@@ -108,7 +109,7 @@ export function resolveTag(account: Pick<AccountRef, 'accountId' | 'tag'>): Reso
       if (sys) return sys
       continue
     }
-    const hit = lib.byAccount.get(account.accountId)
+    const hit = (account.tagKey ? lib.byAccount.get(account.tagKey) : undefined) ?? lib.byAccount.get(account.accountId)
     if (hit) return { kind: 'user', id: hit.tagId, name: hit.name, color: hit.color, icon: hit.icon, memberCount: hit.memberCount, listId: lib.listId, listName: lib.name }
   }
   return null

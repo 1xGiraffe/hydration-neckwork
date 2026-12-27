@@ -6,7 +6,7 @@ import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { tagTitle } from '../pageTitles'
 import { paths, useQueryValue, Link } from '../router'
-import { Crumbs, AddrPill, Copy, ProfilePageSkeleton, TableSkeleton, TagIcon, accountHref, rowNav } from '../components/ui'
+import { Crumbs, AddrPill, Copy, ForeignPill, ProfilePageSkeleton, TableSkeleton, TagIcon, accountHref, rowNav } from '../components/ui'
 import { AccountsTable } from '../components/AccountsTable'
 import { NotifyButton } from '../components/NotifyButton'
 import { activityListCount, voteListCount } from '../utils/activityPaging'
@@ -68,7 +68,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
   const activityTotal = useListTagListCount(listId, tagId, activityListCount('all', '', {}))
   const votesTotal = useListTagListCount(listId, tagId, voteListCount())
   const valueEvents = useListTagValueEvents(listId, tagId)
-  useDocumentTitle(data ? tagTitle(data.name, data.members?.length ?? 0) : null)
+  useDocumentTitle(data ? tagTitle(data.name, (data.members?.length ?? 0) + (data.foreignMembers?.length ?? 0)) : null)
   const now = useNow()
   const { data: stats } = useStats(!!data?.activeDcas?.length)
   const headBlock = stats?.headBlock ?? 0
@@ -99,6 +99,8 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
       {isError ? <div className="detail-card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-medium)' }}>Tag not found</div>
         : isLoading || !data ? <ProfilePageSkeleton /> : (() => {
           const members = data.members ?? []
+          const foreign = data.foreignMembers ?? []
+          const accountCount = members.length + foreign.length
           const balances = data.balances ?? []
           const mmList = data.moneyMarket ?? []
           const activeDcas = data.activeDcas ?? []
@@ -118,12 +120,12 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
                   LIST tag, so accounts added to it later are watched too. */}
               <div className="ext-link-row">
                 {isOwner && <Link to={paths.list(realListId, tagId)} className="ext-link" title="Add or remove this tag's accounts">Edit tag</Link>}
-                <NotifyButton
+                {members.length > 0 && <NotifyButton
                   variant="link"
                   label="Get notified"
                   title={`Alert me on activity by anyone tagged ${data.name}`}
                   rule={{ kind: 'account-activity', params: { target: { kind: 'list-tag', listId: realListId, tagId } } }}
-                />
+                />}
               </div>
               <div className="acct-head">
                 <div className="acct-avatar"><TagIcon icon={data.icon} title={data.name} className="acct-avatar-icon" /></div>
@@ -135,15 +137,25 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
                       word boundaries instead — otherwise "accounts" mangles mid-word
                       on a narrow viewport once both no longer fit on one line. */}
                   <div className="full" style={{ wordBreak: 'normal', flexWrap: 'wrap' }}>
-                    <span className="muted">{members.length} account{members.length === 1 ? '' : 's'}</span>
+                    <span className="muted">{accountCount} account{accountCount === 1 ? '' : 's'}</span>
                     {listSummary && <span className="muted"> · <ListProvenanceLink listId={realListId} listName={listSummary.name} owner={listSummary.owner} /></span>}
                   </div>
                 </div>
-                <ProfileStats tradingVolumeUsd={data.tradingVolumeUsd} liquidationVolumeUsd={data.liquidationVolumeUsd} revenueUsd={data.revenueUsd} userRevenueUsd={data.userRevenueUsd} valueUsd={data.portfolioUsd - debtUsd} moneyMarket={mmList} farmRewards={data.farmRewards ?? null} moneyMarketRewards={data.moneyMarketRewards ?? null} balances={data.balances} />
+                {members.length > 0 && <ProfileStats tradingVolumeUsd={data.tradingVolumeUsd} liquidationVolumeUsd={data.liquidationVolumeUsd} revenueUsd={data.revenueUsd} userRevenueUsd={data.userRevenueUsd} valueUsd={data.portfolioUsd - debtUsd} moneyMarket={mmList} farmRewards={data.farmRewards ?? null} moneyMarketRewards={data.moneyMarketRewards ?? null} balances={data.balances} />}
               </div>
 
-              <ProfileTabs codeOf={tagTabCode} tabs={tabs} active={activeView} />
+              {members.length > 0 && <ProfileTabs codeOf={tagTabCode} tabs={tabs} active={activeView} />}
 
+              {/* Addresses on other chains name the ends of cross-chain transfers; no
+                  figure on this page includes them. */}
+              {foreign.length > 0 && (activeView === 'overview' || !members.length) && (<>
+                <div className="sec-title">On other chains · {foreign.length}</div>
+                <div className="tag-member-chips" style={{ marginBottom: 16 }}>
+                  {foreign.map(m => <span key={m.accountId} className="acct-chip tag-member-chip"><ForeignPill account={m} /><Copy text={m.address} /></span>)}
+                </div>
+              </>)}
+
+              {members.length > 0 && <>
               {activeView === 'overview' && (<>
               {/* The same table /accounts renders — a tag is a slice of the
                   directory, so it shows the value, holdings and lending a
@@ -217,6 +229,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
                 {activeView === 'revenue' && <RevenueBreakdownTab scope={{ kind: 'list-tag', listId, tagId }} />}
                 {activeView === 'user-revenue' && <UserRevenueTab scope={{ kind: 'list-tag', listId, tagId }} />}
               </SectionBoundary>
+              </>}
             </>
           )
         })()}
