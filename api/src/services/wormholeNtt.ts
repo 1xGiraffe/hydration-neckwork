@@ -1965,6 +1965,47 @@ export function parseSolanaInboxItem(bytes: Uint8Array): SolanaNttInboxItem | nu
   }
 }
 
+/** What an inbox item says of the send it completes. */
+export interface SolanaInboxCandidate {
+  digest: string
+  /** 32-byte hex. */
+  recipient: string
+  trimmedAmount: bigint
+  trimmedDecimals: number
+  /** At Hydration's precision; a send without one is matched but never claimed. */
+  amount: bigint | null
+}
+
+/**
+ * Pairs inbox items with the sends they complete: each call answers the first of
+ * `candidates` with the item's recipient and amount that no earlier item took, or null.
+ * Repeated (recipient, amount) pairs therefore pair up in the candidates' order. An item
+ * carries its amount at the origin mint's precision, `peerDecimals`.
+ */
+export function solanaInboxMatcher<T extends SolanaInboxCandidate>(
+  candidates: readonly T[], peerDecimals: number | null,
+): (item: Pick<SolanaNttInboxItem, 'recipient' | 'amount'>) => T | null {
+  const keyOf = (recipient: string, amount: bigint): string => `${recipient}:${amount}`
+  const open = new Map<string, { sends: T[]; next: number }>()
+  for (const send of candidates) {
+    const key = keyOf(displayChainAddress('solana', send.recipient), deTrim(send.trimmedAmount, send.trimmedDecimals, peerDecimals ?? send.trimmedDecimals))
+    const group = open.get(key)
+    if (group) group.sends.push(send)
+    else open.set(key, { sends: [send], next: 0 })
+  }
+  // One message can be logged by more than one send row.
+  const claimed = new Set<string>()
+  return item => {
+    const group = open.get(keyOf(item.recipient, item.amount))
+    if (!group) return null
+    while (group.next < group.sends.length && claimed.has(group.sends[group.next].digest)) group.next += 1
+    const send = group.sends[group.next]
+    if (!send || send.amount == null) return null
+    claimed.add(send.digest)
+    return send
+  }
+}
+
 // ─────────────────────── Sui NTT state ───────────────────────
 
 export interface SuiNttState {

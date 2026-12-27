@@ -65,6 +65,7 @@ import {
   parseOriginRpcUrls,
   parseReceivedMessage,
   parseSolanaInboxItem,
+  solanaInboxMatcher,
   parseSolanaNttConfig,
   parseSuiInboxEntries,
   parseSuiNttState,
@@ -2231,7 +2232,7 @@ async function readSolanaQueued(
     if (!accounts) continue
     answered = true
 
-    const claimed = new Set<string>()
+    const sendOf = solanaInboxMatcher(candidates, target.peerDecimals)
     // Only a RELEASED item is settled: one still held in the inbox is a transfer
     // in flight however old it is, and keeps the scan on its fast clock until it
     // goes out.
@@ -2243,13 +2244,8 @@ async function readSolanaQueued(
       if (typeof encoded !== 'string') continue
       const item = parseSolanaInboxItem(Buffer.from(encoded, 'base64'))
       if (!item) continue
-      const send = candidates.find(s =>
-        !claimed.has(s.digest)
-        && displayChainAddress('solana', s.recipient) === item.recipient
-        // The item carries the amount at the ORIGIN mint's precision.
-        && deTrim(s.trimmedAmount, s.trimmedDecimals, target.peerDecimals ?? s.trimmedDecimals) === item.amount)
-      if (!send || send.amount == null) continue
-      claimed.add(send.digest)
+      const send = sendOf(item)
+      if (send?.amount == null) continue
       executed.add(send.digest)
       if (item.status === SOLANA_RELEASE_STATUS.released) { released.add(send.digest); continue }
       held.add(send.digest)
