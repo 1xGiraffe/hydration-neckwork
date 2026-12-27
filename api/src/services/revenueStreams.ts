@@ -1597,8 +1597,9 @@ GROUP BY pool_address`
  *
  * Read from the holder-keyed delta table plus the B0 anchor — the same two
  * sources the balance reconstruction uses — and cheap despite covering all
- * history, because `holder IN (…)` is this table's sort-key prefix and the
- * internal set is a couple of dozen accounts.
+ * history, because `(holder, contract_address)` is this table's sort-key prefix
+ * and the internal set is a couple of dozen accounts: the join alone would drop the
+ * accounts' other tokens only after reading them.
  *
  * Not restated on purpose: revenue rows computed before the 2026-09-25 half-up
  * rebuild of atoken_scaled_deltas read these inputs — and the seed above — off by
@@ -1624,6 +1625,7 @@ observations AS (
     FROM price_data.atoken_scaled_deltas AS d FINAL
     INNER JOIN vdebts AS v ON v.contract = d.contract_address
     WHERE d.holder IN (SELECT h160 FROM holders)
+      AND d.contract_address IN (SELECT contract FROM vdebts)
       AND d.block_height > (SELECT b FROM b0)
       AND d.block_timestamp <= '${ch(endSeconds)}'
     GROUP BY pool, bucket

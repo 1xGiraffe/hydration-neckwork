@@ -94,6 +94,16 @@ describe('carving the protocol’s own borrow interest out of the reserve series
     expect(byPool.get('0xb')?.internalPlanck).toBe(0n)
   })
 
+  it('reads the accounts\' own debt tokens alone, by the key of the delta table', async () => {
+    const queries: string[] = []
+    const inner = fakeClient(market('1000000000000000000000')) as { query: (p: { query: string }) => Promise<unknown> }
+    const client = { query: (p: { query: string }) => { queries.push(p.query); return inner.query(p) } }
+    await hollarBorrowHourlyRows(client as never, t0, t0 + H)
+    // (holder, contract_address) is the sort-key prefix; the join alone would not prune.
+    expect(queries.find(q => q.includes(INTERNAL))).toMatch(
+      /FROM price_data\.atoken_scaled_deltas AS d FINAL\s+INNER JOIN vdebts AS v ON v\.contract = d\.contract_address\s+WHERE d\.holder IN \(SELECT h160 FROM holders\)\s+AND d\.contract_address IN \(SELECT contract FROM vdebts\)/)
+  })
+
   it('accumulates the internal series, so a later borrow adds to an earlier one', async () => {
     const rows = await hollarBorrowHourlyRows(fakeClient({
       ...market('1000000000000000000000'),
