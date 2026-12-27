@@ -195,7 +195,7 @@ describe('pair candles carry over the finished series', () => {
   // A cross pair: the stored per-block ratio candles, the window starting at 19:00.
   const T0 = Date.UTC(2026, 9, 5, 19, 0) / 1000
   const crossRow = (t: number, open: string, high: string, low: string, close: string) => ({
-    interval_start: new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' '), open, high, low, close, volume_buy: '1', volume_sell: '0', volume_total: '1',
+    interval_start: new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' '), open, high, low, close, volume_buy: '1', volume_sell: '0', volume_total: '1', top_base_price: '1',
   })
   function pairClient(cross: unknown[], usd: unknown[] = []) {
     const seen: { query: string; params: Record<string, unknown> }[] = []

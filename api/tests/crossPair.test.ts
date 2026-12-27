@@ -26,6 +26,7 @@ const ROWS = [{
   open: '200.000000000000000000', high: '260.000000000000000000',
   low: '190.000000000000000000', close: '225.000000000000000000',
   volume_buy: '100', volume_sell: '50', volume_total: '150',
+  top_base_price: '1.5',
 }]
 
 function fakeClient(range: { from_block: number; to_block: number } | null = { from_block: 1, to_block: 1_000 }) {
@@ -61,7 +62,7 @@ describe('the cross-pair candle', () => {
     // significant digits, and the pair route publishes 18. The dividend is widened
     // to CROSS_SCALE first because a decimal quotient takes the DIVIDEND's scale:
     // dividing the raw Decimal(38,12) columns would silently publish 12 digits.
-    expect(cross.query).toContain(`(toDecimal256(base.usd_price, ${CROSS_SCALE}) / quote.usd_price)`)
+    expect(cross.query).toContain(`, ${CROSS_SCALE}) / quote.usd_price)`)
     expect(cross.query).not.toContain('divideDecimal(')
     expect(cross.query).not.toContain('toFloat64')
     // ...and the result must reach the caller as text, or JSON.parse turns every
@@ -74,12 +75,56 @@ describe('the cross-pair candle', () => {
     const [candle] = await queryCrossPairCandles(client as never, WINDOW)
     const cross = client.seen.find(s => s.query.includes('INNER JOIN price_data.prices'))!
     // min/max of the quotient, computed after the legs are paired at the block.
-    expect(cross.query).toContain(`max((toDecimal256(base.usd_price, ${CROSS_SCALE}) / quote.usd_price))`)
-    expect(cross.query).toContain(`min((toDecimal256(base.usd_price, ${CROSS_SCALE}) / quote.usd_price))`)
+    const [, ratio] = /max\((.*)\) AS high/.exec(cross.query)!
+    expect(ratio).toContain('/ quote.usd_price')
+    expect(cross.query).toContain(`min(${ratio}) AS low`)
     expect(candle).toMatchObject({ open: '200.000000000000000000', high: '260.000000000000000000', low: '190.000000000000000000' })
     // The band always contains the two points it is a range for.
     expect(Number(candle.low)).toBeLessThanOrEqual(Number(candle.open))
     expect(Number(candle.high)).toBeGreaterThanOrEqual(Number(candle.close))
+  })
+
+  // A 128-bit quotient that overflows is a wrong number, not an error: from a base
+  // price of 1e8 the answer must be the 256-bit one.
+  describe('in 128 bits', () => {
+    const reading = async (...topPrices: string[]) => {
+      const seen: string[] = []
+      const client = {
+        query: async ({ query }: { query: string }) => ({
+          json: async () => {
+            if (query.includes('AS from_block')) return [{ from_block: 1, to_block: 1_000 }]
+            seen.push(query)
+            const close = query.includes('toDecimal256(') ? 'wide' : 'narrow'
+            return topPrices.map((top_base_price, i) => ({ ...ROWS[0], interval_start: `2026-06-24 0${i}:00:00`, close, top_base_price }))
+          },
+        }),
+      }
+      const candles = await queryCrossPairCandles(client as never, WINDOW)
+      return { seen, closes: candles.map(c => c.close) }
+    }
+
+    it('divides once while every base price is under the limit', async () => {
+      const { seen, closes } = await reading('99999999.999999999999', '0')
+      expect(closes).toEqual(['narrow', 'narrow'])
+      expect(seen).toHaveLength(1)
+    })
+
+    it('discards the answer for the 256-bit one when any candle read a price at the limit', async () => {
+      for (const top of ['100000000', '100000000.000000000001', '99999999999999999999999999.999999999999']) {
+        const { seen, closes } = await reading('1.5', top)
+        expect(closes).toEqual(['wide', 'wide'])
+        expect(seen).toHaveLength(2)
+      }
+    })
+
+    it('never widens a price at the limit, and never divides by a zero quote', async () => {
+      const { seen } = await reading('100000000')
+      expect(seen[0]).toContain('if(abs(base.usd_price) < 100000000, base.usd_price, toDecimal128(0, 12))')
+      for (const query of seen) {
+        expect(query).toContain('AND quote.usd_price > 0')
+        expect(query).toContain('max(abs(base.usd_price)) AS top_base_price')
+      }
+    })
   })
 
   // Reading `prices` by timestamp alone scans every row the asset ever had: measured
@@ -194,7 +239,7 @@ describe('finished partitions', () => {
         return [[P0, 197611], [P1, 197612], [P2, 197701]].filter(([lo]) => lo! >= q.from_block! || lo === P2).flatMap(([, p]) =>
           Array.from({ length: perPartition }, (_, i) => ({
             price_partition: p, interval_start: new Date((p! % 100 * 40_000 + i) * DAY * 1000).toISOString().slice(0, 19).replace('T', ' '),
-            open: signatures[p!] ?? '1', high: '2', low: '1', close: '1', volume_buy: '1', volume_sell: '1', volume_total: '2',
+            open: signatures[p!] ?? '1', high: '2', low: '1', close: '1', volume_buy: '1', volume_sell: '1', volume_total: '2', top_base_price: '1',
           }))).sort((a, b) => a.interval_start.localeCompare(b.interval_start))
       },
     }),

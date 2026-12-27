@@ -904,7 +904,7 @@ describe('the pair price source', () => {
         if (query.includes('min(block_height) AS from_block')) return { json: async () => [{ from_block: 1, to_block: 1000 }] }
         if (query.includes('-- pair-route:candles')) return { json: async () => [row(10, 22, T0, '2', '2', '2', '2')] }
         if (query.includes('-- pair-route:coverage')) return { json: async () => [{ h: T0, lt: T0 + 3_598, full: 1 }] }
-        return { json: async () => [{ interval_start: new Date(T0 * 1000).toISOString().slice(0, 19).replace('T', ' '), open: '1.0', high: '1.0', low: '1.0', close: '1.0', volume_buy: '5', volume_sell: '6', volume_total: '11' }] }
+        return { json: async () => [{ interval_start: new Date(T0 * 1000).toISOString().slice(0, 19).replace('T', ' '), open: '1.0', high: '1.0', low: '1.0', close: '1.0', top_base_price: '1', volume_buy: '5', volume_sell: '6', volume_total: '11' }] }
       }),
     }
   }

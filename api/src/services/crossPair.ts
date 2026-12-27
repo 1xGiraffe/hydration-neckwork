@@ -1,4 +1,5 @@
 import type { ClickHouseClient } from '../db/client.ts'
+import { knownExplorerAsset } from './explorerAssets.ts'
 import type { OHLCVInterval } from './ohlcvService.ts'
 import { carryCandleOpens, queryOHLCV, toClickHouseDateTime } from './ohlcvService.ts'
 import { bucketStart, overlayRouteCandles, pairPriceSource, queryRouteCandles, type PairPriceSource, type RouteReadHeads, type Sourced } from './pairPriceSource.ts'
@@ -59,20 +60,27 @@ export const CROSS_SCALE = 18
  * the dividend's scale, so dividing the raw Decimal(38,12) columns would answer at
  * 12 digits and quietly drop six; cast to scale 18 the operator computes
  * `base_raw × 10^18 ÷ quote_raw`, which is `divideDecimal`'s own integer
- * expression, truncated toward zero the same way. It matters because the
- * adaptive-scale function is a per-row path where the operator is vectorised:
- * MEASURED 2.99 → 0.52 CPU-seconds on the weekly HDX cross over 2.66 M blocks.
- *
- * Proved, not argued: 29.1 M block-paired ratios across six windows from 2023-01
- * to the live head produced 0 mismatches, identical sums, identical
- * `sum(cityHash64(toString(…)))` and the same `Decimal(76,18)` type. Prices are
- * never negative here, so the truncation direction was pinned separately —
- * `-1/3` gives `-0.333333333333333333` under both forms.
+ * expression, truncated toward zero the same way, and vectorised where the
+ * adaptive-scale function works row by row.
  *
  * `quote.usd_price > 0` in the WHERE is load-bearing for this: it is what keeps a
- * zero divisor out of either form.
+ * zero divisor out of the division.
  */
-const crossRatioSql = `(toDecimal256(base.usd_price, ${CROSS_SCALE}) / quote.usd_price)`
+const wideRatioSql = `(toDecimal256(base.usd_price, ${CROSS_SCALE}) / quote.usd_price)`
+
+/**
+ * The base price from which the ratio needs 256 bits. In 128 bits the division is
+ * exact below it and several times cheaper, but an overflow there is SILENT: the
+ * operator returns a wrong number, not an error. The dividend it forms is
+ * `base_raw × 10^18` (six digits from the cast, twelve from the quote's scale), with
+ * `base_raw` the price × 10^12, and must stay under 2^127 ≈ 1.70 × 10^38: a price
+ * under 1.70 × 10^8. The quotient is never larger than that dividend, since
+ * `quote_raw` is at least 1.
+ */
+const NARROW_RATIO_LIMIT = 100_000_000
+
+/** The same ratio in 128 bits. A price at the limit or past it is divided as zero, and the read is then repeated in 256 bits. */
+const narrowRatioSql = `(toDecimal128(if(abs(base.usd_price) < ${NARROW_RATIO_LIMIT}, base.usd_price, toDecimal128(0, 12)), ${CROSS_SCALE}) / quote.usd_price)`
 
 /**
  * The widest block span a single cross request may read. Full chain history is
@@ -123,6 +131,7 @@ export interface CrossCandle {
 
 interface CrossRow {
   price_partition: number | string
+  top_base_price: string
   interval_start: string
   open: string
   high: string
@@ -165,6 +174,30 @@ async function readCrossPieces(
   fromBlock: number,
   toBlock: number,
 ): Promise<CrossPiece[]> {
+  const narrow = await readCrossRows(client, options, fromBlock, toBlock, narrowRatioSql)
+  const rows = narrow.every(r => Number(r.top_base_price.split('.')[0]) < NARROW_RATIO_LIMIT)
+    ? narrow
+    : await readCrossRows(client, options, fromBlock, toBlock, wideRatioSql)
+  return rows.map(r => ({
+    partition: Number(r.price_partition),
+    intervalStart: Math.floor(new Date(`${r.interval_start.replace(' ', 'T')}Z`).getTime() / 1000),
+    open: r.open,
+    high: r.high,
+    low: r.low,
+    close: r.close,
+    volumeBuy: r.volume_buy,
+    volumeSell: r.volume_sell,
+    volumeTotal: r.volume_total,
+  }))
+}
+
+async function readCrossRows(
+  client: ClickHouseClient,
+  options: { baseId: number; quoteId: number; interval: OHLCVInterval },
+  fromBlock: number,
+  toBlock: number,
+  ratioSql: string,
+): Promise<CrossRow[]> {
   const result = await client.query({
     query: `
       WITH grid AS (
@@ -184,13 +217,14 @@ async function readCrossPieces(
       SELECT
         g.bucket AS interval_start,
         g.price_partition AS price_partition,
-        argMin(${crossRatioSql}, base.block_height) AS open,
-        max(${crossRatioSql}) AS high,
-        min(${crossRatioSql}) AS low,
-        argMax(${crossRatioSql}, base.block_height) AS close,
+        argMin(${ratioSql}, base.block_height) AS open,
+        max(${ratioSql}) AS high,
+        min(${ratioSql}) AS low,
+        argMax(${ratioSql}, base.block_height) AS close,
         sum(base.usd_volume_buy) AS volume_buy,
         sum(base.usd_volume_sell) AS volume_sell,
-        sum(base.usd_volume_buy) + sum(base.usd_volume_sell) AS volume_total
+        sum(base.usd_volume_buy) + sum(base.usd_volume_sell) AS volume_total,
+        max(abs(base.usd_price)) AS top_base_price
       FROM price_data.prices AS base
       INNER JOIN price_data.prices AS quote ON base.block_height = quote.block_height
       -- ASOF needs one equality to key on; \`anchor\` is the base asset on both
@@ -217,22 +251,14 @@ async function readCrossPieces(
       output_format_json_quote_decimals: 1,
       max_memory_usage: '1000000000',
       max_threads: 4,
+      // Both legs come out of `prices` in block order, which a merge join uses in place
+      // of a hash table. It reads one leg even when the other is empty, which the
+      // default join does not: an asset outside the registry keeps that one.
+      ...(knownExplorerAsset(options.baseId) && knownExplorerAsset(options.quoteId) ? { join_algorithm: 'full_sorting_merge' as const } : {}),
     },
     format: 'JSONEachRow',
   })
-
-  const rows = await result.json<CrossRow>()
-  return rows.map(r => ({
-    partition: Number(r.price_partition),
-    intervalStart: Math.floor(new Date(`${r.interval_start.replace(' ', 'T')}Z`).getTime() / 1000),
-    open: r.open,
-    high: r.high,
-    low: r.low,
-    close: r.close,
-    volumeBuy: r.volume_buy,
-    volumeSell: r.volume_sell,
-    volumeTotal: r.volume_total,
-  }))
+  return result.json<CrossRow>()
 }
 
 /** Decimal text as an integer at `scale` digits. */
