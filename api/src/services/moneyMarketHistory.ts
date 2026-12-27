@@ -910,11 +910,12 @@ export async function loadScaledFlows(
   // predicate (a replayed or corrected row never stands in for the newest). FINAL,
   // not GROUP BY argMax: it streams, where aggregation states for a protocol
   // account's slice held ~1 GiB.
-  const slice = (table: string, cols: string, extra = '') => `
+  const slice = (table: string, cols: string, rows: string) => `
                 SELECT ${ridSql} AS rid, toUInt64(block_height) * 1000000 + event_index AS k, ${cols}
                 FROM price_data.${table} FINAL
-                WHERE pool_address IN {pools:Array(String)} AND reserve_address IN {reserves:Array(String)}
-                  AND block_height >= {from:UInt32} AND block_height <= {to:UInt32} AND rid != 0${extra}`
+                ${rows}`
+  const sliceKeys = `pool_address IN {pools:Array(String)} AND reserve_address IN {reserves:Array(String)}
+                  AND block_height >= {from:UInt32} AND block_height <= {to:UInt32}`
   const dt = `toUInt256(greatest(toInt64(m.ts) - toInt64(i.ts), 0))`
   const income = `if(${dt} = 0, toUInt256(i.liq), ${rayMulSql(`(${RAY_SQL} + intDiv(r.lr * ${dt}, ${YEAR_SQL}))`, 'i.liq')})`
   const b2 = `toUInt256(intDiv(${rayMulSql('r.vr', 'r.vr')}, ${YEAR_SQL} * ${YEAR_SQL}))`
@@ -959,7 +960,7 @@ export async function loadScaledFlows(
               countIf(${sameBlock}) AS moves, 0 AS unstated, countIf(NOT (${sameBlock})) AS nostate,
               minIf(m.blk, NOT (${sameBlock})) AS nlo, maxIf(m.blk, NOT (${sameBlock})) AS nhi, groupUniqArrayIf(m.rid, NOT (${sameBlock})) AS nrids
             FROM (${movesSql('')}) AS m
-            ASOF LEFT JOIN (${slice('money_market_reserve_indices', indexCols, blockSet)}) AS i ON m.rid = i.rid AND m.kend >= i.k
+            ASOF LEFT JOIN (${slice('money_market_reserve_indices', indexCols, `WHERE ${sliceKeys} AND rid != 0${blockSet}`)}) AS i ON m.rid = i.rid AND m.kend >= i.k
             GROUP BY contract, b ORDER BY contract, b`,
     query_params: { ...baseParams, from: lo + 1, to: maxb }, format: 'JSONEachRow',
   }))).json<Row & Gap>()
@@ -990,6 +991,14 @@ export async function loadScaledFlows(
     // the slice for every gap move (the heavy accounts).
     type Mode = 'window' | 'missed' | 'all'
     const found = (mode: Mode) => `i.k != 0${mode === 'window' ? ` AND intDiv(i.k, 1000000) + ${W} >= m.blk` : ''}`
+    // The gap reserves' own rows: their pools and reserves alone (a cross product, so
+    // `rid` still tells them apart), chosen on the key before any other column is read.
+    const gapRows = (mode: Mode) => `PREWHERE ${sliceKeys}${mode === 'window' ? windowSet : ''}
+                WHERE rid IN {nrids:Array(UInt16)}`
+    const sliceOf = (rids: number[]) => {
+      const keys = rids.map(rid => rkeys[rid - 1].split(':'))
+      return { pools: [...new Set(keys.map(k => k[0]))], reserves: [...new Set(keys.map(k => k[1]))] }
+    }
     const read = async (from: number, mode: Mode, lo2: number, hi2: number, rids = nrids) => (await client.query(tagged({
       query: `-- mm:scaled-flows-carry
               SELECT m.contract AS contract, m.b AS b, '0' AS delta,
@@ -997,12 +1006,12 @@ export async function loadScaledFlows(
                 countIf(${found(mode)}) AS moves, countIf(${found(mode)} AND (${unstated})) AS unstated, countIf(NOT (${found(mode)})) AS nostate,
                 minIf(m.blk, NOT (${found(mode)})) AS nlo, maxIf(m.blk, NOT (${found(mode)})) AS nhi, groupUniqArrayIf(m.rid, NOT (${found(mode)})) AS nrids
               FROM (${movesSql(' AND block_height >= {nlo:UInt32} AND block_height <= {nhi:UInt32}')}) AS m
-              ASOF LEFT JOIN (${slice('money_market_reserve_indices', indexCols, ` AND rid IN {nrids:Array(UInt16)}${mode === 'window' ? windowSet : ''}`)}) AS i ON m.rid = i.rid AND m.kend >= i.k
-              LEFT JOIN (${slice('money_market_reserve_rates', `liquidity_rate AS lr, variable_borrow_rate AS vr`, ` AND rid IN {nrids:Array(UInt16)}${mode === 'window' ? windowSet : ''}`)}) AS r
+              ASOF LEFT JOIN (${slice('money_market_reserve_indices', indexCols, gapRows(mode))}) AS i ON m.rid = i.rid AND m.kend >= i.k
+              LEFT JOIN (${slice('money_market_reserve_rates', `liquidity_rate AS lr, variable_borrow_rate AS vr`, gapRows(mode))}) AS r
                 ON r.rid = i.rid AND r.k = i.k
               WHERE m.rid IN {nrids:Array(UInt16)} AND (i.k = 0 OR NOT (${sameBlock}))${mode === 'missed' ? ` AND (i.k = 0 OR intDiv(i.k, 1000000) + ${W} < m.blk)` : ''}
               GROUP BY contract, b ORDER BY contract, b`,
-      query_params: { ...baseParams, nlo: lo2, nhi: hi2, nrids: rids, from, to: hi2 }, format: 'JSONEachRow',
+      query_params: { ...baseParams, ...sliceOf(rids), nlo: lo2, nhi: hi2, nrids: rids, from, to: hi2 }, format: 'JSONEachRow',
     }))).json<Row & Gap>()
     // From CARRY_LOOKBACK_BLOCKS below the span, then from block 0 if a move found no state.
     const sliceRead = async (mode: Mode, lo2: number, hi2: number, rids = nrids): Promise<Row[]> => {

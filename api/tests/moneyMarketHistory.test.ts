@@ -694,6 +694,24 @@ describe('loadScaledFlows', () => {
     expect(flows.get(ATOKEN)).toEqual([{ b: 2, delta: -200n, principal: 0n, moves: 1, unstated: 1 }])
   })
 
+  it('reads only the gap reserves\' own slice for the moves no update stated, chosen on the key first', async () => {
+    const GIGA_ATOKEN = `0x${'a6'.repeat(20)}`
+    const USDT_ATOKEN = `0x${'aa'.repeat(20)}`
+    const three = [...reserves,
+      { assetAddress: USDT, atoken: USDT_ATOKEN, vdebt: '', poolProxy: CORE, marketKey: 'core' },
+      { assetAddress: STHDX, atoken: GIGA_ATOKEN, vdebt: '', poolProxy: GIGA, marketKey: 'gigahdx' }]
+    const client = fakeClient(q => (tagged('mm:scaled-flows')(q)
+      ? [row(ATOKEN, 1, { delta: '5', principal: '5', moves: 1 }), row(GIGA_ATOKEN, 2, { delta: '-200', nostate: 1, nlo: 2_500, nhi: 2_500, nrids: [3] }), row(USDT_ATOKEN, 2, { delta: '-1', nostate: 1, nlo: 2_400, nhi: 2_400, nrids: [2] })]
+      : []))
+    await loadScaledFlows(client as never, [H], three, 500, testBucketing(0, 1_000, 3))
+    const [first, gap] = client.seen
+    expect(first.params).toMatchObject({ pools: [CORE, GIGA], reserves: [DOT, USDT, STHDX] })
+    expect(gap.params).toMatchObject({ nrids: [3, 2], pools: [GIGA, CORE], reserves: [STHDX, USDT] })
+    // Both slices, the updates and their rates: the key before the row, the reserve after it.
+    expect(gap.query.match(/FINAL\s+PREWHERE pool_address IN \{pools:Array\(String\)\} AND reserve_address IN \{reserves:Array\(String\)\}\s+AND block_height >= \{from:UInt32\} AND block_height <= \{to:UInt32\}\s+AND block_height IN \([^{]*\{hs/g)).toHaveLength(2)
+    expect(gap.query.match(/WHERE rid IN \{nrids:Array\(UInt16\)\}\)/g)).toHaveLength(2)
+  })
+
   it('reads nothing without an anchor or holders', async () => {
     const client = fakeClient(() => { throw new Error('no read expected') })
     expect((await loadScaledFlows(client as never, [], reserves, 500, testBucketing(0, 1_000, 3))).size).toBe(0)
