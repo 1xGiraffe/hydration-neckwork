@@ -1150,12 +1150,12 @@ test.describe('mobile', () => {
   })
 })
 
-// A tag may hold addresses on Solana and Sui, so that cross-chain transfers show who is
+// A tag may hold addresses on other chains, so that cross-chain transfers show who is
 // at the far end. Each goes in as it is pasted; the server tells a Sui address from a raw
 // Hydration key, and the chip names the chain.
 const SOLANA_ADDRESS = 'So11111111111111111111111111111111111111112'
 for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['mobile', { width: 390, height: 844 }]] as const) {
-  test(`a tag takes Solana and Sui addresses (${name})`, async ({ page, userMock }) => {
+  test(`a tag takes addresses on other chains (${name})`, async ({ page, userMock }) => {
     await page.setViewportSize(viewport)
     await seedSession(page, userMock)
     seedOneTagList(userMock)
@@ -1182,13 +1182,18 @@ for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['mob
     await expect(chips).toHaveCount(3)
     await expect(chips.last()).not.toContainText('Sui')
 
+    await input.fill('alice.near')
+    await input.press('Enter')
+    await expect(chips).toHaveCount(4)
+    await expect(chips.last()).toContainText('alice.nearNEAR')
+
     await page.goto(`/tag/${USER_TAG_ID}`)
-    await expect(page.getByText('On other chains · 2')).toBeVisible()
-    await expect(page.locator('.acct-head')).toContainText('3 accounts')
+    await expect(page.getByText('On other chains · 3')).toBeVisible()
+    await expect(page.locator('.acct-head')).toContainText('4 accounts')
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
 
     await page.goto('/list/lib1')
     await panel.getByRole('button', { name: `Remove ${SOLANA_ADDRESS}` }).click()
-    await expect(chips).toHaveCount(2)
+    await expect(chips).toHaveCount(3)
   })
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { ExternalAccountPill } from '../src/components/ActivityTable'
+import { ExternalAccountPill, swapRecipient } from '../src/components/ActivityTable'
 import { setTagMap } from '../src/userTags'
 import type { ActivityRow } from '../src/types'
 
@@ -45,6 +45,14 @@ describe('ExternalAccountPill on another chain', () => {
   it('wears the tag that holds its address on that chain', () => {
     tagWith(KEY)
     expect(renderToStaticMarkup(<ExternalAccountPill account={solana} />)).toContain('Bridge desk')
+  })
+
+  it('wears it on the recipient of a swap, and shows a short NEAR name whole', () => {
+    const swap = { xcswapRecipient: 'alice.near', xcswapRecipientTagKey: 'near:alice.near', xcswapRecipientUrl: 'https://nearblocks.io/address/alice.near' } as ActivityRow
+    setTagMap({ lists: [] })
+    expect(renderToStaticMarkup(<>{swapRecipient(swap)}</>)).toContain('>alice.near<')
+    tagWith('near:alice.near')
+    expect(renderToStaticMarkup(<>{swapRecipient(swap)}</>)).toContain('Bridge desk')
   })
 
   it('does not take a tag that holds the same text on a different chain', () => {

@@ -521,6 +521,8 @@ export function FeeAmount({ payment, hdxRaw, part = 'fee', link = true }: {
 
 // Short address with the final three characters highlighted.
 export function ShortAddr({ addr, full }: { addr: string; full?: boolean }) {
+  // A NEAR account can be a name (`alice.near`): short enough to show whole.
+  if (addr.length <= 20) return <>{addr}</>
   const head = addr.startsWith('0x') ? addr.slice(0, 6) : addr.slice(0, 4)
   const tail = addr.slice(-5)
   // Everything up to the last three characters carries the colour, and those

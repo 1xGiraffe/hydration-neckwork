@@ -142,6 +142,13 @@ export function ExternalAccountPill({ account }: { account: NonNullable<Activity
   return <a className="addr-pill ext-account" href={account.subscanUrl} target="_blank" rel="noopener" title={`${account.address} · opens ${site}`} data-no-hover="true">{body}<span className="ext-site">{site}</span></a>
 }
 
+/** Who a cross-chain swap pays out to, on the destination chain. */
+export function swapRecipient(r: ActivityRow) {
+  return r.xcswapRecipient
+    ? <ExternalAccountPill account={{ kind: 'AccountId32', accountId: '', raw: '', address: r.xcswapRecipient, subscanUrl: r.xcswapRecipientUrl ?? null, tagKey: r.xcswapRecipientTagKey ?? undefined }} />
+    : null
+}
+
 // Row label + category color both live in activityColors, so the coding stays
 // one edit wide across every surface that shows an activity.
 const badge = activityBadge
@@ -183,27 +190,6 @@ export function activitySlug(r: ActivityRow): ActivitySlug {
 // The coordinates a row occupies in its block — the id every activity detail page is
 // addressed by. activityId() prefers a row's HOME over these for the families whose
 // rows are one step of a longer thing.
-// A destination-chain address (a NEAR account name, a Zcash transparent address).
-// Not an SS58 or an H160, so none of the account plumbing applies: a NEAR name is
-// already human-readable and is shown whole, anything else is elided in the middle
-// the way AddrPill elides a hash.
-export function shortForeignAddress(address: string): string {
-  if (address.length <= 20) return address
-  return `${address.slice(0, 8)}…${address.slice(-4)}`
-}
-// A destination-chain address, with the tail tinted exactly as ShortAddr tints a
-// Hydration one — the last three characters are what a reader compares when two
-// addresses share a prefix, and a NEAR implicit account is 64 hex of prefix.
-//
-// Only when the address is actually TRUNCATED. A NEAR account can be named
-// (`crypthor.near`), which is shown whole, and tinting the final letters of a
-// word disambiguates nothing — it just reads as a typo.
-export function ForeignAddr({ address }: { address: string }) {
-  const short = shortForeignAddress(address)
-  if (short === address) return <>{address}</>
-  return <>{short.slice(0, -3)}<span className="last3">{short.slice(-3)}</span></>
-}
-
 function coordinateId(r: ActivityRow): string | null {
   if (isInFlight(r)) return r.journey!.id
   if (r.eventIndex != null) return `${r.blockHeight}-e${r.eventIndex}`
@@ -530,21 +516,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
         {' '}<span className="mono">{r.xcswapDestAmount && r.xcswapDestDecimals != null ? <><Amt raw={r.xcswapDestAmount} dec={r.xcswapDestDecimals} />{' '}</> : null}{r.xcswapDestSymbol}</span>
       </span>
       : <span className="muted">bridging out</span>
-    // The same pill ExternalAccountPill gives an XCM counterparty: emoji, the
-    // address, then the explorer that opens it.
-    const recipient = !headed && r.xcswapRecipient
-      ? (r.xcswapRecipientUrl
-        ? <a className="addr-pill ext-account" href={r.xcswapRecipientUrl} target="_blank" rel="noopener"
-             title={`${r.xcswapRecipient} · opens ${explorerSiteName(r.xcswapRecipientUrl)}`} data-no-hover="true">
-          <AccountEmoji account={{ accountId: r.xcswapRecipient }} />
-          <span className="a mono"><ForeignAddr address={r.xcswapRecipient} /></span>
-          <span className="ext-site">{explorerSiteName(r.xcswapRecipientUrl)}</span>
-        </a>
-        : <span className="addr-pill" title={r.xcswapRecipient}>
-          <AccountEmoji account={{ accountId: r.xcswapRecipient }} />
-          <span className="a mono"><ForeignAddr address={r.xcswapRecipient} /></span>
-        </span>)
-      : null
+    const recipient = headed ? null : swapRecipient(r)
     return <span className="asset-flow">{sold} → {chain}{delivered}{recipient}
       {!headed && r.xcswapStatus === 'REFUNDED' && <span className="muted">refunded</span>}
       {/* The badge names the action, so the row has to name the OUTCOME: without

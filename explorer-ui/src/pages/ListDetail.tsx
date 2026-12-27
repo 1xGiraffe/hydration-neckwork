@@ -302,7 +302,7 @@ function TagPanel({ listId, tag, isOwner }: { listId: string; tag: ListTagDetail
           <AccountPicker
             inputId={`add-members-${tag.tagId}`}
             onCommit={addMembers}
-            placeholder="Account or address, also Solana and Sui"
+            placeholder="Account or address, also Solana, Sui, NEAR, Zcash"
             disabled={chipsLocked}
             chips={
               <div className="tag-member-chips">

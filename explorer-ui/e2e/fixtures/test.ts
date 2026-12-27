@@ -35,6 +35,7 @@ function accountRefFromAddress(address: string): AccountRef {
   const solana = address.match(/^(?:solana:)?([1-9A-HJ-NP-Za-km-z]{43,44})$/)?.[1]
   if (sui) return { accountId: `sui:${sui}`, address: sui, emoji: '👤', tag: null, foreign: { chain: 'Sui', url: `https://suiscan.xyz/mainnet/account/${sui}` } }
   if (solana) return { accountId: `solana:${solana}`, address: solana, emoji: '👤', tag: null, foreign: { chain: 'Solana', url: `https://orbmarkets.io/address/${solana}` } }
+  if (address.endsWith('.near')) return { accountId: `near:${address}`, address, emoji: '👤', tag: null, foreign: { chain: 'NEAR', url: `https://nearblocks.io/address/${address}` } }
   return { accountId: address, address, emoji: '👤', tag: null }
 }
 

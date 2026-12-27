@@ -118,7 +118,7 @@ async function tag(path: string, now: Date): Promise<Canvas> {
   const charted = d.portfolioSeries.length > 1, small = figures(d, charted ? d.portfolioDates[0] : undefined)
   if (charted) history(g, d)
   else if (d.members.length === 1) fullAddress(g, d.members[0]!.address, small.length ? null : 'Nothing held on Hydration yet')
-  else text(g, elsewhere.length && !d.members.length ? `On ${[...new Set(elsewhere.map(m => m.foreign?.chain))].join(' and ')}` : 'No history on Hydration yet', PAD, 420, 'body', 36, T.mid)
+  else text(g, elsewhere.length && !d.members.length ? `On ${[...new Set(elsewhere.map(m => m.foreign?.chain))].join(', ')}` : 'No history on Hydration yet', PAD, 420, 'body', 36, T.mid)
   stats(g, small)
   return canvas
 }

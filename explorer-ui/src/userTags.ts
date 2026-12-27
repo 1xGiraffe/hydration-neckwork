@@ -100,7 +100,7 @@ function systemTag(account: Pick<AccountRef, 'tag'>): ResolvedTag | null {
   return account.tag ? { kind: 'system', id: account.tag.id, name: account.tag.name, color: account.tag.color, icon: account.tag.icon, memberCount: account.tag.memberCount } : null
 }
 
-// `tagKey` is the id a tag holds an address on another chain under (`solana:…`, `sui:…`).
+// `tagKey` is the id a tag holds an address on another chain under (`solana:…`, `near:…`).
 export function resolveTag(account: Pick<AccountRef, 'accountId' | 'tag'> & { tagKey?: string }): ResolvedTag | null {
   if (!indexes) return systemTag(account)
   for (const lib of indexes) {

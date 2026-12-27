@@ -4,7 +4,7 @@ import { useNow } from '../hooks/useNow'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { rowTitle } from '../pageTitles'
 import { Link, paths, redirect, ACTIVITY_SLUG_TAB, type ActivitySlug } from '../router'
-import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, bilPositionsLabel, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName, ForeignAddr } from '../components/ActivityTable'
+import { activityLabel, canonicalTarget, subordinateActivityTarget, parseId, SLUG_TYPES, ActivityDesc, bilPositionsLabel, ChainBadge, ConvictionTag, ExternalAccountPill, explorerSiteName, swapRecipient } from '../components/ActivityTable'
 import { JourneyCard, JourneyStepItem } from '../components/JourneyTimeline'
 import { onwardNote, vaaUrl } from '../utils/journey'
 import { activityBadge, bondSaleLabel } from '../components/activityColors'
@@ -309,7 +309,7 @@ function SwapRows({ row }: { row: ActivityRow }) {
   return <>
     <div className="dt">Status</div><div className="dd"><span className={`badge ${status.tone}`}>{status.label}</span>{row.xcswapRefundReason && <span className="muted">{row.xcswapRefundReason}</span>}</div>
     {amount && <><div className="dt">Delivered</div><div className="dd">{amount}{row.xcswapDestAmountUsd != null && <span className="muted mono"><Usd v={row.xcswapDestAmountUsd} /></span>}</div></>}
-    {row.xcswapRecipient && <><div className="dt">Recipient</div><div className="dd">{chain && <ChainBadge chain={chain} />}<span className="mono" title={row.xcswapRecipient}><ForeignAddr address={row.xcswapRecipient} /></span>{row.xcswapRecipientUrl && <a className="ext-link" href={row.xcswapRecipientUrl} target="_blank" rel="noopener">{explorerSiteName(row.xcswapRecipientUrl)} ↗</a>}</div></>}
+    {row.xcswapRecipient && <><div className="dt">Recipient</div><div className="dd">{chain && <ChainBadge chain={chain} />}{swapRecipient(row)}</div></>}
     {row.xcswapDestTxUrl && <><div className="dt">Destination transaction</div><div className="dd"><a className="ext-link" href={row.xcswapDestTxUrl} target="_blank" rel="noopener">{explorerSiteName(row.xcswapDestTxUrl)} ↗</a></div></>}
     {row.xcswapEthOut && <><div className="dt">Bridged as</div><div className="dd mono"><ExactAmt raw={row.xcswapEthOut} dec={18} /> WETH <span className="muted">sent over Wormhole to be swapped there</span></div></>}
     {row.intentId && <><div className="dt">Order</div><div className="dd mono"><Link to={paths.intent(row.intentId)} className="hash">#{row.intentSeq ?? row.intentId}</Link> <span className="muted">the sale on Hydration</span></div></>}
