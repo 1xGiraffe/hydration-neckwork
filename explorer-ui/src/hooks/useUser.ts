@@ -19,11 +19,15 @@ export function useMe() {
   return useQuery({ queryKey: ['user', 'me', session?.accountId], queryFn: ({ signal }) => userApi.me(signal), enabled: !!session, staleTime: 30_000 })
 }
 
+const TAG_MAP_RETRY_MS = 10_000
 // Fetch + push the viewer's tag map into the resolution store. Mounted once
 // (Topbar), so every pill on every page resolves through it.
 export function useTagMapSync() {
   const session = useSession()
-  const q = useQuery({ queryKey: ['user', 'tag-map', session?.accountId], queryFn: ({ signal }) => userApi.tagMap(signal), enabled: !!session, staleTime: 30_000 })
+  const q = useQuery({ queryKey: ['user', 'tag-map', session?.accountId], queryFn: ({ signal }) => userApi.tagMap(signal), enabled: !!session, staleTime: 30_000,
+    // Without the map every tag of the viewer is missing, from the pills to the search, so a
+    // load that failed is asked for again until it works.
+    refetchInterval: query => (query.state.status === 'error' ? TAG_MAP_RETRY_MS : false) })
   // The explicit second argument matters exactly when `session` is truthy but
   // `q.data` hasn't arrived yet — tagMapStatus() needs to read 'loading', not
   // 'anonymous', for that window (see userTags.ts). `q.isError` needs its own
