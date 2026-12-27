@@ -19,6 +19,9 @@ async function top(el: import('@playwright/test').Locator): Promise<number> {
 
 test.describe('balances treemap — desktop', () => {
   test('sizes tiles by value, biggest holding biggest, with % above value on the face', async ({ page }) => {
+    // Tall enough to need no scrolling: a scroll dismisses the chip read below, and the
+    // page scrolls smoothly, so one started by a hover would still be running under it.
+    await page.setViewportSize({ width: 1280, height: 1600 })
     await page.goto(`/account/${FOX}?view=balances`)
     const map = page.locator('.tm')
     await expect(map).toBeVisible()
