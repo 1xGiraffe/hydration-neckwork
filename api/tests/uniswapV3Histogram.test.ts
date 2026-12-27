@@ -71,8 +71,8 @@ describe('getDailyActivity', () => {
     expect(all).toContain("'Gamma.Rebalance'")
     expect(all).toContain("'Gamma.Compound'")
     // A routed hop's Swap log and its Router.Executed row are one trade: the swap-class
-    // identity in the uniqExact tuple must name the v3 swap too.
-    expect(queries[0]).toMatch(/multiIf\(event_name IN \([^)]*'UniswapV3\.Swap'[^)]*\), 1, event_name = 'Gamma\.Compound', 2, 0\), activity_index/)
+    // histogram identity must name the v3 swap too.
+    expect(queries[0]).toMatch(/multiIf\(event_name IN \([^)]*'UniswapV3\.Swap'[^)]*\), 1, event_name = 'Gamma\.Compound', 2, 0\)\), 30\) \+ activity_index/)
     // A compound counts once per extrinsic, and never where its poke opened a deposit,
     // a withdrawal or a rebalance; only the queries that name compounds pay for that.
     expect(queries[3]).toContain("NOT (event_name = 'Gamma.Compound' AND (block_height, activity_index) IN (")

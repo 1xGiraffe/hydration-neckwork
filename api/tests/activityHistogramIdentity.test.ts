@@ -34,9 +34,9 @@ describe('daily activity histogram identity', () => {
     const at = explorerService.indexOf('FROM price_data.activity_histogram_events')
     const query = explorerService.slice(explorerService.lastIndexOf('query = `', at), at)
 
-    expect(query).toContain('uniqExact(${histogramIdentitySql()})')
+    expect(query).toContain('groupBitmap(${histogramIdentitySql()})')
     const def = explorerService.slice(explorerService.indexOf('export function histogramIdentitySql'))
-    expect(def.slice(0, def.indexOf('\n}'))).toContain("tuple(block_height, multiIf(event_name IN (${HISTOGRAM_SWAP_EVENTS_SQL}), 1, event_name = '${V3_COMPOUND_HISTOGRAM_EVENT}', 2, 0), activity_index)")
+    expect(def.slice(0, def.indexOf('\n}'))).toContain("bitShiftLeft(toUInt64(block_height), 32) + bitShiftLeft(toUInt64(multiIf(event_name IN (${HISTOGRAM_SWAP_EVENTS_SQL}), 1, event_name = '${V3_COMPOUND_HISTOGRAM_EVENT}', 2, 0)), 30) + activity_index")
   })
 
   // A compound row carries its extrinsic too (uniswap_v3_compound_histogram_mv), in a

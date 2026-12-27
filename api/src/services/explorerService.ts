@@ -39771,8 +39771,10 @@ export const V3_HISTOGRAM_NAMES = [...V3_SWAP_HISTOGRAM_EVENTS, ...V3_LIQUIDITY_
 // The activity identity of a histogram row: a swap is its extrinsic (a routed hop and
 // its Router.Executed are one trade), a compound is its extrinsic too but in a space of
 // its own (extrinsic 2's compound is not event 2 of the block), anything else its event.
+// Packed into one integer for groupBitmap, which counts it exactly: the height in the
+// high 32 bits, the space in the next two, the index in the low 30.
 export function histogramIdentitySql(): string {
-  return `tuple(block_height, multiIf(event_name IN (${HISTOGRAM_SWAP_EVENTS_SQL}), 1, event_name = '${V3_COMPOUND_HISTOGRAM_EVENT}', 2, 0), activity_index)`
+  return `bitShiftLeft(toUInt64(block_height), 32) + bitShiftLeft(toUInt64(multiIf(event_name IN (${HISTOGRAM_SWAP_EVENTS_SQL}), 1, event_name = '${V3_COMPOUND_HISTOGRAM_EVENT}', 2, 0)), 30) + activity_index`
 }
 // A ZeroBurn inside a deposit, a withdrawal or a rebalance is that act's plumbing, not a
 // compound. Those extrinsics are few (a vault's user flows) and read off the venue table
@@ -39933,7 +39935,7 @@ export async function getDailyActivity(scope: string, filters: DailyFilters = {}
       // the list gives it — rather than an empty `IN ()`.
       const nameFilter = names.length ? `event_name IN (${sqlNames(names)})` : '0'
       const compoundPlumbing = names.includes(V3_COMPOUND_HISTOGRAM_EVENT) ? ` AND ${v3CompoundPlumbingSql()}` : ''
-      query = `SELECT toString(day) AS d, toUInt64(uniqExact(${histogramIdentitySql()})) AS v
+      query = `SELECT toString(day) AS d, toUInt64(groupBitmap(${histogramIdentitySql()})) AS v
                FROM price_data.activity_histogram_events
                WHERE day > today() - 90 AND ${nameFilter} ${assetFilter}${compoundPlumbing}
                GROUP BY day ORDER BY day`
