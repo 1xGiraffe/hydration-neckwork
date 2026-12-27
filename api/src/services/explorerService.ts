@@ -29504,6 +29504,15 @@ function semanticExtrinsicSql(list: string, bound: string, enumeratedExtrinsics:
   return arms.join('\n      UNION DISTINCT\n      ')
 }
 
+// The accounts' money-market actions as a condition on account_money_market_activity:
+// one statement for every ownership read, so the raw_events lookups below are asked for
+// the actions' events alone and not for every index update the accounts' H160s emitted.
+function moneyMarketActionRowsSql(evmList: string, bound: string): string {
+  return `${bound} AND account_id IN (${evmList})
+             AND event_name IN (${sqlEventNameList([...MONEY_MARKET_EVENT_NAMES])})
+             AND lower(ifNull(pool_address, '')) IN (${configuredMmPoolsSql()})`
+}
+
 // Every (block, extrinsic) holding one of the accounts' money-market actions, which owns
 // the transfers partOwnsTransferSql selects there and no others. Money-market rows
 // are EVM logs; the substrate extrinsic that emitted them is resolved through raw_events
@@ -29513,9 +29522,7 @@ function moneyMarketExtrinsicSql(evmList: string, bound: string): string {
   return `SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index FROM price_data.raw_events
        WHERE (block_height, event_index) IN (
            SELECT block_height, event_index FROM price_data.account_money_market_activity FINAL
-           WHERE ${bound} AND account_id IN (${evmList})
-             AND event_name IN (${sqlEventNameList([...MONEY_MARKET_EVENT_NAMES])})
-             AND lower(ifNull(pool_address, '')) IN (${configuredMmPoolsSql()}))
+           WHERE ${moneyMarketActionRowsSql(evmList, bound)})
          AND extrinsic_index IS NOT NULL`
 }
 
@@ -29561,14 +29568,12 @@ function hookOwnerSql(list: string, accounts: string[], evmList: string, bound: 
   ]
   if (evmList) {
     arms.push(`SELECT block_height, toUInt32(event_index) AS event_index, ${who('account_id')} AS owner FROM price_data.account_money_market_activity FINAL
-       WHERE ${bound} AND account_id IN (${evmList})
-         AND event_name IN (${sqlEventNameList([...MONEY_MARKET_EVENT_NAMES])})
-         AND lower(ifNull(pool_address, '')) IN (${configuredMmPoolsSql()})
+       WHERE ${moneyMarketActionRowsSql(evmList, bound)}
          AND (block_height, event_index) NOT IN (
            SELECT block_height, event_index FROM price_data.raw_events
            WHERE (block_height, event_index) IN (
                SELECT block_height, event_index FROM price_data.account_money_market_activity FINAL
-               WHERE ${bound} AND account_id IN (${evmList}))
+               WHERE ${moneyMarketActionRowsSql(evmList, bound)})
              AND extrinsic_index IS NOT NULL)`)
   }
   if (enumeratedOwners.length) {
