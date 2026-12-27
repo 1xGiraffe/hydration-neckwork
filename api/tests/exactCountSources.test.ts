@@ -16,7 +16,7 @@ const EVM_TRANSFERS = 'SELECT block_height, event_index, xi, from_account, to_ac
 describe('the exact count’s statement', () => {
   let asked: string[]
   let sources: Sources | null
-  let headers: Array<{ rule_fp: string }>
+  let headers: Array<{ rule_fp: string; family: string }>
   // Sources above a stored head, when they differ; served only once a header is `kept`.
   let above: Sources | null
   let kept: boolean
@@ -57,7 +57,7 @@ describe('the exact count’s statement', () => {
         return { json: async () => rows }
       },
       command: async ({ query }: { query: string }) => { asked.push(query) },
-      insert: async ({ table, values }: { table: string; values: Array<{ rule_fp: string }> }) => { if (table.endsWith('activity_scope_headers')) headers.push(...values) },
+      insert: async ({ table, values }: { table: string; values: typeof headers }) => { if (table.endsWith('activity_scope_headers')) headers.push(...values) },
     } as unknown as ClickHouseClient
     service.initExplorerService(client)
     ;(await import('../src/services/erc20WalletService.ts')).initErc20WalletService(client)
@@ -219,5 +219,18 @@ describe('the exact count’s statement', () => {
     expect(headers).toHaveLength(2)
     expect(headers[0].rule_fp).toMatch(/^[0-9a-f]{40}$/)
     expect(headers[1].rule_fp).toBe(headers[0].rule_fp)
+  })
+
+  // The routes state the default unit on every request, the sweep of the totals states none.
+  it('stores one relation for a feed asked for with the default unit and without one', async () => {
+    const familyOf = async (value?: { unit: 'usd' | 'token'; token?: string }) => {
+      ;(await import('../src/services/cache.ts')).resetCacheForTests()
+      await service.getAddressListTotal(account, { tab: 'activity', type: 'all', ...(value ? { value } : {}) })
+      return headers.pop()!.family
+    }
+    const swept = await familyOf()
+    expect(await familyOf({ unit: 'usd' })).toBe(swept)
+    expect(await familyOf({ unit: 'token' })).not.toBe(swept)
+    expect(await familyOf({ unit: 'usd', token: '5' })).not.toBe(swept)
   })
 })

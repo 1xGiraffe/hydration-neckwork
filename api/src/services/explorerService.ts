@@ -30376,6 +30376,13 @@ export function isLocatedActivityRequest(type: string, filters: ValueListFilters
   return filters.min == null && filters.identity == null
 }
 
+// The filters that shape a stored relation. `unit` says what a `min` is measured in, and
+// the routes state its default on every request: without a `min`, `usd` selects nothing,
+// and a relation keyed by it would be a second copy of the one the swept totals keep.
+function scopeFilterKey(filters: ValueListFilters): string {
+  return filterKey(filters.min == null && filters.unit === 'usd' ? { ...filters, unit: undefined } : filters)
+}
+
 // A plan for counting and locating one feed, or null when the request's shape has no
 // exact mirror. A refusal is not a failure: the caller falls back to the candidate
 // window, which reports what it covers.
@@ -30597,7 +30604,7 @@ async function planExactActivity(
     store: {
       accounts,
       gkey: scopeGkey(accounts),
-      family: scopeFamily(type, action, from, to, filterKey(filters)),
+      family: scopeFamily(type, action, from, to, scopeFilterKey(filters)),
       ruleFp: sha256Hex(`${ACTIVITY_SCOPE_STORE_RULE}\n${buildArms(bound, null, [], EVERY_COUNTED_SOURCE, false).join('\n;\n')}`),
       enumFp: head => enumeratedFingerprint([
         ['per_block', perBlockPairs],
