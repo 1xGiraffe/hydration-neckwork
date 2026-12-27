@@ -35771,6 +35771,11 @@ export async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accoun
     heads.set(gkey, head)
     idsOf.set(gkey, { activity: ACTIVITY_SOURCE_TABLES.activity.idsOf(accounts), mm: ACTIVITY_SOURCE_TABLES.mm.idsOf(accounts), erc20: ACTIVITY_SOURCE_TABLES.erc20.idsOf(accounts), atoken: ACTIVITY_SOURCE_TABLES.atoken.idsOf(accounts), juicer: ACTIVITY_SOURCE_TABLES.juicer.idsOf(accounts), bil: ACTIVITY_SOURCE_TABLES.bil.idsOf(accounts) })
   }
+  // One scope's marks are a reader's to wait for, and its sources are small independent
+  // reads, so they are asked together. A sweep's many scopes take one source at a time and
+  // its sealed slices one by one: cold, those are the whole history of every swept entity,
+  // which no reader waits for and four statements at once would take from the ones who do.
+  const sweep = heads.size !== 1
   const headMonths = await blockMonths([...new Set(heads.values())])
   const refs = new Map<string, SourceMark>() // `${source}|${head}|${id}` → identities, change mark, fingerprint
   const readSource = async (source: ActivitySource): Promise<void> => {
@@ -35828,7 +35833,7 @@ export async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accoun
         // 20 s cap fails the whole group, which the next cycle reads again from the start.
         const slices = (await Promise.all(stale.map(async month => (await sealedSlices(table, month)).map(slice => ({ month, slice }))))).flat()
         const reads = chunkByParamBytes([...group]).flatMap(chunk => slices.map(({ month, slice }) => ({ chunk, month, slice })))
-        await mapChunksConcurrently(reads, 1, CHUNK_QUERY_CONCURRENCY, async ([{ chunk, month, slice }]) => {
+        await mapChunksConcurrently(reads, 1, sweep ? 1 : CHUNK_QUERY_CONCURRENCY, async ([{ chunk, month, slice }]) => {
           for (const r of await read(chunk, [month], 'sealed', 0, slice)) {
             const months = fresh.get(r.id) ?? fresh.set(r.id, new Map()).get(r.id)!
             months.set(r.p, combineSourceMarks(months.get(r.p) ?? null, { refs: Number(r.refs), change: r.change, fp: r.fp }, combine)!)
@@ -35858,10 +35863,8 @@ export async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accoun
     }
     trimSealedMonthFolds(folds)
   }
-  // One scope's marks are a reader's to wait for, and its sources are small independent
-  // reads, so they are asked together. A sweep's many scopes take one source at a time.
-  if (heads.size === 1) await Promise.all(sources.map(readSource))
-  else for (const source of sources) await readSource(source)
+  if (sweep) for (const source of sources) await readSource(source)
+  else await Promise.all(sources.map(readSource))
   const out = new Map<string, ActivitySourceMarks>()
   for (const [gkey, head] of heads) {
     const ids = idsOf.get(gkey)!

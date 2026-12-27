@@ -86,6 +86,7 @@ describe('the source marks across a year’s turn', () => {
     vi.resetModules()
     const service = await import('../src/services/explorerService.ts')
     const sealed: { months: string[]; blocks: number }[] = []
+    let reading = 0, atOnce = 0   // sealed reads under way, and the most there ever were
     service.initExplorerService({
       query: async ({ query, query_params: p = {} }: { query: string; query_params?: Params }) => ({
         json: async () => {
@@ -96,7 +97,12 @@ describe('the source marks across a year’s turn', () => {
           const folded = query.includes('_partition_id IN')
           const hit = rows.filter(row => p.ids!.includes(row.account) && p.months!.includes(year(row.block)) === folded
             && (folded ? row.block >= p.from! && row.block < p.to! : row.block <= p.head!))
-          if (folded) sealed.push({ months: p.months!, blocks: new Set(hit.map(row => row.block)).size })
+          if (folded) {
+            sealed.push({ months: p.months!, blocks: new Set(hit.map(row => row.block)).size })
+            atOnce = Math.max(atOnce, ++reading)
+            await new Promise(resolve => setImmediate(resolve))
+            reading--
+          }
           return accounts.filter(account => hit.some(row => row.account === account)).map(account => {
             const own = hit.filter(row => row.account === account)
             return { id: account, p: folded ? p.months![0] : '', refs: String(own.length), change: String(own.reduce((x, row) => x ^ row.hash, 0n)), fp: '' }
@@ -105,7 +111,7 @@ describe('the source marks across a year’s turn', () => {
       }),
     } as unknown as ClickHouseClient)
     const marks = await service.activitySourceMarksOf(new Map(heads.map(head => [String(head), { accounts, head }])))
-    return { marks: heads.map(head => marks.get(String(head))!), sealed }
+    return { marks: heads.map(head => marks.get(String(head))!), sealed, atOnce }
   }
   const expected = (head: number) => {
     const at = rows.filter(row => row.block <= head)
@@ -127,6 +133,17 @@ describe('the source marks across a year’s turn', () => {
   it('serves heads on both sides of the turn in one call', async () => {
     const { marks } = await marksAt([180, 200, 210], 90_000_000)
     expect(marks).toMatchObject([180, 200, 210].map(expected))
+  })
+
+  // A sweep reads every swept entity's sealed history after a start, which nobody waits
+  // for; one scope's marks have a reader behind them.
+  it('reads a sweep’s sealed slices one by one and one scope’s together, to the same marks', async () => {
+    const sweep = await marksAt([200, 210], 90_000_000)
+    const reader = await marksAt([210], 90_000_000)
+    expect([sweep.sealed.length, sweep.atOnce]).toEqual([3, 1])
+    expect([reader.sealed.length, reader.atOnce]).toEqual([3, 3])
+    expect(sweep.marks[1]).toEqual(reader.marks[0])
+    expect(sweep.marks[1]).toMatchObject(expected(210))
   })
 })
 
