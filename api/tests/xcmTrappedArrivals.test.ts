@@ -87,6 +87,25 @@ describe('readFeeAssetAccepted', () => {
   })
 })
 
+describe('trappedArrivals, before the node decoder is there', () => {
+  afterEach(() => { vi.doUnmock('../src/services/pendingHeadService.ts'); vi.resetModules() })
+
+  it('builds as soon as there is one, and a read without one does not put that off', async () => {
+    vi.resetModules()
+    let api: { isReady: Promise<unknown> } | null = null
+    vi.doMock('../src/services/pendingHeadService.ts', () => ({ pendingNodeApi: () => api }))
+    const { buildTrappedArrivals, trappedArrivals } = await import('../src/services/xcmTrappedArrivals.ts')
+    const query = vi.fn(async () => ({ json: async () => [] }))
+    const client = { query } as never
+    expect(await trappedArrivals(client)).toEqual([])
+    const built = buildTrappedArrivals(client, 5_000)
+    expect(query).not.toHaveBeenCalled()
+    api = { isReady: Promise.resolve() }
+    await built
+    expect(query).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('trappedArrivals, before the first build is done', () => {
   afterEach(() => { vi.useRealTimers(); vi.doUnmock('../src/services/pendingHeadService.ts'); vi.resetModules() })
   const cold = async (isReady: Promise<unknown>) => {

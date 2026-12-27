@@ -106,4 +106,50 @@ describe('polkadot.js over the gate', () => {
     expect(await asked).toBe('0x2a')
     expect(send.mock.calls.map(c => c[2])).toEqual([true, false])
   })
+
+  it('sends work that can wait only while no reader is asking', async () => {
+    const start = Date.now()
+    const sent: { at: number; id: string }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      sent.push({ at: Date.now() - start, id: url })
+      if (url === 'reader') await new Promise(resolve => setTimeout(resolve, 300))
+      return answer([])
+    }))
+    const { behindReaders, nodeFetch } = await freshGate()
+    const { createLimiter, inQueryLane } = await import('../src/db/admission.ts')
+    const long = behindReaders(async () => { for (let i = 0; i < 4; i++) await nodeFetch('waits', batch(80)) })
+    await vi.advanceTimersByTimeAsync(150)
+    const page = inQueryLane(createLimiter(1, 1_000, 10), () => nodeFetch('reader', batch(80)))
+    const other = nodeFetch('refresher', batch(1))
+    await vi.runAllTimersAsync()
+    await Promise.all([long, page, other])
+    const at = (id: string) => sent.filter(s => s.id === id).map(s => s.at)
+    // Its turns are at 0 and 100 ms; the third was booked before the reader came, the
+    // fourth waits for the reader's answer.
+    const answered = at('reader')[0] + 300
+    expect(at('reader')[0]).toBeLessThanOrEqual(300)
+    expect(at('waits').filter(t => t > at('reader')[0]).every(t => t >= answered)).toBe(true)
+    expect(at('waits')).toHaveLength(4)
+    // Work that is not marked keeps its own turn.
+    expect(at('refresher')[0]).toBeLessThan(answered)
+  })
+
+  it('keeps such work going when readers never stop asking', async () => {
+    const sent: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      sent.push(url)
+      if (url === 'reader') await new Promise(resolve => setTimeout(resolve, 7_000))
+      return answer([])
+    }))
+    const { behindReaders, nodeFetch } = await freshGate()
+    const { createLimiter, inQueryLane } = await import('../src/db/admission.ts')
+    const page = inQueryLane(createLimiter(1, 1_000, 10), () => nodeFetch('reader', batch(1)))
+    const long = behindReaders(() => nodeFetch('waits', batch(1)))
+    await vi.advanceTimersByTimeAsync(900)
+    expect(sent).toEqual(['reader'])
+    await vi.advanceTimersByTimeAsync(200)
+    expect(sent).toEqual(['reader', 'waits'])
+    await vi.runAllTimersAsync()
+    await Promise.all([page, long])
+  })
 })

@@ -148,7 +148,7 @@ async function rowsOf<T>(client: ClickHouseClient, query: string, params: Record
 
 async function refresh(client: ClickHouseClient): Promise<void> {
   const api = pendingNodeApi()
-  if (!api) return // no decoder yet: try again on a later request
+  if (!api) return
   await api.isReady
   const traps = await rowsOf<TrapRow>(client, `
     SELECT block_height, toString(block_timestamp) AS ts, event_index, any(args_json) AS args_json
@@ -317,6 +317,7 @@ function findProgram(
 
 // Start the next extension when one is due and none runs.
 function extend(client: ClickHouseClient): void {
+  if (!pendingNodeApi()) return // no decoder yet: the next reader tries again
   if (Date.now() - lastRefresh <= REFRESH_MS || inflight) return
   lastRefresh = Date.now()
   inflight = refresh(client)
@@ -335,6 +336,18 @@ export async function trappedArrivals(client: ClickHouseClient): Promise<readonl
     await Promise.race([inflight, new Promise<void>(resolve => { setTimeout(resolve, FIRST_BUILD_WAIT_MS).unref() })])
   }
   return arrivals
+}
+
+/**
+ * Builds the set, once the node's decoder is there (waited for at most `decoderWaitMs`),
+ * and returns when the build has ended however long it takes.
+ */
+export async function buildTrappedArrivals(client: ClickHouseClient, decoderWaitMs = 20_000): Promise<void> {
+  for (const until = performance.now() + decoderWaitMs; !pendingNodeApi() && performance.now() < until;) {
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  extend(client)
+  await inflight
 }
 
 /**

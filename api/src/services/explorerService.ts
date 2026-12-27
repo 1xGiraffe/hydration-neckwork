@@ -73,7 +73,7 @@ import { currentMmOraclePrices, withMmOraclePrices } from './mmOraclePrices.ts'
 import { readScaledTotals } from './moneyMarketCaps.ts'
 import { deriveFeePayment, hasSubstrateFee, type FeePaymentEvent } from './extrinsicFeePayment.ts'
 import { XCM_BARRIER_EVENTS, XCM_IN_DEPOSIT_EVENTS, XCM_IN_WALK_EVENTS, XCM_WALK_CROSSABLE_EVENTS } from './xcmWalkEvents.ts'
-import { trappedArrivals, trappedArrivalsKnown, type TrappedArrival } from './xcmTrappedArrivals.ts'
+import { buildTrappedArrivals, trappedArrivals, trappedArrivalsKnown, type TrappedArrival } from './xcmTrappedArrivals.ts'
 import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, freshCloseSql, priceIsFresh, currencyReserveResidual, custodyAccountSql, erc20WalletPotSql, formatUnits, isCurrencyReserveAccount, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
 import { isUnderWay, journeysFor, journeyStatus, journeySummary, type JourneySummary } from './crosschainJourneys.ts'
 import { HYDRATION_WORMHOLE_CHAIN_ID, parseLogMessagePublished, parseNttTransceiverMessage, TOPIC as WORMHOLE_TOPIC } from './wormholeNtt.ts'
@@ -113,6 +113,7 @@ import { TREASURY_POT, XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, liquidityLeg
 import { HOLLAR_ASSET_ID as JUICER_HOLLAR_ASSET_ID, JUICER_ACTION_SLUGS, JUICER_CONTRACTS, LOOP_INTENT_ENTRY, PRIME_ASSET_ID, JUICER_ACTION_TOPIC, JUICER_SUBLOOP, JUICER_TOPIC, JUICER_VAULTS, decodeJuicerLog, isJuicerSynthetic, juicerVaultByAddress, type JuicerAction, type JuicerEvent, type JuicerLogRow } from './juicer.ts'
 import { runInSlices, runWhole } from './loopSlices.ts'
 import { asJob } from './runningJobs.ts'
+import type { FirstRead } from './firstReads.ts'
 export { XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, matchLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg }
 
 let client: ClickHouseClient
@@ -29335,6 +29336,13 @@ async function hsmFlashMinters(): Promise<string[]> {
     return (await res.json<{ minter: string }>()).map(r => r.minter).filter(m => /^0x[0-9a-f]{40}$/.test(m))
   })
 }
+
+/** The event families every activity page holds in process, longest read first. */
+export const ACTIVITY_FIRST_READS: readonly FirstRead[] = [
+  { name: 'trapped-arrivals', run: () => buildTrappedArrivals(client) },
+  { name: 'collective-votes', run: () => collectiveVoteLedger.rows() },
+  { name: 'flash-minters', run: () => hsmFlashMinters() },
+]
 
 // The parties an ERC-20 leg can have that a pallet transfer never does (see above), as
 // H160s: the pallet pools, the v3 venues, the flash minter and the Aave collector. No

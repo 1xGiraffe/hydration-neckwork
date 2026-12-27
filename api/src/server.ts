@@ -50,7 +50,9 @@ import { initForumWrite, startImportProbeFlagging } from './services/forumWrite.
 import { initForumMedia, startForumMediaHousekeeping } from './services/forumMedia.ts'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from './services/explorerAssets.ts'
 import { loadRuntimeErrorNames, stopRuntimeErrorNamesRefresh } from './services/runtimeErrorNames.ts'
+import { runFirstReads } from './services/firstReads.ts'
 import {
+  ACTIVITY_FIRST_READS,
   initExplorerService,
   loadAccountSuffixIndex,
   startAccountSuffixRefresh,
@@ -524,6 +526,8 @@ async function start() {
     initBilService(client)
     await fastify.listen({ port: config.port, host: config.host })
     console.log(`[API] Server listening on ${config.host}:${config.port}`)
+    // Once the port is open, so that they delay neither it nor the health check.
+    void runFirstReads(ACTIVITY_FIRST_READS)
     // Telegram channel linking needs the bot's long-poll loop; without a token
     // the notification routes still work and simply report Telegram as
     // unconfigured.
