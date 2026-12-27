@@ -26,6 +26,8 @@ const ROUTER_PALLET_ACCOUNT = '0x6d6f646c726f75746572657800000000000000000000000
  */
 const ROUTER_NET_EVENTS = ['Router.Executed', 'Router.RouteExecuted']
 const ROUTER_NET_RENAME_BLOCK = 4_542_080
+/** The month that block is in, as the swap models name their partitions. Later ones hold only later blocks. */
+const ROUTER_NET_RENAME_PARTITION = '202402'
 
 /** A 32-byte substrate public key — the only `who`/swapper form worth reporting. */
 const ACCOUNT_RE = /^0x[0-9a-f]{64}$/
@@ -41,10 +43,15 @@ const ACCOUNT_RE = /^0x[0-9a-f]{64}$/
  *    owner's own account (including module pots, which the `who` triple above
  *    cannot catch), so unsigned non-net hops in blocks where a DCA trade executed
  *    are hidden too. Hook swaps in DCA-free blocks stay visible.
+ *
+ * The third rule can only match below the rename block, and stating it makes the
+ * server collect every legacy DCA block first. RENAMED_NET_ROWS_SQL is the same row
+ * set for a read that stays at or above that block.
  */
-const GLOBAL_NET_ROWS_SQL = `
+const RENAMED_NET_ROWS_SQL = `
     who != {routerPallet:String}
-    AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%')
+    AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%')`
+const GLOBAL_NET_ROWS_SQL = `${RENAMED_NET_ROWS_SQL}
     AND NOT (extrinsic_index IS NULL AND block_height < {renameBlock:UInt32}
       AND event_name NOT IN {netEvents:Array(String)}
       AND block_height IN (
@@ -224,6 +231,19 @@ const KEY_COLUMNS_SQL = 'block_height, event_index, extrinsic_index, event_name,
 /** Extra rows read past the page so replay duplicates cannot shorten it. */
 const DEDUP_SLACK = 200
 
+/**
+ * Where the global page looks for its rows, in turn: the newest days, then everywhere.
+ * Block times never fall, so the newest days hold the newest rows, and the cursor
+ * carries over: a page that needs both reads holds the rows the second alone would give.
+ * An unbounded read opens every month's partition to order them and collects the legacy
+ * DCA blocks; the newest pages are nearly always within the first reach, which opens one
+ * or two. It is a span of time because time is what the partitions are cut by.
+ */
+const PAGE_REACHES = [
+  `block_timestamp >= now() - INTERVAL 14 DAY AND block_height >= {renameBlock:UInt32} AND ${RENAMED_NET_ROWS_SQL}`,
+  GLOBAL_NET_ROWS_SQL,
+]
+
 async function globalRows(
   client: ClickHouseClient,
   options: TradesOptions,
@@ -260,6 +280,7 @@ async function globalRows(
       const seen = new Set<string>()
       let beforeBlock: number | null = null
       let beforeEvent: number | null = null
+      let reach = 0
       while (deduped.length < want) {
         const cursorFilter: string = beforeBlock == null
           ? ''
@@ -269,7 +290,7 @@ async function globalRows(
           query: `-- pub:trades:global-page
               SELECT ${KEY_COLUMNS_SQL}, toString(block_timestamp) AS ts
               FROM ${source}
-              WHERE ${GLOBAL_NET_ROWS_SQL}${sourceAssetFilter}${cursorFilter}
+              WHERE ${PAGE_REACHES[reach]}${sourceAssetFilter}${cursorFilter}
               ORDER BY block_height DESC, event_index DESC
               LIMIT {bound:UInt32}`,
           query_params: {
@@ -287,7 +308,9 @@ async function globalRows(
           deduped.push(row)
           if (deduped.length >= want) break
         }
-        if (raw.length < bound || raw.length === 0) break
+        // Short: this reach holds nothing more. Go on from the last row in the next one.
+        if (raw.length < bound && ++reach === PAGE_REACHES.length) break
+        if (!raw.length) continue
         const tail: RawTradeRow = raw[raw.length - 1]
         beforeBlock = Number(tail.block_height)
         beforeEvent = Number(tail.event_index)
@@ -317,13 +340,15 @@ async function globalRows(
  * whole-table uniqExact. A partition's count is held while its data provably stands
  * still: the set of its active part names (an insert, a merge, an ATTACH and a
  * mutation each change it) and the content of the one other input the predicate
- * reads, the legacy DCA blocks (`dcaBlocksFingerprint`). Both are read BEFORE any
- * count, so a change landing during a count re-counts that partition next time.
+ * reads, the legacy DCA blocks (`dcaBlocksFingerprint`), for the months that can hold
+ * a row they decide about. Both are read BEFORE any count, so a change landing during
+ * a count re-counts that partition next time.
  * Only the partitions that moved are re-counted — on a quiet history, the current
  * month — instead of the whole table on every expiry.
  */
 const PARTITION_COUNT_FILTERS = 64
 const partitionCounts = new Map<string, Map<string, { sig: string; count: number }>>()
+const isLegacyPartition = (partitionId: string): boolean => partitionId <= ROUTER_NET_RENAME_PARTITION
 
 export async function globalCount(
   client: ClickHouseClient,
@@ -345,7 +370,7 @@ export async function globalCount(
       }).then(r => r.json<{ p: string; names: string }>()),
       dcaBlocksFingerprint(client),
     ])
-    sigs = new Map(partsRes.map(r => [String(r.p), `${dca}|${r.names}`]))
+    sigs = new Map(partsRes.map(r => [String(r.p), isLegacyPartition(String(r.p)) ? `${dca}|${r.names}` : r.names]))
   } catch {
     return wholeTableCount(client, source, sourceAssetFilter, params)
   }
@@ -363,7 +388,7 @@ export async function globalCount(
       query: `-- pub:trades:global-count
           SELECT _partition_id AS p, toString(uniqExact(bitOr(bitShiftLeft(toUInt64(block_height), 32), toUInt64(event_index)))) AS n
           FROM ${source}
-          WHERE _partition_id IN {partitions:Array(String)} AND ${GLOBAL_NET_ROWS_SQL}${sourceAssetFilter}
+          WHERE _partition_id IN {partitions:Array(String)} AND ${stale.some(isLegacyPartition) ? GLOBAL_NET_ROWS_SQL : RENAMED_NET_ROWS_SQL}${sourceAssetFilter}
           GROUP BY p`,
       query_params: { ...params, partitions: stale },
       format: 'JSONEachRow',

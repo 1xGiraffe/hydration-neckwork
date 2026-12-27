@@ -7,12 +7,13 @@ import { globalCount } from '../../src/public/services/trades.ts'
 function fakeServer() {
   const state = {
     partitions: new Map<string, { names: string; keys: Set<string> }>([
-      ['202410', { names: 'a_1_1_0', keys: new Set(['1:1', '1:2', '2:5']) }],
+      ['202402', { names: 'a_1_1_0', keys: new Set(['1:1', '1:2', '2:5']) }],
       ['202411', { names: 'b_2_2_0', keys: new Set(['3:1']) }],
       ['202412', { names: 'c_3_3_0', keys: new Set(['4:1', '4:2']) }],
     ]),
     dca: { n: '10', x: '77' },
     counted: [] as string[][],
+    legacyRule: [] as boolean[],
     partsFail: false,
     whole: 0,
   }
@@ -27,6 +28,7 @@ function fakeServer() {
       if (query.includes('_partition_id IN')) {
         const asked = p.partitions as string[]
         state.counted.push([...asked].sort())
+        state.legacyRule.push(query.includes('price_data.dca_events'))
         return rows(asked.filter(x => state.partitions.get(x)?.keys.size).map(x => ({ p: x, n: String(state.partitions.get(x)!.keys.size) })))
       }
       if (query.includes('uniqExact')) {
@@ -49,7 +51,7 @@ describe('the global trades total', () => {
     const { client, state } = fakeServer()
     const f = nextFilter()
     expect(await count(client, f)).toBe(6)
-    expect(state.counted).toEqual([['202410', '202411', '202412']])
+    expect(state.counted).toEqual([['202402', '202411', '202412']])
     expect(await count(client, f)).toBe(6)
     expect(state.counted.length).toBe(1)
     // An insert into the current month: a new part, a new key.
@@ -63,20 +65,32 @@ describe('the global trades total', () => {
     const { client, state } = fakeServer()
     const f = nextFilter()
     await count(client, f)
-    state.partitions.get('202410')!.names = 'a_1_5_1'
-    state.partitions.get('202410')!.keys.delete('2:5')
+    state.partitions.get('202402')!.names = 'a_1_5_1'
+    state.partitions.get('202402')!.keys.delete('2:5')
     state.partitions.delete('202411')
     expect(await count(client, f)).toBe(4)
-    expect(state.counted[1]).toEqual(['202410'])
+    expect(state.counted[1]).toEqual(['202402'])
   })
 
-  it('re-counts everything when the legacy DCA blocks change', async () => {
+  it('re-counts the months the legacy DCA blocks decide about when those change', async () => {
     const { client, state } = fakeServer()
     const f = nextFilter()
     await count(client, f)
     state.dca = { n: '11', x: '78' }
     await count(client, f)
-    expect(state.counted[1]).toEqual(['202410', '202411', '202412'])
+    // Only the months that hold blocks from before the router event rename read them.
+    expect(state.counted[1]).toEqual(['202402'])
+  })
+
+  it('states the legacy DCA rule only for a month it can match in', async () => {
+    const { client, state } = fakeServer()
+    const f = nextFilter()
+    await count(client, f)
+    state.partitions.get('202412')!.names = 'c_3_4_1'
+    await count(client, f)
+    state.partitions.get('202402')!.names = 'a_1_4_1'
+    await count(client, f)
+    expect(state.legacyRule).toEqual([true, false, true])
   })
 
   it('holds each asset filter apart', async () => {

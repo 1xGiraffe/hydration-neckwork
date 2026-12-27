@@ -276,8 +276,12 @@ describe('GET /v1/trades', () => {
         expect(call.params.routerPallet).toBe(ROUTER_PALLET)
         // A DCA keeper-fee leg: unsigned, attributed to a real (non-pallet) account.
         expect(call.query).toContain("NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%')")
-        // Pre-rename DCA hops ran under the owner's own account.
-        expect(call.query).toContain('block_height < {renameBlock:UInt32}')
+        // Pre-rename DCA hops ran under the owner's own account: a read either hides
+        // them or states that it holds no block from before the rename.
+        const hidesLegacyHops = call.query.includes('extrinsic_index IS NULL AND block_height < {renameBlock:UInt32}')
+        const staysAboveRename = call.query.includes('AND block_height >= {renameBlock:UInt32}')
+          || (call.params.partitions as string[] | undefined)?.every(p => p > '202402') === true
+        expect(hidesLegacyHops || staysAboveRename).toBe(true)
         expect(call.params.renameBlock).toBe(4_542_080)
       }
       // The page read is a single bounded window in primary-key order: no LIMIT BY,
@@ -472,6 +476,33 @@ describe('GET /v1/trades', () => {
     } finally {
       await app2.close()
     }
+  })
+
+  it('fills a page from the newest days, and from everywhere when they hold too few', async () => {
+    const row = (block_height: number, event_index: number): Row => ({ ...GLOBAL_ROWS[1], block_height, event_index })
+    const head = 9_000_000
+    const rows = [row(head, 2), row(head, 1), row(head - 100, 4), row(6_000_000, 3), row(5_000_000, 9), row(4_000_000, 1), row(3_000_000, 1)]
+    const probe = fakeClient({ global: rows })
+    // Honour each reach's own lower bound, which the shared fake leaves out.
+    const answer = probe.query.getMockImplementation()!
+    probe.query.mockImplementation(call => {
+      if (!call.query.includes('-- pub:trades:global-page')) return answer(call)
+      const floor = call.query.includes('block_timestamp >= now() - INTERVAL') ? head - 5_000 : 0
+      const p = call.query_params as { bound: number; beforeBlock?: number; beforeEvent?: number }
+      probe.seen.push({ query: call.query, params: p })
+      return queryResult(rows.filter(r => Number(r.block_height) > floor && (p.beforeBlock == null
+        || Number(r.block_height) < p.beforeBlock || (r.block_height === p.beforeBlock && Number(r.event_index) < p.beforeEvent!))).slice(0, p.bound))
+    })
+    const { queryTrades } = await import('../../src/public/services/trades.ts')
+    const reads = async (limit: number, offset: number) => {
+      probe.seen.length = 0
+      const { items } = await queryTrades(probe as never, { swapper: null, assets: [], limit, offset })
+      return { heights: items.map(i => i.blockHeight), statements: probe.seen.filter(s => s.query.includes('-- pub:trades:global-page')).length }
+    }
+    expect(await reads(3, 0)).toEqual({ heights: [head, head, head - 100], statements: 1 })
+    expect(await reads(3, 2)).toEqual({ heights: [head - 100, 6_000_000, 5_000_000], statements: 2 })
+    expect(await reads(50, 0)).toEqual({ heights: rows.map(r => r.block_height), statements: 2 })
+    expect(await reads(5, 50)).toEqual({ heights: [], statements: 2 })
   })
 
   it('rejects an out-of-range limit or offset instead of serving page 1', async () => {
