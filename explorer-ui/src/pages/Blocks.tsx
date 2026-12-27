@@ -99,11 +99,10 @@ export function Blocks() {
 
       <div className="sec-title">Block time, last 60 blocks</div>
       {/* One trailing figure (the median beside the average), so the placeholder
-          is the loaded card's own chrome around a 220px plot rather than a fixed
-          height: 168px against this 309px card drops the block table 141px the
-          moment the series lands, which is this page's whole layout shift. */}
-      {!recent ? <ChartCardSkeleton metrics={1} /> : (
-      <div className="pf-card">
+          is the loaded card's own chrome around the same low plot rather than a fixed
+          height, which would move the block table the moment the series lands. */}
+      {!recent ? <ChartCardSkeleton metrics={1} className="list-chart" /> : (
+      <div className="pf-card list-chart">
         <div className="pf-head"><div className="pf-now" title="Average time per block">average {avg ? avg.toFixed(2) + 's' : '—'}</div><div className="pf-chg muted" title="The typical block: about half were faster, half slower">median {median ? median.toFixed(2) + 's' : '—'}</div></div>
         <AreaChart data={chartData.length > 1 ? chartData : [pace, pace]} h={120} target={pace} floor={0} color={UNFILTERED_COLOR} valueFmt={v => v.toFixed(2) + 's'} />
       </div>

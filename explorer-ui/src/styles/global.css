@@ -1784,6 +1784,9 @@ a.apx-mark-go:hover, a.apx-mark-go:active { text-decoration: underline; }
 .day-bar { fill: var(--bar, var(--accent)); opacity: 0.4; cursor: pointer; transition: opacity 0.12s; }
 .day-bar:hover { opacity: 0.78; }
 .day-bar.on { opacity: 1; }
+/* The chart above a list: low, so the list starts high on the page. */
+.day-chart-low { height: 84px; }
+@media (max-width: 720px) { .day-chart-low { height: 48px; } }
 /* Loading placeholder for the responsive .day-chart charts: same box (width:100%)
    with the svg's viewBox aspect ratio (set inline per chart), so the card height
    matches the loaded chart exactly at any width — no layout jump when data resolves
@@ -2055,6 +2058,7 @@ a.apx-mark-go:hover, a.apx-mark-go:active { text-decoration: underline; }
    text does, and the plot is pinned to the fixed 220px of `.apx-chart`. */
 .chart-card-skeleton { position: relative; overflow: hidden; }
 .chart-card-skeleton .chart-sk-plot { flex: none; height: 220px; }
+.list-chart .apx-chart, .list-chart .chart-sk-plot { height: 84px; }
 .chart-card-skeleton .sk-bar { height: 0.7em; min-width: 0; }
 .chart-card-skeleton .pf-now .sk-bar { width: 138px; }
 .chart-card-skeleton .pf-chg .sk-bar { width: 86px; }

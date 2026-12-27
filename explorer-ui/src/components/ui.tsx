@@ -1727,9 +1727,10 @@ const DAY_SK_BARS = Array.from({ length: 44 }, (_, i) => 24 + Math.round(38 * Ma
 // derived from its viewBox and scales with container width. `ratio` is the svg's
 // viewBox width/height, so the placeholder occupies the exact same height the chart
 // will — a fixed-px skeleton would leave a gap that jumps when data resolves.
-export function DayChartSkeleton({ ratio }: { ratio: number }) {
+// Without a ratio it is the fixed-height chart of a list page (.day-chart-low).
+export function DayChartSkeleton({ ratio }: { ratio?: number }) {
   return (
-    <div className="day-chart day-chart-sk" aria-hidden="true" style={{ aspectRatio: String(ratio) }}>
+    <div className={`day-chart day-chart-sk${ratio == null ? ' day-chart-low' : ''}`} aria-hidden="true" style={ratio == null ? undefined : { aspectRatio: String(ratio) }}>
       {DAY_SK_BARS.map((v, i) => <span key={i} className="day-sk-bar" style={{ height: `${v}%`, animationDelay: `${(i % 6) * 80}ms` }} />)}
     </div>
   )
@@ -1749,17 +1750,17 @@ export function DayBarChart({ data, color = 'var(--accent)', fmt = (v: number) =
   const avg = has ? days.reduce((a, b) => a + b.value, 0) / days.length : 0
   // Always render the .pf-card frame, including while data loads, so the chart
   // updates in place without remounting its container.
-  // The loading placeholder shares the .day-chart box and mirrors the svg's viewBox
-  // aspect ratio, so the card height is identical loading vs loaded at every width —
-  // no height jump when the daily query refetches (e.g. on a tab switch).
+  // The bars stretch to the fixed .day-chart-low height the loading placeholder shares,
+  // so the card is as high loading as loaded at every width — no height jump when the
+  // daily query refetches (e.g. on a tab switch).
   return (
     <>
       {label && <div className="sec-title">{label} <span style={{ color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 }}>· click a day to filter{selected ? <> · <span style={{ color: 'var(--accent)' }}>{selected}</span></> : ''}</span></div>}
       <div className="pf-card">
         {loading && !has ? (
-          <DayChartSkeleton ratio={W / H} />
+          <DayChartSkeleton />
         ) : (
-          <svg className="day-chart" viewBox={`0 0 ${W} ${H}`}>
+          <svg className="day-chart day-chart-low" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
             {has && days.map((d, i) => {
               const bh = (d.value / max) * (H - padT - padB), x = padX + i * bw, y = H - padB - bh, on = selected === d.date
               return <rect key={d.date} className={`day-bar${on ? ' on' : ''}`} style={{ fill: color }} x={x.toFixed(1)} y={y.toFixed(1)} width={(bw - 2).toFixed(1)} height={Math.max(1, bh).toFixed(1)} rx="2" onClick={() => onSelect?.(on ? null : d.date)}><title>{`${d.date} · ${fmt(d.value)}`}</title></rect>
@@ -2028,9 +2029,9 @@ export function ChartSkeleton({ h = 120 }: { h?: number }) {
 // loaded head's own modifier: `.pf-head-asset` top-aligns its figures where the
 // default baseline alignment drops them ~17px lower, and that difference is
 // visible at both viewports.
-export function ChartCardSkeleton({ metrics = 0, legend = false, headClass = '' }: { metrics?: number; legend?: boolean; headClass?: string }) {
+export function ChartCardSkeleton({ metrics = 0, legend = false, headClass = '', className = '' }: { metrics?: number; legend?: boolean; headClass?: string; className?: string }) {
   return (
-    <div className="pf-card chart-card-skeleton" aria-hidden="true">
+    <div className={['pf-card chart-card-skeleton', className].filter(Boolean).join(' ')} aria-hidden="true">
       <div className={['pf-head', headClass].filter(Boolean).join(' ')}>
         <div className="pf-now"><span className="sk-bar" /></div>
         {metrics === 1 && <div className="pf-chg"><span className="sk-bar" /></div>}
