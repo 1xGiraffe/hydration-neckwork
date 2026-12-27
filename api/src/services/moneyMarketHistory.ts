@@ -1,3 +1,4 @@
+import { withReadsCapped } from '../db/admission.ts'
 import type { ClickHouseClient } from '../db/client.ts'
 import { mapParamChunks } from '../db/queryParams.ts'
 import { normalizedDebt, normalizedIncome, rayMul } from './aaveMath.ts'
@@ -1459,6 +1460,9 @@ function foldLowestHealthFactor(points: MmHistoryMarketPoint[], kept: ReadonlySe
 // Orchestrator
 // ---------------------------------------------------------------------------
 
+/** The reads of one money-market history in flight at once, of the slots every request shares. */
+export const MM_HISTORY_READS = 6
+
 export interface MoneyMarketHistoryOptions {
   grain: PriceGrain
   /** Keep only these market keys (validated by the caller against the reserve map). */
@@ -1492,25 +1496,33 @@ export async function loadMoneyMarketHistory(
   opts: MoneyMarketHistoryOptions,
 ): Promise<MoneyMarketHistoryPage> {
   const reserveMap = await loadMmReserveMap(client)
-  const [scaledByHolder, observations, collateral, emode] = await Promise.all([
-    loadScaledHistoryByHolder(client, scope.h160s, reserveMap.anchorBlock, bk),
+  const endHeights = Array.from({ length: bk.N + 1 }, (_, b) => bk.endHeight(b))
+  // The scaled series names the touched reserves, so the reserve reads wait for it —
+  // and for it alone: an account's observations can take as long as its principal moves,
+  // and the two run beside each other.
+  const reserveReads = async () => {
+    const scaledByHolder = await loadScaledHistoryByHolder(client, scope.h160s, reserveMap.anchorBlock, bk)
+    const scaled = sumScaledByContract(scaledByHolder)
+    const want = (key: string) => !opts.markets || opts.markets.has(key)
+    const touched = reserveMap.reserves.filter(r => want(r.marketKey) && (scaled.has(r.atoken) || (r.vdebt && scaled.has(r.vdebt))))
+    // The slowest first: a read past the cap waits for a slot in this order.
+    const [flows, indices, endTimeByHeight, rewards] = await Promise.all([
+      loadScaledFlows(client, scope.h160s, touched, reserveMap.anchorBlock, bk),
+      loadReserveIndexHistory(client, touched.map(r => ({ pool: r.poolProxy, reserve: r.assetAddress })), bk,
+        reserveMap.reserves.map(r => ({ pool: r.poolProxy, reserve: r.assetAddress }))),
+      loadBlockTimes(client, [...endHeights, ...(reserveMap.anchorBlock ? [reserveMap.anchorBlock] : [])]),
+      // The incentive arithmetic reads the same per-holder scaled series (its
+      // programme aTokens), so the deltas are read once for both.
+      opts.rewards === false ? Promise.resolve(null) : loadMmIncentiveHistory(client, scope.h160s, bk, reserveMap.reserves, { scaled: scaledByHolder, scaledAnchorBlock: reserveMap.anchorBlock }),
+    ])
+    return { scaled, touched, flows, indices, endTimeByHeight, rewards }
+  }
+  const [observations, { scaled, touched, flows, indices, endTimeByHeight, rewards }, collateral, emode] = await withReadsCapped(MM_HISTORY_READS, () => Promise.all([
     loadObservationHistory(client, scope.h160s, [...new Set(reserveMap.reserves.map(r => r.poolProxy))], bk, scope.primary ?? null),
+    reserveReads(),
     loadCollateralFlagHistory(client, scope.h160s, bk),
     loadEmodeHistory(client, scope.h160s, bk),
-  ])
-  const scaled = sumScaledByContract(scaledByHolder)
-  const want = (key: string) => !opts.markets || opts.markets.has(key)
-  const touched = reserveMap.reserves.filter(r => want(r.marketKey) && (scaled.has(r.atoken) || (r.vdebt && scaled.has(r.vdebt))))
-  const endHeights = Array.from({ length: bk.N + 1 }, (_, b) => bk.endHeight(b))
-  const [indices, endTimeByHeight, rewards, flows] = await Promise.all([
-    loadReserveIndexHistory(client, touched.map(r => ({ pool: r.poolProxy, reserve: r.assetAddress })), bk,
-      reserveMap.reserves.map(r => ({ pool: r.poolProxy, reserve: r.assetAddress }))),
-    loadBlockTimes(client, [...endHeights, ...(reserveMap.anchorBlock ? [reserveMap.anchorBlock] : [])]),
-    // The incentive arithmetic reads the same per-holder scaled series (its
-    // programme aTokens), so the deltas are read once for both.
-    opts.rewards === false ? Promise.resolve(null) : loadMmIncentiveHistory(client, scope.h160s, bk, reserveMap.reserves, { scaled: scaledByHolder, scaledAnchorBlock: reserveMap.anchorBlock }),
-    loadScaledFlows(client, scope.h160s, touched, reserveMap.anchorBlock, bk),
-  ])
+  ]))
   const priceIds = new Set<number>()
   for (const r of touched) { const id = assetIdFromMmAddress(r.assetAddress); if (id != null) priceIds.add(id) }
   for (const id of rewards?.rewardAssetIds ?? []) priceIds.add(id)

@@ -97,7 +97,7 @@ import { uncollateralisedValue, type SupplySeries } from './uncollateralisedSupp
 import { loadV3AccountPositions, v3AccountPositions, v3VaultTotals } from './uniswapV3Positions.ts'
 import { VenueParticipants, venueMarkSql } from './venueParticipants.ts'
 import { loadMmIncentiveProgrammeRows, scaledSeriesFromBuckets } from './mmIncentiveHistory.ts'
-import { loadCurrentCollateralFlags, loadHolderCollateralBits, loadMmIncentiveHistory, loadMmReserveMap, loadMoneyMarketHistory, mmHistoryStart, mmMarketCompare, mmObservationOrderSql, type MmHistoryInterest, type MmIncentiveHistory, type MmObservation } from './moneyMarketHistory.ts'
+import { MM_HISTORY_READS, loadCurrentCollateralFlags, loadHolderCollateralBits, loadMmIncentiveHistory, loadMmReserveMap, loadMoneyMarketHistory, mmHistoryStart, mmMarketCompare, mmObservationOrderSql, type MmHistoryInterest, type MmIncentiveHistory, type MmObservation } from './moneyMarketHistory.ts'
 import { loadMmIncentiveClaims } from './mmIncentiveClaims.ts'
 import { loadMmLiquidations } from './mmLiquidations.ts'
 import { currentMmIncentiveGenerationSql, loadMmIncentives, mmCountedIncentiveRowsSql, type MmIncentiveSnapshotView, type MmIncentiveSource } from './mmIncentiveSnapshot.ts'
@@ -6153,11 +6153,11 @@ export async function buildMoneyMarketHistory(accounts: string[], window?: { fro
   const { bk } = grid
   const allDates = Array.from({ length: bk.N + 1 }, (_, b) => formatUtcSeconds(bk.endSec(b)))
   const keep = window ? allDates.map((_, b) => b) : lastBucketOfEachDay(allDates)
-  const [mm, claimed, liquidations] = await Promise.all([
+  const [mm, claimed, liquidations] = await withReadsCapped(MM_HISTORY_READS, () => Promise.all([
     loadMoneyMarketHistory(client, { h160s, primary }, bk, { grain: CHART_PRICE_GRAIN, buckets: keep }),
     loadMmReserveMap(client).then(map => loadMmIncentiveClaims(client, h160s, map.reserves)),
     loadMmReserveMap(client).then(map => loadMmLiquidations(client, h160s, map.reserves)),
-  ])
+  ]))
   const keptHeights = keep.map(b => bk.endHeight(b))
   // The first served bucket whose end block is at or after `h` (binary search).
   const bucketOfHeight = (h: number): number | null => {
