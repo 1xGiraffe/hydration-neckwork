@@ -142,12 +142,14 @@ CREATE TABLE IF NOT EXISTS price_data.asset_swap_activity (`asset_id` UInt32, `b
 CREATE TABLE IF NOT EXISTS price_data.assets (`asset_id` UInt32, `symbol` String, `name` String, `decimals` UInt8, `parachain_id` Nullable(UInt32), `origin_ecosystem` Nullable(String), `origin_chain_id` Nullable(String), `origin_asset_id` Nullable(String), `evm_address` String DEFAULT '', `observed_block` UInt32 DEFAULT 0) ENGINE = ReplacingMergeTree(observed_block) ORDER BY asset_id SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS price_data.atoken_reserve_map (`asset_address` String, `atoken` String, `vdebt` String, `pool_proxy` String, `market_key` LowCardinality(String), `updated_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (asset_address, atoken) SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS price_data.atoken_scaled_anchor (`contract_address` String, `holder` String, `scaled_balance` Int256, `anchor_block` UInt32, `updated_at` DateTime DEFAULT now()) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (contract_address, holder) SETTINGS index_granularity = 8192;
--- The scaled deltas, holder-first and contract-first. Unpartitioned, at granularity 1024: every
--- reader selects by the leading key (one holder, or one contract), which month partitions would
--- scatter over every month's parts — at least one granule each — and ~15M rows stay a handful of
--- parts. The revenue watermark MV (008) still groups what it reads by hour itself.
+-- The scaled deltas, holder-first and contract-first, at granularity 1024. The holder-first
+-- table is unpartitioned: its readers select one holder's few rows, which partitions would
+-- scatter over at least one granule each. The contract-first table is mostly read whole, under
+-- FINAL, and by its newest blocks. Partitioned by a million blocks, a finished partition is one
+-- part, whose rows FINAL need not merge, and a read above a block opens the last ones alone.
+-- The revenue watermark MV (008) still groups what it reads by hour itself.
 CREATE TABLE IF NOT EXISTS price_data.atoken_scaled_deltas (`contract_address` String, `holder` String, `block_height` UInt32, `event_index` UInt32, `block_timestamp` DateTime, `event_name` LowCardinality(String), `leg_index` UInt8, `scaled_delta` Int256, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY tuple() ORDER BY (holder, contract_address, block_height, event_index, leg_index) SETTINGS index_granularity = 1024;
-CREATE TABLE IF NOT EXISTS price_data.atoken_scaled_deltas_by_contract (`contract_address` String, `holder` String, `block_height` UInt32, `event_index` UInt32, `block_timestamp` DateTime, `event_name` LowCardinality(String), `leg_index` UInt8, `scaled_delta` Int256, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY tuple() ORDER BY (contract_address, holder, block_height, event_index, leg_index) SETTINGS index_granularity = 1024;
+CREATE TABLE IF NOT EXISTS price_data.atoken_scaled_deltas_by_contract (`contract_address` String, `holder` String, `block_height` UInt32, `event_index` UInt32, `block_timestamp` DateTime, `event_name` LowCardinality(String), `leg_index` UInt8, `scaled_delta` Int256, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY intDiv(block_height, 1000000) ORDER BY (contract_address, holder, block_height, event_index, leg_index) SETTINGS index_granularity = 1024;
 CREATE TABLE IF NOT EXISTS price_data.blocks (`block_height` UInt32, `block_timestamp` DateTime, `spec_version` UInt32) ENGINE = MergeTree PARTITION BY toYYYYMM(block_timestamp) ORDER BY block_height SETTINGS index_granularity = 8192;
 -- The relay-chain block each parachain block was built on (ValidationData.relay_parent_number,
 -- set by the ParachainSystem.set_validation_data inherent): the clock liquidity-mining periods
