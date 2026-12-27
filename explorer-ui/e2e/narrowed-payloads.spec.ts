@@ -73,6 +73,55 @@ test.describe('account history — the Overview pays for the series only', () =>
   })
 })
 
+test.describe('tag detail — the Overview does not pay for the balance history', () => {
+  const tagRequests = (page: import('@playwright/test').Page) => {
+    const seen: string[] = []
+    page.on('request', request => { if (/\/api\/explorer\/tag\/kraken(\?|$)/.test(request.url())) seen.push(new URL(request.url()).search) })
+    return seen
+  }
+
+  test('asks for the full shape once Balances is opened, with the page standing meanwhile', async ({ page }) => {
+    const requests = tagRequests(page)
+    await page.goto('/tag/kraken')
+    await expect(page.locator('.pf-card svg').first()).toBeVisible()
+    // The dev build mounts twice, so a request may be sent twice: what counts is its shape.
+    expect(new Set(requests)).toEqual(new Set(['?series=1']))
+
+    let answer = () => {}
+    const held = new Promise<void>(resolve => { answer = resolve })
+    await page.route(/\/api\/explorer\/tag\/kraken$/, async route => { await held; await route.fallback() })
+    await page.getByRole('button', { name: /^Balances/ }).click()
+    await expect(page.locator('.tm-tile').first()).toBeVisible()
+    await expect(page.locator('.acct-head .tag')).toBeVisible()
+    // Until the history is there the chart's place says so, not that there is none.
+    await expect(page.locator('.tm-detail .tm-hist .chart-skeleton')).toBeVisible()
+    await expect(page.getByText('No balance history yet.')).toHaveCount(0)
+    answer()
+    await expect(page.locator('.tm-detail .tm-hist svg')).toBeVisible()
+    expect(requests.at(-1)).toBe('')
+  })
+
+  test('the page outlives a failed read of the full shape', async ({ page }) => {
+    await page.goto('/tag/kraken')
+    await expect(page.locator('.pf-card svg').first()).toBeVisible()
+    let failures = 0
+    await page.route(/\/api\/explorer\/tag\/kraken$/, route => { failures++; return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"no"}' }) })
+    await page.getByRole('button', { name: /^Balances/ }).click()
+    await expect.poll(() => failures).toBeGreaterThan(0)
+    await expect(page.locator('.tm-tile').first()).toBeVisible()
+    await page.getByRole('button', { name: /^Overview/ }).click()
+    await expect(page.locator('.pf-card svg').first()).toBeVisible()
+    await expect(page.getByText('Tag not found')).toHaveCount(0)
+  })
+
+  test('a ?view=balances landing gets the full shape first', async ({ page }) => {
+    const requests = tagRequests(page)
+    await page.goto('/tag/kraken?view=balances')
+    await expect(page.locator('.tm-detail .tm-hist svg')).toBeVisible()
+    expect(new Set(requests)).toEqual(new Set(['']))
+  })
+})
+
 test.describe('asset directory — filters pay for ids and symbols only', () => {
   test('the activity token filter fetches the projection and offers every token', async ({ page }) => {
     const requests = assetsRequests(page)

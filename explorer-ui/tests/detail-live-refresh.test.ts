@@ -39,8 +39,9 @@ describe('progress detail pages refresh themselves', () => {
 
   // The detail pages that already refreshed must not have regressed.
   it('keeps account, asset and tag detail on their own intervals', () => {
-    for (const name of ['useAddress', 'useAsset', 'useTag']) {
+    for (const name of ['useAddress', 'useAsset', 'useTagShape']) {
       expect(hookBody(name), name).toContain('refetchInterval: useInterval(')
     }
+    expect(hookBody('useTag')).toContain('useTagShape(')
   })
 })

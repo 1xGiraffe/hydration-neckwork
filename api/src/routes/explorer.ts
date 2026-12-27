@@ -888,13 +888,16 @@ export async function explorerRoutes(fastify: FastifyInstance) {
     return getHolders(params.data.assetId, limit, offset)
   })
 
+  // `series=1` leaves `balanceHistory` empty, like the address history route: it is
+  // most of a large tag's payload, and only the Balances treemap draws it.
   fastify.get('/explorer/tag/:tagId', async (req, reply) => {
     const params = tagParam.safeParse(req.params)
     if (!params.success) return reply.status(400).send({ error: 'Invalid tag id' })
-    const summary = (req.query as { summary?: string })?.summary === '1'
+    const q = req.query as { summary?: string; series?: string }
+    const summary = q.summary === '1'
     const tag = await withActivityMark(getTag(params.data.tagId, { summary }), summary ? null : getTagActivityMark(params.data.tagId))
     if (!tag) return reply.status(404).send({ error: 'Tag not found' })
-    return tag
+    return q.series === '1' ? { ...tag, balanceHistory: [] } : tag
   })
 
   // The tag's members as DIRECTORY rows — the same shape /explorer/accounts

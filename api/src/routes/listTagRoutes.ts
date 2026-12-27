@@ -114,16 +114,19 @@ export function listTagReadRoutes(fastify: FastifyInstance, surface: ListTagRead
   }
   const query = (req: FastifyRequest) => req.query as Record<string, unknown>
 
+  // `series=1` leaves `balanceHistory` empty, as on the system tag's detail.
   fastify.get(base, async (req, reply) => {
     const resolved = resolve(req, reply)
     if (!resolved) return
     const { listId, tagId, tag } = resolved
-    const summary = (req.query as { summary?: string })?.summary === '1'
+    const q = query(req)
+    const summary = q.summary === '1'
     const detail = await getListTagDetail(listId, { tagId, name: tag.name, color: tag.color, icon: tag.icon, note: tag.note }, tag.members, { summary })
     // A tag of nothing but addresses on other chains has no portfolio here, only its addresses.
     const foreign = tag.foreign ?? []
     if (!detail && !foreign.length) return reply.status(404).send({ error: 'Tag not found' })
-    return { ...(detail ?? foreignOnlyDetail(tagId, tag)), foreignMembers: foreign.map(foreignMemberRef) }
+    const found = { ...(detail ?? foreignOnlyDetail(tagId, tag)), foreignMembers: foreign.map(foreignMemberRef) }
+    return q.series === '1' ? { ...found, balanceHistory: [] } : found
   })
 
   // Chart-zoom refinement over the list tag's member set (block window).

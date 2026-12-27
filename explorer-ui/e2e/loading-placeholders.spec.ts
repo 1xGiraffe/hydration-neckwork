@@ -101,7 +101,7 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
         await page.goto('/omnipool')
         const rows = page.locator('.dl .dt', { hasText: /^(Volume|Fees to LPs|Volume \/ TVL)$/ })
         await expect(rows).toHaveCount(3)
-        await expect(page.locator('.dl .dd .sk-bar')).toHaveCount(6)
+        await expect(page.locator('.dl .dd .sk-bar').first()).toBeVisible()
         await page.evaluate(() => document.fonts.ready)
         const height = async () => (await page.locator('.detail-card .dl').first().boundingBox())!.height
         const waiting = await height()

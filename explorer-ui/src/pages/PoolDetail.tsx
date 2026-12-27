@@ -136,7 +136,7 @@ function PoolBody({ d, activity }: { d: PoolDetailData; activity: ReturnType<typ
           <div className="dd"><PoolAprHover y={yields.data?.omnipool[String(omniListing.assetId)] ?? null} label={`${omniListing.symbol} in the Omnipool`} omnipoolAsset={omniListing} />{' '}
             <span className="muted">· for providing {omniListing.symbol} to the Omnipool, with farm rewards at the full rate · <Link to={`${paths.asset(omniListing.assetId)}?tab=liquidity`} className="hash">Omnipool liquidity</Link></span></div>
         </>}
-        <PoolVolumeRows d={volume.data} pending={volumeRowsPending(volume)} />
+        <PoolVolumeRows d={volume.data} pending={volumeRowsPending(volume)} feeApr={d.kind === 'stableswap'} />
         {d.amplification != null && <>
           <div className="dt">Amplification</div>
           <div className="dd mono">{F.int(d.amplification.current)}

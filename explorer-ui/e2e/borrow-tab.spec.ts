@@ -24,7 +24,7 @@ function countHistory(page: Page): Map<string, number> {
 // The Kraken tag fixture ships only the tag-wide aggregate; give it the API's
 // per-member split (the EVM wallet and the fox), as the real tag detail does.
 async function withMemberSplit(page: Page) {
-  await page.route(/\/api\/explorer\/tag\/kraken$/, async route => {
+  await page.route(/\/api\/explorer\/tag\/kraken(?:\?.*)?$/, async route => {
     const tag = mockSync<TagDetail>('/explorer/tag/kraken')!
     const evm = mockSync<AddressDetail>(`/explorer/address/${KRAKEN_EVM}`)!
     const fox = mockSync<AddressDetail>(`/explorer/address/${FOX}`)!

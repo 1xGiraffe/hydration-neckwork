@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Amt, F, AssetIcon, Usd } from './ui'
+import { Amt, ChartSkeleton, F, AssetIcon, Usd } from './ui'
 import { AssetBalanceChart } from './BalanceHistory'
 import { BalanceBreakdown } from './BalanceBreakdown'
 import { useQueryValue, setQuery } from '../router'
@@ -195,8 +195,8 @@ function lastHeldDate(hist: AssetBalanceHistory | null): string | null {
 // map so it never clips at a container edge and reads the same on click and tap.
 // Adapts when value/amount don't apply: unpriced holdings omit value, and assets
 // held only in the past show a "last held" note in place of a live amount.
-function FocusedDetail({ balance, hist, allHistory, refineWindow }: {
-  balance: AddressBalance | null; hist: AssetBalanceHistory | null; allHistory: AssetBalanceHistory[]
+function FocusedDetail({ balance, hist, allHistory, historyPending, refineWindow }: {
+  balance: AddressBalance | null; hist: AssetBalanceHistory | null; allHistory: AssetBalanceHistory[]; historyPending: boolean
   refineWindow?: (fromBlock: number, toBlock: number) => Promise<AccountHistoryResponse | null>
 }) {
   const asset = balance?.asset ?? hist?.asset
@@ -248,7 +248,9 @@ function FocusedDetail({ balance, hist, allHistory, refineWindow }: {
         ? <AssetBalanceChart selected={hist} all={allHistory} refineWindow={refineWindow} />
         : <div className="tm-hist">
             <div className="tm-hist-head"><span className="tm-metric-label">Balance history</span></div>
-            <div className="muted" style={{ padding: '16px 0', fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12 }}>No balance history yet.</div>
+            {historyPending
+              ? <ChartSkeleton h={200} />
+              : <div className="muted" style={{ padding: '16px 0', fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 12 }}>No balance history yet.</div>}
           </div>}
     </div>
   )
@@ -332,8 +334,10 @@ function BalanceRows({ hidden, uncounted, unpriced, historical, selectedId, onSe
   )
 }
 
-export function BalancesTreemap({ balances, balanceHistory = [], refineWindow }: {
+export function BalancesTreemap({ balances, balanceHistory = [], historyPending = false, refineWindow }: {
   balances: AddressBalance[]; balanceHistory?: AssetBalanceHistory[]
+  /** The history is still on its way: its absence says nothing yet. */
+  historyPending?: boolean
   refineWindow?: (fromBlock: number, toBlock: number) => Promise<AccountHistoryResponse | null>
 }) {
   const priced = useMemo(
@@ -445,7 +449,7 @@ export function BalancesTreemap({ balances, balanceHistory = [], refineWindow }:
 
   if (priced.length === 0 && uncounted.length === 0 && unpriced.length === 0 && historical.length === 0) {
     // No section heading — the Balances tab already labels this view and its count.
-    return <div className="panel tm-panel tm-empty">No balances</div>
+    return <div className="panel tm-panel tm-empty">{historyPending ? <span className="sk-bar" style={{ width: '11ch' }} /> : 'No balances'}</div>
   }
 
   const activeId = active?.kind === 'asset' ? active.id : null
@@ -484,7 +488,7 @@ export function BalancesTreemap({ balances, balanceHistory = [], refineWindow }:
         {active?.kind === 'other' && otherCell
           ? <OtherDetail members={otherCell.members} value={otherCell.value} share={otherCell.value / total} selectedId={activeId} onSelect={selectAsset} />
           : active?.kind === 'asset' && (
-            <FocusedDetail balance={balanceById.get(active.id) ?? null} hist={historyById.get(active.id) ?? null} allHistory={balanceHistory} refineWindow={refineWindow} />
+            <FocusedDetail balance={balanceById.get(active.id) ?? null} hist={historyById.get(active.id) ?? null} allHistory={balanceHistory} historyPending={historyPending} refineWindow={refineWindow} />
           )}
         {(hidden.length > 0 || uncounted.length > 0 || unpriced.length > 0 || historical.length > 0) && (
           <BalanceRows hidden={hidden} uncounted={uncounted} unpriced={unpriced} historical={historical} selectedId={activeId} onSelect={selectAsset} />

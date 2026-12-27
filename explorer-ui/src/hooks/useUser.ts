@@ -12,7 +12,7 @@ import { BLOCK_STALE_MS } from '../live'
 import { useHeldRows } from './useHeldRows'
 // The same poll cadence the public feeds use — the list-tag feeds below are the
 // authed twins of the system-tag ones, so they share one rule for when to poll.
-import { pendingPageInterval, useInterval } from './useExplorerData'
+import { pendingPageInterval, useInterval, useTagShape } from './useExplorerData'
 
 export function useMe() {
   const session = useSession()
@@ -68,7 +68,6 @@ export function useAddressTaggedIn(address: string | null) {
 // (PUBLIC_LIST_TAG as the listId — see api/explorer.ts). `enabled` still
 // requires listId/tagId themselves so ScopedActivity/VotesTab can pass them
 // through unconditionally, same pattern as their system-tag counterparts.
-const LIST_TAG_POLL_MS = 15_000
 
 // Readable now: a public tag needs no session, a private one needs one. listId
 // null is "not resolved yet", which is neither.
@@ -99,15 +98,10 @@ export function useListTagMembers(listId: string | null, tagId: string | null) {
   })
 }
 
-export function useListTag(listId: string | null, tagId: string | null) {
+export function useListTag(listId: string | null, tagId: string | null, seriesOnly = false) {
   const session = useSession()
-  return useQuery({
-    queryKey: ['list-tag', listId, tagId],
-    queryFn: ({ signal }) => userApi.listTag(listId as string, tagId as string, signal),
-    enabled: listTagReadable(session, listId) && !!tagId,
-    refetchInterval: useInterval(LIST_TAG_POLL_MS),
-    staleTime: BLOCK_STALE_MS,
-  })
+  return useTagShape(['list-tag', listId, tagId], listTagReadable(session, listId) && !!tagId, seriesOnly,
+    (series, signal) => (series ? userApi.listTagSeries(listId as string, tagId as string, signal) : userApi.listTag(listId as string, tagId as string, signal)))
 }
 // Hover-card variant: the API skips the heavy portfolio-history reconstruction.
 export function useListTagSummary(listId: string | null, tagId: string | null) {

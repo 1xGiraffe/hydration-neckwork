@@ -13,7 +13,7 @@ import { useHeldRows } from './useHeldRows'
 import { markStamp, unfinishedInterval, watchUnfinished } from './useActivityMark'
 import { getSession } from '../session'
 import { tagMapStatus, hasUserTagMembers, useTagMapVersion } from '../userTags'
-import type { AccountSort, ContractSort, DirectoryActivityCounts, ExplorerStats, RevenueRange, VolumeScope, WithdrawBreakdownQuery } from '../types'
+import type { AccountSort, ContractSort, DirectoryActivityCounts, ExplorerStats, RevenueRange, TagDetail, VolumeScope, WithdrawBreakdownQuery } from '../types'
 
 // List/feed hooks honour the global Live toggle. When live, they poll on LIVE_MS;
 // when paused, no refetch. The API's single-flight cache keeps DB load O(1) in
@@ -626,8 +626,23 @@ export function useTagActivityCounts(tagId: string | null) {
     enabled: !!tagId, staleTime: 600_000,
   })
 }
-export function useTag(tagId: string | null) {
-  return useQuery({ queryKey: ['tag', tagId], queryFn: ({ signal }) => api.tag(tagId as string, signal), enabled: !!tagId, refetchInterval: useInterval(DETAIL_POLL_MS), staleTime: BLOCK_STALE_MS })
+// A tag's detail in one of its two shapes: whole, or (`seriesOnly`) without the
+// per-asset balance history. Each has its own cache entry, as in useAddressHistory, and
+// only the asked one is read. While that one has no answer, or none but a failure, the
+// other stands in for it, so going from one to the other never empties the page; an
+// error counts only when there is nothing to show. `historyPending` says that the
+// history was asked for and is not there yet.
+export function useTagShape(tag: readonly (string | null)[], enabled: boolean, seriesOnly: boolean, read: (seriesOnly: boolean, signal: AbortSignal) => Promise<TagDetail>) {
+  const shared = { refetchInterval: useInterval(DETAIL_POLL_MS), staleTime: BLOCK_STALE_MS }
+  const series = useQuery({ queryKey: [...tag, 'series'], queryFn: ({ signal }) => read(true, signal), enabled: enabled && seriesOnly, ...shared })
+  const full = useQuery({ queryKey: [...tag, 'full'], queryFn: ({ signal }) => read(false, signal), enabled: enabled && !seriesOnly, ...shared })
+  const [asked, other] = seriesOnly ? [series, full] : [full, series]
+  const data = asked.data ?? other.data
+  return { data, isLoading: !data && asked.isLoading, isError: !data && asked.isError, historyPending: !seriesOnly && !full.data }
+}
+export function useTag(tagId: string | null, seriesOnly = false) {
+  return useTagShape(['tag', tagId], !!tagId, seriesOnly,
+    (series, signal) => (series ? api.tagSeries(tagId as string, signal) : api.tag(tagId as string, signal)))
 }
 // Hover-card variant: the API skips the heavy portfolio-history reconstruction.
 export function useTagSummary(tagId: string | null) {

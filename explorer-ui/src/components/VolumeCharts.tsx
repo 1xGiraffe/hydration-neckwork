@@ -243,20 +243,24 @@ export function VolumeTvlSection({ d, points: pointsProp, refine: refineProp, fe
   )
 }
 
-const ROW_BAR = <span className="sk-bar" style={{ width: '6ch' }} />
+const rowBar = (ch: number) => <span className="sk-bar" style={{ width: `${ch}ch` }} />
 
 /**
  * The `.dl` rows a pool page's header card carries: volume, fees to LPs, volume/TVL and the stableswap fee APR.
  * While `pending` they stand at their full height with bars for the figures, so the page below does not move when they arrive.
  */
-export function PoolVolumeRows({ d, pending = false }: { d: PoolVolume | undefined; pending?: boolean }) {
+export function PoolVolumeRows({ d, pending = false, feeApr = false }: {
+  d: PoolVolume | undefined; pending?: boolean
+  /** The venue's answer names a fee APR: its place is held too. */
+  feeApr?: boolean
+}) {
   if (!d) return !pending ? null : (
     <>
-      {['Volume', 'Fees to LPs', 'Volume / TVL'].map(label => (
+      {([['Volume', 6, 'swaps'], ['Fees to LPs', 5, feeApr && 'fee APR'], ['Volume / TVL', 6, false]] as const).map(([label, ch, tail]) => (
         <Fragment key={label}>
           <div className="dt">{label}</div>
-          <div className="dd mono" aria-hidden="true">{ROW_BAR} <span className="muted">24H</span>
-            <span style={{ marginLeft: 12 }}>{ROW_BAR} <span className="muted">7D</span></span>
+          <div className="dd mono" aria-hidden="true">{rowBar(ch)} <span className="muted">24H</span>
+            <span style={{ marginLeft: 12 }}>{rowBar(ch)} <span className="muted">7D{tail && <> · {rowBar(ch - 1)} {tail}</>}</span></span>
           </div>
         </Fragment>
       ))}

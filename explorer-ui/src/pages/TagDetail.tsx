@@ -111,7 +111,16 @@ function TagDetailRoute({ tagId }: { tagId: string }) {
 }
 
 function SystemTagDetail({ tagId }: { tagId: string }) {
-  const { data, isLoading, isError } = useTag(tagId)
+  const rawView = useQueryValue('view', 'overview')
+  const legacyAtab = useQueryValue('atab', '')
+  // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are
+  // first-level views now, so those URLs land on the promoted tab.
+  const view = rawView === 'activity' && (legacyAtab === 'extrinsics' || legacyAtab === 'events') ? legacyAtab : rawView
+  // As on the account page: only the Balances treemap reads the per-asset balance
+  // history, so the other tabs ask for the detail without it. The need latches.
+  const [needBalanceHistory, setNeedBalanceHistory] = useState(view === 'balances')
+  if (view === 'balances' && !needBalanceHistory) setNeedBalanceHistory(true)
+  const { data, isLoading, isError, historyPending } = useTag(tagId, !needBalanceHistory)
   // The members as directory rows. Its own request, so the page's own data is
   // never held up by it — the member pills render meanwhile.
   const memberRows = useTagMembers(tagId)
@@ -128,11 +137,6 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
   useDocumentTitle(data ? tagTitle(data.name, data.members?.length ?? 0) : null)
   const { data: stats } = useStats(!!data?.activeDcas?.length)
   const headBlock = stats?.headBlock ?? 0
-  const rawView = useQueryValue('view', 'overview')
-  const legacyAtab = useQueryValue('atab', '')
-  // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are
-  // first-level views now, so those URLs land on the promoted tab.
-  const view = rawView === 'activity' && (legacyAtab === 'extrinsics' || legacyAtab === 'events') ? legacyAtab : rawView
   usePreloadedTab(tagTabCode, view)
   const activityCounts = useTagActivityCounts(tagId)
   const presence = usePositionsPresence({ kind: 'tag', tagId }, !!data)
@@ -236,7 +240,7 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
 
               <SectionBoundary label="This tab" resetKey={`${tagId}:${activeView}`}>
                 {activeView === 'balances' && (
-                <BalancesTreemap balances={balances} balanceHistory={balanceHistory}
+                <BalancesTreemap balances={balances} balanceHistory={balanceHistory} historyPending={historyPending}
                   refineWindow={(fromBlock, toBlock) => api.tagHistoryWindow(tagId, fromBlock, toBlock)} />
                 )}
 

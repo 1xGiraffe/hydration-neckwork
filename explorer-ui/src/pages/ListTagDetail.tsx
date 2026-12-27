@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { userApi, PUBLIC_LIST_TAG } from '../api/explorer'
 import { blockRangeForWindow } from '../utils/chartRefine'
 import { useListTag, useListTagActivityCounts, useListTagListCount, useListTagMembers, useListTagValueEvents, useMe, usePublicListTagList } from '../hooks/useUser'
@@ -61,7 +62,16 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
   const realListId = listSummary?.listId ?? listId
   // Only the list's owner edits its tags; the Edit link opens that tag's editor on the list page.
   const isOwner = !isPublic && !!session && !!listSummary && listSummary.owner.accountId === session.accountId
-  const { data, isLoading, isError } = useListTag(listId, tagId)
+  const rawView = useQueryValue('view', 'overview')
+  const legacyAtab = useQueryValue('atab', '')
+  // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are
+  // first-level views now, so those URLs land on the promoted tab.
+  const view = rawView === 'activity' && (legacyAtab === 'extrinsics' || legacyAtab === 'events') ? legacyAtab : rawView
+  // As on the account page: only the Balances treemap reads the per-asset balance
+  // history, so the other tabs ask for the detail without it. The need latches.
+  const [needBalanceHistory, setNeedBalanceHistory] = useState(view === 'balances')
+  if (view === 'balances' && !needBalanceHistory) setNeedBalanceHistory(true)
+  const { data, isLoading, isError, historyPending } = useListTag(listId, tagId, !needBalanceHistory)
   // The members as directory rows, requested alongside rather than inside the
   // tag's own payload so neither waits on the other.
   const memberRows = useListTagMembers(listId, tagId)
@@ -72,11 +82,6 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
   const now = useNow()
   const { data: stats } = useStats(!!data?.activeDcas?.length)
   const headBlock = stats?.headBlock ?? 0
-  const rawView = useQueryValue('view', 'overview')
-  const legacyAtab = useQueryValue('atab', '')
-  // Old links nested Extrinsics/Events under ?view=activity&atab=…; both are
-  // first-level views now, so those URLs land on the promoted tab.
-  const view = rawView === 'activity' && (legacyAtab === 'extrinsics' || legacyAtab === 'events') ? legacyAtab : rawView
   usePreloadedTab(tagTabCode, view)
   const activityCounts = useListTagActivityCounts(listId, tagId)
   const presence = usePositionsPresence({ kind: 'list-tag', listId, tagId }, !!data)
@@ -201,7 +206,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
 
               <SectionBoundary label="This tab" resetKey={`${listId}:${tagId}:${activeView}`}>
                 {activeView === 'balances' && (
-                <BalancesTreemap balances={balances} balanceHistory={balanceHistory}
+                <BalancesTreemap balances={balances} balanceHistory={balanceHistory} historyPending={historyPending}
                   refineWindow={(fromBlock, toBlock) => userApi.listTagHistoryWindow(listId, tagId, fromBlock, toBlock)} />
                 )}
 

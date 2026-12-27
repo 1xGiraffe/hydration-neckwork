@@ -3,7 +3,8 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { api, PUBLIC_LIST_TAG, userApi } from '../src/api/explorer'
-import { useAddressHistory, useAssetFilterOptions, useAssets } from '../src/hooks/useExplorerData'
+import { useAddressHistory, useAssetFilterOptions, useAssets, useTag } from '../src/hooks/useExplorerData'
+import { useListTag } from '../src/hooks/useUser'
 import { tokenFilterOptions } from '../src/components/Filters'
 import { mockSync } from './fixtures/mockApi'
 import type { AccountHistoryResponse, AssetFilterItem, AssetListItem } from '../src/types'
@@ -60,6 +61,20 @@ describe('narrowing is opt-in on the wire', () => {
     expect(urls.slice(3).map(url => url.split('?')[1])).toEqual(Array(3).fill('fromBlock=10&toBlock=20'))
     expect(urls.slice(3)).toEqual(urls.slice(0, 3).map(url => url.replace('&series=1', '')))
   })
+
+  it('asks for a tag without its balance history by one parameter, on both surfaces', async () => {
+    const fetchMock = stubFetch()
+    await api.tag('kraken')
+    await api.tagSeries('kraken')
+    await userApi.listTag(PUBLIC_LIST_TAG, 'tag-1')
+    await userApi.listTagSeries(PUBLIC_LIST_TAG, 'tag-1')
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
+      '/api/explorer/tag/kraken',
+      '/api/explorer/tag/kraken?series=1',
+      '/api/explorer/list-tag/tag-1',
+      '/api/explorer/list-tag/tag-1?series=1',
+    ])
+  })
 })
 
 describe('the two shapes of one endpoint get their own cache entries', () => {
@@ -81,6 +96,20 @@ describe('the two shapes of one endpoint get their own cache entries', () => {
     })).toEqual([
       ['address-history', ADDRESS, 'series'],
       ['address-history', ADDRESS, 'full'],
+    ])
+  })
+
+  it('keys a tag on the shape as well as the tag', () => {
+    expect(keysFor(() => {
+      useTag('kraken', true)
+      useTag('kraken')
+      useListTag(PUBLIC_LIST_TAG, 'tag-1', true)
+      useListTag(PUBLIC_LIST_TAG, 'tag-1')
+    })).toEqual([
+      ['tag', 'kraken', 'series'],
+      ['tag', 'kraken', 'full'],
+      ['list-tag', PUBLIC_LIST_TAG, 'tag-1', 'series'],
+      ['list-tag', PUBLIC_LIST_TAG, 'tag-1', 'full'],
     ])
   })
 

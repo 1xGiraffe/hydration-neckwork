@@ -363,6 +363,8 @@ export const api = {
   tagValueEvents: (tagId: string, from?: string, to?: string, signal?: AbortSignal) =>
     getJson<ValueEvent[]>(withQuery(`/explorer/tag/${seg(tagId)}/value-events`, { from, to }), signal),
   tag: (tagId: string, signal?: AbortSignal) => getJson<TagDetail>(`/explorer/tag/${seg(tagId)}`, signal),
+  // Everything of the detail but `balanceHistory`, which is most of a large tag's payload.
+  tagSeries: (tagId: string, signal?: AbortSignal) => getJson<TagDetail>(withQuery(`/explorer/tag/${seg(tagId)}`, { series: '1' }), signal),
   // Which PUBLIC list a shared tag link belongs to — the tag page's provenance
   // line, and the probe that tells a public list tag apart from an unknown id
   // for a viewer with no tag map of their own (anonymous, or simply not
@@ -563,6 +565,8 @@ export const userApi = {
   // a public list's tag opens to whoever holds a link to it.
   listTag: (listId: string, tagId: string, signal?: AbortSignal) =>
     authedJson<TagDetail>('GET', listTagPath(listId, tagId), undefined, signal),
+  listTagSeries: (listId: string, tagId: string, signal?: AbortSignal) =>
+    authedJson<TagDetail>('GET', withQuery(listTagPath(listId, tagId), { series: '1' }), undefined, signal),
   // Chart-zoom refinement over the list tag's member set (block window).
   listTagHistoryWindow: (listId: string, tagId: string, fromBlock: number, toBlock: number, signal?: AbortSignal) =>
     authedJson<AccountHistoryResponse>('GET', withQuery(listTagPath(listId, tagId, '/history'), { fromBlock, toBlock }), undefined, signal),

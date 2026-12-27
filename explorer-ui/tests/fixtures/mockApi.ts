@@ -1172,11 +1172,7 @@ function buildAddress(accountId: string): AddressDetail {
         limit: null },
     ],
     balanceHistory: [
-      ...balances.slice(0, 5).map(b => {
-        const tokens = Number(b.total) / 10 ** b.asset.decimals
-        const ser = series(b.asset.assetId * 17 + 3, 30, Math.max(tokens, 1))
-        return { asset: b.asset, current: tokens, points: ser.map((v, i) => ({ ts: tsAt(TIP - (29 - i) * 18000), blockHeight: TIP - (29 - i) * 18000, balance: v })) }
-      }),
+      ...balances.slice(0, 5).map(heldHistory),
       // A holding the fox has since exited: it has a balance history but no
       // current balance, so it appears only in the "historically held" rows.
       ...(a === A.fox ? [{
@@ -2954,12 +2950,13 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
     return { rows: members, total: members.length }
   } },
   { re: /^\/explorer\/tag\/([^/]+)\/volume-history$/, fn: (m, qs) => mockVolumeHistory(buildTagDetail().tradingVolumeUsd, decodeURIComponent(m[1]), qs) },
-  { re: /^\/explorer\/tag\/([^/]+)\/history$/, fn: () => { const d = buildTagDetail(); return { portfolioSeries: d.portfolioSeries ?? [], portfolioDates: d.portfolioDates ?? [], balanceHistory: d.balanceHistory ?? [] } } },
+  { re: /^\/explorer\/tag\/([^/]+)\/history$/, fn: (_m, qs) => { const d = buildTagDetail(); return { portfolioSeries: d.portfolioSeries ?? [], portfolioDates: d.portfolioDates ?? [], balanceHistory: qs.get('series') === '1' ? [] : d.balanceHistory ?? [] } } },
   { re: /^\/explorer\/tag\/([^/]+)\/value-events$/, fn: () => [] as ValueEvent[] },
   { re: /^\/explorer\/tag\/([^/]+)\/votes$/, fn: () => [] },
   { re: /^\/explorer\/tag\/([^/]+)\/votes-by-referendum$/, fn: () => ({ rows: [], total: 0, complete: true }) satisfies VotesByReferendumPage },
   // One path segment only, like the address catch-all above.
-  { re: /^\/explorer\/tag\/([^/]+)$/, fn: () => buildTagDetail() },
+  // `series=1` leaves out the balance history the Balances treemap reads, as the api does.
+  { re: /^\/explorer\/tag\/([^/]+)$/, fn: (_m, qs) => { const d = buildTagDetail(); return qs.get('series') === '1' ? { ...d, balanceHistory: [] } : d } },
   {
     re: /^\/explorer\/search$/, fn: (_m, qs) => {
       const q = (qs.get('q') ?? '').trim(); const out: SearchResult[] = []
@@ -3133,6 +3130,13 @@ export function mockIceSolution(): IceSolutionPanel {
 
 /* ---------- tag detail + volume history ---------- */
 // The system tag page's detail ('kraken' answers for any tag id).
+// A holding's balance history up to its current amount.
+function heldHistory({ asset, total }: { asset: AssetRef; total: string }) {
+  const current = Number(total) / 10 ** asset.decimals
+  const ser = series(asset.assetId * 17 + 3, 30, Math.max(current, 1))
+  return { asset, current, points: ser.map((v, i) => ({ ts: tsAt(TIP - (29 - i) * 18000), blockHeight: TIP - (29 - i) * 18000, balance: v })) }
+}
+
 function buildTagDetail(): TagDetail {
   const members = [A.krakenEvm, A.krakenSub]
   const balances = ASSETS.slice(0, 5).map((as, i) => {
@@ -3147,7 +3151,7 @@ function buildTagDetail(): TagDetail {
   const portfolioUsd = balances.reduce((s, b) => s + (b.valueUsd ?? 0), 0)
   const built = buildAddress(A.krakenEvm.accountId)
   const moneyMarket = built.moneyMarket.map(p => p.defiSimSupported ? { ...p, simAccount: A.krakenEvm.address } : p)
-  return { tagId: 'kraken', name: 'Kraken', color: '#7b6cf6', note: 'Exchange — hot + deposit wallets', icon: '/tag-icons/kraken.jpg', members, balances, portfolioUsd, tradingVolumeUsd: portfolioUsd * 24, liquidationVolumeUsd: portfolioUsd * 0.08, moneyMarket, liquidityPositions: built.liquidityPositions ?? [], activeDcas: built.activeDcas ?? [], portfolioSeries: series(77, 52, portfolioUsd), balanceHistory: built.balanceHistory ?? [] } satisfies TagDetail
+  return { tagId: 'kraken', name: 'Kraken', color: '#7b6cf6', note: 'Exchange — hot + deposit wallets', icon: '/tag-icons/kraken.jpg', members, balances, portfolioUsd, tradingVolumeUsd: portfolioUsd * 24, liquidationVolumeUsd: portfolioUsd * 0.08, moneyMarket, liquidityPositions: built.liquidityPositions ?? [], activeDcas: built.activeDcas ?? [], portfolioSeries: series(77, 52, portfolioUsd), balanceHistory: balances.map(heldHistory) } satisfies TagDetail
 }
 
 // A scope's trading volume on weekly buckets ending at the tip. The buckets sum
