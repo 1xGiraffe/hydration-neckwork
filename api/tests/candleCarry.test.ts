@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { carryCandleOpens, compareDecimalText, priorCloseFallbackSql, priorCloseSql, queryOHLCV, INTERVAL_VIEW_MAP, type OHLCVInterval } from '../src/services/ohlcvService.ts'
+import { carryCandleOpens, compareDecimalText, PRIOR_LOOKBACK_DAYS, priorCloseFallbackSql, queryOHLCV, INTERVAL_VIEW_MAP, type OHLCVInterval } from '../src/services/ohlcvService.ts'
 import { carryReadStart, queryPairCandles, queryUsdQuotedRouteCandles, readCarriedBefore } from '../src/services/crossPair.ts'
 
 // THE CARRY RULE (ohlcvService.carryCandleOpens): prices are written only in blocks
@@ -85,23 +85,22 @@ function fakeClient(rows: unknown[]) {
 // Live rows of apyUSD (asset 46), 2026-10-05: no price change from 19:00:00 to
 // 19:00:41; a buy at 19:00:42 (block 15,437,388) moved it to 1.409095. The 18:55
 // candle closed at 1.407545022713, which is the price at 19:00:00.
+const APYUSD_BEFORE = { asset_id: 46, interval_start: '2026-10-05 18:55:00', open: '1.407544', high: '1.407546', low: '1.407543', close: '1.407545022713', volume_buy: '0', volume_sell: '0', volume_total: '0' }
 const APYUSD_VIEW = [
-  { asset_id: 46, interval_start: '2026-10-05 19:00:00', open: '1.409094503961', high: '1.409104507633', low: '1.409094503961', close: '1.409104507633', volume_buy: '3330.648444662454', volume_sell: '0', volume_total: '3330.648444662454', prior_close: '1.407545022713' },
-  { asset_id: 46, interval_start: '2026-10-05 19:05:00', open: '1.409104507719', high: '1.409112331069', low: '1.409102364388', close: '1.40911131616', volume_buy: '0', volume_sell: '0', volume_total: '0', prior_close: '1.407545022713' },
-  { asset_id: 46, interval_start: '2026-10-05 19:10:00', open: '1.40911131629', high: '1.409122674728', low: '1.409110937532', close: '1.409120777151', volume_buy: '0', volume_sell: '0', volume_total: '0', prior_close: '1.407545022713' },
+  { asset_id: 46, interval_start: '2026-10-05 19:00:00', open: '1.409094503961', high: '1.409104507633', low: '1.409094503961', close: '1.409104507633', volume_buy: '3330.648444662454', volume_sell: '0', volume_total: '3330.648444662454' },
+  { asset_id: 46, interval_start: '2026-10-05 19:05:00', open: '1.409104507719', high: '1.409112331069', low: '1.409102364388', close: '1.40911131616', volume_buy: '0', volume_sell: '0', volume_total: '0' },
+  { asset_id: 46, interval_start: '2026-10-05 19:10:00', open: '1.40911131629', high: '1.409122674728', low: '1.409110937532', close: '1.409120777151', volume_buy: '0', volume_sell: '0', volume_total: '0' },
 ]
 
 describe('queryOHLCV (every USD candle surface)', () => {
   it('regression: apyUSD 2026-10-05 19:00 opens at the 18:55 close, not at the 19:00:42 change', async () => {
-    const client = fakeClient(APYUSD_VIEW)
+    const client = fakeClient([{ ...APYUSD_BEFORE, interval_start: '2026-10-05 18:50:00', close: '1.3' }, APYUSD_BEFORE, ...APYUSD_VIEW])
     const out = await queryOHLCV(client as never, { assetId: 46, startTime: new Date('2026-10-05T19:00:00Z'), endTime: new Date('2026-10-05T19:10:00Z'), interval: '5min' })
     expect(out.map(r => [r.interval_start, r.open, r.high, r.low, r.close])).toEqual([
       ['2026-10-05 19:00:00', '1.407545022713', '1.409104507633', '1.407545022713', '1.409104507633'],
       ['2026-10-05 19:05:00', '1.409104507633', '1.409112331069', '1.409102364388', '1.40911131616'],
       ['2026-10-05 19:10:00', '1.40911131616', '1.409122674728', '1.409110937532', '1.409120777151'],
     ])
-    // The carried close is the read's own business: it never reaches a caller's row.
-    expect(out.every(r => !('prior_close' in r))).toBe(true)
     // Volumes are untouched.
     expect(out[0].volume_total).toBe('3330.648444662454')
   })
@@ -113,26 +112,36 @@ describe('queryOHLCV (every USD candle surface)', () => {
     const { query, params } = client.seen[0]!
     expect(query.startsWith('-- data:assets:candles\n')).toBe(true)
     expect(query).toContain('FROM price_data.ohlc_5min_query(asset_id={asset_id:UInt32}')
-    expect(query).toContain(' AS prior_close FROM ')
-    expect(params).toEqual({ asset_id: 46, start_time: '2026-10-05 19:00:00', end_time: '2026-10-05 19:10:00' })
+    // The read starts a lookback before the window.
+    expect(params).toEqual({ asset_id: 46, start_time: '2026-10-04 19:00:00', end_time: '2026-10-05 19:10:00' })
   })
 
   it('keeps the first candle\'s own open when the asset has no price before the window', async () => {
-    const client = fakeClient([{ ...APYUSD_VIEW[0], prior_close: null }])
+    const client = fakeClient([APYUSD_VIEW[0]])
     const [first] = await queryOHLCV(client as never, { assetId: 46, startTime: new Date('2026-10-05T19:00:00Z'), endTime: new Date('2026-10-05T19:00:00Z'), interval: '5min' })
     expect(first.open).toBe('1.409094503961')
   })
-})
 
-describe('priorCloseSql / priorCloseFallbackSql', () => {
-  const tableOf = (iv: OHLCVInterval) => `price_data.${INTERVAL_VIEW_MAP[iv].replace(/_query$/, '')}`
-  it('first look: the interval\'s own table over a bounded lookback before the window', () => {
-    const lookback: Record<OHLCVInterval, string> = { '5min': '1 DAY', '15min': '1 DAY', '30min': '1 DAY', '1h': '1 DAY', '4h': '1 DAY', '1d': '31 DAY', '1w': '35 DAY', '1M': '62 DAY' }
-    for (const iv of Object.keys(INTERVAL_VIEW_MAP) as OHLCVInterval[]) {
-      expect(priorCloseSql(iv)).toBe(`(SELECT argMaxOrNull(c, t) FROM (SELECT interval_start AS t, argMaxMerge(close_state) AS c FROM ${tableOf(iv)} WHERE asset_id = {asset_id:UInt32} AND interval_start >= {start_time:DateTime} - INTERVAL ${lookback[iv]} AND interval_start < {start_time:DateTime} GROUP BY t))`)
-    }
+  it('answers an empty window with nothing, whatever stands before it', async () => {
+    const client = fakeClient([APYUSD_BEFORE])
+    expect(await queryOHLCV(client as never, { assetId: 46, startTime: new Date('2026-10-05T19:00:00Z'), endTime: new Date('2026-10-05T19:10:00Z'), interval: '5min' })).toEqual([])
+    expect(client.seen).toHaveLength(1)
   })
 
+  it('looks back by the interval, and never before the epoch', async () => {
+    expect(PRIOR_LOOKBACK_DAYS).toEqual({ '5min': 1, '15min': 1, '30min': 1, '1h': 1, '4h': 1, '1d': 31, '1w': 35, '1M': 62 })
+    const start = async (startTime: string, interval: OHLCVInterval) => {
+      const client = fakeClient([])
+      await queryOHLCV(client as never, { assetId: 5, startTime: new Date(startTime), endTime: new Date('2026-10-05T00:00:00Z'), interval })
+      return client.seen[0]!.params.start_time
+    }
+    expect(await start('2026-10-01T00:00:00Z', '1M')).toBe('2026-07-31 00:00:00')
+    expect(await start('1970-01-05T00:00:00Z', '1w')).toBe('1970-01-01 00:00:00')
+  })
+})
+
+describe('priorCloseFallbackSql', () => {
+  const tableOf = (iv: OHLCVInterval) => `price_data.${INTERVAL_VIEW_MAP[iv].replace(/_query$/, '')}`
   it('second look: sub-day reads the day candles before the start\'s day; longer intervals their own prefix', () => {
     for (const iv of ['5min', '15min', '30min', '1h', '4h'] as const) {
       expect(priorCloseFallbackSql(iv)).toContain('FROM price_data.ohlc_1d WHERE asset_id = {asset_id:UInt32} AND interval_start < toStartOfDay({start_time:DateTime}) GROUP BY t')
@@ -144,7 +153,6 @@ describe('priorCloseSql / priorCloseFallbackSql', () => {
 
   it('never walks the key backwards with ORDER BY … DESC LIMIT (AGENTS.md)', () => {
     for (const iv of Object.keys(INTERVAL_VIEW_MAP) as OHLCVInterval[]) {
-      expect(priorCloseSql(iv)).not.toMatch(/ORDER BY|LIMIT/i)
       expect(priorCloseFallbackSql(iv)).not.toMatch(/ORDER BY|LIMIT/i)
     }
   })
@@ -154,7 +162,7 @@ describe('priorCloseSql / priorCloseFallbackSql', () => {
     const client = {
       query: vi.fn(async ({ query }: { query: string }) => {
         seen.push(query)
-        if (query.includes('AS prior_close FROM price_data.ohlc_5min_query(')) return { json: async () => APYUSD_VIEW.map(r => ({ ...r, prior_close: null })) }
+        if (query.includes('FROM price_data.ohlc_5min_query(')) return { json: async () => APYUSD_VIEW }
         return { json: async () => [{ prior_close: '1.4' }] }
       }),
     }
@@ -163,7 +171,7 @@ describe('priorCloseSql / priorCloseFallbackSql', () => {
     expect(seen).toHaveLength(2)
     expect(seen[1]!.startsWith('-- x:prior\n')).toBe(true)
     // Found in the lookback: one read. An empty window: one read.
-    const one = fakeClient(APYUSD_VIEW)
+    const one = fakeClient([APYUSD_BEFORE, ...APYUSD_VIEW])
     await queryOHLCV(one as never, { assetId: 46, startTime: new Date('2026-10-05T19:00:00Z'), endTime: new Date('2026-10-05T19:10:00Z'), interval: '5min' })
     const none = fakeClient([])
     await queryOHLCV(none as never, { assetId: 46, startTime: new Date('2026-10-05T19:00:00Z'), endTime: new Date('2026-10-05T19:10:00Z'), interval: '5min' })
@@ -230,17 +238,19 @@ describe('pair candles carry over the finished series', () => {
 
   it('a USD-pegged quote in route mode is one series: USD candles carried from the lookback, priceSource kept', async () => {
     const usd = [
-      { asset_id: 5, ...crossRow(T0 - 300, '4.5', '4.6', '4.4', '4.55'), prior_close: '4.49' },
-      { asset_id: 5, ...crossRow(T0, '4.6', '4.62', '4.6', '4.61'), prior_close: '4.49' },
+      { asset_id: 5, ...crossRow(T0 - 90_000, '4.4', '4.5', '4.4', '4.49') },
+      { asset_id: 5, ...crossRow(T0 - 300, '4.5', '4.6', '4.4', '4.55') },
+      { asset_id: 5, ...crossRow(T0, '4.6', '4.62', '4.6', '4.61') },
     ]
     const client = pairClient([], usd)
     const out = await queryUsdQuotedRouteCandles(client as never, { baseId: 5, quoteId: 10, startTime: new Date(T0 * 1000), endTime: new Date((T0 + 300) * 1000), interval: '5min' })
     expect(out).toHaveLength(1)
     expect(out[0]).toMatchObject({ intervalStart: T0, open: '4.55', high: '4.62', low: '4.55', close: '4.61', volumeTotal: '1' })
     expect(out[0].priceSource).toMatch(/^usd-ratio/)
-    // The USD view's inclusive end is one second short of the half-open window end.
+    // The USD view's inclusive end is one second short of the half-open window end; its
+    // read starts a further lookback before the pair's own.
     const view = client.seen.find(s => s.query.includes('_query(asset_id='))!
-    expect(view.params).toMatchObject({ start_time: '2026-10-04 19:00:00', end_time: '2026-10-05 19:04:59' })
+    expect(view.params).toMatchObject({ start_time: '2026-10-03 19:00:00', end_time: '2026-10-05 19:04:59' })
   })
 })
 

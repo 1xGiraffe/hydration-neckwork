@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
+import { PRIOR_LOOKBACK_DAYS } from '../../src/services/ohlcvService.ts'
 
 // Contract tests for GET /v1/prices/pair. The candle views are parameterised
 // ClickHouse views, so the fake client dispatches on the view name and the
@@ -149,6 +150,10 @@ afterAll(async () => {
 
 const WINDOW = 'from=2026-06-24T00:00:00Z&to=2026-06-24T02:00:00Z'
 
+/** Where the USD candle read of a window from `day` starts: a lookback before it, for the close carried in. */
+const lookback = (day: string, interval: '1d' | '1w') =>
+  new Date(Date.parse(day) - PRIOR_LOOKBACK_DAYS[interval] * 86_400_000).toISOString().slice(0, 19).replace('T', ' ')
+
 describe('GET /v1/prices/pair', () => {
   it('serves the base asset\'s own candles when the quote is USD-pegged', async () => {
     const res = await app.inject(`/v1/prices/pair?assetIn=5&assetOut=10&bucket=1h&${WINDOW}`)
@@ -212,14 +217,14 @@ describe('GET /v1/prices/pair', () => {
   })
 
   it('never returns a bucket that has not closed yet', async () => {
-    const future = new Date(Date.now() + 3 * 3_600_000)
-    const openBucket = `${future.toISOString().slice(0, 10)} ${String(future.getUTCHours()).padStart(2, '0')}:00:00`
+    const hour = (offset: number) => `${new Date(Date.now() + offset * 3_600_000).toISOString().slice(0, 13).replace('T', ' ')}:00:00`
     const probe = fakeClient({
       candles: {
         5: [
-          ...DOT_CANDLES,
+          { ...DOT_CANDLES[0]!, interval_start: hour(-4) },
+          { ...DOT_CANDLES[1]!, interval_start: hour(-3) },
           // A bucket whose end is in the future: partial by construction.
-          { asset_id: 5, interval_start: openBucket, open: '9.000000000000', high: '9.000000000000', low: '9.000000000000', close: '9.000000000000', volume_buy: '0', volume_sell: '0', volume_total: '0' },
+          { asset_id: 5, interval_start: hour(3), open: '9.000000000000', high: '9.000000000000', low: '9.000000000000', close: '9.000000000000', volume_buy: '0', volume_sell: '0', volume_total: '0' },
         ],
       },
     })
@@ -276,7 +281,7 @@ describe('GET /v1/prices/pair', () => {
       expect(res.statusCode).toBe(200)
       expect(res.json().items.map((c: { timestamp: string }) => c.timestamp)).toEqual(['2026-08-03T00:00:00.000Z'])
       const weekly = probe.seen.find(s => s.query.includes('price_data.ohlc_1w_query('))
-      expect([weekly?.params.start_time, weekly?.params.end_time]).toEqual(['2026-08-03 00:00:00', '2026-08-03 00:00:00'])
+      expect([weekly?.params.start_time, weekly?.params.end_time]).toEqual([lookback('2026-08-03', '1w'), '2026-08-03 00:00:00'])
     } finally {
       await app2.close()
     }
@@ -291,7 +296,7 @@ describe('GET /v1/prices/pair', () => {
       const res = await app2.inject('/v1/prices/pair?assetIn=5&assetOut=10&bucket=1w&from=2026-07-29T12:00:00Z&to=2026-08-05T12:00:00Z')
       expect(res.statusCode).toBe(200)
       const weekly = probe.seen.find(s => s.query.includes('price_data.ohlc_1w_query('))
-      expect([weekly?.params.start_time, weekly?.params.end_time]).toEqual(['2026-07-27 00:00:00', '2026-08-03 00:00:00'])
+      expect([weekly?.params.start_time, weekly?.params.end_time]).toEqual([lookback('2026-07-27', '1w'), '2026-08-03 00:00:00'])
     } finally {
       await app2.close()
     }
@@ -491,7 +496,7 @@ describe('GET /v1/prices/pair', () => {
       const ordered = await app2.inject('/v1/prices/pair?assetIn=5&assetOut=10&bucket=1d&from=2026-06-25T04:00:00Z&to=2026-06-25T20:00:00Z')
       expect(ordered.statusCode).toBe(200)
       const daily = probe.seen.find(s => s.query.includes('price_data.ohlc_1d_query('))
-      expect([daily?.params.start_time, daily?.params.end_time]).toEqual(['2026-06-25 00:00:00', '2026-06-25 00:00:00'])
+      expect([daily?.params.start_time, daily?.params.end_time]).toEqual([lookback('2026-06-25', '1d'), '2026-06-25 00:00:00'])
     } finally {
       await app2.close()
     }

@@ -23,41 +23,31 @@ export type OHLCVInterval = keyof typeof INTERVAL_VIEW_MAP
 export const toClickHouseDateTime = chDateTime
 
 /**
- * How far back the window's own read looks for the close carried into its first
- * candle: within a monthly partition or two of the interval's table, so the common
- * case costs a granule or two (measured: an unbounded day-candle prefix read ~46k
- * rows on every request, the bounded one 8k).
+ * How far before its window a candle read starts, to find the close carried into the
+ * first candle: within a monthly partition or two of the interval's table, so the
+ * common case costs a granule or two (measured: an unbounded day-candle prefix read
+ * ~46k rows on every request, the bounded one 8k).
  */
-const PRIOR_LOOKBACK: Record<OHLCVInterval, string> = {
-  '5min': 'INTERVAL 1 DAY', '15min': 'INTERVAL 1 DAY', '30min': 'INTERVAL 1 DAY', '1h': 'INTERVAL 1 DAY', '4h': 'INTERVAL 1 DAY',
-  '1d': 'INTERVAL 31 DAY', '1w': 'INTERVAL 35 DAY', '1M': 'INTERVAL 62 DAY',
+export const PRIOR_LOOKBACK_DAYS: Record<OHLCVInterval, number> = {
+  '5min': 1, '15min': 1, '30min': 1, '1h': 1, '4h': 1, '1d': 31, '1w': 35, '1M': 62,
 }
 
 const tableOf = (interval: OHLCVInterval) => `price_data.${INTERVAL_VIEW_MAP[interval].replace(/_query$/, '')}`
 const newestCloseSql = (table: string, where: string) =>
   `(SELECT argMaxOrNull(c, t) FROM (SELECT interval_start AS t, argMaxMerge(close_state) AS c FROM ${table} WHERE asset_id = {asset_id:UInt32} AND ${where} GROUP BY t))`
 
-/**
- * The close carried into the first candle of a window: the close of the newest
- * candle that STARTS before `start_time` — i.e. the last price written before the
- * first bucket the view can return (a bucket straddling `start_time` is not
- * returned, and no bucket lies between its start and the next one's).
- *
- * This is the bounded first look, read beside the window in one query: the
- * interval's own table over PRIOR_LOOKBACK before `start_time`, on the asset-first
- * primary key, never a key-DESC LIMIT (AGENTS.md). Exact whenever it finds a candle
- * (the newest one before the window is the newest one, period); NULL when the asset
- * printed nothing in the lookback, and only then does priorCloseFallbackSql run.
- */
-export function priorCloseSql(interval: OHLCVInterval): string {
-  return newestCloseSql(tableOf(interval), `interval_start >= {start_time:DateTime} - ${PRIOR_LOOKBACK[interval]} AND interval_start < {start_time:DateTime}`)
-}
-
 /** Intervals that tile the day: no bucket of one of these straddles midnight. */
 const SUB_DAY_INTERVALS: ReadonlySet<OHLCVInterval> = new Set(['5min', '15min', '30min', '1h', '4h'])
 
 /**
- * The second look, for an asset that printed nothing in the lookback (a stale feed,
+ * The close carried into the first candle of a window is the close of the newest candle
+ * that STARTS before `start_time` — the last price written before the first bucket the
+ * window can hold (a bucket straddling `start_time` is not returned, and no bucket lies
+ * between its start and the next one's). The window's own read starts
+ * PRIOR_LOOKBACK_DAYS earlier and finds it there: exact whenever it finds a candle (the
+ * newest one before the window is the newest one, period).
+ *
+ * This is the second look, for an asset that printed nothing in the lookback (a stale feed,
  * or a window starting before the asset's first price): the whole asset prefix
  * before the window, never a key-DESC LIMIT. Sub-day intervals read it from the day
  * candles before the start's own day — exact, because these intervals tile the day:
@@ -72,9 +62,6 @@ export function priorCloseFallbackSql(interval: OHLCVInterval): string {
     : `SELECT ${newestCloseSql(tableOf(interval), 'interval_start < {start_time:DateTime}')} AS prior_close`
 }
 
-/** A view row plus the close carried into the window (see priorCloseSql); null at a series start. */
-type OHLCVRow = OHLCVCandle & { prior_close: string | null }
-
 export async function queryOHLCV(
   client: ClickHouseClient,
   // `tag` is the calling surface's own SQL marker (the `-- data:…` convention), so
@@ -85,13 +72,14 @@ export async function queryOHLCV(
   const viewName = INTERVAL_VIEW_MAP[options.interval]
   const startTime = toClickHouseDateTime(options.startTime)
   const endTime = toClickHouseDateTime(options.endTime)
+  // DateTime starts at the epoch: an earlier bound would wrap around to its far end.
+  const readStart = new Date(Math.max(0, options.startTime.getTime() - PRIOR_LOOKBACK_DAYS[options.interval] * 86_400_000))
   const result = await client.query({
-    // The carried close rides on every row as one scalar subquery, so the window
-    // and the price in force before it are one read (and one query_log row).
-    query: `${options.tag ? `-- ${options.tag}\n` : ''}SELECT *, ${priorCloseSql(options.interval)} AS prior_close FROM price_data.${viewName}(asset_id={asset_id:UInt32}, start_time={start_time:DateTime}, end_time={end_time:DateTime})`,
+    // The window and the candles its carried close is looked for in, as one read.
+    query: `${options.tag ? `-- ${options.tag}\n` : ''}SELECT * FROM price_data.${viewName}(asset_id={asset_id:UInt32}, start_time={start_time:DateTime}, end_time={end_time:DateTime})`,
     query_params: {
       asset_id: options.assetId,
-      start_time: startTime,
+      start_time: toClickHouseDateTime(readStart),
       end_time: endTime,
     },
     // The OHLCV columns are Decimal(38,12). ClickHouse renders decimals as bare JSON
@@ -100,15 +88,19 @@ export async function queryOHLCV(
     // its last digit before any consumer sees it. Quoting them makes the declared type
     // true and keeps the exact value available to callers that do integer arithmetic
     // on it; candleToResponse's parseFloat is unaffected.
-    clickhouse_settings: { output_format_json_quote_decimals: 1 },
+    //
+    // One asset's candles are a few granules: more threads cost more than they read.
+    clickhouse_settings: { output_format_json_quote_decimals: 1, max_threads: 1 },
     format: 'JSONEachRow',
   })
-  const rows = await result.json<OHLCVRow>()
-  const candles = rows.map(({ prior_close: _prior, ...candle }) => candle)
-  let prior = rows[0]?.prior_close ?? null
+  // In bucket order (the view's), so the last row before the window is the newest one.
+  const rows = await result.json<OHLCVCandle>()
+  const first = rows.findIndex(row => row.interval_start >= startTime)
+  const candles = first < 0 ? [] : rows.slice(first)
+  let prior = first > 0 ? rows[first - 1]!.close : null
   // Nothing in the bounded lookback: one more read, only for a window that has
   // candles to carry into (see priorCloseFallbackSql).
-  if (rows.length && prior == null) {
+  if (candles.length && prior == null) {
     const res = await client.query({
       query: `${options.tag ? `-- ${options.tag}:prior\n` : ''}${priorCloseFallbackSql(options.interval)}`,
       query_params: { asset_id: options.assetId, start_time: startTime },

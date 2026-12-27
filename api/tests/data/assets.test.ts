@@ -150,8 +150,9 @@ describe('GET /v1/assets/:id/candles', () => {
     app = await freshDataApp(marketsClient([
       query => (query.includes('-- data:assets:candles')
         ? [
-            { interval_start: '2026-08-01 00:00:00', open: '3.1', high: '3.5', low: '3.1', close: '3.4', volume_buy: '0', volume_sell: '0', volume_total: '0', prior_close: '3.0' },
-            { interval_start: '2026-08-01 03:00:00', open: '3.6', high: '3.7', low: '3.6', close: '3.65', volume_buy: '0', volume_sell: '0', volume_total: '0', prior_close: '3.0' },
+            { interval_start: '2026-07-31 22:00:00', open: '2.9', high: '3.0', low: '2.9', close: '3.0', volume_buy: '0', volume_sell: '0', volume_total: '0' },
+            { interval_start: '2026-08-01 00:00:00', open: '3.1', high: '3.5', low: '3.1', close: '3.4', volume_buy: '0', volume_sell: '0', volume_total: '0' },
+            { interval_start: '2026-08-01 03:00:00', open: '3.6', high: '3.7', low: '3.6', close: '3.65', volume_buy: '0', volume_sell: '0', volume_total: '0' },
           ]
         : undefined),
     ]))
