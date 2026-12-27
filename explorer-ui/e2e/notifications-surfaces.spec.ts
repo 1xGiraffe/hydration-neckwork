@@ -205,20 +205,23 @@ test('the account page subscribes to that address\'s activity', async ({ page, u
   const target = posted[0].params.target as { kind: string; address: string }
   expect(target.kind).toBe('address')
   expect(target.address).toMatch(/^([1-9A-HJ-NP-Za-km-z]{46,50}|0x[0-9a-fA-F]{40})$/)
-  expect(posted[0].name).toMatch(/^Activity of /)
+  // No name is sent: the server describes the rule, from the account it resolves.
+  expect(posted[0]).not.toHaveProperty('name')
 })
 
-test('the security page subscribes to safety actions from beside the timeline', async ({ page, userMock }) => {
+test('the security page subscribes to every security event from beside its title', async ({ page, userMock }) => {
   await seedSession(page, userMock)
   const posted = await captureCreatedRules(page)
 
   await page.goto('/security')
-  const row = page.locator('.sec-title-row', { hasText: 'Latest safety action' })
-  const notify = row.getByRole('button', { name: 'Get notified' })
-  await expect(notify).toHaveAttribute('title', 'Alert me on every circuit breaker, pause, freeze and lockdown')
+  // One place to subscribe, for the whole page.
+  const notify = page.getByRole('main').getByRole('button', { name: 'Get notified' })
+  await expect(notify).toHaveCount(1)
+  await expect(page.locator('.sec-page-title-row').getByRole('button', { name: 'Get notified' })).toBeVisible()
+  await expect(notify).toHaveAttribute('title', 'Alert me on every circuit breaker, pause, freeze, lockdown, and Wormhole backing or rate-limit event')
   await notify.click()
 
-  await expect.poll(() => posted).toEqual([{ kind: 'safety', params: {}, name: 'Safety actions' }])
+  await expect.poll(() => posted).toEqual([{ kind: 'safety', params: {}, name: 'Security' }])
 })
 
 // A referendum page offers no alert of its own: there is no per-referendum or
@@ -261,10 +264,10 @@ test('the activity filters offer a Notify button only once they express a real a
   await expect(notify).toBeVisible()
   await notify.click()
 
+  // …and no name: the server words the rule, with the token's own symbol.
   await expect.poll(() => posted).toEqual([{
     kind: 'large-trade',
     params: { assetId: 0, minUsd: 25_000 },
-    name: 'Trades over $25k on asset 0',
   }])
 
   // The same two filters on the transfer tab are a large-transfer rule — the
@@ -278,7 +281,6 @@ test('the activity filters offer a Notify button only once they express a real a
   expect(posted[1]).toEqual({
     kind: 'large-transfer',
     params: { assetId: 0, minUsd: 25_000 },
-    name: 'Transfers over $25k of asset 0',
   })
 
   // A tab with no trigger kind behind it hides the button rather than
@@ -312,6 +314,7 @@ test('logged out, a surface button parks the alert, logs in, creates it and land
   // not a second instance) takes the place of the alert dialog.
   await expect.poll(() => page.evaluate(key => window.localStorage.getItem(key), PENDING_NOTIFICATION_KEY))
     .toBe(JSON.stringify({ kind: 'price', params: { assetId: 0, direction: 'above', price: HDX_PRICE }, name: 'HDX price' }))
+  await expect(page.locator('.dialog-head h2', { hasText: 'Price alert' })).toHaveCount(0)
   await expect(page.locator('.dialog-head h2')).toHaveText('Sign in with your wallet')
   expect(posted).toEqual([])
 
@@ -376,6 +379,7 @@ test('the handoff refreshes the page it lands on even when the first overview fe
   await page.goto('/hdx?view=token')
   await page.locator('.notify-actions').getByRole('button', { name: 'Price alert' }).click()
   await page.locator('.dialog').getByRole('button', { name: 'Sign in to save this alert' }).click()
+  await expect(page.locator('.dialog-head h2', { hasText: 'Price alert' })).toHaveCount(0)
   await expect(page.locator('.dialog-head h2')).toHaveText('Sign in with your wallet')
   await page.locator('.wallet-tile', { hasText: 'Polkadot{.js}' }).click()
 
@@ -483,7 +487,6 @@ test('a tag page subscribes to everything anyone in the tag does', async ({ page
   await expect.poll(() => posted).toEqual([{
     kind: 'account-activity',
     params: { target: { kind: 'tag', tagId: 'kraken' } },
-    name: 'Activity of Kraken',
   }])
   // Subscribed state is read back off the rule, on the page that made it.
   await expect(page.locator('.ext-link-row').getByRole('button', { name: 'Alerting ✓' })).toBeVisible()
