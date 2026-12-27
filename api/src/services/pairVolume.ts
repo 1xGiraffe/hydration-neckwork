@@ -180,7 +180,6 @@ export interface PairVolumeBucket {
 
 interface VolumeRow { t: number | string; v: string; v_lo_in: string; a_lo: string; a_hi: string }
 interface LiveRow extends VolumeRow { asset_lo: number | string; asset_hi: number | string }
-interface LiveTail { from: number; rows: LiveRow[] }
 
 /** How far behind the price head the live tail reaches: the fold keeps up within an hour or two; past this the gap is left unfilled rather than scanned. */
 export const LIVE_TAIL_MAX_SECONDS = 4 * 3_600
@@ -292,16 +291,25 @@ export async function settledVolumeHead(client: ClickHouseClient, settled: Price
  */
 export interface PairVolumeHead extends PriceHead { settled?: { block: number; time?: number } }
 
+const tailKey = (head: PairVolumeHead): string =>
+  `h${head.block}${head.settled ? `:s${head.settled.block}${head.settled.time == null ? '' : `-${head.settled.time}`}` : ''}`
+
+/** Where the live tail of a head starts and the stored rows end. */
+function liveTailStart(client: ClickHouseClient, head: PairVolumeHead): Promise<number> {
+  return cached(`pair-volume:tail-start:${tailKey(head)}`, 30_000, async () =>
+    Math.max(await storedThrough(client, head.time), tailReach(head.time)))
+}
+
 /**
- * Every pair's volume past the fold's last hour, up to the head block's time —
- * one build per head shared by every pair read at that head (the fold is
- * hourly, so this is normally under an hour of legs; never more than
- * LIVE_TAIL_MAX_SECONDS).
+ * Every pair's volume from `from` (liveTailStart), past the fold's last hour, up to
+ * the head block's time — one build per head shared by every pair read at that head
+ * (the fold is hourly, so this is normally under an hour of legs; never more than
+ * LIVE_TAIL_MAX_SECONDS). The key holds the start, so a tail always begins where its
+ * reader's stored rows end.
  */
-function liveTail(client: ClickHouseClient, head: PairVolumeHead): Promise<LiveTail> {
-  return cached(`pair-volume:tail:h${head.block}${head.settled ? `:s${head.settled.block}${head.settled.time == null ? '' : `-${head.settled.time}`}` : ''}`, 30_000, async () => {
-    const from = Math.max(await storedThrough(client, head.time), tailReach(head.time))
-    if (from > head.time) return { from, rows: [] }
+async function liveTailRows(client: ClickHouseClient, head: PairVolumeHead, from: number): Promise<LiveRow[]> {
+  if (from > head.time) return []
+  return cached(`pair-volume:tail:${tailKey(head)}:f${from}`, 30_000, async () => {
     const res = await client.query({
       query: `-- pair-volume:tail
 SELECT asset_lo, asset_hi, toUnixTimestamp(interval_start) AS t, toString(volume_usd) AS v, toString(volume_lo_in_usd) AS v_lo_in,
@@ -315,7 +323,7 @@ ${pairVolumeRowsSql(
       query_params: { from, to: head.time },
       format: 'JSONEachRow',
     })
-    return { from, rows: await res.json<LiveRow>() }
+    return res.json<LiveRow>()
   })
 }
 
@@ -352,13 +360,16 @@ export async function queryPairVolume(
       quote: prev.quote + (baseIsLo ? aHi : aLo),
     })
   }
-  const tail = options.head ? await liveTail(client, options.head) : null
   // The stored rows end where the tail starts, so no trade is counted twice — and
-  // a window starting at or after the tail's start has none to read. Their reads
-  // are over 5-minute starts: a bucket starting at toSec runs at most a month
-  // further. `hour` is the start's own hour and the partition key: bounding it too is
-  // what keeps the read off every other month's parts.
-  if (!tail || options.fromSec < tail.from) {
+  // a window starting at or after the tail's start has none to read. Both need only
+  // that start, so they are read side by side. The stored read is over 5-minute
+  // starts: a bucket starting at toSec runs at most a month further. `hour` is the
+  // start's own hour and the partition key: bounding it too is what keeps the read off
+  // every other month's parts.
+  const { head } = options
+  const tailFrom = head ? await liveTailStart(client, head) : null
+  const storedRows = async (): Promise<VolumeRow[]> => {
+    if (tailFrom != null && options.fromSec >= tailFrom) return []
     const readEnd = options.toSec + 32 * 86_400
     const res = await client.query({
       query: `-- pair-volume:stored
@@ -369,16 +380,19 @@ WHERE asset_lo = {lo:UInt32} AND asset_hi = {hi:UInt32}
   AND interval_start >= toDateTime({from:UInt32}) AND interval_start < toDateTime({end:UInt32})
   AND hour >= toStartOfHour(toDateTime({from:UInt32})) AND hour < toDateTime({end:UInt32})
 GROUP BY t`,
-      query_params: { lo, hi, from: options.fromSec, end: tail ? Math.min(readEnd, tail.from) : readEnd },
+      query_params: { lo, hi, from: options.fromSec, end: tailFrom != null ? Math.min(readEnd, tailFrom) : readEnd },
       format: 'JSONEachRow',
     })
-    for (const r of await res.json<VolumeRow>()) add(Number(r.t), r)
+    return res.json<VolumeRow>()
   }
-  if (tail) {
-    for (const r of tail.rows) {
-      if (Number(r.asset_lo) !== lo || Number(r.asset_hi) !== hi) continue
-      add(pairVolumeBucketStart(options.interval, Number(r.t)), r)
-    }
+  const [stored, tail] = await Promise.all([
+    storedRows(),
+    head && tailFrom != null ? liveTailRows(client, head, tailFrom) : [],
+  ])
+  for (const r of stored) add(Number(r.t), r)
+  for (const r of tail) {
+    if (Number(r.asset_lo) !== lo || Number(r.asset_hi) !== hi) continue
+    add(pairVolumeBucketStart(options.interval, Number(r.t)), r)
   }
   return out
 }

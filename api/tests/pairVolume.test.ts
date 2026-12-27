@@ -148,6 +148,49 @@ describe('queryPairVolume', () => {
     expect(stored.query).toContain('hour >= toStartOfHour(toDateTime({from:UInt32})) AND hour < toDateTime({end:UInt32})')
   })
 
+  it('reads the stored rows beside the tail, up to the tail\'s own start', async () => {
+    const head = { block: 99, time: 10 * 3_600 + 600 }
+    const rows = [{ t: 8 * 3_600, v: '3', v_lo_in: '0', a_lo: '1', a_hi: '1' }]
+    const c = client(rows, [{ asset_lo: 10, asset_hi: 22, t: 10 * 3_600, v: '1', v_lo_in: '0', a_lo: '1', a_hi: '1' }], 10 * 3_600)
+    const query = c.query.getMockImplementation()!
+    let release = () => {}
+    const built = new Promise<void>(resolve => { release = resolve })
+    c.query.mockImplementation(async (args: { query: string }) => {
+      const res = await query(args)
+      if (args.query.includes('-- pair-volume:tail')) await built
+      return res
+    })
+    const read = queryPairVolume(c as never, { baseId: 22, quoteId: 10, interval: '4h', fromSec: 0, toSec: 10 * 3_600, head })
+    await vi.waitFor(() => expect(c.seen.some(s => s.query.startsWith('-- pair-volume:stored\n'))).toBe(true))
+    release()
+    const out = await read
+    // One coarse bucket across the seam holds each side once.
+    expect(out.get(8 * 3_600)?.usd).toBe(4n * 10n ** 12n)
+    const tail = c.seen.find(s => s.query.includes('-- pair-volume:tail'))!
+    const stored = c.seen.find(s => s.query.startsWith('-- pair-volume:stored\n'))!
+    expect(stored.params.end).toBe(tail.params.from)
+  })
+
+  it('never joins stored rows with a tail that starts elsewhere, at one head', async () => {
+    const head = { block: 99, time: 10 * 3_600 + 600 }
+    vi.useFakeTimers()
+    try {
+      const c = client([], [], 8 * 3_600)
+      await queryPairVolume(c as never, { baseId: 22, quoteId: 10, interval: '1h', fromSec: 0, toSec: head.time, head })
+      // The fold moves on and the start is asked again before the tail expires.
+      vi.setSystemTime(Date.now() + 29_000)
+      const moved = client([], [], 10 * 3_600)
+      await queryPairVolume(moved as never, { baseId: 22, quoteId: 10, interval: '1h', fromSec: 0, toSec: head.time, head })
+      vi.setSystemTime(Date.now() + 2_000)
+      await queryPairVolume(moved as never, { baseId: 22, quoteId: 10, interval: '1h', fromSec: 0, toSec: head.time, head })
+      const [first, second] = moved.seen.filter(s => s.query.startsWith('-- pair-volume:stored\n')).map(s => s.params.end)
+      expect([first, second]).toEqual([8 * 3_600, 10 * 3_600])
+      expect(moved.seen.filter(s => s.query.includes('-- pair-volume:tail')).map(s => s.params.from)).toEqual([10 * 3_600])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('looks for the fold\'s last hour in the last days, and in the whole history only when they hold none', async () => {
     const run = async (days: number) => {
       resetCacheForTests()
