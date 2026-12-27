@@ -35954,18 +35954,19 @@ async function loadAccountDirectorySnapshot(
     : '1'
   const res = await client.query({
     query: `SELECT payload_json,dateDiff('second',computed_at,now()) AS age,
+        toUnixTimestamp(computed_at) AS read_at,
         ${coversCurrentGeneration} AS covers_current_generation
       FROM price_data.account_directory_snapshots FINAL
       WHERE snapshot_key={snapshotKey:String} LIMIT 1`,
     query_params: { snapshotKey }, format: 'JSONEachRow',
   })
-  const row = (await res.json<{ payload_json: string; age: number; covers_current_generation: number }>())[0]
+  const row = (await res.json<{ payload_json: string; age: number; read_at: number; covers_current_generation: number }>())[0]
   if (!row || Number(row.age) > ACCOUNT_DIRECTORY_SNAPSHOT_MAX_AGE_SECONDS || Number(row.covers_current_generation) !== 1) return null
   try {
     const page = JSON.parse(row.payload_json) as AccountsPage
-    return Array.isArray(page?.rows) && Number.isSafeInteger(page.total)
-      ? { page, ageSeconds: Math.max(0, Number(row.age)) }
-      : null
+    if (!Array.isArray(page?.rows) || !Number.isSafeInteger(page.total)) return null
+    accountsPageReadAt.set(page, (Number(row.read_at) || 0) * 1000)
+    return { page, ageSeconds: Math.max(0, Number(row.age)) }
   } catch { return null }
 }
 
@@ -36136,9 +36137,151 @@ export function composeAccountBlocks(pages: AccountsPage[], skip: number, limit:
   }
 }
 
-// The prewarm's entry point: rebuild the page for the current generation even
-// when a perfectly serveable previous one is cached. A background pass that owns
-// refresh must not be satisfied by the value it exists to replace.
+// The prewarm's build of several pages at once: one ranking read for every prewarmed
+// sort, one read of the union of the pages' rows and one of their flow columns. The
+// per-row reconstructions then run page by page, each distinct row once, and `landed`
+// is told of `blocks[at]`'s page as it completes, so no page waits for a later one's rows.
+interface JointDirectoryBuild { blocks: { offset: number; sort: AccountSort }[]; landed: (at: number, page: AccountsPage) => void }
+
+// When the build of a page began to read. Of two builds of one key the later-read one
+// is the newer, whichever finishes first.
+const accountsPageReadAt = new WeakMap<AccountsPage, number>()
+
+// The directory's group keys in every one of `sorts`' orders, out of one evaluation of
+// `text` (the directory read of every group). Each order is the sort's own ORDER BY
+// with the group key breaking its ties, exactly as its ranking alone has it, stated as
+// each key's position. Answered in chunks of the first sort's order, so that no single
+// row of the answer is long to parse (the response reader takes turns between slices).
+const JOINT_RANKING_CHUNK = 5_000
+// Places around a page of the previous ranking whose rows are read ahead of the new one.
+const JOINT_ROW_MARGIN = 10
+export type JointRankingChunk = { gkeys: string[] } & Record<`at${number}`, number[]>
+export function jointRankingSql(text: string, sorts: readonly AccountSort[]): string {
+  const order = (sort: AccountSort): string => `${ACCOUNT_SORT_SQL[sort].replaceAll('g.gkey', 'gkey')}, gkey`
+  return `-- explorer:accounts-rank-sorts
+          SELECT groupArray(gkey) AS gkeys, ${sorts.map((_, i) => `groupArray(toUInt32(r${i})) AS at${i}`).join(', ')}
+          FROM (
+            SELECT gkey, ${sorts.map((sort, i) => `row_number() OVER (ORDER BY ${order(sort)}) AS r${i}`).join(',\n              ')}
+            FROM (${text})
+          )
+          GROUP BY intDiv(r0 - 1, ${JOINT_RANKING_CHUNK})`
+}
+
+// The chunks' positions as one key list per sort. A position missing or named twice
+// means the answer is not the whole ranking, which is refused rather than served.
+export function rankingsFromChunks(chunks: readonly JointRankingChunk[], sorts: readonly AccountSort[]): Map<AccountSort, string[]> {
+  const total = chunks.reduce((n, chunk) => n + chunk.gkeys.length, 0)
+  return new Map(sorts.map((sort, s) => {
+    const keys = new Array<string>(total)
+    let placed = 0
+    for (const chunk of chunks) {
+      const at = chunk[`at${s}`]
+      for (let i = 0; i < chunk.gkeys.length; i++) {
+        const position = Number(at[i]) - 1
+        if (!(position >= 0 && position < total) || keys[position] !== undefined) throw new Error(`incomplete ${sort} ranking`)
+        keys[position] = chunk.gkeys[i]
+        placed++
+      }
+    }
+    if (placed !== total) throw new Error(`incomplete ${sort} ranking`)
+    return [sort, keys] as const
+  }))
+}
+
+// One page of a joint build out of its rows: the block's keys in its own sort's order.
+// A volume or liquidation page states the figure it ranks by where the enrichment gave
+// none, as that page built alone does; the other pages never take it.
+export function jointAccountPage(
+  { offset, sort }: { offset: number; sort: AccountSort },
+  ranked: readonly string[],
+  raw: readonly { gkey?: string; trading_volume_usd: number; liquidation_volume_usd: number }[],
+  rows: readonly TopAccountRow[],
+  at: ReadonlyMap<string | undefined, number>,
+  rankedDepth?: number,
+): AccountsPage {
+  const page: AccountsPage = {
+    rows: ranked.slice(offset, offset + ACCOUNT_PAGE_BLOCK).flatMap(key => {
+      const i = at.get(key)
+      if (i === undefined) return []
+      const row = { ...rows[i] }
+      if (sort === 'volume' && row.tradingVolumeUsd == null && raw[i].trading_volume_usd > 0) row.tradingVolumeUsd = Number(raw[i].trading_volume_usd)
+      if (sort === 'liquidation' && row.liquidationVolumeUsd == null && raw[i].liquidation_volume_usd > 0) row.liquidationVolumeUsd = Number(raw[i].liquidation_volume_usd)
+      return [row]
+    }),
+    total: ranked.length,
+  }
+  if (sort === 'activity' && rankedDepth != null) page.rankedDepth = rankedDepth
+  return page
+}
+
+// The prewarm's pages, rebuilt for the current generation. A page the store already
+// holds for it is kept; the rest are built together, each published as it completes,
+// and one at a time from the first that fails. A key is held for this pass only while
+// its own page is the one completing: a reader's revalidation then joins it, and before
+// that builds the page alone, as it does whenever the key holds nothing.
+async function refreshAccountBlocks(blocks: { offset: number; sort: AccountSort }[]): Promise<AccountsPage[]> {
+  const modelVersion = accountDirectoryModelVersion()
+  const generation = accountValueGenerationEpoch
+  const keyOf = (b: { offset: number; sort: AccountSort }): string => accountsCacheKey(modelVersion, b.sort, b.offset, ACCOUNT_PAGE_BLOCK)
+  const pages = await Promise.all(blocks.map(async b =>
+    (await loadAccountDirectorySnapshot(`${modelVersion}:${b.sort}:${b.offset}:${ACCOUNT_PAGE_BLOCK}`, true).catch(() => null))?.page ?? null))
+  const readAt = (page: AccountsPage): number => accountsPageReadAt.get(page) ?? 0
+  // The page under the key when it was read no earlier than `page`, else undefined.
+  const heldOver = (key: string, page: AccountsPage): AccountsPage | undefined => {
+    const held = peekCached<AccountsPage>(key)
+    return held && !held.pending && readAt(held) >= readAt(page) ? held : undefined
+  }
+  pages.forEach((page, i) => {
+    if (page) cacheInstall(keyOf(blocks[i]), heldOver(keyOf(blocks[i]), page) ?? page, ACCOUNTS_STALE_MS, ACCOUNTS_FRESH_MS, generation)
+  })
+  const due = blocks.flatMap((_, i) => (pages[i] ? [] : [i]))
+  if (due.length > 1) {
+    // Answers the page that stands under the key.
+    const installNewer = (key: string, page: AccountsPage): AccountsPage => {
+      const held = heldOver(key, page)
+      if (held) return held
+      cacheInstall(key, page, ACCOUNTS_STALE_MS, ACCOUNTS_FRESH_MS, generation)
+      return page
+    }
+    const flights: Promise<unknown>[] = []
+    let land: ((page: AccountsPage) => void) | undefined
+    let abandon: ((error: unknown) => void) | undefined
+    const hold = (at: number): void => {
+      land = abandon = undefined
+      if (at >= due.length) return
+      const key = keyOf(blocks[due[at]])
+      if (peekCached(key) === undefined) return
+      const own = new Promise<AccountsPage>((resolve, reject) => { land = resolve; abandon = reject })
+      own.catch(() => {})
+      // Joins a build a reader already has in flight. Whichever of the two pages read
+      // later stands, also when the other one finishes after it.
+      flights.push(cacheRefresh(key, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, () => own, generation)
+        .then(page => { if (!page.pending) installNewer(key, page) }, () => {}))
+    }
+    hold(0)
+    try {
+      await accountsPage(0, ACCOUNT_PAGE_BLOCK, 'value', true, undefined, undefined, { joint: {
+        blocks: due.map(i => blocks[i]),
+        landed: (at, page) => {
+          pages[due[at]] = page
+          const standing = installNewer(keyOf(blocks[due[at]]), page)
+          land?.(standing)
+          hold(at + 1)
+        },
+      } })
+    } catch (error) {
+      console.warn('[accounts] joint directory build failed; building page by page', error instanceof Error ? error.message : error)
+      abandon?.(error)
+      await Promise.all(flights)
+    }
+  }
+  for (const i of due) pages[i] ??= await refreshAccountsPage(blocks[i].offset, ACCOUNT_PAGE_BLOCK, blocks[i].sort)
+  return pages.map(page => page!)
+}
+
+// One prewarmed page alone: rebuild it for the current generation even when a perfectly
+// serveable previous one is cached. A background pass that owns refresh must not be
+// satisfied by the value it exists to replace.
 function refreshAccountsPage(offset: number, limit: number, sort: AccountSort): Promise<AccountsPage> {
   return accountsPage(offset, limit, sort, true)
 }
@@ -36478,7 +36621,7 @@ export function stopFoldActivitySweep(): void {
   foldSweepTimer = null
 }
 
-async function accountsPage(offset: number, limit: number, sort: AccountSort, refresh: boolean, viewerFold?: ViewerFold, members?: string[], { rankOnly = false, rowStore }: { rankOnly?: boolean; rowStore?: 'read' | 'write' } = {}): Promise<AccountsPage> {
+async function accountsPage(offset: number, limit: number, sort: AccountSort, refresh: boolean, viewerFold?: ViewerFold, members?: string[], { rankOnly = false, rowStore, joint }: { rankOnly?: boolean; rowStore?: 'read' | 'write'; joint?: JointDirectoryBuild } = {}): Promise<AccountsPage> {
   // Whole-directory ranking: every rebuild re-aggregates all balances (+ MM
   // positions, and full-history volume CTEs for some sorts) just to render one
   // page — seconds of ClickHouse time. Serve stale-while-revalidating so no
@@ -36528,7 +36671,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     // The persisted snapshot ranks the WHOLE directory under the shared
     // system-tag grouping. A viewer's fold must not adopt it, and neither may a
     // page scoped to one tag's members — it is a different row set entirely.
-    if (!viewerFold && !members && !rankOnly) {
+    if (!viewerFold && !members && !rankOnly && !joint) {
       const current = await loadAccountDirectorySnapshot(snapshotKey, true).catch(() => null)
       if (current) return current.page
     }
@@ -36536,8 +36679,9 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     const { idsSql, unitsSql } = priceTransformArrays(prices)
     const orderBy = ACCOUNT_SORT_SQL[sort] ?? ACCOUNT_SORT_SQL.value
     const includeActivitySort = sort === 'activity'
-    const includeVolumeSort = sort === 'volume'
-    const includeLiquidationSort = sort === 'liquidation'
+    // A joint build serves several sorts, the two with a source of their own included.
+    const includeVolumeSort = sort === 'volume' || !!joint
+    const includeLiquidationSort = sort === 'liquidation' || !!joint
     const includeRevenueSort = sort === 'revenue'
     const includeUserRevenueSort = sort === 'user-revenue'
     // Published means every month of the account fold is: then an account the
@@ -36819,7 +36963,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
       ? `multiIf(${groupNameExpr} != '', ${groupNameExpr}, g.label_id != '', g.lname, ident.display != '', ident.display, '') AS disp_name`
       : `multiIf(g.label_id != '', g.lname, ident.display != '', ident.display, '') AS disp_name`
 
-    const directoryQuery = (mode: 'legacy' | 'rank' | 'keys', pageKeys: readonly string[] = []) => {
+    const directoryQuery = (mode: 'legacy' | 'rank' | 'rank-sorts' | 'keys', pageKeys: readonly string[] = []) => {
       const pageKeysFilterSql = mode === 'keys' ? `WHERE ${gkeySql('latest.account_id')} IN {pageKeys:Array(String)}` : ''
       const text = `
           WITH
@@ -37012,13 +37156,202 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
         // Rank mode orders the group keys alone; the group key breaks every tie, so
         // consecutive pages of one ranking neither overlap nor skip.
         query: mode === 'rank' ? `-- explorer:accounts-rank
-          SELECT gkey FROM (${text}) ORDER BY ${orderBy.replaceAll('g.gkey', 'gkey')}, gkey` : text,
+          SELECT gkey FROM (${text}) ORDER BY ${orderBy.replaceAll('g.gkey', 'gkey')}, gkey`
+          : mode === 'rank-sorts' ? jointRankingSql(text, ACCOUNT_SORTS_PREWARMED) : text,
         query_params: { ...(urUser?.params ?? {}), ...(mode === 'legacy' ? { limit, offset, ...(memberIn?.params ?? {}) } : mode === 'keys' ? { pageKeys: [...pageKeys] } : {}) },
         // The ranking returns every group key (~115k), past the client's default row cap.
         clickhouse_settings: mode === 'rank' ? { ...viewerFoldSettings(viewerFold), max_result_rows: '2000000' } : viewerFoldSettings(viewerFold),
         format: 'JSONEachRow',
       })
     }
+    type DirectoryRaw = {
+      label_id: string; lname: string; color: string; icon: string; members: string; sample: string
+      last_block: number; usd: number; usd_total: number; mm_col: number; mm_debt: number; mm_present: number; mm_hf: string; mm_worst_acct: string | null
+      supplemental_present: number; supplemental_debt: number; supplemental_hf: string
+      has_identity: number; activity_count: number; activity_count_complete: number; trading_volume_usd: number; liquidation_volume_usd: number; revenue_usd: number
+      user_revenue_usd: number | null
+      top_assets: [string, number][]
+      other_assets: number
+      gkey?: string   // present when viewerFold or ranked paging spliced `g.gkey AS gkey` in above
+    }
+    const toRow = (r: DirectoryRaw): TopAccountRow => {
+      // A viewer's own tag wins the row over a system one — directoryFoldFor
+      // already guarantees the two never compete for the same account (see its
+      // own comment), so a hit here means r.label_id is '' and isTag would
+      // otherwise have read this as a plain, single-account row.
+      const userGroup = viewerFold && r.gkey ? viewerFold.groups.get(r.gkey) : undefined
+      const isTag = r.label_id !== '' || !!userGroup
+      // Set when the group (tag members summed, or the lone account) holds a position.
+      const hasMm = r.mm_present === 1
+      return {
+        account: isTag ? null : accountRef(r.sample),
+        tag: userGroup
+          ? { tagId: userGroup.tagId, name: userGroup.name, color: userGroup.color, icon: userGroup.icon, memberCount: userGroup.memberCount, userTagId: userGroup.tagId, listId: userGroup.listId }
+          : (r.label_id !== '' ? { tagId: r.label_id, name: r.lname, color: r.color, icon: tagIcon(r.label_id, r.icon),
+            // The tag's own size, as every other surface states it: `members` counts only those holding
+            // something. A viewer's fold can take members out of a system tag's row, so there it is the row's.
+            memberCount: (viewerFold ? undefined : getTagRecord(r.label_id)?.members.length) ?? Number(r.members) } : null),
+        portfolioUsd: r.usd_total, lastBlock: r.last_block,
+        healthFactor: hasMm ? (r.mm_hf === MAX_UINT256 ? 'inf' : r.mm_hf) : null,
+        // Prefer the on-chain identity display name for single-account rows; tag
+        // groups (system OR a viewer's own) keep their tag label.
+        identity: userGroup ? userGroup.name : (isTag ? r.lname : (identityForAccount(r.sample)?.display ?? null)),
+        suppliedUsd: hasMm ? Number(r.mm_col) / 1e8 : null,
+        borrowedUsd: hasMm ? Number(r.mm_debt) / 1e8 : null,
+        // Account holding the group's worst-HF position — the DefiSim deep-link
+        // target for tag rows (they have no single address of their own).
+        simAccount: hasMm && r.mm_worst_acct ? defiSimTargetForAccountId(r.mm_worst_acct) : null,
+        ...(r.supplemental_present > 0 ? {
+          supplementalMarket: {
+            marketKey: GIGAHDX_MM_MARKET.key,
+            market: GIGAHDX_MM_MARKET.label,
+            borrowedUsd: Number(r.supplemental_debt) / 1e8,
+            healthFactor: r.supplemental_hf ? r.supplemental_hf : null,
+          },
+        } : {}),
+        activityCount: r.activity_count > 0 ? Number(r.activity_count) : undefined,
+        // A partial total is a floor, and says so rather than passing for exact.
+        activityCountComplete: r.activity_count > 0 ? r.activity_count_complete === 1 : undefined,
+        tradingVolumeUsd: !joint && r.trading_volume_usd > 0 ? Number(r.trading_volume_usd) : undefined,
+        liquidationVolumeUsd: !joint && r.liquidation_volume_usd > 0 ? Number(r.liquidation_volume_usd) : undefined,
+        revenueUsd: r.revenue_usd > 0 ? Number(r.revenue_usd) : undefined,
+        // The sort's own figure (null unless sorting by it); the enrichment pass
+        // below states it for every row of every sort.
+        userRevenueUsd: r.user_revenue_usd == null ? null : Number(r.user_revenue_usd),
+        topAssets: r.top_assets?.length ? r.top_assets.map(([id, valueUsd]) => ({ asset: asset(id), valueUsd })) : undefined,
+        otherAssets: r.other_assets > 0 ? Number(r.other_assets) : undefined,
+      }
+    }
+
+    // The enrichment passes below each re-derive "which accounts does this
+    // row cover" from `raw[i]` themselves (member expansion is cheap; re-deriving
+    // avoids a fourth parallel array to keep in sync). A system tag row resolves
+    // that through tagService's in-memory index (`getTagRecord(label_id).members`);
+    // a viewer-fold row has no system label at all, so it needs this map from the
+    // SAME gkey the main query just grouped by, back to the full set of accounts
+    // that share it — otherwise every one of these passes would silently narrow a
+    // multi-member folded row to its one arbitrary `sample` account.
+    const foldMembersByKey = viewerFold ? (() => {
+      const m = new Map<string, string[]>()
+      viewerFold.ids.forEach((id, i) => {
+        const k = viewerFold.keys[i]
+        const arr = m.get(k)
+        if (arr) arr.push(id); else m.set(k, [id])
+      })
+      return m
+    })() : null
+
+    // Every enrichment pass is best-effort — a failure (RPC down, table missing) must
+    // never take the directory itself down.
+    const enrichFlows = (partRaw: DirectoryRaw[], partRows: TopAccountRow[]): Promise<void> =>
+      enrichAccountRows(partRaw, partRows, foldMembersByKey).catch(err => console.error('[accounts] row enrichment failed:', err))
+
+    // The rows' own reconstructions: the sparkline and the exact top holdings, from the
+    // row store or computed.
+    const enrichRowValues = async (partRaw: DirectoryRaw[], partRows: TopAccountRow[]): Promise<void> => {
+      if (!partRows.length) return
+      let mark = Date.now()
+      // The rows' persisted sparklines and top holdings, one key read for the page. A
+      // failed read is an empty store: every row then takes the path it took before
+      // the store existed.
+      const rowValues = await openDirectoryRowStore(partRaw, foldMembersByKey, rowStoreMode === 'write')
+      mark = stage('rowStore', mark)
+
+      // The full-portfolio series the detail page shows (parity), then the wallet-only
+      // fallback for the rows it gives none. Best-effort: a row neither fills has no
+      // sparkline.
+      let walletOnly = [...partRows.keys()]
+      try {
+        walletOnly = await enrichAccountSparklines(partRaw, partRows, foldMembersByKey, deferred, rowValues)
+      } catch (err) {
+        console.error('[accounts] sparkline parity enrichment failed:', err)
+      }
+      try {
+        await enrichWalletSparklines(walletOnly.map(i => partRaw[i]), walletOnly.map(i => partRows[i]), foldMembersByKey)
+      } catch (err) {
+        console.error('[accounts] wallet sparkline enrichment failed:', err)
+      }
+      mark = stage('sparklines', mark)
+
+      // Top-holding icons: refine the fast SQL wallet approximation into the exact set
+      // the hover card shows, folding in money-market collateral (aTokens) and EVM-side
+      // ERC-20 via the same assembly the detail pages use. Best-effort — on failure the
+      // SQL approximation from the main query stands.
+      try {
+        await enrichTopAssets(partRaw, partRows, prices, foldMembersByKey, deferred, rowValues)
+      } catch (err) {
+        console.error('[accounts] top-asset enrichment failed:', err)
+      }
+      stage('topAssets', mark)
+      // Write through what this build composed from the surface's own functions.
+      flushDirectoryRowStore(rowValues, partRaw)
+    }
+    // A slow build names its slow stage (no account ids): the directory's cold
+    // path has regressed before without saying where.
+    const logSlowBuild = (more: Record<string, unknown> = {}): void => {
+      if (Date.now() - stageAt > 1_500) console.info('[accounts] slow page build', { sort, offset, limit, ...more, deferred: deferred?.length ?? null, ms: Date.now() - stageAt, ...stages })
+    }
+
+    if (joint) {
+      const raw: DirectoryRaw[] = [], rows: TopAccountRow[] = []
+      const at = new Map<string | undefined, number>()
+      const flows: Promise<void>[] = []
+      const read = async (keys: string[]): Promise<void> => {
+        if (!keys.length) return
+        const moreRaw = await (await directoryQuery('keys', keys)).json<DirectoryRaw>(), moreRows = moreRaw.map(toRow)
+        moreRaw.forEach((r, i) => at.set(r.gkey, raw.length + i))
+        raw.push(...moreRaw)
+        rows.push(...moreRows)
+        flows.push(enrichFlows(moreRaw, moreRows))
+      }
+      const enriched = new Set<number>()
+      const enrich = (keys: string[]): Promise<void> => {
+        const part = keys.flatMap(key => at.get(key) ?? []).filter(i => !enriched.has(i))
+        for (const i of part) enriched.add(i)
+        return enrichRowValues(part.map(i => raw[i]), part.map(i => rows[i]))
+      }
+      const keysOf = (ranked: string[], { offset }: { offset: number }, margin = 0): string[] =>
+        ranked.slice(Math.max(0, offset - margin), offset + ACCOUNT_PAGE_BLOCK + margin)
+
+      // The rankings held from the pass before name nearly every row of these pages, so
+      // their rows are read, and the first page's reconstructed, while the new rankings
+      // are. Those alone decide the order; a row they add is read below.
+      const held = joint.blocks.map(b => peekCached<string[]>(accountDirectoryRankKey(b.sort)) ?? [])
+      const early = read([...new Set(joint.blocks.flatMap((b, n) => keysOf(held[n], b, JOINT_ROW_MARGIN)))])
+        .catch(err => console.warn('[accounts] early directory rows failed; read after the ranking', err instanceof Error ? err.message : err))
+      const firstPage = early.then(() => enrich(keysOf(held[0], joint.blocks[0])))
+      firstPage.catch(() => {})   // awaited with the first page
+
+      // Every prewarmed sort's ranking from one read of the directory, installed under
+      // the key its own ranking has, so later pages and the row total use it as well.
+      const rankGeneration = accountValueGenerationEpoch
+      const rankings = rankingsFromChunks(await (await directoryQuery('rank-sorts')).json<JointRankingChunk>(), ACCOUNT_SORTS_PREWARMED)
+      for (const [ranked, keys] of rankings) cacheInstall(accountDirectoryRankKey(ranked), keys, ACCOUNTS_STALE_MS, ACCOUNTS_FRESH_MS, rankGeneration)
+      stage('rank', stageAt)
+      await early
+
+      const wanted = joint.blocks.map(b => keysOf(rankings.get(b.sort)!, b))
+      const landedMs: number[] = []
+      const persisting: Promise<void>[] = []
+      let complete = false
+      for (const [n, block] of joint.blocks.entries()) {
+        if (!complete && wanted[n].some(key => !at.has(key))) {
+          await read([...new Set(wanted.flat())].filter(key => !at.has(key)))
+          complete = true
+        }
+        await Promise.all([...flows, enrich(wanted[n]), ...(n === 0 ? [firstPage] : [])])
+        const page = jointAccountPage(block, rankings.get(block.sort)!, raw, rows, at, leaderboard?.rankedDepth)
+        accountsPageReadAt.set(page, stageAt)
+        joint.landed(n, page)
+        landedMs.push(Date.now() - stageAt)
+        persisting.push(persistAccountDirectorySnapshot(`${modelVersion}:${block.sort}:${block.offset}:${ACCOUNT_PAGE_BLOCK}`, page)
+          .catch(err => console.error('[accounts] snapshot persist failed:', err)))
+      }
+      await Promise.all(persisting)
+      logSlowBuild({ landedMs })
+      return { rows: [], total: rankings.get('value')!.length }
+    }
+
     let pageKeys: string[] | null = null
     let rankedTotal: number | null = null
     if (rankedPaging) {
@@ -37066,16 +37399,6 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
       members ? Promise.resolve(members.length) : rankedTotal != null ? Promise.resolve(rankedTotal) : getAccountsTotal(),
     ])
 
-    type DirectoryRaw = {
-      label_id: string; lname: string; color: string; icon: string; members: string; sample: string
-      last_block: number; usd: number; usd_total: number; mm_col: number; mm_debt: number; mm_present: number; mm_hf: string; mm_worst_acct: string | null
-      supplemental_present: number; supplemental_debt: number; supplemental_hf: string
-      has_identity: number; activity_count: number; activity_count_complete: number; trading_volume_usd: number; liquidation_volume_usd: number; revenue_usd: number
-      user_revenue_usd: number | null
-      top_assets: [string, number][]
-      other_assets: number
-      gkey?: string   // present when viewerFold or ranked paging spliced `g.gkey AS gkey` in above
-    }
     let raw = res ? await res.json<DirectoryRaw>() : []
     // Keys mode reads the page's rows unordered: put them back in ranking order.
     if (pageKeys) {
@@ -37083,120 +37406,13 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
       raw = raw.filter(r => r.gkey != null && at.has(r.gkey)).sort((a, b) => at.get(a.gkey!)! - at.get(b.gkey!)!)
     }
 
-    const rows: TopAccountRow[] = raw.map(r => {
-      // A viewer's own tag wins the row over a system one — directoryFoldFor
-      // already guarantees the two never compete for the same account (see its
-      // own comment), so a hit here means r.label_id is '' and isTag would
-      // otherwise have read this as a plain, single-account row.
-      const userGroup = viewerFold && r.gkey ? viewerFold.groups.get(r.gkey) : undefined
-      const isTag = r.label_id !== '' || !!userGroup
-      // Set when the group (tag members summed, or the lone account) holds a position.
-      const hasMm = r.mm_present === 1
-      return {
-        account: isTag ? null : accountRef(r.sample),
-        tag: userGroup
-          ? { tagId: userGroup.tagId, name: userGroup.name, color: userGroup.color, icon: userGroup.icon, memberCount: userGroup.memberCount, userTagId: userGroup.tagId, listId: userGroup.listId }
-          : (r.label_id !== '' ? { tagId: r.label_id, name: r.lname, color: r.color, icon: tagIcon(r.label_id, r.icon),
-            // The tag's own size, as every other surface states it: `members` counts only those holding
-            // something. A viewer's fold can take members out of a system tag's row, so there it is the row's.
-            memberCount: (viewerFold ? undefined : getTagRecord(r.label_id)?.members.length) ?? Number(r.members) } : null),
-        portfolioUsd: r.usd_total, lastBlock: r.last_block,
-        healthFactor: hasMm ? (r.mm_hf === MAX_UINT256 ? 'inf' : r.mm_hf) : null,
-        // Prefer the on-chain identity display name for single-account rows; tag
-        // groups (system OR a viewer's own) keep their tag label.
-        identity: userGroup ? userGroup.name : (isTag ? r.lname : (identityForAccount(r.sample)?.display ?? null)),
-        suppliedUsd: hasMm ? Number(r.mm_col) / 1e8 : null,
-        borrowedUsd: hasMm ? Number(r.mm_debt) / 1e8 : null,
-        // Account holding the group's worst-HF position — the DefiSim deep-link
-        // target for tag rows (they have no single address of their own).
-        simAccount: hasMm && r.mm_worst_acct ? defiSimTargetForAccountId(r.mm_worst_acct) : null,
-        ...(r.supplemental_present > 0 ? {
-          supplementalMarket: {
-            marketKey: GIGAHDX_MM_MARKET.key,
-            market: GIGAHDX_MM_MARKET.label,
-            borrowedUsd: Number(r.supplemental_debt) / 1e8,
-            healthFactor: r.supplemental_hf ? r.supplemental_hf : null,
-          },
-        } : {}),
-        activityCount: r.activity_count > 0 ? Number(r.activity_count) : undefined,
-        // A partial total is a floor, and says so rather than passing for exact.
-        activityCountComplete: r.activity_count > 0 ? r.activity_count_complete === 1 : undefined,
-        tradingVolumeUsd: r.trading_volume_usd > 0 ? Number(r.trading_volume_usd) : undefined,
-        liquidationVolumeUsd: r.liquidation_volume_usd > 0 ? Number(r.liquidation_volume_usd) : undefined,
-        revenueUsd: r.revenue_usd > 0 ? Number(r.revenue_usd) : undefined,
-        // The sort's own figure (null unless sorting by it); the enrichment pass
-        // below states it for every row of every sort.
-        userRevenueUsd: r.user_revenue_usd == null ? null : Number(r.user_revenue_usd),
-        topAssets: r.top_assets?.length ? r.top_assets.map(([id, valueUsd]) => ({ asset: asset(id), valueUsd })) : undefined,
-        otherAssets: r.other_assets > 0 ? Number(r.other_assets) : undefined,
-      }
-    })
-
-    // The three enrichment passes below each re-derive "which accounts does this
-    // row cover" from `raw[i]` themselves (member expansion is cheap; re-deriving
-    // avoids a fourth parallel array to keep in sync). A system tag row resolves
-    // that through tagService's in-memory index (`getTagRecord(label_id).members`);
-    // a viewer-fold row has no system label at all, so it needs this map from the
-    // SAME gkey the main query just grouped by, back to the full set of accounts
-    // that share it — otherwise every one of these passes would silently narrow a
-    // multi-member folded row to its one arbitrary `sample` account.
-    const foldMembersByKey = viewerFold ? (() => {
-      const m = new Map<string, string[]>()
-      viewerFold.ids.forEach((id, i) => {
-        const k = viewerFold.keys[i]
-        const arr = m.get(k)
-        if (arr) arr.push(id); else m.set(k, [id])
-      })
-      return m
-    })() : null
-
-    // Sparkline + counter enrichment is best-effort — a failure (RPC down, table
-    // missing) must never take the directory itself down.
+    const rows = raw.map(toRow)
     stageMark = stage('directory', stageMark)
-    try {
-      await enrichAccountRows(raw, rows, foldMembersByKey)
-    } catch (err) {
-      console.error('[accounts] row enrichment failed:', err)
-    }
+    await enrichFlows(raw, rows)
     stageMark = stage('rows', stageMark)
-
-    // The rows' persisted sparklines and top holdings, one key read for the page. A
-    // failed read is an empty store: every row then takes the path it took before
-    // the store existed.
-    const rowValues = await openDirectoryRowStore(raw, foldMembersByKey, rowStoreMode === 'write')
-    stageMark = stage('rowStore', stageMark)
-
-    // The full-portfolio series the detail page shows (parity), then the wallet-only
-    // fallback for the rows it gives none. Best-effort: a row neither fills has no
-    // sparkline.
-    let walletOnly = [...rows.keys()]
-    try {
-      walletOnly = await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred, rowValues)
-    } catch (err) {
-      console.error('[accounts] sparkline parity enrichment failed:', err)
-    }
-    try {
-      await enrichWalletSparklines(walletOnly.map(i => raw[i]), walletOnly.map(i => rows[i]), foldMembersByKey)
-    } catch (err) {
-      console.error('[accounts] wallet sparkline enrichment failed:', err)
-    }
-    stageMark = stage('sparklines', stageMark)
-
-    // Top-holding icons: refine the fast SQL wallet approximation into the exact set
-    // the hover card shows, folding in money-market collateral (aTokens) and EVM-side
-    // ERC-20 via the same assembly the detail pages use. Best-effort — on failure the
-    // SQL approximation from the main query stands.
-    try {
-      await enrichTopAssets(raw, rows, prices, foldMembersByKey, deferred, rowValues)
-    } catch (err) {
-      console.error('[accounts] top-asset enrichment failed:', err)
-    }
-    stage('topAssets', stageMark)
-    // Write through what this build composed from the surface's own functions.
-    flushDirectoryRowStore(rowValues, raw)
-    // A slow build names its slow stage (no account ids): the directory's cold
-    // path has regressed before without saying where.
-    if (Date.now() - stageAt > 1_500) console.info('[accounts] slow page build', { sort, offset, limit, deferred: deferred?.length ?? null, ms: Date.now() - stageAt, ...stages })
+    await enrichRowValues(raw, rows)
+    stage('rowValues', stageMark)
+    logSlowBuild()
 
     // The activity ordering is only PROVABLE for the leaderboard's ranked prefix, so the
     // page publishes that depth: the explorer's pager notes where it ends and the MCP
@@ -37204,6 +37420,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     // counted total in order (see the leaderboard's comment for why that imprecision is
     // one-directional). Every other sort ranks the whole directory and publishes none.
     const page: AccountsPage = { rows, total, ...(includeActivitySort && leaderboard ? { rankedDepth: leaderboard.rankedDepth } : {}) }
+    accountsPageReadAt.set(page, stageAt)
     if (deferred?.length) {
       // Partial: marked `pending`, never persisted, and replaced under the page's
       // OWN key (the shared page's, a member page's or a viewer's) by a complete
@@ -37258,7 +37475,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
   // A tag's own members: a small, bounded row set read from those accounts'
   // balances alone, so the seconds-long whole-directory machinery above does
   // not apply. Same freshness as the directory it mirrors.
-  if (rankOnly) return build(true)
+  if (rankOnly || joint) return build(true)
   if (members) return cachedSwr(pageKey, ACCOUNTS_FRESH_MS, ACCOUNTS_VIEWER_STALE_MS, build, generation)
   if (viewerKey) return cachedSwr(viewerKey, ACCOUNTS_FRESH_MS, ACCOUNTS_VIEWER_STALE_MS, build, generation)
   if (refresh) return cacheRefresh(key, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, build, generation)
@@ -39510,9 +39727,7 @@ async function prewarmAccountDirectoryUncached(): Promise<void> {
   // Activity column fills in for the pages a reader actually opens rather than only for
   // the chain's busiest accounts (see demandPoolMembers).
   const rendered: string[] = []
-  for (const { offset, sort } of prewarmedAccountBlocks()) {
-    rendered.push(...directoryRowGkeys((await refreshAccountsPage(offset, ACCOUNT_PAGE_BLOCK, sort))?.rows ?? []))
-  }
+  for (const page of await refreshAccountBlocks(prewarmedAccountBlocks())) rendered.push(...directoryRowGkeys(page?.rows ?? []))
   // Replaced whole, never appended to: a pass that failed partway must not narrow the
   // pool to what it managed, and a row that left the directory must leave the pool.
   if (rendered.length) directoryPoolGkeys = rendered
@@ -39563,8 +39778,8 @@ function prewarmAccountDirectory(): Promise<void> {
   return request
 }
 
-// Persist every public sort plus page two in a bounded sequential background
-// pass. Process restarts and browser-cold loads then read one tiny snapshot;
+// Persist every public sort plus page two in one background pass, built from shared
+// reads and published page by page (refreshAccountBlocks). Process restarts and browser-cold loads then read one tiny snapshot;
 // stale-while-revalidate keeps the previous page available during refresh.
 export function startAccountsPrewarm(): void {
   if (accountsPrewarmTimer) return

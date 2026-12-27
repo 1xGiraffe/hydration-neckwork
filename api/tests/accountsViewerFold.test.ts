@@ -23,7 +23,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     // Both extras are optional and trailing, so every existing caller — and the
     // anonymous path these tests guard — is unchanged.
     expect(explorerService).toContain(
-      "async function accountsPage(offset: number, limit: number, sort: AccountSort, refresh: boolean, viewerFold?: ViewerFold, members?: string[], { rankOnly = false, rowStore }: { rankOnly?: boolean; rowStore?: 'read' | 'write' } = {}): Promise<AccountsPage> {",
+      "async function accountsPage(offset: number, limit: number, sort: AccountSort, refresh: boolean, viewerFold?: ViewerFold, members?: string[], { rankOnly = false, rowStore, joint }: { rankOnly?: boolean; rowStore?: 'read' | 'write'; joint?: JointDirectoryBuild } = {}): Promise<AccountsPage> {",
     )
   })
 
@@ -131,7 +131,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     // The whole-directory snapshot is skipped for a member-scoped page too: it
     // ranks every account under the shared grouping, which is a different row
     // set entirely, not a page of this one.
-    expect(body).toContain("if (!viewerFold && !members && !rankOnly) {\n      const current = await loadAccountDirectorySnapshot(snapshotKey, true).catch(() => null)\n      if (current) return current.page\n    }")
+    expect(body).toContain("if (!viewerFold && !members && !rankOnly && !joint) {\n      const current = await loadAccountDirectorySnapshot(snapshotKey, true).catch(() => null)\n      if (current) return current.page\n    }")
     // The persist mirrors the load: a member-scoped page (a private list tag's
     // included) keyed (model, sort, 0, n) would otherwise take a shared page's key.
     expect(body).toContain('if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page).catch(err => console.error(\'[accounts] snapshot persist failed:\', err))')
@@ -194,10 +194,10 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
       expect(sig, fn).toContain('foldMembersByKey: Map<string, string[]> | null = null')
     }
     const body = accountsPageBody()
-    expect(body).toContain('await enrichAccountRows(raw, rows, foldMembersByKey)')
-    expect(body).toContain('await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred, rowValues)')
-    expect(body).toContain('await enrichWalletSparklines(walletOnly.map(i => raw[i]), walletOnly.map(i => rows[i]), foldMembersByKey)')
-    expect(body).toContain('await enrichTopAssets(raw, rows, prices, foldMembersByKey, deferred, rowValues)')
+    expect(body).toContain('enrichAccountRows(partRaw, partRows, foldMembersByKey)')
+    expect(body).toContain('await enrichAccountSparklines(partRaw, partRows, foldMembersByKey, deferred, rowValues)')
+    expect(body).toContain('await enrichWalletSparklines(walletOnly.map(i => partRaw[i]), walletOnly.map(i => partRows[i]), foldMembersByKey)')
+    expect(body).toContain('await enrichTopAssets(partRaw, partRows, prices, foldMembersByKey, deferred, rowValues)')
   })
 
   // getAccountsForViewerFold falls back to the plain shared path — not a

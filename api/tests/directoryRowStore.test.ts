@@ -217,7 +217,7 @@ describe('member pages and viewer folds never write a shared key', () => {
     const page = body('async function accountsPage(')
     expect(page).toContain('if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page)')
     expect(page).toContain("const rowStoreMode = directoryRowStoreMode({ viewerFold: !!viewerFold, members: !!members, rowStore })")
-    expect(page).toContain("const rowValues = await openDirectoryRowStore(raw, foldMembersByKey, rowStoreMode === 'write')")
+    expect(page).toContain("const rowValues = await openDirectoryRowStore(partRaw, foldMembersByKey, rowStoreMode === 'write')")
   })
 })
 

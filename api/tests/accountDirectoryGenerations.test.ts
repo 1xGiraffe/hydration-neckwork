@@ -216,9 +216,8 @@ describe('the directory wiring keeps the generation out of its keys', () => {
     expect(at).toBeGreaterThan(-1)
     const body = explorerService.slice(at, explorerService.indexOf('\n}\n', at))
 
-    // One refresh per prewarmed block — the same list getAccounts composes from.
-    expect([...body.matchAll(/refreshAccountsPage\(/g)]).toHaveLength(1)
-    expect(body).toContain('of prewarmedAccountBlocks()')
+    // The same list of blocks getAccounts composes from.
+    expect(body).toContain('refreshAccountBlocks(prewarmedAccountBlocks())')
     expect(body).not.toContain('getAccounts(')
   })
 
@@ -244,10 +243,11 @@ describe('the persisted snapshot reads separate serving from refreshing', () => 
     expect(body).toContain('const coversCurrentGeneration = currentGenerationOnly')
     expect(body).toContain(`ACCOUNT_DIRECTORY_SNAPSHOT_MAX_AGE_SECONDS`)
 
-    const calls = [...explorerService.matchAll(/loadAccountDirectorySnapshot\(snapshotKey, (true|false)\)/g)]
+    // The rebuilds, one page's and the prewarm's, want the current generation; the
+    // stale seed alone takes any page inside the tolerance.
+    const calls = [...explorerService.matchAll(/(?<!function )loadAccountDirectorySnapshot\(.+, (true|false)\)/g)]
       .map(match => match[1])
-    // Exactly two callers: the rebuild (current generation only) and the stale seed.
-    expect(calls).toEqual(['true', 'false'])
+    expect(calls.sort()).toEqual(['false', 'true', 'true'])
   })
 
   // The tag snapshot has no model version in its key, so the model belongs in the
