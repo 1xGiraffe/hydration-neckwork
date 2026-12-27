@@ -432,7 +432,18 @@ async function start() {
     // The node-full refreshers (lock breakdown, proxy/multisig, ERC-20 wallets)
     // share one coordinated scheduler so they never stack concurrent RPC bursts
     // on the archive node; started after their clients are set.
-    startBackgroundRefresh()
+    //
+    // Juicer's and BIL's states are read ahead of its first pass: the api listens only
+    // once it holds them, and the calls they make to the node (a few hundred between them)
+    // share one paced budget with a pass that spends all of it for tens of seconds.
+    // One after another; a read that fails is left to the scheduler, which starts
+    // either way.
+    const strategyStates = (async () => {
+      for (const [name, read] of [['juicer', refreshJuicerState], ['bil', refreshBilState]] as const) {
+        await read().catch(err => console.warn(`[${name}] boot state read failed; the scheduler retries`, err instanceof Error ? err.message : err))
+      }
+    })()
+    void strategyStates.then(startBackgroundRefresh)
     initAccountAffinityService(client)
     initXcmJourneyService(client)
     initCrosschainJourneys(client)
@@ -504,17 +515,13 @@ async function start() {
     // off the request path: after the asset registry, tags, identities and EVM bindings
     // are loaded (their rows carry descriptors and account refs, so a build before them
     // caches placeholder decimals), and before listen, so the first reader joins a build
-    // already under way. Each strategy's state is read once first — the scheduler's first
-    // pass reaches it only behind the node-full lanes — so a restart serves its pages
-    // within the boot, not a minute or more of "state unavailable". Juicer's and BIL's
-    // are a few batched eth_calls each (~0.1 s), the bonds' ClickHouse only (inside
-    // initBondService); one after another, so they never stack RPC bursts.
-    for (const [name, read] of [['juicer', refreshJuicerState], ['bil', refreshBilState]] as const) {
-      await read().catch(err => console.warn(`[${name}] boot state read failed; the scheduler retries`, err instanceof Error ? err.message : err))
-    }
+    // already under way. Each strategy's state is read once first, so a restart serves
+    // its pages within the boot, not a minute or more of "state unavailable": Juicer's
+    // and BIL's since before the background pass began, the bonds' (ClickHouse only,
+    // inside initBondService) here, where the refs its rows carry can be resolved.
+    await Promise.all([strategyStates, initBondService()])
     initJuicerService(client)
     initBilService(client)
-    await initBondService()
     await fastify.listen({ port: config.port, host: config.host })
     console.log(`[API] Server listening on ${config.host}:${config.port}`)
     // Telegram channel linking needs the bot's long-poll loop; without a token

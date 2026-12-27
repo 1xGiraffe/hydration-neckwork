@@ -311,15 +311,17 @@ describe('the bond state', () => {
 })
 
 describe('boot order', () => {
-  it('reads the strategy states, then builds the bond pages, before the api listens', () => {
+  it('reads the strategy states ahead of the background pass, and listens only once every state is held', () => {
     const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8')
     const at = (s: string) => { const i = server.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i }
-    const registry = at('await Promise.all([loadExplorerAssets(client)')
+    const clients = at('initBilState(client)')
     const states = at("[['juicer', refreshJuicerState], ['bil', refreshBilState]]")
-    const bonds = at('await initBondService()')
+    const pass = at('void strategyStates.then(startBackgroundRefresh)')
+    const registry = at('await Promise.all([loadExplorerAssets(client)')
+    const bindings = at('await loadEvmBindings()')
+    const held = at('await Promise.all([strategyStates, initBondService()])')
     const listen = at('await fastify.listen(')
-    expect(registry).toBeLessThan(states)
-    expect(states).toBeLessThan(bonds)
-    expect(bonds).toBeLessThan(listen)
+    const order = [clients, states, pass, registry, bindings, held, listen]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 })
