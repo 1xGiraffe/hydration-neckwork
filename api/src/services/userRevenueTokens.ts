@@ -103,19 +103,21 @@ export interface PegParams {
   caps: Array<{ fromBlock: number; perbill: number }>
 }
 
-/** Every accruing-token pool's peg source changes and cap history, from its PoolCreated / param events. */
-export async function loadPegParams(client: ClickHouseClient): Promise<Map<number, PegParams>> {
+export interface PegParamEvent { pool: number; block: number; event: string; args: string }
+
+/** Every accruing-token pool's PoolCreated / peg param events, in chain order: its peg source changes and cap history (pegParamsFromEvents). */
+async function loadPegParamEvents(client: ClickHouseClient): Promise<PegParamEvent[]> {
   const pools = [...new Set(ACCRUING_TOKENS.map(t => t.pool))]
   const got = await rows<{ p: string; b: string; e: string; a: string }>(client, `
     SELECT pool_id AS p, block_height AS b, event_name AS e, args_json AS a FROM price_data.stableswap_pool_params FINAL
     WHERE pool_id IN {pools:Array(UInt32)}
       AND event_name IN ('Stableswap.PoolCreated', 'Stableswap.PoolPegSourceUpdated', 'Stableswap.PoolMaxPegUpdateUpdated')
     ORDER BY block_height, event_index`, { pools }, 'ur:token-peg-params')
-  return pegParamsFromEvents(got.map(r => ({ pool: Number(r.p), block: Number(r.b), event: r.e, args: r.a })))
+  return got.map(r => ({ pool: Number(r.p), block: Number(r.b), event: r.e, args: r.a }))
 }
 
-/** The pure part of loadPegParams (pinned by the tests). */
-export function pegParamsFromEvents(events: ReadonlyArray<{ pool: number; block: number; event: string; args: string }>): Map<number, PegParams> {
+/** The configuration those events state. */
+export function pegParamsFromEvents(events: readonly PegParamEvent[]): Map<number, PegParams> {
   const out = new Map<number, PegParams>()
   const of = (pool: number) => { let v = out.get(pool); if (!v) { v = { sourceChanges: new Map(), caps: [] }; out.set(pool, v) } return v }
   for (const e of events) {
@@ -143,20 +145,35 @@ export function pegParamsFromEvents(events: ReadonlyArray<{ pool: number; block:
  * carries its row's block, the peg source it was read under (the newest PoolPegSourceUpdated, at or before the row,
  * of either leg the rate is the ratio of; a row at the event's block or later reads the new source) and the pool's
  * peg cap in force — pegSegments splits at a source change and reads the cap as the pallet's rate limit.
+ *
+ * Every staleness check and every build asks for it, and it gains a row per pool only every 600 blocks, so the last
+ * grid is kept with what it was built from: the param events themselves, and the count and content hash of every
+ * stored state row it reads, replaced versions included. Any row written, replaced or removed changes one of them. The
+ * hash is read BEFORE the rows, so a row landing in between leaves a grid held under a hash that no longer matches.
  */
-export async function loadPegGrid(client: ClickHouseClient): Promise<Map<number, PegPoint[]>> {
+export async function loadPegGrid(client: ClickHouseClient): Promise<ReadonlyMap<number, readonly PegPoint[]>> {
   const pools = [...new Set(ACCRUING_TOKENS.map(t => t.pool))]
-  const [grid, params] = await Promise.all([
-    rows<{ p: string; b: string; ts: string; ids: string[]; pn: string[]; pd: string[] }>(client, `
+  const from = `FROM price_data.stableswap_pool_state_history
+      WHERE pool_id IN {pools:Array(UInt32)} AND notEmpty(peg_num)`
+  const [stored, events] = await Promise.all([
+    rows<{ n: string; h: string }>(client, `
+      SELECT count() AS n, sum(cityHash64(pool_id, block_height, block_timestamp, asset_ids, peg_num, peg_den, ingested_at)) AS h
+      ${from}`, { pools }, 'ur:token-pegs-fp'),
+    loadPegParamEvents(client),
+  ])
+  const inputs = JSON.stringify([stored, events])
+  if (heldPegGrid?.inputs === inputs) return heldPegGrid.grid
+  const got = await rows<{ p: string; b: string; ts: string; ids: string[]; pn: string[]; pd: string[] }>(client, `
       SELECT pool_id AS p, block_height AS b, toUnixTimestamp(any(block_timestamp)) AS ts, argMax(asset_ids, ingested_at) AS ids,
              argMax(peg_num, ingested_at) AS pn, argMax(peg_den, ingested_at) AS pd
-      FROM price_data.stableswap_pool_state_history
-      WHERE pool_id IN {pools:Array(UInt32)} AND notEmpty(peg_num)
-      GROUP BY p, b ORDER BY p, b`, { pools }, 'ur:token-pegs'),
-    loadPegParams(client),
-  ])
-  return pegGridFromRows(grid.map(r => ({ pool: Number(r.p), block: Number(r.b), ts: Number(r.ts), ids: r.ids.map(Number), pn: r.pn, pd: r.pd })), params)
+      ${from}
+      GROUP BY p, b ORDER BY p, b`, { pools }, 'ur:token-pegs')
+  const grid = pegGridFromRows(got.map(r => ({ pool: Number(r.p), block: Number(r.b), ts: Number(r.ts), ids: r.ids.map(Number), pn: r.pn, pd: r.pd })), pegParamsFromEvents(events))
+  heldPegGrid = { inputs, grid }
+  return grid
 }
+// Per process, not per client: the derivations open a client per cycle, and equal inputs are the same grid through any.
+let heldPegGrid: { inputs: string; grid: ReadonlyMap<number, readonly PegPoint[]> } | undefined
 
 /** The pure part of loadPegGrid (pinned by the tests). */
 export function pegGridFromRows(
