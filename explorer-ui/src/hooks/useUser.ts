@@ -20,6 +20,10 @@ export function useMe() {
   return useQuery({ queryKey: ['user', 'me', session?.accountId], queryFn: ({ signal }) => userApi.me(signal), enabled: !!session, staleTime: 30_000 })
 }
 
+// An open tab asks for the tag map again this often, so edits made elsewhere arrive
+// without a reload (only while it is visible, react-query's default; an unchanged map
+// is a 304).
+const TAG_MAP_POLL_MS = 300_000
 const TAG_MAP_RETRY_MS = 10_000
 // Fetch + push the viewer's tag map into the resolution store. Mounted once
 // (Topbar), so every pill on every page resolves through it.
@@ -28,20 +32,24 @@ export function useTagMapSync() {
   const q = useQuery({ queryKey: ['user', 'tag-map', session?.accountId], queryFn: ({ signal }) => userApi.tagMap(signal), enabled: !!session, staleTime: 30_000,
     // Without the map every tag of the viewer is missing, from the pills to the search, so a
     // load that failed is asked for again until it works.
-    refetchInterval: query => (query.state.status === 'error' ? TAG_MAP_RETRY_MS : false) })
+    refetchInterval: query => (query.state.status === 'error' ? TAG_MAP_RETRY_MS : TAG_MAP_POLL_MS) })
   // The explicit second argument matters exactly when `session` is truthy but
   // `q.data` hasn't arrived yet — tagMapStatus() needs to read 'loading', not
   // 'anonymous', for that window (see userTags.ts). `q.isError` needs its own
   // branch: react-query leaves `data` undefined on a failed fetch too, same
   // as "still loading" — without checking isError, a query that exhausts its
   // retries and fails never fires this effect again (data stays `undefined`,
-  // unchanged), so tagMapStatus() would read 'loading' forever.
+  // unchanged), so tagMapStatus() would read 'loading' forever. A later read that
+  // fails changes nothing: the map already in stays, and so do the lists folded by it.
+  // A map that never came stays failed while it is asked for again, rather than reading
+  // as loading for the length of each try.
+  const failed = !q.data && q.errorUpdateCount > 0
   useEffect(() => {
     // Nobody signed in here has a copy to keep, whatever ended the session.
     if (!session) { setTagMap(null); void dropTagMapCopy(); return }
-    if (q.isError) { setTagMapError(); return }
+    if (failed) { setTagMapError(); return }
     setTagMap(q.data ?? null, true)
-  }, [session, q.data, q.isError])
+  }, [session, q.data, failed])
   return q
 }
 
