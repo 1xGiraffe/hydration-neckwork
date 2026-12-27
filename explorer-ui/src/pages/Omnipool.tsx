@@ -5,12 +5,12 @@ import { useOmnipool } from '../hooks/useExplorerData'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
 import { paths } from '../router'
-import { AddrPill, Usd, AssetAmount, AssetChip, ChartSkeleton, Crumbs, Dash, F, LoadError, rowNav } from '../components/ui'
+import { AddrPill, Usd, AssetAmount, AssetChip, Crumbs, Dash, F, LoadError, rowNav, TableSkeleton } from '../components/ui'
 import { ChartLegend, ShareBar, StackedAreaChart, type ShareSegment } from '../components/HdxCharts'
 import { useAssetColors } from '../utils/iconColor'
 import { OmnipoolVolumeSection, PoolVolumeRows, TvlSection, VolumeTvlSection } from '../components/VolumeCharts'
-import { useOmnipoolVolume, volumeApi, volumeRowsPending } from '../api/volume'
-import type { AssetRef } from '../types'
+import { useOmnipoolVolume, volumeApi, volumeRowsPending, type PoolVolume } from '../api/volume'
+import type { AssetRef, OmnipoolDetail } from '../types'
 import { PoolApr } from '../components/positions/PoolApr'
 
 // The Omnipool: Hydration's shared-liquidity pool where every listed asset
@@ -43,8 +43,57 @@ function WeightCapBar({ weightPct, capPct }: { weightPct: number | null; capPct:
   )
 }
 
+// The space beside the bar gives its line the height of the text to come.
+const bar = (ch: number) => <><span className="sk-bar" style={{ width: `${ch}ch` }} />{'\u00a0'}</>
+
+/**
+ * The page's first card. Its rows are the same whatever the answer holds, so they stand
+ * before it arrives, with bars for the figures, and the page below does not move.
+ */
+export function OmnipoolHeader({ data, volume, volumePending }: {
+  data: Pick<OmnipoolDetail, 'tvlUsd' | 'assetCount' | 'hubReserveTotal' | 'lrnaPrice' | 'account'> | undefined
+  volume: PoolVolume | undefined; volumePending: boolean
+}) {
+  // The hub reserve arrives as a raw u128. Scale it by the decimals HUB_ASSET
+  // already carries, through the shared exact string converter — a float
+  // division by a restated 1e12 loses digits real reserves have and would
+  // silently disagree with the AssetAmount rendered right beside it.
+  const hubUsd = data?.lrnaPrice != null
+    ? Number(F.preciseAmountPlain(data.hubReserveTotal, HUB_ASSET.decimals)) * data.lrnaPrice
+    : null
+  return (
+    <div className="detail-card" aria-busy={!data || undefined}><div className="dl">
+      <div className="dt">TVL</div><div className="dd mono">{!data ? bar(6) : data.tvlUsd != null ? <Usd v={data.tvlUsd} /> : <Dash />}</div>
+      <div className="dt">Assets</div><div className="dd num">{data ? F.int(data.assetCount) : bar(2)}</div>
+      <div className="dt">H2O in the pool</div>
+      <div className="dd">{data ? <AssetAmount asset={HUB_ASSET} raw={data.hubReserveTotal} /> : bar(12)}{!data ? <span className="mono" style={{ marginLeft: 8 }}>{bar(6)}</span> : hubUsd != null && <span className="muted mono" style={{ marginLeft: 8 }}><Usd v={hubUsd} /></span>} <span className="muted">· mirrors the other assets, not counted in TVL</span></div>
+      <div className="dt">H2O price</div><div className="dd mono">{!data ? bar(7) : data.lrnaPrice != null ? F.priceUsd(data.lrnaPrice) : <Dash />}</div>
+      <div className="dt">Pool account</div><div className="dd">{data ? <AddrPill account={data.account} /> : <span className="addr-pill"><span className="emoji">{'\u00a0'}</span><span className="a mono">{bar(14)}</span></span>}</div>
+      <PoolVolumeRows d={volume} pending={volumePending} />
+    </div></div>
+  )
+}
+
+/** The composition card before its answer. Nothing stands below it, so a shorter list than its rows moves nothing. */
+function CompositionSkeleton() {
+  return (
+    <>
+      <div className="sec-title">Composition</div>
+      <div className="pf-card" aria-hidden="true">
+        <div className="bal-legend" style={{ margin: '0 0 10px' }}>{[6, 4, 5, 4, 5, 4, 5, 4, 5].map((ch, i) => <span key={i}>{bar(ch)}</span>)}</div>
+        <div className="skeleton" style={{ height: 30, borderRadius: 8 }} />
+        <div className="panel" style={{ marginTop: 14 }}><table className="tbl"><thead><CompositionHead /></thead><tbody><TableSkeleton cols={5} rows={10} /></tbody></table></div>
+      </div>
+    </>
+  )
+}
+
+const CompositionHead = () => (
+  <tr><th style={{ width: 40 }}>#</th><th>Asset</th><th className="r">Value</th><th className="r" title="How much of the pool this asset makes up. Above the cap, nobody can add more of it.">Share / cap</th><th className="r" title="Estimated yearly return for providing the asset: 30 days of fees, its own yield, and farm rewards at the full rate">APR</th></tr>
+)
+
 export function Omnipool() {
-  const { data, isLoading, isError, refetch } = useOmnipool()
+  const { data, isError, refetch } = useOmnipool()
   const volume = useOmnipoolVolume()
   useDocumentTitle(PAGE_TITLES['/omnipool'])
   // The pool's mix rotated completely while its TVL swung an order of
@@ -59,14 +108,6 @@ export function Omnipool() {
 
   const body = () => {
     if (!data) return null
-    // The hub reserve arrives as a raw u128. Scale it by the decimals HUB_ASSET
-    // already carries, through the shared exact string converter — a float
-    // division by a restated 1e12 loses digits real reserves have and would
-    // silently disagree with the AssetAmount rendered right beside it.
-    const hubUsd = data.lrnaPrice != null
-      ? Number(F.preciseAmountPlain(data.hubReserveTotal, HUB_ASSET.decimals)) * data.lrnaPrice
-      : null
-
     // Current composition bar: the table's top rows, tail folded into Other so
     // the bar stays legible (the table below has every asset).
     const priced = data.assets.filter(r => r.reserveUsd != null)
@@ -121,16 +162,6 @@ export function Omnipool() {
 
     return (
       <>
-        <div className="detail-card"><div className="dl">
-          <div className="dt">TVL</div><div className="dd mono">{data.tvlUsd != null ? <Usd v={data.tvlUsd} /> : <Dash />}</div>
-          <div className="dt">Assets</div><div className="dd num">{F.int(data.assetCount)}</div>
-          <div className="dt">H2O in the pool</div>
-          <div className="dd"><AssetAmount asset={HUB_ASSET} raw={data.hubReserveTotal} />{hubUsd != null && <span className="muted mono" style={{ marginLeft: 8 }}><Usd v={hubUsd} /></span>} <span className="muted">· mirrors the other assets, not counted in TVL</span></div>
-          <div className="dt">H2O price</div><div className="dd mono">{data.lrnaPrice != null ? F.priceUsd(data.lrnaPrice) : <Dash />}</div>
-          <div className="dt">Pool account</div><div className="dd"><AddrPill account={data.account} /></div>
-          <PoolVolumeRows d={volume.data} pending={volumeRowsPending(volume)} />
-        </div></div>
-
         <div className="sec-title">Composition</div>
         <div className="pf-card">
           {segments.length > 0 && <>
@@ -138,7 +169,7 @@ export function Omnipool() {
             <ShareBar segments={segments} h={30} />
           </>}
           <div className="panel" style={{ marginTop: 14 }}><table className="tbl">
-            <thead><tr><th style={{ width: 40 }}>#</th><th>Asset</th><th className="r">Value</th><th className="r" title="How much of the pool this asset makes up. Above the cap, nobody can add more of it.">Share / cap</th><th className="r" title="Estimated yearly return for providing the asset: 30 days of fees, its own yield, and farm rewards at the full rate">APR</th></tr></thead>
+            <thead><CompositionHead /></thead>
             <tbody>
               {data.assets.map((r, i) => (
                 <tr key={r.asset.assetId} {...rowNav(`${paths.asset(r.asset.assetId)}?tab=liquidity`)}>
@@ -189,9 +220,10 @@ export function Omnipool() {
       </div>
       {isError
         ? <LoadError title="Couldn’t load the Omnipool" onRetry={() => { void refetch() }} />
-        : isLoading || !data
-          ? <><div className="detail-card"><ChartSkeleton h={120} /></div><div className="pf-card" style={{ marginTop: 14 }}><ChartSkeleton h={220} /></div></>
-          : body()}
+        : <>
+          <OmnipoolHeader data={data} volume={volume.data} volumePending={volumeRowsPending(volume)} />
+          {data ? body() : <CompositionSkeleton />}
+        </>}
     </div>
   )
 }
