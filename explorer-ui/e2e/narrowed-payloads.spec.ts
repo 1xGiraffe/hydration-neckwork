@@ -150,11 +150,11 @@ test.describe('asset directory — filters pay for ids and symbols only', () => 
   test('the Assets page still gets the full directory it renders', async ({ page }) => {
     const requests = assetsRequests(page)
     await page.goto('/assets')
-    await expect(page.locator('.assets-tbl tbody tr').first()).toBeVisible()
+    await expect(page.locator('.assets-tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
     await expect.poll(() => requests.length).toBeGreaterThanOrEqual(1)
     for (const url of requests) expect(url).not.toContain('fields=filter')
     // Prices and the 7-day sparkline are in the full payload only.
-    await expect(page.locator('.assets-tbl tbody tr').first()).toContainText('$')
+    await expect(page.locator('.assets-tbl tbody tr:not(.sk-tr)').first()).toContainText('$')
     await expect(page.locator('.assets-tbl tbody tr svg').first()).toBeVisible()
   })
 })

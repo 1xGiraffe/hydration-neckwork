@@ -7,12 +7,14 @@ import { expect, test } from './fixtures/test'
 // TVL and Share out from under the cursor.
 
 async function columnWidths(page: import('@playwright/test').Page, table: string) {
+  // A font weight first used by the rows arrives after them and sets the columns once more.
+  await page.evaluate(() => document.fonts.ready)
   return page.locator(`${table} thead th`).evaluateAll(ths => ths.map(th => Math.round(th.getBoundingClientRect().width)))
 }
 
 test('hovering a pool row moves no column', async ({ page }) => {
   await page.goto('/liquidity')
-  const row = page.locator('table.liq-tbl tbody tr').first()
+  const row = page.locator('table.liq-tbl tbody tr:not(.sk-tr)').first()
   await expect(row).toBeVisible()
 
   const before = await columnWidths(page, 'table.liq-tbl')
@@ -27,7 +29,7 @@ test('hovering a pool row moves no column', async ({ page }) => {
 
 test('the icons do fan on hover — the effect is real, not removed', async ({ page }) => {
   await page.goto('/liquidity')
-  const row = page.locator('table.liq-tbl tbody tr').first()
+  const row = page.locator('table.liq-tbl tbody tr:not(.sk-tr)').first()
   const second = row.locator('.icon-stack > *').nth(1)
   await expect(second).toBeVisible()
 
@@ -60,7 +62,7 @@ test('account holdings stack, and say how many they leave out', async ({ page })
 
 test('hovering an account row moves no column either', async ({ page }) => {
   await page.goto('/accounts')
-  const row = page.locator('table.tbl tbody tr').first()
+  const row = page.locator('table.tbl tbody tr:not(.sk-tr)').first()
   await expect(row).toBeVisible()
   const before = await columnWidths(page, 'table.tbl')
   await row.hover()

@@ -4,7 +4,7 @@ import { expect, test } from './fixtures/test'
 test('every table placeholder dash renders in the monospace font', async ({ page }) => {
   for (const path of ['/accounts', '/assets']) {
     await page.goto(path)
-    await expect(page.locator('.tbl tbody tr').first()).toBeVisible()
+    await expect(page.locator('.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
     const offenders = await page.evaluate(() => {
       const bad: string[] = []
       document.querySelectorAll('.tbl tbody td').forEach(td => {

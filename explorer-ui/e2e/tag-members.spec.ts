@@ -34,8 +34,8 @@ test('a member row behaves like a directory row', async ({ page }) => {
 // collapse the whole list into the single row the reader arrived from.
 test('members are listed one by one, never folded back into the tag', async ({ page }) => {
   await page.goto('/tag/kraken')
-  const rows = page.locator('table.accounts-tbl tbody tr')
-  await expect(rows.first()).toBeVisible()     // count the loaded table, not the skeleton
+  const rows = page.locator('table.accounts-tbl tbody tr:not(.sk-tr)')
+  await expect(rows.first()).toBeVisible()
   expect(await rows.count()).toBeGreaterThan(1)
   // Each row names an account, not the tag itself.
   await expect(rows.first().locator('td[data-label="Account"] .addr-pill')).toBeVisible()

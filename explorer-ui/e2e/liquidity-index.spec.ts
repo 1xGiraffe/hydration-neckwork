@@ -21,7 +21,7 @@ test('lists every pool that holds something, largest first', async ({ page }) =>
 
 test('each row draws the pool it is, not just what it is worth', async ({ page }) => {
   await page.goto('/liquidity')
-  const first = page.locator('table.liq-tbl tbody tr').first()
+  const first = page.locator('table.liq-tbl tbody tr:not(.sk-tr)').first()
 
   // A composition of more than one asset is more than one segment, and the
   // segments are described for a reader who cannot see them.
@@ -67,7 +67,7 @@ test('reaches /liquidity from the nav, and the nav says where you are', async ({
 test('no horizontal overflow at 390px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/liquidity')
-  await expect(page.locator('table.liq-tbl tbody tr').first()).toBeVisible()
+  await expect(page.locator('table.liq-tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(overflow).toBeLessThanOrEqual(0)
 })

@@ -27,7 +27,7 @@ test('account activity pages the whole feed and stops on its real last page', as
   await expect(pager.locator('.info')).toHaveText(`Page ${pages} of ${pages}`)
   await expect(page).toHaveURL(new RegExp(`apage=${pages - 1}`))
   // The last page holds the remainder and offers nothing after it.
-  await expect(page.locator('.panel table.tbl tbody tr')).toHaveCount(total - (pages - 1) * PAGE)
+  await expect(page.locator('.panel table.tbl tbody tr:not(.sk-tr)')).toHaveCount(total - (pages - 1) * PAGE)
   await expect(pager.getByRole('button', { name: 'Next page' })).toBeDisabled()
   await expect(pager.getByRole('button', { name: `Page ${pages + 1}` })).toHaveCount(0)
 
@@ -47,7 +47,7 @@ test('filtering the activity list re-counts it, and its last page still holds ro
   await expect(pager.locator('.info')).toHaveText(`Page 1 of ${transferPages}`)
   await pager.getByRole('button', { name: 'Last page' }).click()
   await expect(pager.locator('.info')).toHaveText(`Page ${transferPages} of ${transferPages}`)
-  await expect(page.locator('.panel table.tbl tbody tr').first()).toBeVisible()
+  await expect(page.locator('.panel table.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
 })
 
 test('a value filter re-counts the activity list too', async ({ page }) => {

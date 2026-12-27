@@ -41,7 +41,7 @@ async function advancingBlocks(page: Page) {
 }
 
 const heights = (page: Page) =>
-  page.locator('.panel table.tbl tbody tr').evaluateAll(rows =>
+  page.locator('.panel table.tbl tbody tr:not(.sk-tr)').evaluateAll(rows =>
     rows.map(row => row.querySelector('td')!.textContent!.trim()))
 
 const scrollTo = (page: Page, top: number) =>
@@ -58,13 +58,13 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
     test('holds new rows below the top, then flushes them in order', async ({ page }) => {
       const feed = await advancingBlocks(page)
       await page.goto('/blocks')
-      await expect(page.locator('.panel table.tbl tbody tr').first()).toBeVisible()
+      await expect(page.locator('.panel table.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
       const held = await heights(page)
       expect(held).toHaveLength(PAGE)
 
       // Somewhere in the middle of the list, where a prepend would push the row
       // under the reader's eyes down by ADVANCE rows.
-      const marker = page.locator('.panel table.tbl tbody tr').nth(8)
+      const marker = page.locator('.panel table.tbl tbody tr:not(.sk-tr)').nth(8)
       await scrollTo(page, (await marker.boundingBox())!.y - 100)
       // The block number only: the neighbouring "time ago" cell ticks on its own.
       const markerText = (await marker.locator('td').first().textContent())!.trim()
@@ -97,14 +97,14 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
       expect(await overflow(page)).toBe(0)
 
       // A row that was held and then flushed is still a working link.
-      await page.locator('.panel table.tbl tbody tr').first().locator('a.hash').click()
+      await page.locator('.panel table.tbl tbody tr:not(.sk-tr)').first().locator('a.hash').click()
       await expect(page).toHaveURL(new RegExp(`/block/${numbers[0]}$`))
     })
 
     test('still prepends immediately at the top — that is the live view', async ({ page }) => {
       const feed = await advancingBlocks(page)
       await page.goto('/blocks')
-      await expect(page.locator('.panel table.tbl tbody tr').first()).toBeVisible()
+      await expect(page.locator('.panel table.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
       const before = await heights(page)
 
       await feed.advanceHead(ADVANCE)
@@ -122,7 +122,7 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
     test('keeps prepending while the top of the list is still on screen', async ({ page }) => {
       const feed = await advancingBlocks(page)
       await page.goto('/blocks')
-      await expect(page.locator('.panel table.tbl tbody tr').first()).toBeVisible()
+      await expect(page.locator('.panel table.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
       const before = await heights(page)
 
       // Put the list's top edge 150px below the viewport top — plainly visible,
@@ -143,14 +143,14 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
     test('the pager still works while the reader is scrolled down', async ({ page }) => {
       const feed = await advancingBlocks(page)
       await page.goto('/blocks')
-      await expect(page.locator('.panel table.tbl tbody tr').first()).toBeVisible()
+      await expect(page.locator('.panel table.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
 
       await scrollTo(page, 400)
       await feed.advanceHead(ADVANCE)
       await page.locator('.pager').getByRole('button', { name: 'Next page' }).click()
 
       await expect(page).toHaveURL(/page=1/)
-      await expect(page.locator('.panel table.tbl tbody tr')).toHaveCount(PAGE)
+      await expect(page.locator('.panel table.tbl tbody tr:not(.sk-tr)')).toHaveCount(PAGE)
       const second = await heights(page)
       expect(second).toHaveLength(PAGE)
       expect(second[0], 'page two starts where page one ended').not.toBe('')

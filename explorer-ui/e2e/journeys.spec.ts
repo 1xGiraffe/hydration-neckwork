@@ -16,10 +16,10 @@ test('a transfer on its way leads the cross-chain list and opens its timeline', 
 
 test('the group is the cross-chain tab’s alone, and steps aside for a filter', async ({ page }) => {
   await page.goto('/activity')
-  await expect(page.locator('.tbl tbody tr').first()).toBeVisible()
+  await expect(page.locator('.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
   await expect(page.locator('.in-flight-group')).toHaveCount(0)
   await page.goto('/activity?tab=xcm&action=out')
-  await expect(page.locator('.tbl tbody tr').first()).toBeVisible()
+  await expect(page.locator('.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
   await expect(page.locator('.in-flight-group')).toHaveCount(0)
 })
 

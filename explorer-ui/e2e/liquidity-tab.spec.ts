@@ -77,8 +77,13 @@ for (const vp of [{ name: 'desktop', width: 1280, height: 900 }, { name: 'mobile
       const trigger = farmed.locator('.yh-trigger')
       await expect(trigger).toBeVisible()
 
-      if (vp.name === 'desktop') await trigger.hover()
-      else await trigger.tap()
+      await trigger.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      // One plain pointer move: `hover()` re-aligns the trigger while the page is still
+      // fading in, and the page's smooth scroll then carries it away from the pointer.
+      if (vp.name === 'desktop') {
+        const box = (await trigger.boundingBox())!
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      } else await trigger.tap()
       const card = page.getByRole('tooltip')
       await expect(card).toBeVisible()
       await expect(card).toContainText('Omnipool fee')

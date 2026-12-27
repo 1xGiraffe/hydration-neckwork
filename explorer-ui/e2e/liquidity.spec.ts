@@ -61,7 +61,7 @@ test('an XYK pool renders without peg sections and an unknown pool 404s', async 
 test('the Omnipool page lists assets and lands on an asset\'s Liquidity tab', async ({ page }) => {
   await page.goto('/omnipool')
   await expect(page.locator('.detail-card')).toContainText('H2O in the pool')
-  const rows = page.locator('table.tbl tbody tr')
+  const rows = page.locator('table.tbl tbody tr:not(.sk-tr)')
   await expect(rows).toHaveCount(5)
   // Ordered by reserve value: the fixture's DOT position is the largest.
   await expect(rows.first()).toContainText('DOT')
@@ -95,7 +95,7 @@ test.describe('mobile', () => {
 // Reported against /pool/690, whose recent vDOT/DOT swaps were all missing.
 test('a pool page shows the swaps that happened in the pool', async ({ page }) => {
   await page.goto('/pool/690')
-  const rows = page.locator('table.tbl tbody tr')
+  const rows = page.locator('table.tbl tbody tr:not(.sk-tr)')
   await expect(rows.first()).toBeVisible()
 
   // Both legs of at least one row are pool members, which is what a swap

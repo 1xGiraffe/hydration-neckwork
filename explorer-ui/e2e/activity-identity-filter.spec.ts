@@ -24,7 +24,7 @@ test('the filter reaches the request, for the rows and for the count', async ({ 
   const asked: string[] = []
   page.on('request', r => { const u = r.url(); if (u.includes('/explorer/activity')) asked.push(u) })
   await page.goto('/activity?identity=named')
-  await expect(page.locator('table.tbl tbody tr').first()).toBeVisible()
+  await expect(page.locator('table.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
 
   expect(asked.some(u => u.includes('/explorer/activity?') && u.includes('identity=named'))).toBe(true)
   // The pager's total has to move with the filter, or it offers empty pages.
@@ -61,7 +61,7 @@ test('a logged-in reader filters against their own tags', async ({ page, userMoc
   const asked: string[] = []
   page.on('request', r => { const u = r.url(); if (u.includes('/activity')) asked.push(u) })
   await page.goto('/activity?identity=named')
-  await expect(page.locator('table.tbl tbody tr').first()).toBeVisible()
+  await expect(page.locator('table.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
 
   // The viewer endpoint is the one asked, and the public one is not used for
   // the filtered rows — the answer differs per viewer, so a shared cached page
@@ -79,7 +79,7 @@ test('without the filter a logged-in reader still gets the shared public feed', 
   const asked: string[] = []
   page.on('request', r => { const u = r.url(); if (u.includes('/activity')) asked.push(u) })
   await page.goto('/activity')
-  await expect(page.locator('table.tbl tbody tr').first()).toBeVisible()
+  await expect(page.locator('table.tbl tbody tr:not(.sk-tr)').first()).toBeVisible()
 
   // Only the identity filter's answer depends on the viewer; everything else is
   // the same page for everyone and must keep using the shared cached feed.

@@ -11,10 +11,10 @@ test.describe('mobile', () => {
     const select = page.locator('.mobile-sort select')
     await expect(select).toBeVisible()
 
-    const firstBefore = await page.locator('.tbl tbody tr').first().textContent()
+    const firstBefore = await page.locator('.tbl tbody tr:not(.sk-tr)').first().textContent()
     await select.selectOption('identity')
     await expect(page).toHaveURL(/sort=identity/)
-    await expect(page.locator('.tbl tbody tr').first()).not.toHaveText(firstBefore ?? '')
+    await expect(page.locator('.tbl tbody tr:not(.sk-tr)').first()).not.toHaveText(firstBefore ?? '')
   })
 })
 
