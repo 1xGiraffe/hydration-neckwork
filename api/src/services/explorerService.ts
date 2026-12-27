@@ -27483,6 +27483,8 @@ interface AccountBucketing {
   rng: { minb: number; maxb: number; mint: number; maxt: number }
   clock: BlockClock
   bk: Bucketing
+  /** The grid of the whole history, which the unwindowed chart is drawn on (`bk` itself without a window). */
+  whole: Bucketing
 }
 async function accountBucketing(
   accounts: string[],
@@ -27535,6 +27537,7 @@ async function accountBucketing(
     if (headHeight > rng.maxb) rng.maxb = headHeight
   }
   if (rng.maxb <= rng.minb) return null
+  const all = { ...rng }
   if (window) {
     rng.minb = Math.max(Number(rng.minb), window.fromBlock)
     rng.maxb = Math.min(Number(rng.maxb), window.toBlock)
@@ -27563,13 +27566,14 @@ async function accountBucketing(
   // index serves every request. Every ladder step is a whole number of hours, so
   // each boundary lands on a mark the clock already holds. The range end is the
   // one boundary that need not be a mark; its height is the range's own maxb.
-  const bk = opts.exactHeights
-    ? makeBucketing(clock, rng.mint, rng.maxt, rng.minb, undefined, undefined, {
-        heightAt: sec => (sec === rng.maxt ? rng.maxb : heightAtOrBeforeExact(clock, sec)),
+  const gridOver = (range: typeof rng) => opts.exactHeights
+    ? makeBucketing(clock, range.mint, range.maxt, range.minb, undefined, undefined, {
+        heightAt: sec => (sec === range.maxt ? range.maxb : heightAtOrBeforeExact(clock, sec)),
         dating: { key: 'exact', heightAt: sec => heightAtOrBeforeExact(clock, sec) },
       })
-    : makeBucketing(clock, rng.mint, rng.maxt, rng.minb)
-  return { list, rng, clock, bk }
+    : makeBucketing(clock, range.mint, range.maxt, range.minb)
+  const bk = gridOver(rng)
+  return { list, rng, clock, bk, whole: window ? gridOver(all) : bk }
 }
 
 /** The reserves a history's holders supply, valued per bucket, each with its usage-as-collateral bit. */
@@ -27611,7 +27615,7 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   const prices = await ensurePrices()
   const grid = await accountBucketing(accounts, window)
   if (!grid) return { portfolioSeries: [], portfolioSeriesExHdx: [], portfolioDates: [], portfolioBlocks: [], balanceHistory: [] }
-  const { list, rng, clock, bk } = grid
+  const { list, rng, clock, bk, whole } = grid
   const N = bk.N
   // A bucket is dated by its END — the value it carries is the balance as at that
   // instant — and the last bucket closes at the range end rather than past it.
@@ -27782,13 +27786,15 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // single account/tag history.  Use only candles which have fully closed by the bucket timestamp,
   // so a chart point can never see a future price.  This differs by at most one
   // UTC day from the latest raw observation and retains historical (never current)
-  // valuation for every bucket.
+  // valuation for every bucket. A window reads them over the whole history too: where an
+  // asset's prices begin decides how its earlier buckets are valued (below), and a
+  // window alone cannot see it.
   await loadOracleFillIds(client)
   const pxRes = await client.query({
     query: `SELECT toString(asset_id) AS asset_id, toString(interval_start) AS ts, toFloat64(close) AS px
             FROM ${candleClosesSql('1d', `(${priceIds.join(',')})`, 'toStartOfDay({priceStart:DateTime})', 'toStartOfDay({priceEnd:DateTime})')}
             ORDER BY asset_id, interval_start`,
-    query_params: { priceStart: tsAt(0), priceEnd: tsAt(N) },
+    query_params: { priceStart: formatUtcSeconds(whole.endSec(0)), priceEnd: formatUtcSeconds(whole.endSec(whole.N)) },
     format: 'JSONEachRow',
   })
   const pxRows = await pxRes.json<{ asset_id: string; ts: string; px: number }>()
@@ -27799,7 +27805,12 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
     if (!dailyByPriceId.has(r.asset_id)) dailyByPriceId.set(r.asset_id, [])
     dailyByPriceId.get(r.asset_id)!.push({ closedAt: utcMillis(r.ts) + 86_400_000, px: Number(r.px) })
   }
-  for (const id of priceIds) pxByPriceId.set(id, dailyClosesByBucket(dailyByPriceId.get(id) ?? [], N, b => utcMillis(tsAt(b))))
+  for (const id of priceIds) {
+    const candles = dailyByPriceId.get(id) ?? []
+    pxByPriceId.set(id, window
+      ? windowClosesByBucket(candles, bk, whole)
+      : dailyClosesByBucket(candles, N, b => utcMillis(tsAt(b))))
+  }
   // Key the per-bucket price series back by the original (possibly aToken) id.
   const pxByAsset = new Map<string, Map<number, number>>()
   for (const id of assetIds) pxByAsset.set(id, pxByPriceId.get(priceIdFor.get(id)!) ?? new Map())
@@ -34691,6 +34702,25 @@ export function dailyClosesByBucket(
     while (cursor < candles.length && candles[cursor].closedAt <= end) last = candles[cursor++]
     if (last && last.px > 0 && end - last.closedAt <= PRICE_LOOKBACK_SEC * 1000) byBucket.set(b, last.px)
   }
+  return byBucket
+}
+
+/**
+ * dailyClosesByBucket for a window onto a history whose own grid is `whole`, with every
+ * bucket stated: one without a close of its own takes the leading back-fill of the WHOLE
+ * series (its first priced bucket's close) when it ends before that bucket does, and is
+ * unpriced (0) otherwise. Left to the window's own closes, an asset first priced after the
+ * window would be worth nothing in it, and one whose feed had stopped before it would be
+ * valued at a later close, both unlike the full chart at the same instants.
+ */
+export function windowClosesByBucket(
+  candles: readonly { closedAt: number; px: number }[], bk: Pick<Bucketing, 'N' | 'endSec'>, whole: Pick<Bucketing, 'N' | 'endSec'>,
+): Map<number, number> {
+  const series = dailyClosesByBucket(candles, whole.N, b => whole.endSec(b) * 1000)
+  const pricedFrom = series.size ? whole.endSec(firstPricedBucket(series)) : -Infinity
+  const leading = earliestBucketPrice(series)
+  const byBucket = dailyClosesByBucket(candles, bk.N, b => bk.endSec(b) * 1000)
+  for (let b = 0; b <= bk.N; b++) if (!byBucket.has(b)) byBucket.set(b, bk.endSec(b) < pricedFrom ? leading : 0)
   return byBucket
 }
 

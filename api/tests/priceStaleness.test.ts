@@ -5,6 +5,7 @@ import {
   applyHistoricalUsd,
   bucketPriceWithLeadingFill,
   dailyClosesByBucket,
+  windowClosesByBucket,
   earliestBucketPrice,
   eventValueAlternativesFilterSql,
   eventValueFilterSql,
@@ -194,6 +195,44 @@ describe('bucketed histories', () => {
     expect(bucketPriceWithLeadingFill(byBucket, 0, earliestBucketPrice)).toBe(1)
     expect(bucketPriceWithLeadingFill(byBucket, 11, earliestBucketPrice)).toBe(0)
     expect(bucketPriceWithLeadingFill(undefined, 0, earliestBucketPrice)).toBe(0)
+  })
+
+  // A zoomed chart is a finer look at the same history, so at an instant both plot it
+  // must take the price the whole history takes, whatever its own span happens to hold.
+  it('prices a window as the whole history prices the same instants', () => {
+    const grid = (firstEndDay: number, stepDays: number, N: number) => ({ N, endSec: (b: number) => (firstEndDay + b * stepDays) * D })
+    const priceOf = (series: ReadonlyMap<number, number>, b: number) => bucketPriceWithLeadingFill(series, b, earliestBucketPrice)
+    // Priced from day 1100 on, silent from 1110 to 1200, then priced again.
+    const days = [...Array.from({ length: 10 }, (_, i) => 1100 + i), ...Array.from({ length: 10 }, (_, i) => 1200 + i)]
+    const feed = days.map(day => ({ closedAt: (day + 1) * D * 1000, px: day - 1000 }))
+    const whole = grid(1000, 10, 25)
+    const full = dailyClosesByBucket(feed, whole.N, b => whole.endSec(b) * 1000)
+    for (const [name, first, last] of [['before the first price', 1020, 1060], ['over the first price', 1080, 1120], ['in the gap', 1130, 1170], ['out of the gap', 1150, 1220]] as const) {
+      const bk = grid(first, 2, (last - first) / 2)
+      const zoomed = windowClosesByBucket(feed, bk, whole)
+      let shared = 0
+      for (let b = 0; b <= bk.N; b++) {
+        const at = (bk.endSec(b) - whole.endSec(0)) / (10 * D)
+        if (!Number.isInteger(at)) continue
+        shared++
+        expect(priceOf(zoomed, b), `${name}, day ${bk.endSec(b) / D}`).toBe(priceOf(full, at))
+      }
+      expect(shared, name).toBeGreaterThan(3)
+    }
+    // Back-filled before the first price, and nothing in the gap: a later close is no price for it.
+    expect(priceOf(windowClosesByBucket(feed, grid(1020, 2, 5), whole), 0)).toBe(109)
+    expect(priceOf(windowClosesByBucket(feed, grid(1150, 2, 35), whole), 0)).toBe(0)
+    expect(priceOf(windowClosesByBucket([], grid(1150, 2, 3), whole), 0)).toBe(0)
+  })
+
+  // The pricing above is only as good as what the read hands it: the grid of the whole
+  // history, taken before the window narrows the range, and the closes over all of it.
+  it('reads a window its closes over the whole history', () => {
+    const source = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
+    expect(source).toContain('  const all = { ...rng }\n  if (window) {\n')
+    expect(source).toContain('return { list, rng, clock, bk, whole: window ? gridOver(all) : bk }')
+    expect(source).toContain('query_params: { priceStart: formatUtcSeconds(whole.endSec(0)), priceEnd: formatUtcSeconds(whole.endSec(whole.N)) },')
+    expect(source).toContain('? windowClosesByBucket(candles, bk, whole)')
   })
 
   it('values a sparkline week only at its own weekly close', () => {
