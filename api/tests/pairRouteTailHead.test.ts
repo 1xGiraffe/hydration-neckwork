@@ -116,6 +116,30 @@ describe('route tail keyed on the head', () => {
     expect(order).toEqual(['head', 'folded', 'tail-bounds', 'candles', 'coverage'])
   })
 
+  it('folds the pair beside the stored rows once the shared inputs are there', async () => {
+    const now = Date.now(), t = Math.floor(now / 1000)
+    const order: string[] = []
+    let answerSeed!: () => void
+    const seeded = new Promise<void>(r => { answerSeed = r })
+    const reads = { query: vi.fn(async ({ query }: { query: string }) => {
+      const name = /-- pair-route:([\w-]+)/.exec(query)?.[1] ?? 'head'
+      order.push(name)
+      if (name === 'tail-seed') await seeded
+      return { json: async () => (name === 'head' ? [{ h: 100 }] : []) }
+    }) } as never
+    const inputs = {
+      hour: t - (t % 3_600), blocks: [], changes: [], priced: [], usd: new Map(), fees: {}, decimals: () => 12, reservePairs: new Set(), computedAt: '', graphs: new Map(),
+    } as never
+    await tailInputsAt(reads, 0, async h => { order.push('inputs'); return { inputs, from: h - 10, head: h } })
+    const read = queryRouteCandles(reads, { baseId: 0, quoteId: 10, startTime: new Date(now - 600_000), endTime: new Date(now), interval: '5min' })
+    // The seed is never answered here, so the other two are not waiting for it.
+    await vi.waitFor(() => expect(order).toHaveLength(5))
+    expect(order.slice(0, 2)).toEqual(['head', 'inputs'])
+    expect(order.slice(2).sort()).toEqual(['candles', 'coverage', 'tail-seed'])
+    answerSeed()
+    await read
+  })
+
   it('fails a cold build rather than inventing a tail', async () => {
     await expect(tailInputsAt(client, 0, async () => { throw new Error('boom') })).rejects.toThrow('boom')
   })

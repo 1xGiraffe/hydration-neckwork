@@ -554,9 +554,7 @@ async function buildTail(client: ClickHouseClient, keyHead: number): Promise<Tai
 /** The unfolded tail for one pair: its 5-minute rows (oriented lo/hi) and the tail's own coverage. */
 export interface RouteTail { rows: PairRouteRow[]; coverage: RouteCoverage; buckets: number[] }
 
-async function routeTail(client: ClickHouseClient, lo: number, hi: number, floor = 0, through = 0): Promise<RouteTail | null> {
-  const tail = await tailInputsAt(client, floor, undefined, through)
-  if (!tail) return null
+async function routeTail(client: ClickHouseClient, lo: number, hi: number, tail: TailInputs): Promise<RouteTail> {
   const { foldHour } = await fold()
   return cached(`pair-route:tail:${lo}:${hi}:${tail.from}:${tail.head}`, TAIL_PAIR_TTL_MS, async () => {
     // The tail starts on the route in force where the fold stopped (the newest
@@ -663,13 +661,16 @@ export async function queryRouteCandles(
   const iv = SOURCE_IV[interval]
   const params = { lo, hi, start: chTime(readStart), end: chTime(readEnd) }
   const settings = { max_threads: 4, max_memory_usage: '1000000000' }
-  // The live tail, for a window reaching into the last hour. It is taken BEFORE the
-  // stored rows: it starts where the fold stood when it was built, so stored rows read
-  // later reach at least that far, and a fold landing in between leaves no gap.
-  const tail = endSec > Date.now() / 1000 - TAIL_WINDOW_SECONDS
-    ? await routeTail(client, lo, hi, options.headFloor ?? 0, options.settledBlock ?? 0)
+  // The live tail, for a window reaching into the last hour. Its inputs are taken
+  // BEFORE the stored rows: they start where the fold stood when they were built, so
+  // stored rows read later reach at least that far, and a fold landing in between
+  // leaves no gap. The pair's fold of those inputs asks the table only for the route
+  // it starts on, so it runs beside the rows.
+  const inputs = endSec > Date.now() / 1000 - TAIL_WINDOW_SECONDS
+    ? await tailInputsAt(client, options.headFloor ?? 0, undefined, options.settledBlock ?? 0)
     : null
-  const [rowsRes, covRes] = await Promise.all([
+  const [tail, rowsRes, covRes] = await Promise.all([
+    inputs ? routeTail(client, lo, hi, inputs) : null,
     client.query({ query: routeCandlesSql(iv), query_params: params, clickhouse_settings: settings, format: 'JSONEachRow' }),
     // Coverage is per hour: from the hour the window starts in, or a window opening
     // mid-hour would read its first hour as unfolded.
