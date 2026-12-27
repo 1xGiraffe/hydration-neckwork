@@ -4,6 +4,8 @@ import {
   decodeATokenBalanceTransfer,
   directHsmFill,
   erc20LegAccountId,
+  evmLegCandidates,
+  evmPartyLegsSql,
   evmTwinAccountSql,
   twinAmountMatches,
   erc20OrdinaryLeg,
@@ -227,10 +229,6 @@ describe('ERC-20 transfer candidates', () => {
     expect(erc20LegAccountId('0x6d6f646c70792f74727372790000000000000000')).toBe(TREASURY)
     expect(erc20LegAccountId('0x7369626ce8030000000000000000000000000000')).toBe('0x7369626ce8030000000000000000000000000000000000000000000000000000')
     expect(erc20LegAccountId('0xA164EA6810862DA9F0DF01B9443F877F08934DEE')).toBe(HELPER)
-    // The SQL in erc20TransferCandidateSql states the same three cases.
-    const sql = body('erc20TransferCandidateSql')
-    expect(sql).toContain("match(${h160}, '^0x(6d6f646c|7369626c|70617261)'), concat(${h160}, repeat('0', 24))")
-    expect(sql).toContain("concat('0x45544800', substring(${h160}, 3), repeat('0', 16))")
   })
 
   it('drop mints, burns, the gas holding address, reserves and the pallet EVM caller', () => {
@@ -243,26 +241,33 @@ describe('ERC-20 transfer candidates', () => {
     ]) expect(block).toContain(`'${h160}'`)
   })
 
+  const WALLET = `0x${'c1'.repeat(20)}`
+  const ATOKEN = `0x${'c2'.repeat(20)}`
+  const VIEWED = '0xa164ea6810862da9f0df01b9443f877f08934dee'
+  const scope = { accounts: [HELPER], holders: [VIEWED], contracts: [{ contract: WALLET, assetId: 222 }], aTokens: [{ contract: ATOKEN, assetId: 1002 }] }
+  const BOUND = 'block_height >= 7'
+
   it('drop a log the pallets reported (its Currencies twin follows with the same asset and amount)', () => {
-    const sql = body('erc20TransferCandidateSql')
-    expect(sql).toContain('(block_height, event_index + 1, asset_id, amount) NOT IN')
+    const sql = evmPartyLegsSql(scope, BOUND, '')
+    expect(sql).toContain('(block_height, event_index + 1, asset_id, amt) NOT IN')
+    // An aToken twin may sit 1 wei off the converted amount; a wallet contract's is exact.
+    expect(sql).toContain('arrayJoin(if(asset_id IN (1002), [toUInt256(greatest(tw, 1) - 1), tw, tw + 1], [tw]))')
+    expect(evmPartyLegsSql({ ...scope, aTokens: [] }, BOUND, '')).toContain('arrayJoin([tw])')
     // The twin comes off the account-keyed transfer model, never raw_events' JSON.
-    expect(sql).toContain("FROM price_data.account_transfer_activity\n      WHERE ${bound} AND ${inSpan} AND ${evmTwinAccountSql(scope)} AND event_name = 'Currencies.Transferred'")
+    expect(sql).toContain(`AND ${evmTwinAccountSql(scope)} AND event_name = 'Currencies.Transferred'`)
     expect(body('erc20TransferLegsOf')).toContain("argInt(nextArgs, 'currencyId') === assetId && twinAmountMatches(argStr(nextArgs, 'amount'), t.value, aTokenAsset != null)")
   })
 
-  // Every read is a key-prefix read on a narrow source, and the one wide read — the log's
-  // address topics — comes last, over the survivors only.
-  it('read narrow sources first and the log only for the survivors', () => {
-    const sql = body('erc20TransferCandidateSql')
-    expect(sql).not.toContain('raw_events')
-    expect(sql).not.toContain('decoded_args_json')
-    expect(sql).not.toContain('args_json')
-    expect(sql).toContain('holder IN (${quote([...ERC20_NON_HOLDERS, ...scope.reservedH160s, ...scope.minterH160s])})')
-    expect(sql).toContain('AND NOT has(erc20_excluded, f) AND NOT has(erc20_excluded, t)')
-    expect(sql).toContain("AND NOT match(f, '${ERC20_RESERVED_HOLDER_RE.source}') AND NOT match(t, '${ERC20_RESERVED_HOLDER_RE.source}')")
-    expect(sql).toContain('any(topics) AS tp')
-    expect(sql).toContain('WHERE ${bound} AND ${inSpan} AND (block_height, event_index) IN (${survivors})')
+  // One row per log in the party tables, stored twice by a replay until its parts merge; the
+  // count adds the candidates up as they come, with no dedup of its own.
+  it('read each source’s party table once per log, under the bound, only where the holders have rows', () => {
+    const sql = evmPartyLegsSql(scope, BOUND, '')
+    for (const [table, contract] of [['erc20_party_transfers', WALLET], ['atoken_party_transfers', ATOKEN]]) {
+      expect(sql).toMatch(new RegExp(`FROM price_data\\.${table} WHERE ${BOUND} AND contract_address IN \\('${contract}'\\)[^)]*from_address IN \\{holders:Array\\(String\\)\\} OR to_address IN \\{holders:Array\\(String\\)\\}\\)\\s+ORDER BY ingested_at DESC LIMIT 1 BY block_height, event_index`))
+    }
+    expect(sql).not.toMatch(/raw_|erc20_transfer_deltas/)
+    expect(evmPartyLegsSql({ ...scope, aTokens: [] }, BOUND, '')).not.toContain('atoken_party_transfers')
+    expect(evmPartyLegsSql({ ...scope, contracts: [] }, BOUND, '')).not.toContain('erc20_party_transfers')
     // No read at all for a scope with no H160 that can be a party.
     expect(body('erc20CandidateScopeUncached')).toContain('if (!viewed.length) return null')
     // A money-market contract (aHOLLAR's 17.8k legs) or an NTT manager reads none either.
@@ -271,13 +276,28 @@ describe('ERC-20 transfer candidates', () => {
     expect(body('erc20CandidateScopeUncached')).toContain('if (!hasErc20 && !hasAToken) return null')
   })
 
-  // One SQL for the page read and the count arm, and the pallet candidates' own
+  it('leave out excluded parties, name the rest and mark the sends', () => {
+    const POOL = `0x${'d1'.repeat(20)}`
+    const VENUE = `0x${'d2'.repeat(20)}`
+    const PEER = '0xd4a02e8e6189a6d7713258a5f75e7f6ac0742b2b'
+    const leg = (event_index: number, from_address: string, to_address: string) => ({ block_height: 9, event_index, xi: 1, ts: '2026-12-01 00:00:00', from_address, to_address, asset_id: 222, amount: '5' })
+    const substrate = `${VIEWED}${'77'.repeat(12)}`
+    const named = { viewed: [{ h160: VIEWED, account: substrate }], excludedH160s: [POOL], venueH160s: [VENUE] }
+    expect(evmLegCandidates(named, [leg(1, VIEWED, POOL), leg(2, POOL, VIEWED), leg(3, VIEWED, PEER), leg(4, VENUE, VIEWED)])
+      .map(r => [r.event_index, r.from_account, r.to_account, r.free])).toEqual([
+      [3, substrate, OWNER, 1],
+      [4, erc20LegAccountId(VENUE), substrate, 0],
+    ])
+  })
+
+  // One read for the page and the count arm, and the pallet candidates' own
   // counterparty and token filters on top of it.
-  it('are read by the page and counted by the arm through the same SQL', () => {
-    // The page reads the rows; the count reads them through the same SQL once and hands
+  it('are read by the page and counted by the arm through the same read', () => {
+    // The page reads the rows; the count reads them the same way once and hands
     // them to the arm as data (erc20CandidateLiteralSql).
-    expect(explorerService).toContain('evmTransferCandidateSql(erc20Scope, bound, erc20PotFilters, assetIdFilterSql(\'asset_id\', tokenIds))')
-    expect(body('erc20CandidateRows')).toContain('FROM (${evmTransferCandidateSql(scope, bound, potFilters, tokenFilter)})')
+    expect(explorerService).toContain('evmTransferCandidates(erc20Scope, bound, erc20PotFilters, assetIdFilterSql(\'asset_id\', tokenIds))')
+    expect(body('erc20CandidateRows')).toContain('() => evmTransferCandidates(scope, bound, potFilters, tokenFilter)')
+    expect(body('evmTransferCandidates')).toContain('FROM (${erc20CandidateLiteralSql(chunk)}) WHERE 1 ${potFilters}')
     expect(explorerService).toContain('erc20Candidates: withEnumerated ? erc20CandidateLiteralSql(erc20Rows) : \'\',')
     expect((explorerService.match(/transferCandidatePotFiltersSql\(accCond, \{ erc20: true\b/g) ?? []).length).toBe(2)
     const arm = body('accountTransferArm')
@@ -328,8 +348,6 @@ describe('an ERC-20 send between ordinary accounts', () => {
   })
 
   it('states the same exemption on the page, in the count and on the event-reading pages', () => {
-    const sql = body('erc20TransferCandidateSql')
-    expect(sql).toContain("${erc20OrdinarySql('f', 't', 'erc20_venues')} AS free")
     const arm = body('accountTransferArm')
     expect(arm).toContain('xi = 4294967295 OR free = 1 OR (block_height, xi, ${partKey}) NOT IN (SELECT block_height, extrinsic_index, part_key FROM own_ext)')
     expect(arm).toContain("toUInt8(${partOwnsTransferSql('from_account', 'to_account', 'erc20', 'part_venues')})")
@@ -413,11 +431,6 @@ describe('ERC-20 sends on the chain-wide and asset feeds', () => {
 // index — shown in aToken units on every surface the wallet contracts' sends reach, on
 // the same terms (aUSDT/aUSDC between two ordinary accounts: 168 in history).
 describe('aToken transfers', () => {
-  // The count adds the candidates up as they come, with no dedup of its own.
-  it('take a log stored twice by a replay once', () => {
-    expect(body('aTokenTransferCandidateSql')).toMatch(/FROM price_data\.atoken_party_transfers\s+WHERE [^`]*ORDER BY ingested_at DESC LIMIT 1 BY block_height, event_index`/)
-  })
-
   // aDOT, router → 0x5c6208a3…: value 856,090,444,396 scaled at index 1.0547…e27, beside
   // Aave's Transfer log of 902,930,181,592.
   const topics = [
@@ -441,20 +454,6 @@ describe('aToken transfers', () => {
     expect(twinAmountMatches('902930181594', '902930181592', true)).toBe(false)
     expect(twinAmountMatches('902930181593', '902930181592', false)).toBe(false)
     expect(twinAmountMatches(null, '1', true)).toBe(false)
-  })
-
-  it('reads the party table by its parties and the twins within the legs’ months', () => {
-    const sql = body('aTokenTransferCandidateSql')
-    expect(sql).toContain('FROM price_data.atoken_party_transfers')
-    expect(sql).toContain('(from_address IN (${holders}) OR to_address IN (${holders}))')
-    expect(sql).toContain('block_timestamp >= ${span(\'min\')} AND block_timestamp <= ${span(\'max\')}')
-    expect(sql).toContain('AND ${evmTwinAccountSql(scope)} AND event_name = \'Currencies.Transferred\'')
-    expect(sql).toContain('arrayJoin([toUInt256(greatest(tw, 1) - 1), tw, tw + 1])')
-    expect(sql).toContain("${erc20OrdinarySql('f', 't', 'erc20_venues')} AS free")
-    // Both arms, each only when the holders have rows in its source.
-    const union = body('evmTransferCandidateSql')
-    expect(union).toContain('...(scope.contracts.length ? [erc20TransferCandidateSql(scope, bound, potFilters, tokenFilter)] : []),')
-    expect(union).toContain('...(scope.aTokens.length ? [aTokenTransferCandidateSql(scope, bound, potFilters, tokenFilter)] : []),')
   })
 
   // The pallet reports a viewed H160's move under the account holding the balance — the

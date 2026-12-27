@@ -13793,7 +13793,7 @@ export interface ActivityRow {
   // event reports it (an Erc20 registry asset moved inside the EVM); `eventIndex` is
   // that EVM.Log event.
   erc20Log?: true
-  // An ERC-20 log leg between two ordinary accounts (erc20OrdinarySql): a send no other
+  // An ERC-20 log leg between two ordinary accounts (erc20OrdinaryLeg): a send no other
   // row of its extrinsic or block owns, so it stays beside them on every surface.
   erc20Send?: true
   // false = unfinalized (pending-head layer; may reorg away). Absent = finalized.
@@ -25336,7 +25336,7 @@ async function getExtrinsicActivityUnmarked(height: number, index: number, opts:
     const mmReserves = await mmReserveAccountIds()
     const transferLegs: ActivityRow[] = []
     // An ERC-20 Transfer log no pallet event reports is a transfer leg too, by the
-    // account feed's rule (erc20TransferCandidateSql) over the events in hand: a wallet
+    // account feed's rule (evmTransferCandidates) over the events in hand: a wallet
     // contract's log with no Currencies twin right after it, between two real holders,
     // neither of them a pallet pool, a v3 venue or the flash minter. Its H160s are named
     // like the feed's, the extrinsic's own signer by its own account.
@@ -29147,7 +29147,7 @@ function resolvedAccountIdSql(column: string, accounts: string[]): string {
 // viewed account IS that machinery, in which case those legs are the only activity it
 // has. Shared by the page read and the count arm so the two cannot select differently.
 //
-// `erc20` builds the filters for the ERC-20 candidates (erc20TransferCandidateSql), which
+// `erc20` builds the filters for the ERC-20 candidates (evmTransferCandidates), which
 // have already dropped every leg against a pallet or sovereign account and every pool's
 // H160 by the time these apply: only the money-market, NTT and fast-relay exclusions can
 // still remove one, so the noisy-pot, sovereign and pool clauses — the pool list alone is
@@ -29304,10 +29304,6 @@ interface Erc20CandidateScope {
   viewed: { h160: string; account: string }[]
   // Every viewed account id (the twin read's `account` prefix).
   accounts: string[]
-  // The pallet and sovereign accounts the code and the tags know, and the flash minter, as
-  // H160s: dropped with the non-parties by exact `holder` (any other one after the log read).
-  reservedH160s: string[]
-  minterH160s: string[]
   // The wallet contracts, when the holders have a Transfer leg of one (else none).
   contracts: { contract: string; assetId: number }[]
   // The registry aTokens, when the holders are a party of an atoken_party_transfers row
@@ -29397,16 +29393,8 @@ const RESERVED_H160_RE = /^0x(6d6f646c|7369626c|70617261)/
 export function erc20OrdinaryLeg(fromH160: string, toH160: string, venueH160s: ReadonlySet<string>): boolean {
   return [fromH160, toH160].every(h => !venueH160s.has(h.toLowerCase()) && !RESERVED_H160_RE.test(h.toLowerCase()))
 }
-// The SQL twin over two H160 columns.
-// `venues` names an Array(String) expression holding the H160s (a WITH constant, so a
-// long list is stated once per statement).
-function erc20OrdinarySql(fromColumn: string, toColumn: string, venues: string): string {
-  return `toUInt8(NOT has(${venues}, ${fromColumn}) AND NOT has(${venues}, ${toColumn})
-      AND NOT match(${fromColumn}, '^0x(6d6f646c|7369626c|70617261)') AND NOT match(${toColumn}, '^0x(6d6f646c|7369626c|70617261)'))`
-}
 
-// The account id an ERC-20 leg's H160 is named by when no viewed account claims it (the
-// SQL in erc20TransferCandidateSql states the same mapping).
+// The account id an ERC-20 leg's H160 is named by when no viewed account claims it.
 export function erc20LegAccountId(h160: string): string {
   const h = h160.toLowerCase()
   return reservedH160AccountId(h.slice(2)) ?? '0x45544800' + h.slice(2) + '0'.repeat(16)
@@ -29460,7 +29448,7 @@ export function twinAmountMatches(twin: string | null | undefined, value: string
   return aToken ? d >= -1n && d <= 1n : d === 0n
 }
 // The ERC-20 transfer legs among one extrinsic's (or one block hook phase's) events, for
-// the pages that read those events themselves: erc20TransferCandidateSql's log rules —
+// the pages that read those events themselves: the party tables' log rules —
 // a wallet contract's Transfer (or an aToken's BalanceTransfer) between two real holders, neither a pallet pool, a v3
 // venue nor the flash minter, with no Currencies twin right after it — named by
 // erc20LegAccountId, the extrinsic's own `signer` by its own account, and `free` when both
@@ -29513,7 +29501,7 @@ async function erc20TransferLegsOf(
 // has no ERC-20 candidate on its own page.
 //
 // Also null when the holders have no leg at all — the common case, answered by one
-// key-prefix existence read — so such an account carries no ERC-20 SQL anywhere. Held
+// existence read — so such an account carries no ERC-20 SQL anywhere. Held
 // briefly per account set, so the plan, the page build and their count share one scope.
 async function erc20CandidateScope(accCond: string[]): Promise<Erc20CandidateScope | null> {
   if (!accCond.length) return null
@@ -29539,13 +29527,13 @@ async function erc20CandidateScopeUncached(accCond: string[]): Promise<Erc20Cand
     if (!viewed.some(v => v.h160 === h160)) viewed.push({ h160, account })
   }
   if (!viewed.length) return null
-  // One existence read per source: the deltas by their `holder` prefix, the aTokens' party
-  // transfers through their parties' bloom filters.
+  // One existence read per source, of the rows the candidates come from: a leg against a
+  // non-party (a mint, a pallet's account) is none, and most holders have no other.
   const holderList = viewed.map(v => `'${v.h160}'`).join(',')
   const exists = async (query: string): Promise<boolean> => (await (await client.query({ query, format: 'JSONEachRow' })).json()).length > 0
   const [hasErc20, hasAToken] = await Promise.all([
-    allContracts.length ? exists(`SELECT 1 FROM price_data.erc20_transfer_deltas
-            WHERE holder IN (${holderList})
+    allContracts.length ? exists(`SELECT 1 FROM price_data.erc20_party_transfers
+            WHERE (from_address IN (${holderList}) OR to_address IN (${holderList}))
               AND contract_address IN (${allContracts.map(c => `'${c.contract}'`).join(',')}) LIMIT 1`) : Promise.resolve(false),
     allATokens.length ? exists(`SELECT 1 FROM price_data.atoken_party_transfers
             WHERE from_address IN (${holderList}) OR to_address IN (${holderList}) LIMIT 1`) : Promise.resolve(false),
@@ -29557,9 +29545,7 @@ async function erc20CandidateScopeUncached(accCond: string[]): Promise<Erc20Cand
   // need only hold the rest (money-market contracts, NTT managers, the BIL contracts).
   const excludedSet = new Set(excludedH160s)
   const venueH160s = allVenues.filter(v => !excludedSet.has(v))
-  const reservedH160s = [...new Set([...NOISY_TRANSFER_POTS, TREASURY_POT, ...allTags().flatMap(t => t.members)]
-    .map(a => a.toLowerCase()).filter(a => ACCOUNT_RE.test(a)).map(a => a.slice(0, 42)).filter(h => ERC20_RESERVED_HOLDER_RE.test(h)))]
-  return { holders: viewed.map(v => v.h160), viewed, accounts: accCond, reservedH160s, minterH160s: await hsmFlashMinters(), contracts, aTokens, excludedH160s, venueH160s }
+  return { holders: viewed.map(v => v.h160), viewed, accounts: accCond, contracts, aTokens, excludedH160s, venueH160s }
 }
 
 // The accounts a Currencies twin of a viewed H160's EVM-side move can name: the viewed
@@ -29579,164 +29565,102 @@ export function evmTwinAccountSql(scope: Pick<Erc20CandidateScope, 'accounts' | 
   return `(account IN (${ids.map(a => `'${a}'`).join(',')}) OR ${scope.holders.map(h => `startsWith(account, '${h}')`).join(' OR ')})`
 }
 
-// The candidates as rows of (block_height, event_index, xi, ts, from_account,
-// to_account, asset_id, amount, free), shared verbatim by the page read and the count
-// arm; `free` marks a send between two ordinary accounts (erc20VenueH160s).
-// `potFilters` and `tokenFilter` are the pallet candidates' own, applied to the same
-// column names.
+// The EVM-only legs of the viewed holders: a wallet contract's Transfer or an aToken's
+// BalanceTransfer (in aToken units) between two parties that are neither the mint and holding
+// addresses nor a pallet or sovereign account (the party tables hold no other row), less the
+// moves the pallets reported.
 //
-// Every step is a key-prefix read on a narrow source, cheapest exclusion first, and the
-// one wide read comes last over what survived. The viewed holders' legs come off
-// erc20_transfer_deltas' `holder` prefix. A leg whose OTHER side is a non-party — the
-// mint/burn and holding addresses, the reserve account, the pallet EVM caller, the flash
-// minter — is dropped by reading those holders' own rows, also by exact `holder` prefix:
-// every Transfer files both its sides there — and so are the pallet and sovereign accounts
-// the code and the tags name (routerex, the Omnipool, the HSM pot, the Treasury, …: a busy
-// trader's EVM-only HOLLAR legs are mostly theirs, 19.6k of 0x50af8ee6…'s 79k). The rest
-// of the non-parties are dropped after the log read: a pallet account no tag names (they
-// are a prefix, and read as a range their rows cost 246 MiB), and the ~860 pool and v3
-// venue H160s, whose legs a twin already removes (a pool deposit is a pallet move) but
-// whose holder ranges, read as a list, cost more than the rest of the query. A pallet move is dropped by its Currencies.Transferred twin, which names the
-// viewed account and so sits in account_transfer_activity under its `account` prefix
-// (the Deposited/Withdrawn twins pair with the mint and holding addresses, dropped
-// already). Only the legs left — the account's EVM-only sends, a handful — read their
-// log, by primary key, for the counterparty and the extrinsic: the log's address topics,
-// never its decoded JSON. (Taking the twin from raw_events args_json and the parties from
-// decoded_args_json first, as this did, read 28 GiB for the Treasury and 45 GiB for the
-// reserve account to return nothing.)
-function erc20TransferCandidateSql(scope: Erc20CandidateScope, bound: string, potFilters: string, tokenFilter: string): string {
-  const quote = (values: readonly string[]) => values.map(v => `'${v}'`).join(',')
-  const contractList = quote(scope.contracts.map(c => c.contract))
-  const assetOf = `toUInt32(transform(contract_address, [${contractList}], [${scope.contracts.map(c => c.assetId).join(',')}], 0))`
-  const accountOf = (h160: string) => `multiIf(
-      ${h160} IN (${quote(scope.viewed.map(v => v.h160))}), transform(${h160}, [${quote(scope.viewed.map(v => v.h160))}], [${quote(scope.viewed.map(v => v.account))}], ''),
-      match(${h160}, '^0x(6d6f646c|7369626c|70617261)'), concat(${h160}, repeat('0', 24)),
-      concat('0x45544800', substring(${h160}, 3), repeat('0', 16)))`
-  const keys = `SELECT block_height, event_index FROM price_data.erc20_transfer_deltas
-      WHERE ${bound} AND holder IN (${quote(scope.holders)}) AND contract_address IN (${contractList})`
-  // The months the viewed holders' legs span, as constants every other read prunes its
-  // partitions by: a point read costs a granule per part it cannot rule out, and on the
-  // whole history those minimum reads were most of an ordinary account's bytes.
-  const span = (side: 'min' | 'max') => `(SELECT ${side}(block_timestamp) FROM price_data.erc20_transfer_deltas
-      WHERE ${bound} AND holder IN (${quote(scope.holders)}) AND contract_address IN (${contractList}))`
-  const inSpan = `block_timestamp >= ${span('min')} AND block_timestamp <= ${span('max')}`
-  const nonParties = `SELECT block_height, event_index FROM price_data.erc20_transfer_deltas
-      WHERE ${bound} AND ${inSpan} AND holder IN (${quote([...ERC20_NON_HOLDERS, ...scope.reservedH160s, ...scope.minterH160s])})
-        AND contract_address IN (${contractList}) AND (block_height, event_index) IN (${keys})`
-  const twins = `SELECT block_height, event_index, asset_id, amount FROM price_data.account_transfer_activity
-      WHERE ${bound} AND ${inSpan} AND ${evmTwinAccountSql(scope)} AND event_name = 'Currencies.Transferred'
-        AND (block_height, event_index) IN (SELECT block_height, event_index + 1 FROM (${keys}))`
-  const survivors = `SELECT block_height, event_index FROM (
-        SELECT block_height, event_index,
-               ${assetOf.replace('contract_address', 'any(contract_address)')} AS asset_id,
-               toString(abs(any(balance_delta))) AS amount
-        FROM price_data.erc20_transfer_deltas
-        WHERE ${bound} AND holder IN (${quote(scope.holders)}) AND contract_address IN (${contractList})
-          AND (block_height, event_index) NOT IN (${nonParties})
-        GROUP BY block_height, event_index)
-      WHERE (block_height, event_index + 1, asset_id, amount) NOT IN (${twins})`
-  // The survivors' own logs, read once by primary key: the parties from the address topics,
-  // the value from the data word, the asset from the contract. The two long H160 lists are
-  // WITH constants, each stated once.
-  const array = (values: readonly string[]) => `CAST([${quote(values)}], 'Array(String)')`
-  return `WITH ${array(scope.venueH160s)} AS erc20_venues, ${array(scope.excludedH160s)} AS erc20_excluded
-    SELECT block_height, event_index, xi, ts, from_account, to_account, asset_id, amount, free
-    FROM (
-      SELECT block_height, event_index, ifNull(log_xi, 4294967295) AS xi, ts, asset_id, amount,
-             lower(concat('0x', substring(tp[2], 27))) AS f, lower(concat('0x', substring(tp[3], 27))) AS t,
-             ${erc20OrdinarySql('f', 't', 'erc20_venues')} AS free,
-             ${accountOf('f')} AS from_account, ${accountOf('t')} AS to_account
-      FROM (
-        SELECT block_height, event_index, any(extrinsic_index) AS log_xi, toString(any(block_timestamp)) AS ts, any(topics) AS tp,
-               ${assetOf.replace('contract_address', 'lower(any(contract_address))')} AS asset_id,
-               toString(reinterpretAsUInt256(reverse(unhex(substring(any(data), 3, 64))))) AS amount
-        FROM price_data.raw_evm_logs
-        WHERE ${bound} AND ${inSpan} AND (block_height, event_index) IN (${survivors})
-        GROUP BY block_height, event_index
-      )
-    )
-    WHERE length(f) = 42 AND length(t) = 42
-      AND NOT match(f, '${ERC20_RESERVED_HOLDER_RE.source}') AND NOT match(t, '${ERC20_RESERVED_HOLDER_RE.source}')
-      AND NOT has(erc20_excluded, f) AND NOT has(erc20_excluded, t)
-      ${potFilters}
-      ${tokenFilter}`
-}
-
-// The aTokens' candidates in erc20TransferCandidateSql's row shape: the viewed holders'
-// atoken_party_transfers rows (already without the fixed non-parties; the parties' bloom
-// filters make it a granule read), less the legs against an excluded H160 and the
-// pallet moves — the Currencies twin right after the BalanceTransfer, same asset, its
-// amount within 1 wei (twinAmountMatches), taken off account_transfer_activity under the
-// viewed accounts like the wallet contracts' twins. Same `free` rule, same account names,
-// same counterparty and token filters. A replayed log is stored twice until its parts merge,
-// and the count takes these rows as they come, so each log is taken once here.
-function aTokenTransferCandidateSql(scope: Erc20CandidateScope, bound: string, potFilters: string, tokenFilter: string): string {
-  const quote = (values: readonly string[]) => values.map(v => `'${v}'`).join(',')
-  const contractList = quote(scope.aTokens.map(c => c.contract))
-  const holders = quote(scope.holders)
-  const accountOf = (h160: string) => `multiIf(
-      ${h160} IN (${quote(scope.viewed.map(v => v.h160))}), transform(${h160}, [${quote(scope.viewed.map(v => v.h160))}], [${quote(scope.viewed.map(v => v.account))}], ''),
-      concat('0x45544800', substring(${h160}, 3), repeat('0', 16)))`
-  const legs = `SELECT block_height, event_index, extrinsic_index, block_timestamp, from_address AS f, to_address AS t, amount AS amt,
-             toUInt32(transform(contract_address, [${contractList}], [${scope.aTokens.map(c => c.assetId).join(',')}], 0)) AS asset_id
-      FROM price_data.atoken_party_transfers
-      WHERE ${bound} AND (from_address IN (${holders}) OR to_address IN (${holders})) AND contract_address IN (${contractList})
-      ORDER BY ingested_at DESC LIMIT 1 BY block_height, event_index`
-  // Each twin stands for its amount and the two beside it (one set, read once), read
-  // within the months the legs span: an account's rows sit in every monthly part, and
-  // each part costs a granule read (1.4M rows for an account with 101 legs, otherwise).
-  const span = (side: 'min' | 'max') => `(SELECT ${side}(block_timestamp) FROM (${legs}))`
-  const twins = `SELECT block_height, event_index, asset_id, arrayJoin([toUInt256(greatest(tw, 1) - 1), tw, tw + 1]) AS twin_amount
+// Both tables hold one row per log, so the legs and their parties come from one read — by
+// block for the wallet contracts' 23k rows, through the parties' bloom filters for the
+// aTokens'. A replayed log is stored twice until its parts merge, and the count takes these
+// rows as they come, so each log is taken once.
+//
+// A pallet move is dropped by its Currencies.Transferred twin, the event right after the log
+// with the same asset and amount — an aToken's within 1 wei (twinAmountMatches), so its twin
+// stands for its amount and the two beside it. The twin sits in account_transfer_activity
+// under the accounts evmTwinAccountSql names, read within the time the legs span: an
+// account's rows sit in every monthly part, and each part costs a granule read.
+//
+// The holders travel as one bound parameter: a tag's list is long, and named in every step.
+export function evmPartyLegsSql(scope: Pick<Erc20CandidateScope, 'accounts' | 'holders' | 'contracts' | 'aTokens'>, bound: string, tokenFilter: string): string {
+  const sources = [
+    { table: 'price_data.erc20_party_transfers', list: scope.contracts },
+    { table: 'price_data.atoken_party_transfers', list: scope.aTokens },
+  ].filter(({ list }) => list.length)
+  const names = (list: readonly { contract: string }[]) => list.map(c => `'${c.contract}'`).join(',')
+  const where = (list: readonly { contract: string }[]) => `${bound} AND contract_address IN (${names(list)})
+        AND (from_address IN {holders:Array(String)} OR to_address IN {holders:Array(String)})`
+  const legs = sources.map(({ table, list }) => `SELECT block_height, event_index, extrinsic_index, block_timestamp, from_address, to_address, amount AS amt,
+             toUInt32(transform(contract_address, [${names(list)}], [${list.map(c => c.assetId).join(',')}], 0)) AS asset_id
+      FROM ${table} WHERE ${where(list)}
+      ORDER BY ingested_at DESC LIMIT 1 BY block_height, event_index`).map(sql => `SELECT * FROM (${sql})`).join('\n      UNION ALL ')
+  const keys = sources.map(({ table, list }) => `SELECT block_height, event_index, block_timestamp FROM ${table} WHERE ${where(list)}`).join('\n      UNION ALL ')
+  const span = (side: 'min' | 'max') => `(SELECT ${side}(block_timestamp) FROM (${keys}))`
+  return `SELECT block_height, event_index, ifNull(extrinsic_index, ${NO_EXTRINSIC}) AS xi, toString(block_timestamp) AS ts,
+           from_address, to_address, asset_id, toString(amt) AS amount
+    FROM (${legs})
+    WHERE (block_height, event_index + 1, asset_id, amt) NOT IN (
+      SELECT block_height, event_index, asset_id,
+             arrayJoin(${scope.aTokens.length ? `if(asset_id IN (${scope.aTokens.map(c => c.assetId).join(',')}), [toUInt256(greatest(tw, 1) - 1), tw, tw + 1], [tw])` : '[tw]'})
       FROM (SELECT block_height, event_index, asset_id, toUInt256OrZero(amount) AS tw FROM price_data.account_transfer_activity
         WHERE ${bound} AND block_timestamp >= ${span('min')} AND block_timestamp <= ${span('max')}
           AND ${evmTwinAccountSql(scope)} AND event_name = 'Currencies.Transferred'
-          AND (block_height, event_index) IN (SELECT block_height, event_index + 1 FROM (${legs})))`
-  const array = (values: readonly string[]) => `CAST([${quote(values)}], 'Array(String)')`
-  return `WITH ${array(scope.venueH160s)} AS erc20_venues, ${array(scope.excludedH160s)} AS erc20_excluded
-    SELECT block_height, event_index, xi, ts, from_account, to_account, asset_id, amount, free
-    FROM (
-      SELECT block_height, event_index, ifNull(extrinsic_index, 4294967295) AS xi, toString(block_timestamp) AS ts,
-             asset_id, toString(amt) AS amount,
-             ${erc20OrdinarySql('f', 't', 'erc20_venues')} AS free,
-             ${accountOf('f')} AS from_account, ${accountOf('t')} AS to_account
-      FROM (${legs})
-      WHERE NOT has(erc20_excluded, f) AND NOT has(erc20_excluded, t)
-        AND (block_height, event_index + 1, asset_id, amt) NOT IN (${twins})
-    )
-    WHERE 1
-      ${potFilters}
+          AND (block_height, event_index) IN (SELECT block_height, event_index + 1 FROM (${keys}))))
       ${tokenFilter}`
 }
-// Every EVM-only candidate of the scope: the wallet contracts' Transfer legs and the
-// aTokens' BalanceTransfers, each arm only when the holders have rows in its source.
-function evmTransferCandidateSql(scope: Erc20CandidateScope, bound: string, potFilters: string, tokenFilter: string): string {
-  const arms = [
-    ...(scope.contracts.length ? [erc20TransferCandidateSql(scope, bound, potFilters, tokenFilter)] : []),
-    ...(scope.aTokens.length ? [aTokenTransferCandidateSql(scope, bound, potFilters, tokenFilter)] : []),
-  ]
-  return arms.map(sql => `SELECT * FROM (${sql})`).join('\n    UNION ALL\n    ')
+export interface EvmPartyLeg { block_height: number; event_index: number; xi: number; ts: string; from_address: string; to_address: string; asset_id: number; amount: string }
+interface Erc20CandidateRow { block_height: number; event_index: number; xi: number; ts: string; from_account: string; to_account: string; asset_id: number; amount: string; free: number }
+
+// The legs as candidates: one against an excluded H160 is dropped, a viewed H160 is named by
+// its viewed account and any other as erc20LegAccountId names it, and `free` marks a send
+// between two ordinary accounts (erc20VenueH160s). The ~860 pool and v3 venue H160s are
+// matched here, where naming them costs nothing.
+export function evmLegCandidates(scope: Pick<Erc20CandidateScope, 'viewed' | 'excludedH160s' | 'venueH160s'>, legs: readonly EvmPartyLeg[]): Erc20CandidateRow[] {
+  const excluded = new Set(scope.excludedH160s)
+  const venues = new Set(scope.venueH160s)
+  const viewed = new Map(scope.viewed.map(v => [v.h160, v.account]))
+  const accountOf = (h160: string) => viewed.get(h160) ?? erc20LegAccountId(h160)
+  return legs.filter(leg => !excluded.has(leg.from_address) && !excluded.has(leg.to_address)).map(leg => ({
+    block_height: Number(leg.block_height), event_index: Number(leg.event_index), xi: Number(leg.xi), ts: leg.ts,
+    from_account: accountOf(leg.from_address), to_account: accountOf(leg.to_address),
+    asset_id: Number(leg.asset_id), amount: leg.amount, free: erc20OrdinaryLeg(leg.from_address, leg.to_address, venues) ? 1 : 0,
+  }))
+}
+
+// Every EVM-only candidate of the scope, shared by the page read and the count arm.
+// `potFilters` are the pallet candidates' own, applied to the same column names, and
+// `tokenFilter` names the asset: the legs most scopes have are pallet moves, so the filters
+// are asked only of what is left.
+const EVM_CANDIDATES_PER_STATEMENT = 500
+async function evmTransferCandidates(scope: Erc20CandidateScope, bound: string, potFilters: string, tokenFilter: string): Promise<Erc20CandidateRow[]> {
+  const res = await client.query({
+    query: evmPartyLegsSql(scope, bound, tokenFilter), query_params: { holders: scope.holders }, format: 'JSONEachRow',
+  })
+  const candidates = evmLegCandidates(scope, await res.json<EvmPartyLeg>())
+  if (!potFilters.trim()) return candidates
+  const kept = await mapChunksConcurrently(candidates, EVM_CANDIDATES_PER_STATEMENT, CHUNK_QUERY_CONCURRENCY, async chunk => {
+    const passing = await client.query({
+      query: `SELECT block_height, event_index FROM (${erc20CandidateLiteralSql(chunk)}) WHERE 1 ${potFilters}`, format: 'JSONEachRow',
+    })
+    const keys = new Set((await passing.json<{ block_height: number; event_index: number }>()).map(r => `${r.block_height}:${r.event_index}`))
+    return chunk.filter(r => keys.has(`${r.block_height}:${r.event_index}`))
+  })
+  return kept.flat()
 }
 
 // The count's ERC-20 candidates, read once and handed to the transfer arm as a literal.
 // Inside the arm the candidate CTE is evaluated once per reference (the treasury test
 // reads it again), and the read ran several times slower there than alone (85 ms alone,
 // +400 ms inside a 0x00eb31bd… count); the rows are few — an account's EVM-only sends —
-// so they travel as data, like the enumerated sources. Same SQL as the page read, so the
+// so they travel as data, like the enumerated sources. Same read as the page's, so the
 // two cannot select differently; held briefly so the locate and the total of one request
 // share one read.
-interface Erc20CandidateRow { block_height: number; event_index: number; xi: number; from_account: string; to_account: string; asset_id: number; amount: string; free: number }
 async function erc20CandidateRows(scope: Erc20CandidateScope, bound: string, potFilters: string, tokenFilter: string): Promise<Erc20CandidateRow[]> {
   // Keyed on the accounts' watermark (which moves with their ERC-20 legs), so a leg that
   // lands is in the count as soon as the page's own read can see it.
   const mark = await accountActivityWatermark(scope.accounts)
-  return cached(`explorer:erc20-candidates:${scope.accounts.join(',')}:${mark}:${bound}:${tokenFilter}`, 30_000, async () => {
-    const res = await client.query({
-      query: `SELECT block_height, event_index, xi, from_account, to_account, asset_id, amount, free
-              FROM (${evmTransferCandidateSql(scope, bound, potFilters, tokenFilter)})`,
-      format: 'JSONEachRow',
-    })
-    return res.json<Erc20CandidateRow>()
-  })
+  return cached(`explorer:erc20-candidates:${scope.accounts.join(',')}:${mark}:${bound}:${tokenFilter}`, 30_000,
+    () => evmTransferCandidates(scope, bound, potFilters, tokenFilter))
 }
 const sqlString = (value: string) => `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 function erc20CandidateLiteralSql(rows: readonly Erc20CandidateRow[]): string {
@@ -31263,15 +31187,10 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
       })
       return res.json<RawTransferEventRow>()
     }
-    // The ERC-20 Transfer-log candidates (erc20TransferCandidateSql), read beside the
-    // pallet transfers below.
-    type Erc20CandidateRead = { block_height: number; event_index: number; xi: number; ts: string; from_account: string; to_account: string; asset_id: number; amount: string; free: number }
-    const erc20ReadP: Promise<Erc20CandidateRead[]> = erc20Scope
-      ? client.query({
-        query: `SELECT * FROM (${evmTransferCandidateSql(erc20Scope, bound, erc20PotFilters, assetIdFilterSql('asset_id', tokenIds))})
-                ORDER BY block_height DESC, event_index DESC LIMIT {n:UInt32}`,
-        query_params: { n: catFetch }, format: 'JSONEachRow',
-      }).then(res => res.json<Erc20CandidateRead>())
+    // The EVM-only candidates (evmTransferCandidates), read beside the pallet transfers below.
+    const erc20ReadP: Promise<Erc20CandidateRow[]> = erc20Scope
+      ? evmTransferCandidates(erc20Scope, bound, erc20PotFilters, assetIdFilterSql('asset_id', tokenIds))
+        .then(rows => rows.sort((a, b) => b.block_height - a.block_height || b.event_index - a.event_index).slice(0, catFetch))
       : Promise.resolve([])
     // Awaited below; a rejection in the meantime must not count as unhandled.
     erc20ReadP.catch(() => {})
@@ -31299,8 +31218,8 @@ async function collectAccountActivity(accounts: string[], type: string, catFetch
       }
     }
     noteSource(rawTransferRows.length, oldestWindowBlock(rawTransferRows, r => r.block_height))
-    // The ERC-20 Transfer-log candidates (erc20TransferCandidateSql): the count arm's own
-    // SQL, under the same bound and the same counterparty filters, read newest-first as a
+    // The EVM-only candidates (evmTransferCandidates): the count arm's own
+    // read, under the same bound and the same counterparty filters, read newest-first as a
     // source of its own. A token filter is pushed down like the pallet read's; a USD floor
     // is not, so a short read only ever widens the window through its frontier.
     const erc20Rows: RawTransferEventRow[] = []
@@ -32072,8 +31991,8 @@ async function countAccountActivity(accounts: string[], type: string, action: st
 // that leaves the account's granules above it. (On the source, keyed
 // (event_name, block_height, …), `who` pruned nothing; this arm ran ~2,000 times
 // an hour and was the second-largest read in the deployment.)
-// The ERC-20 transfer candidates (erc20TransferCandidateSql) name none of the account's
-// ids — their source is erc20_transfer_deltas under the account's H160 — and that table
+// The ERC-20 transfer candidates (evmTransferCandidates) name none of the account's
+// ids — their logs are filed in erc20_transfer_deltas under the account's H160 — and that table
 // is fed from raw_evm_logs, which the raw writer commits AFTER raw_events for the same
 // block. So it is a source of its own for both watermarks, keyed by `holder`: a mark read
 // off account_activity_v3 alone can be taken in the gap between the two writes and then
@@ -32115,7 +32034,7 @@ export const ACTIVITY_PAGE_MARK_COVERAGE: Record<string, readonly ActivityMarkAr
   // Row builders collectAccountActivity calls.
   liquidityScopedSourceSql: ['indexed'],     // the LP's own liquidity event; a pool's lifecycle event names it
   hsmDirectTradeRows: ['indexed'],
-  evmTransferCandidateSql: ['erc20'],
+  evmTransferCandidates: ['erc20'],
   getRecentOtc: ['indexed'],                 // taker in the fill, maker's reserve/settlement leg, signer's fee
   getRecentDcaFailures: ['dca'],
   getRecentRewardClaims: ['indexed'],

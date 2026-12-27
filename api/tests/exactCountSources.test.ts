@@ -9,8 +9,10 @@ const HEAD = 1_000_000
 const NOTHING = { swaps: 0, liquidity: 0, dca: 0, mm: 0, transfers: 0 }
 const EVERYTHING = { swaps: 1, liquidity: 1, dca: 1, mm: 1, transfers: 1 }
 type Sources = typeof NOTHING
-// The read of an account's EVM-only transfers, whose rows the statement carries as literals.
-const EVM_TRANSFERS = 'SELECT block_height, event_index, xi, from_account, to_account, asset_id, amount, free'
+// The read of an account's EVM-only legs, which the statement carries as literals once they
+// pass the pallet transfers' own filters.
+const EVM_TRANSFERS = 'SELECT block_height, event_index, ifNull(extrinsic_index, 4294967295) AS xi'
+const EVM_FILTERS = 'SELECT block_height, event_index FROM (SELECT c.1 AS block_height'
 
 // The statement one exact total is counted by, as the service sends it, against a server
 // that answers every other read with no row.
@@ -53,8 +55,9 @@ describe('the exact count’s statement', () => {
           : query.includes(' AS swaps,') && above && query.includes('block_height > ') ? [above]
           : hsmTrades && query.startsWith("SELECT 1 FROM price_data.pool_swap_legs WHERE venue = 'hsm'") ? [{ 1: 1 }]
           : evmTransfer && query.includes('erc20:wallet-contracts:current') ? [{ contract: `0x${'cc'.repeat(20)}`, asset_id: 222, active: 1 }]
-          : evmTransfer && query.startsWith('SELECT 1 FROM price_data.erc20_transfer_deltas') ? [{ 1: 1 }]
-          : evmTransfer && query.startsWith(EVM_TRANSFERS) ? [{ block_height: 900_123, event_index: 4, xi: 2, from_account: account, to_account: `0x${'b2'.repeat(32)}`, asset_id: 222, amount: '5', free: 1 }]
+          : evmTransfer && query.startsWith('SELECT 1 FROM price_data.erc20_party_transfers') ? [{ 1: 1 }]
+          : evmTransfer && query.startsWith(EVM_TRANSFERS) ? [{ block_height: 900_123, event_index: 4, xi: 2, ts: '2026-12-01 00:00:00', from_address: `0x${'a1'.repeat(20)}`, to_address: `0x${'b2'.repeat(20)}`, asset_id: 222, amount: '5' }]
+          : evmTransfer && query.startsWith(EVM_FILTERS) ? [{ block_height: 900_123, event_index: 4 }]
           : query.includes('account_swap_activity_queue') ? [{ n: 0 }]
             : query.includes(' AS swaps,') && sources ? [sources]
               : query.includes(FAST_RELAY_FILLED_TOPIC) ? fills.map(block => ({ block_height: block, event_index: 1, contract: `0x${'99'.repeat(20)}` })) : []

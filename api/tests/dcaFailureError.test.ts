@@ -73,15 +73,12 @@ describe('DCA failure errors come from the read model', () => {
     // chart's 90-day bound — and the Wormhole NTT ERC-20 legs (getRecentNttErc20Legs),
     // whose account read keeps only the legs a manager is the other side of (the
     // managers' own legs, a primary-key prefix of erc20_transfer_deltas) and then reads
-    // just those legs' logs by primary key — and the account's ERC-20 transfer
-    // candidates (erc20TransferCandidateSql), which read its own legs holder-first, then
-    // the non-party holders' rows and the account's own twins by key prefix, and the
-    // survivors' logs by primary key — and the aTokens' transfer candidates
-    // (aTokenTransferCandidateSql) and the chain-wide feeds' sends
+    // just those legs' logs by primary key — and the account's EVM-only transfer
+    // candidates (evmPartyLegsSql) and the chain-wide feeds' sends
     // (erc20GlobalCandidateSql), whose Currencies twins are read by the candidates' own
     // keys — and the ZEC gateway's few logs (readZecGatewaySends), read by primary key once
     // per head. One subquery per page or per chart, not per row.
-    expect((explorerService.match(/\(block_height, event_index\) IN/g) ?? []).length).toBe(25)
+    expect((explorerService.match(/\(block_height, event_index\) IN/g) ?? []).length).toBe(22)
     expect(schedule).not.toContain('(block_height, event_index) IN')
     // The one raw_events read left in here is DCA.Terminated's point lookup, whose
     // error genuinely has no column. Pinning the count is what keeps that true: a

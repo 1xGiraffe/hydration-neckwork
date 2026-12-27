@@ -29,7 +29,7 @@ describe('every source of a scoped page moves its watermark', () => {
   const collect = body('async function collectAccountActivity')
   const tables = [...new Set(collect.match(/price_data\.[a-z0-9_]+/g) ?? [])]
   const builders = [...new Set([...collect.matchAll(
-    /\b(getRecent[A-Za-z0-9]+|getCollectiveVotes|accountBondSaleTradeRows|hsmDirectTradeRows|evmTransferCandidateSql|liquidityScopedSourceSql|trappedArrivalRows|erc20CandidateRows)\(/g,
+    /\b(getRecent[A-Za-z0-9]+|getCollectiveVotes|accountBondSaleTradeRows|hsmDirectTradeRows|evmTransferCandidates|liquidityScopedSourceSql|trappedArrivalRows|erc20CandidateRows)\(/g,
   )].map(m => m[1]))]
   const enumerated = (explorerService.match(/const ENUMERATED_SOURCE_NAMES = \[([^\]]+)\] as const/)?.[1] ?? '')
     .split(',').map(s => s.trim().replace(/^'|'$/g, '')).filter(Boolean)
