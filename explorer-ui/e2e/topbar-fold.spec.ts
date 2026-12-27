@@ -1,9 +1,16 @@
+import { SEASON_OVERRIDE_KEY } from '../src/seasonal/season'
 import { expect, test } from './fixtures/test'
 
 // Mid-width displays: the nav items squeeze the topbar search to its minimum.
 // In that window the Assets and Revenue menus fold into one "Assets" dropdown so
 // the search keeps a usable width. HDX and HOLLAR are never top-level links: they
 // head the Assets menu at every width, the folded one and the drawer included.
+
+// The widths below are the bar's own. A season's decorations add a button to it
+// while their dates last, so they are switched off whatever the day.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(key => window.localStorage.setItem(key, 'off'), SEASON_OVERRIDE_KEY)
+})
 
 test.describe('squeezed (1000px)', () => {
   test.use({ viewport: { width: 1000, height: 800 } })
