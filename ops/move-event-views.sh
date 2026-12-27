@@ -50,13 +50,16 @@ views() { docker compose run --rm --no-deps -T schema-bootstrap ./node_modules/.
 # The running containers of a compose service, one-off `compose run` ones included.
 running() { docker ps --filter "label=com.docker.compose.service=$1" --format '{{.Names}}'; }
 
+# Starts the containers that were stopped, by name: `docker compose start` refuses a service
+# whose dependency has no container, and the one-shot schema bootstrap usually has none.
 start_ingestion() {
-  local svc
+  local svc container
   for svc in raw-live ingestion-supervisor; do
-    if [[ -z "$(docker ps -a --filter "label=com.docker.compose.service=$svc" --format '{{.Names}}')" ]]; then
+    container=$(docker ps -a --filter "label=com.docker.compose.service=$svc" --filter label=com.docker.compose.oneoff=False --format '{{.Names}}')
+    if [[ -z "$container" ]]; then
       log "$svc has no container here, so none is started"; continue
     fi
-    docker compose start "$svc" || { log "FAIL: $svc did not start; start it by hand"; return 1; }
+    docker start "$container" || { log "FAIL: $svc did not start; start it by hand"; return 1; }
     log "$svc started"
   done
 }

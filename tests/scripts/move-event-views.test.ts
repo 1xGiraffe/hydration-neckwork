@@ -47,9 +47,10 @@ if [[ "$1" == ps ]]; then
   [[ -e $D/up/$svc ]] && echo "$svc"
   exit 0
 fi
+if [[ "$1" == start ]]; then echo "start $2" >>$D/log; touch $D/up/$2; exit 0; fi
 case "$2" in
   stop) echo "stop $3" >>$D/log; [[ "$3" == "${s.unstoppable ?? ''}" ]] || rm -f $D/up/$3 ;;
-  start) echo "start $3" >>$D/log; touch $D/up/$3 ;;
+  start) echo 'missing dependency schema-bootstrap' >&2; exit 1 ;;
   run)
     raw=$(<$D/raw)
     case "$*" in
