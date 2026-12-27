@@ -1559,8 +1559,20 @@ export function historicalLegPricedSql(
   const ids = thresholds.map(t => t.assetId).join(',')
   const asset = `toUInt32(${assetExpr})`
   const hasAmount = options.hasAmountExpr ?? `notEmpty(toString(${rawAmountExpr}))`
-  const priceAtoms = `toUInt256(${closeExpr} * toDecimal128('1000000000000', 0))`
-  return `(${hasAmount} AND ${asset} IN (${ids}) AND ${closeExpr} > 0 AND ${priceAtoms} > 0)`
+  return `(${hasAmount} AND ${asset} IN (${ids}) AND ${closeExpr} > 0 AND ${priceAtomsSql(closeExpr)} > 0)`
+}
+
+const priceAtomsSql = (closeExpr: string): string => `toUInt256(${closeExpr} * toDecimal128('1000000000000', 0))`
+
+/** The least raw amount (UInt256) of a calculable asset worth the floor at a Decimal128(12) close. */
+function leastRawAmountSql(asset: string, closeExpr: string, calculable: HistoricalRawValueThreshold[], minDenominator: string): string {
+  const numerators = calculable.map(t => `'${t.numerator}'`).join(',')
+  const numerator = `toUInt256(transform(${asset}, [${calculable.map(t => t.assetId).join(',')}], [${numerators}], '0'))`
+  const denominator = `toUInt256('${minDenominator}')`
+  const priceAtoms = priceAtomsSql(closeExpr)
+  const quotient = `intDivOrZero(${numerator}, ${denominator})`
+  const remainder = `moduloOrZero(${numerator}, ${denominator})`
+  return `(intDivOrZero(${quotient}, ${priceAtoms}) + toUInt256(${remainder} != 0 OR moduloOrZero(${quotient}, ${priceAtoms}) != 0))`
 }
 
 /** Exact UInt256 comparison against a row's Decimal128(12) historical close. */
@@ -1580,19 +1592,12 @@ export function exactHistoricalValuePredicateSql(
   const asset = `toUInt32(${assetExpr})`
   const amount = options.amountIsUInt256 ? `toUInt256(${rawAmountExpr})` : `toUInt256OrZero(${rawAmountExpr})`
   const priced = historicalLegPricedSql(assetExpr, rawAmountExpr, closeExpr, thresholds, options)
-  const priceAtoms = `toUInt256(${closeExpr} * toDecimal128('1000000000000', 0))`
   const branches: string[] = []
   if (zeroThreshold.length) branches.push(`(${asset} IN (${zeroThreshold.map(t => t.assetId).join(',')}) AND ${amount} >= toUInt256(0))`)
   if (oneRawUnit.length) branches.push(`(${asset} IN (${oneRawUnit.map(t => t.assetId).join(',')}) AND ${amount} >= toUInt256(1))`)
   if (calculable.length) {
     const calcIds = calculable.map(t => t.assetId).join(',')
-    const numerators = calculable.map(t => `'${t.numerator}'`).join(',')
-    const numerator = `toUInt256(transform(${asset}, [${calcIds}], [${numerators}], '0'))`
-    const denominator = `toUInt256('${minDenominator}')`
-    const quotient = `intDivOrZero(${numerator}, ${denominator})`
-    const remainder = `moduloOrZero(${numerator}, ${denominator})`
-    const threshold = `(intDivOrZero(${quotient}, ${priceAtoms}) + toUInt256(${remainder} != 0 OR moduloOrZero(${quotient}, ${priceAtoms}) != 0))`
-    branches.push(`(${asset} IN (${calcIds}) AND ${amount} >= ${threshold})`)
+    branches.push(`(${asset} IN (${calcIds}) AND ${amount} >= ${leastRawAmountSql(asset, closeExpr, calculable, minDenominator)})`)
   }
   return `(${priced} AND (${branches.join(' OR ') || '0'}))`
 }
@@ -1711,6 +1716,30 @@ export function eventValueFilterSql(
   return {
     joinSql: historicalCloseJoinSql(assetExpr, timestampExpr, alias, options.since, options.narrowTo, undefined, options.until),
     predicateSql: `AND ${exactHistoricalValuePredicateSql(assetExpr, rawAmountExpr, bondCloseSql(assetExpr, timestampExpr, freshCloseSql(alias, timestampExpr)), thresholds, denominator, options)}`,
+  }
+}
+
+// Whether a leg could clear a USD floor at all, asked without joining it to its close: it
+// holds at least the raw amount eventValueFilterSql would ask of its asset at the highest
+// close the same relation has for the asset's price series. A higher close never asks for
+// more, and the close a leg matches is one of those or none, so no leg the exact predicate
+// admits under the same `since` and `until` fails this one; an asset without a close is
+// unpriced under both. An asset whose amount depends on more than the close (a bond, by its
+// time to maturity) or is not counted out in raw units passes, for the exact one to judge.
+// `withSql` works the amounts out once per asset; both legs look theirs up.
+export function eventValueCeilingSql(legs: { assetExpr: string; rawAmountExpr: string }[], min: number, options: { since?: string; until?: string }): { withSql: string; predicateSql: string } {
+  const { thresholds, denominator } = historicalValueThresholds(min)
+  const counted = thresholds.filter(t => BigInt(denominator) <= BigInt(t.numerator) && !BOND_TERMS.has(t.assetId))
+  const uncounted = thresholds.filter(t => !counted.includes(t))
+  // One entry no asset has, so that the lookup is never into an empty list.
+  return {
+    withSql: `(SELECT (arrayPushBack(groupArray(asset), toUInt32(4294967295)), arrayPushBack(groupArray(toString(least)), '0')) FROM (
+          SELECT asset, ${counted.length ? leastRawAmountSql('asset', 'top', counted, denominator) : 'toUInt256(0)'} AS least
+          FROM (SELECT arrayJoin(CAST([${counted.map(t => t.assetId).join(',')}], 'Array(UInt32)')) AS asset) AS counted
+          INNER JOIN (SELECT asset_id, max(close) AS top FROM ${historicalClosesRelationSql(options)} GROUP BY asset_id) AS tops
+            ON tops.asset_id = ${priceAliasIdSql('counted.asset')}
+          WHERE top > 0 AND ${priceAtomsSql('top')} > 0)) AS least_amounts`,
+    predicateSql: `(${legs.map(leg => `${uncounted.length ? `toUInt32(${leg.assetExpr}) IN (${uncounted.map(t => t.assetId).join(',')}) OR ` : ''}toUInt256OrZero(${leg.rawAmountExpr}) >= toUInt256(transform(toUInt32(${leg.assetExpr}), least_amounts.1, least_amounts.2, '${UINT256_MAX}'))`).join(' OR ')})`,
   }
 }
 
@@ -12320,7 +12349,7 @@ export async function getAddressMoneyMarketEarned(addressInput: string): Promise
 // all hops/legs. A routed swap emits Router.Executed (net in→out) plus per-hop
 // AMM events and many transfer legs (pool/fee/referral) — we keep just the net
 // trade and attribute it to the extrinsic signer (or the AMM `who` when unsigned).
-async function getRecentTrades(limit: number, from?: string, to?: string, offset = 0, filters: ValueListFilters = {}): Promise<TradeRow[]> {
+export async function getRecentTrades(limit: number, from?: string, to?: string, offset = 0, filters: ValueListFilters = {}): Promise<TradeRow[]> {
   const tw = timeWindow(from, to)
   return cached(`explorer:trades:${await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${filterKey(filters)}`, tw ? 30000 : LIVE_CACHE_MS, async () => {
     const prices = await ensurePrices()
@@ -12459,7 +12488,30 @@ async function getRecentTrades(limit: number, from?: string, to?: string, offset
       await applyHistoricalUsd(out, tradeHistPick)
       return out
     }
+    // A token's trades over a USD floor: built from the blocks holding a swap that clears
+    // it (flooredSwaps), whole, so routes group as they do unfiltered. Null when more of
+    // them are asked for than that search returns.
+    const flooredRows = async (assetIds: readonly number[], min: number): Promise<TradeRow[] | null> => {
+      for (let enough = want; ; enough = Math.min(enough * 4, MAX_FLOORED_SWAPS)) {
+        const { swaps, more } = await flooredSwaps(assetIds, min, enough, from, to)
+        const blocks = [...new Set(swaps.map(swap => swap.block_height))]
+        const hops = blocks.every(block => block >= ROUTER_NET_RENAME_BLOCK) ? '' : legacyHops
+        const raw = (await mapChunksConcurrently(blocks, 2_000, CHUNK_QUERY_CONCURRENCY,
+          chunk => readSwaps(`block_height IN (${chunk.join(',')})`, MAX_QUERY_RESULT_ROWS, hops))).flat()
+        const seen = new Set<string>()
+        const rows = (await buildRows(raw)).filter(row => {
+          const key = tradeRowKey(row)
+          if (seen.has(key)) return false
+          seen.add(key)
+          return rowMeetsExactUsdMinimum(row, min)
+        })
+        if (rows.length >= want || !more) return rows
+        if (enough >= MAX_FLOORED_SWAPS) return null
+      }
+    }
     if (postUsdFilter) {
+      const floored = tokenIds?.length && want <= MAX_FLOORED_SWAPS ? await flooredRows(tokenIds, filters.min!) : null
+      if (floored) return floored.slice(offset, offset + limit)
       // The walk's first page scales with the request (fetchFilteredDeep's
       // default, doubling per page after that). A fixed 25,000-row first page
       // built and valued every candidate — DCA claims, signers, historical
@@ -26114,7 +26166,8 @@ export function assetPageAboveSql(above: { block: number; day: string }, alias?:
 // blocks holding a swap whose either leg clears the floor are found in SQL instead
 // (a superset of the qualifying trades: a trade is valued by one of its legs), and the
 // page is built from every swap of those blocks, so routes group and fold as they do
-// unfiltered. Every other source is read whole from the oldest of those blocks on.
+// unfiltered. Every other source is read whole from the oldest of those blocks on. The
+// trade feed under a token filter finds its blocks the same way (getRecentTrades).
 interface AssetTradeFloor { blocks: number[]; fetchN: number }
 interface FlooredSwap { block_height: number; ts: string }
 // Blocks under the newest boundary the search steps back over, widest last.
@@ -26144,10 +26197,12 @@ export function flooredSwapRanges(head: number): { above: number; upTo: number |
   return ranges
 }
 
-// The newest swaps with a leg at or over `min`: range by range until `enough` are found
-// (at most twice as many). `more`: older ones may exist, so what was found is complete
-// only from its oldest block on.
-async function flooredSwaps(assetId: number, min: number, enough: number, from?: string, to?: string): Promise<{ swaps: FlooredSwap[]; more: boolean }> {
+// The newest swaps of `assetIds` with a leg at or over `min`: range by range until
+// `enough` are found (at most three times as many). `more`: older ones may exist, so what
+// was found is complete only from its oldest block on. In a settled range only the swaps
+// that could clear the floor at all (eventValueCeilingSql) are joined to their closes; the
+// live one is short, and its closes are still being written.
+async function flooredSwaps(assetIds: readonly number[], min: number, enough: number, from?: string, to?: string): Promise<{ swaps: FlooredSwap[]; more: boolean }> {
   const limit = enough * 2
   const tw = timeWindow(from, to)
   const lower = windowLowerTimestamp(from)
@@ -26170,25 +26225,29 @@ async function flooredSwaps(assetId: number, min: number, enough: number, from?:
       eventValueFilterSql('asset_out', 'amount_out', 'block_timestamp', { min }, prices, 'floor_out_price', options),
       eventValueFilterSql('asset_in', 'amount_in', 'block_timestamp', { min }, prices, 'floor_in_price', options),
     ]
-    const need = limit - out.length
+    const ceiling = upTo == null ? null
+      : eventValueCeilingSql([{ assetExpr: 'asset_out', rawAmountExpr: 'amount_out' }, { assetExpr: 'asset_in', rawAmountExpr: 'amount_in' }], min, options)
     const read = async (): Promise<FlooredSwap[]> => (await client.query({
       query: `
+        ${ceiling ? `WITH ${ceiling.withSql}` : ''}
         SELECT block_height, toString(block_timestamp) AS ts
         FROM (
           SELECT block_height, event_index, block_timestamp, asset_in, asset_out, amount_in, amount_out
           FROM price_data.asset_swap_activity
-          WHERE ${bound} AND asset_id = {assetId:UInt32} AND who != '${ROUTER_PALLET_ACCT}'
+          WHERE ${bound} AND asset_id ${assetIds.length === 1 ? `= ${assetIds[0]}` : `IN (${assetIds.join(',')})`} AND who != '${ROUTER_PALLET_ACCT}'
             AND NOT (extrinsic_index IS NULL AND who != '' AND who NOT LIKE '0x6d6f646c%')
+            ${ceiling ? `AND ${ceiling.predicateSql}` : ''}
         ) AS swaps
         ${legs.map(leg => leg.joinSql).join('\n')}
         WHERE ${legs.map(leg => `(1 ${leg.predicateSql})`).join(' OR ')}
         ORDER BY block_height DESC, event_index DESC
         LIMIT {n:UInt32}`,
-      query_params: { n: need, assetId }, format: 'JSONEachRow',
+      query_params: { n: limit }, format: 'JSONEachRow',
     })).json<FlooredSwap>()
-    out.push(...upTo == null ? await read()
-      : await cached(`explorer:floored-swaps:${assetId}:${min}:${above}:${upTo}:${need}:${from ?? ''}:${to ?? ''}`, 600_000, read))
-    if (out.length >= enough) return { swaps: out, more: above > 0 || out.length >= limit }
+    const found = upTo == null ? await read()
+      : await cached(`explorer:floored-swaps:${assetIds.join(',')}:${min}:${above}:${upTo}:${limit}:${from ?? ''}:${to ?? ''}`, 600_000, read)
+    out.push(...found)
+    if (out.length >= enough) return { swaps: out, more: above > 0 || found.length >= limit }
   }
   return { swaps: out, more: false }
 }
@@ -26197,7 +26256,7 @@ async function flooredAssetTradeRows(assetId: number, type: string, want: number
   let enough = want
   let fetchN = Math.max(want * 5, 1000)
   for (;;) {
-    const { swaps, more } = await flooredSwaps(assetId, filters.min!, enough, from, to)
+    const { swaps, more } = await flooredSwaps([assetId], filters.min!, enough, from, to)
     const oldest = more ? swaps.at(-1)! : null
     const blocks = [...new Set(swaps.map(swap => swap.block_height))]
     try {

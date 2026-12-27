@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { assetTradeFloorApplies, flooredSwapRanges } from '../src/services/explorerService.ts'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { allExplorerAssets, BOND_TERMS, loadExplorerAssets, stopExplorerAssetsRefresh } from '../src/services/explorerAssets.ts'
+import { assetTradeFloorApplies, eventValueCeilingSql, eventValueFilterSql, flooredSwapRanges } from '../src/services/explorerService.ts'
 
 // An asset's trades over a USD floor are built from the blocks SQL finds a qualifying
 // swap in, never by valuing the asset's newest candidates until a page is full.
@@ -60,5 +61,60 @@ describe('the floored build', () => {
     // A source cut at its limit widens the read instead of leaving a gap in the page.
     expect(rows).toContain('if ([dcaFailures, otc, v3Trades, hsmTrades].some(source => source.length >= fetchN)) throw new AssetTradeFloorSaturated()')
     expect(rows).toContain('if (qualifying.length >= fetchN) throw new AssetTradeFloorSaturated()')
+  })
+})
+
+// The check that spares a swap the join to its closes may only ever admit too much.
+describe('the ceiling a swap is held to before its closes are joined', () => {
+  const options = { since: "toDateTime('2026-01-01 00:00:00')", until: "toDateTime('2026-02-01 00:00:00')" }
+  const leg = { assetExpr: 'asset_in', rawAmountExpr: 'amount_in' }
+  const bond = 9001
+  // The amounts are one per known asset.
+  beforeAll(async () => {
+    BOND_TERMS.set(bond, { maturityMs: Date.parse('2027-01-01'), anchor: null } as never)
+    await loadExplorerAssets({ query: async () => ({ json: async () => [[5, 'DOT', 10], [100, 'WHOLE', 0], [bond, 'BOND', 12]].map(([asset_id, symbol, decimals]) => (
+      { asset_id, symbol, name: symbol, decimals, parachain_id: null, origin_ecosystem: null, origin_chain_id: null, origin_asset_id: null })) }) } as never)
+  })
+  afterAll(() => { BOND_TERMS.delete(bond); stopExplorerAssetsRefresh() })
+  const list = (sql: string, pattern: RegExp) => (pattern.exec(sql)?.[1] ?? '').split(',').filter(Boolean).map(Number)
+
+  it('asks the amount the exact predicate asks, at the highest close of the same relation', () => {
+    for (const min of [0.5, 5_000, 1e9]) {
+      const exact = eventValueFilterSql(leg.assetExpr, leg.rawAmountExpr, 'block_timestamp', { min }, new Map(), 'c', options)
+      const ceiling = eventValueCeilingSql([leg], min, options)
+      const least = /SELECT asset, (.*) AS least\n/.exec(ceiling.withSql)![1]
+      // Reads the exact predicate's amount for the same close, out of its whole list of assets.
+      const lists = (sql: string) => sql.replace(/transform\(\w+(\(\w+\))?, \[[^\]]*\], \[[^\]]*\], '0'\)/g, 'NUMERATOR')
+      const close = /AND toUInt256OrZero\(amount_in\) >= (.*)\)\)\)$/.exec(exact.predicateSql)![1]
+      const priced = /IN \([\d,]+\) AND (.*?) > 0 AND toUInt256\(/.exec(exact.predicateSql)![1]
+      expect(lists(least)).toBe(lists(close.replaceAll(priced, 'top')))
+      // The relation the exact predicate joins, under the same bounds.
+      const relation = /ASOF LEFT JOIN \(([\s\S]*)\) c\s+ON/.exec(exact.joinSql)![1].replaceAll(', toUInt8(1) AS asof_join_key', '')
+      expect(ceiling.withSql).toContain(`max(close) AS top FROM (${relation}) GROUP BY asset_id`)
+    }
+  })
+
+  it('leaves to the exact predicate every asset whose amount the close alone does not decide', () => {
+    for (const min of [0.5, 5_000]) {
+      const { withSql, predicateSql } = eventValueCeilingSql([leg], min, options)
+      const counted = list(withSql, /arrayJoin\(CAST\(\[([\d,]*)\]/)
+      const passed = list(predicateSql, /toUInt32\(asset_in\) IN \(([\d,]+)\) OR/)
+      expect(counted).toContain(5)
+      expect(counted.some(id => BOND_TERMS.has(id))).toBe(false)
+      expect(passed).toContain(bond)
+      // Each known asset is on exactly one side.
+      expect([...counted, ...passed].sort((a, b) => a - b)).toEqual(allExplorerAssets().map(a => a.assetId).sort((a, b) => a - b))
+    }
+  })
+
+  it('is asked of settled ranges alone, whose closes are written', () => {
+    expect(body('async function flooredSwaps(')).toContain('const ceiling = upTo == null ? null')
+  })
+
+  it('serves the trade feed under a token filter as well, which walks only past the search', () => {
+    const trades = body('async function getRecentTrades(')
+    expect(trades).toContain('const { swaps, more } = await flooredSwaps(assetIds, min, enough, from, to)')
+    expect(trades).toContain('if (rows.length >= want || !more) return rows')
+    expect(trades).toContain('if (enough >= MAX_FLOORED_SWAPS) return null')
   })
 })
