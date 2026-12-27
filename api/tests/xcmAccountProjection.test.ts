@@ -44,6 +44,17 @@ function eventNameConstant(name: string): string[] {
   return spread ? [...eventNameConstant(spread[1]), ...own] : own
 }
 
+// A deposit is looked up by event family and block, never by asset, and the asset sits between
+// the two in the sort key: without the index every asset's rows of the month are read.
+describe('the block-scoped XCM readers', () => {
+  it('have a block index on the parent, whose sort key puts the asset before the block', () => {
+    const create = tables.indexOf('CREATE TABLE IF NOT EXISTS price_data.xcm_event_activity (')
+    expect(tables.slice(create, tables.indexOf('\n', create))).toContain('ORDER BY (event_name, asset_id, block_height, event_index)')
+    const index = tables.indexOf('ALTER TABLE price_data.xcm_event_activity ADD INDEX IF NOT EXISTS block_minmax block_height TYPE minmax GRANULARITY 1;')
+    expect(index).toBeGreaterThan(create)
+  })
+})
+
 // `who` is not in xcm_event_activity's sort key at all, so an account-scoped read of it
 // cannot prune: the busiest cross-chain account's exact XCM count read 518M rows / 9.79 GiB
 // across 149 queries there, and 50M rows / 2.02 GiB across the same 149 once the

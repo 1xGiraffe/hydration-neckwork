@@ -533,6 +533,11 @@ CREATE TABLE IF NOT EXISTS price_data.transfer_activity (`asset_id` UInt32, `blo
 CREATE TABLE IF NOT EXISTS price_data.transfer_activity_by_time (`block_height` UInt32, `event_index` UInt32, `extrinsic_index` Nullable(UInt32), `block_timestamp` DateTime, `event_name` LowCardinality(String), `from_account` String, `to_account` String, `amount` String, `asset_id` UInt32) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(block_timestamp) ORDER BY (block_height, event_index) SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS price_data.vote_activity (`block_height` UInt32, `event_index` UInt32, `extrinsic_index` Nullable(UInt32), `call_address` String, `block_timestamp` DateTime, `event_name` LowCardinality(String), `args_json` String, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY (block_height, event_index) SETTINGS index_granularity = 512;
 CREATE TABLE IF NOT EXISTS price_data.xcm_event_activity (`block_height` UInt32, `event_index` UInt32, `extrinsic_index` Nullable(UInt32), `block_timestamp` DateTime, `event_name` LowCardinality(String), `asset_id` UInt32, `who` String, `amount` String, `args_json` String, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY toYYYYMM(block_timestamp) ORDER BY (event_name, asset_id, block_height, event_index) SETTINGS index_granularity = 4096;
+-- The sort key leads with the event and the asset, so a read of one event family over a list of
+-- blocks, whatever the asset, finds its granules by this index: within an asset the blocks
+-- ascend. New parts carry it; parts written before it existed need a one-time
+-- `ALTER TABLE price_data.xcm_event_activity MATERIALIZE INDEX block_minmax`.
+ALTER TABLE price_data.xcm_event_activity ADD INDEX IF NOT EXISTS block_minmax block_height TYPE minmax GRANULARITY 1;
 -- Account-first sibling of xcm_event_activity, for the account/tag XCM feeds.
 -- `who` is not in that table's sort key at all, so an account-scoped read of it
 -- cannot prune: the heaviest cross-chain account's exact XCM count read 518M rows
