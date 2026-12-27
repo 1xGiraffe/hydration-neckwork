@@ -11,9 +11,11 @@
 //             Every live job also runs at least every DERIVATIONS_POLL_SECONDS whatever
 //             the read says, which is what covers a backfill, a settle re-fold, a registry
 //             change and a row dropped by hand. The lane has one statement in flight at a time.
-//   * heavy — the rest: a cycle over them, then a pause of DERIVATIONS_POLL_SECONDS. Each
-//             cycle opens a fresh long-op client (a slow rebuild must never hold a
-//             connection open between ticks) and closes it in `finally`.
+//   * heavy — the rest: a cycle over them, then a pause of DERIVATIONS_POLL_SECONDS, which
+//             an hour closing ends early (the live lane's read sees it), so the hour's
+//             revenue and earnings do not wait for the rest of it. Each cycle opens a
+//             fresh long-op client (a slow rebuild must never hold a connection open
+//             between ticks) and closes it in `finally`.
 // No two jobs share a staging table, and a job belongs to one lane. The asset registry is
 // one per process: the heavy lane reloads it as its cycle starts, never while a live job
 // is running (RegistryGate).
@@ -289,10 +291,33 @@ export class LiveSchedule {
   }
 }
 
+/** A pause something else can end early. A wake-up that finds nobody pausing ends the next pause at once. */
+export class Pause {
+  private woken = false
+  private end: (() => void) | null = null
+
+  wake(): void {
+    if (this.end) this.end()
+    else this.woken = true
+  }
+
+  /** Resolves after `ms`, or as soon as it is woken. */
+  async rest(ms: number): Promise<void> {
+    if (!this.woken) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, ms)
+        this.end = () => { clearTimeout(timer); resolve() }
+      })
+      this.end = null
+    }
+    this.woken = false
+  }
+}
+
 export interface LaneDeps extends RunnerDeps {
   pollMs: number
   readCursor?: (client: ClickHouseClient) => Promise<LiveCursor | null>
-  readSources?: (client: ClickHouseClient, cursor: LiveCursor) => Promise<{ marks: LiveMarks; next: LiveCursor }>
+  readSources?: (client: ClickHouseClient, cursor: LiveCursor) => Promise<{ marks: LiveMarks; next: LiveCursor; closedTo?: string }>
   /** Ends both lanes after the pass each is in (tests). */
   stopped?: () => boolean
 }
@@ -305,6 +330,7 @@ export async function runLanes(deps: LaneDeps): Promise<void> {
   const live = jobs.filter(j => j.lane === 'live')
   const heavy = jobs.filter(j => j.lane !== 'live')
   const log = new CycleLog(jobs)
+  const heavyPause = new Pause()
 
   let registryRead: () => void = () => {}
   const firstRegistry = new Promise<void>(resolve => { registryRead = resolve })
@@ -318,13 +344,15 @@ export async function runLanes(deps: LaneDeps): Promise<void> {
     const schedule = new LiveSchedule(live, pollMs)
     let cursor: LiveCursor | null = null
     let reading = true
+    let closed: string | undefined
     try {
       await firstRegistry
       while (!stopped()) {
         let marks: LiveMarks = new Map()
+        let closedTo: string | undefined
         try {
           cursor ??= await readCursor(client)
-          if (cursor) ({ marks, next: cursor } = await readSources(client, cursor))
+          if (cursor) ({ marks, next: cursor, closedTo } = await readSources(client, cursor))
           reading = true
         } catch (err) {
           // The full checks carry on without it; said once, not every few seconds.
@@ -335,6 +363,10 @@ export async function runLanes(deps: LaneDeps): Promise<void> {
         // Inside the gate, so a job that waited for a reload goes by that reload's outcome.
         for (const job of schedule.due(start, marks)) await registry.exclusive(() => runJob(job, client, registry, log))
         liveChecked()
+        // After the lane's own jobs: the revenue folds read the legs uniswap_v3_legs wrote for the hour. The first
+        // read only says where the hours stand; the heavy lane's first cycle folds what is missing.
+        if (closedTo && closed && closedTo > closed) heavyPause.wake()
+        closed = closedTo ?? closed
         await sleep(schedule.rest(Date.now(), Date.now() - start))
       }
     } finally {
@@ -354,7 +386,7 @@ export async function runLanes(deps: LaneDeps): Promise<void> {
       }
       await firstLiveCheck
       log.write()
-      if (!stopped()) await sleep(pollMs)
+      if (!stopped()) await heavyPause.rest(pollMs)
     }
   }
 

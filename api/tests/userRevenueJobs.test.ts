@@ -74,7 +74,7 @@ describe('user revenue staleness', () => {
     expect(sql).toContain('FROM price_data.pair_route_hour_watermarks WHERE price_ingest > {since:DateTime} GROUP BY hour')
     // A 600-block bucket inside one hour is a cumulative mark at it.
     expect(sql).toContain('FROM recent_buckets AS r INNER JOIN bucket_hours AS bh ON bh.bucket = r.bucket WHERE length(bh.spans) = 1')
-    expect(sql).toContain('hour < cut AND hour >= floor AND src_ingest <= now() - INTERVAL 300 SECOND AS foldable')
+    expect(sql).toContain('src_ingest <= now() - INTERVAL 300 SECOND AS settled, hour < cut AND hour >= floor AND (settled OR landed) AS foldable')
   })
   it('marks each side of an hour boundary inside a 600-block bucket by the rows that fall on it', () => {
     const sql = userRevenueSourceHoursSql().replace(/\s+/g, ' ')
@@ -165,7 +165,10 @@ describe('user revenue staleness', () => {
     const sql = userRevenueStaleHoursSql(tables, '5').replace(/\s+/g, ' ')
     expect(sql).toContain('bitXor(toUInt64(5), groupBitXor(')
     expect(sql).toContain('der.fp_max != bitXor(if(cur.bucket = toDateTime(0), toUInt64(5), cur.cur_fp), mapFromArrays({tfk:Array(UInt32)}, {tfv:Array(UInt64)})[toUInt32(s.hour)])')
-    expect(sql).toContain('WHERE s.foldable AND s.hour >= toDateTime({fromHour:UInt32})')
+  })
+  it('folds a closed hour it holds nothing for at once, a held one only when it has settled', () => {
+    const sql = userRevenueStaleHoursSql(tables, '5').replace(/\s+/g, ' ')
+    expect(sql).toContain('WHERE s.foldable AND s.hour >= toDateTime({fromHour:UInt32}) AND (der.n = 0 OR (s.settled AND (s.src_ingest > der.der_computed - INTERVAL 300 SECOND OR der.fp_max != ')
   })
   it('reads its budget from the environment, falling back to 180 s', () => {
     expect(userRevenueBudgetSeconds(undefined)).toBe(180)
@@ -269,6 +272,15 @@ describe('the bounded lane', () => {
       expect(await cycle(t, 4, [due(4)])).toBe(0)
       expect(await cycle(t, 5, [due(5)], OCT_2026 + 6 * HOUR)).toBe(1)
     })
+    it('is tried for the early hour and once more when it has settled', async () => {
+      const t = fresh()
+      const early = { last_settled: String(OCT_2026 + 3 * HOUR) }
+      const settled = { last_settled: String(OCT_2026 + 4 * HOUR) }
+      expect(await cycle(t, 4, [due(4, early)], undefined, true)).toBe(0)
+      expect(await cycle(t, 4, [due(4, early)])).toBe(0)
+      expect(await cycle(t, 4, [due(4, settled)])).toBe(1)
+      expect(await cycle(t, 4, [due(4, settled)])).toBe(0)
+    })
     it('leaves an hour whose build failed to the throttle, even once the cut has moved on', async () => {
       const t = fresh()
       expect(await cycle(t, 4, [due(4)], undefined, true)).toBe(0)
@@ -299,8 +311,8 @@ describe('the bounded lane', () => {
     it('names it only while its build misses a foldable hour that a build now would hold', () => {
       const sql = accountUserRevenueStaleMonthsSql(tables, '5').replace(/\s+/g, ' ')
       expect(sql).toContain("src.last_foldable >= der.folded_through AND der.folded_through < toDateTime({hourCut:UInt32})), 'hour-closed'")
-      // An unsettled hour is not foldable, so it cannot be the newest foldable one.
-      expect(sql).toContain('max(hour) AS last_foldable')
+      // An unsettled hour is one the month should hold, but not yet a source that moved.
+      expect(sql).toContain('maxIf(src_ingest, settled) AS src_ingest, max(hour) AS last_foldable, maxIf(hour, settled) AS last_settled')
       expect(sql).toContain('WHERE foldable GROUP BY p')
     })
   })

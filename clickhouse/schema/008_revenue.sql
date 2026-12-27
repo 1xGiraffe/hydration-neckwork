@@ -49,8 +49,9 @@
 --   valuation of the hour's assets, the money market's chain state per reserve
 --   asset, the internal-payer tags and, on hours with v3 sources, the v3
 --   inputs), compared every cycle to re-value exactly the hours a change touches.
---   Only CLOSED, PRICED, SETTLED hours are written (below the newest source hour
---   and the price pipeline's head, its sources landed), so readers split cold/tail at each stream's max
+--   Only CLOSED, PRICED hours are written (below the newest source hour and the
+--   price pipeline's head; each once at its close and again when its sources have
+--   settled), so readers split cold/tail at each stream's max
 --   block_timestamp without double counting; the tail comes from raw via the
 --   same builders.
 -- The staleness check needs only per-hour row count, max(computed_at) and

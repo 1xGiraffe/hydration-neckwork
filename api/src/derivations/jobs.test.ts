@@ -670,12 +670,17 @@ describe('revenueEventsStaleHoursSql', () => {
   })
 
   // Valuing an hour before its candles exist would bake its rows at 0 USD with no
-  // later signal to re-mark it; an open hour is still filling; an hour whose rows
-  // are still landing is held until they settle, so each change is folded once.
-  it('folds only closed, priced, settled hours, oldest first', () => {
+  // later signal to re-mark it; an open hour is still filling. A closed hour nothing
+  // is held for is folded once the batch that closed it has landed; a held one waits for its rows to settle, so each
+  // later change is folded once.
+  it('folds only closed, priced hours, a held one only once settled, oldest first', () => {
     expect(sql).toContain(`${hourlyFoldCutSql({ watermarks: REVENUE_HOUR_WATERMARKS_TABLE, valued: true })} AS cut`)
     expect(sql).toContain(`${PRICED_FLOOR_SQL} AS floor`)
-    expect(sql).toContain(`WHERE src.bucket < cut AND src.bucket >= floor AND src.src_ingest <= now() - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND`)
+    expect(flat).toContain(`WHERE src.bucket < cut AND src.bucket >= floor AND ((der.n = 0 AND landed) OR src.src_ingest <= now() - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND)`)
+    // While the batch that closed the hour is landing, some of the hour's tables may miss their last rows.
+    expect(flat).toContain("(SELECT argMax(last_block, updated_at) FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live') >= (SELECT min(src_minb) FROM price_data.revenue_hour_watermarks WHERE hour = (SELECT max(hour) FROM price_data.revenue_hour_watermarks)) AS landed")
+    // The early fold, made inside the margin, is stale again by the shared rule and so repeated once settled.
+    expect(sql).toContain(`src.src_ingest > der.der_computed - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND`)
   })
 
   it('hands each hour its sources\' block span and whether a HOLLAR index moved in it', () => {
@@ -992,14 +997,12 @@ describe('bucketsToFold / bucketsByPartition', () => {
   const h = (bucket: string, src: string, empty = 0, settled = 1, fingerprint = '0') => ({ bucket, src_ingest: src, fingerprint, empty, settled })
 
   it('skips an empty bucket this process already folded at the same watermark and fingerprint, and nothing else', () => {
-    const folded = new Map([
-      ['2026-08-01 00:00:00', 'A|0'], ['2026-08-01 01:00:00', 'A|0'], ['2026-08-01 02:00:00', 'A|0'], ['2026-08-01 04:00:00', 'A|0'],
-    ])
+    const folded = new Map(['00', '01', '02', '04'].map(t => [`2026-08-01 ${t}:00:00`, 'A|0|settled']))
     const kept = bucketsToFold([
       h('2026-08-01 00:00:00', 'A', 1), // empty, same watermark: skipped
       h('2026-08-01 01:00:00', 'B', 1), // empty, a leg moved it: folded
       h('2026-08-01 02:00:00', 'A', 0), // rows, stale on its own terms: folded
-      h('2026-08-01 03:00:00', 'A', 1, 0), // empty but still settling: folded
+      h('2026-08-01 03:00:00', 'A', 1, 0), // empty, never folded: folded
       h('2026-08-01 04:00:00', 'A', 1, 1, '9'), // empty, the registry moved: folded
     ], folded)
     expect(kept.map(k => k.bucket)).toEqual(['2026-08-01 01:00:00', '2026-08-01 02:00:00', '2026-08-01 03:00:00', '2026-08-01 04:00:00'])
@@ -1062,6 +1065,23 @@ describe('runHourlyFold publication', () => {
     expect(commands).toHaveLength(10)
     // Nothing is ever deleted from or appended to the live table in place.
     expect(commands.filter(c => c.startsWith('INSERT INTO price_data.test_fold ') || c.includes('DELETE'))).toEqual([])
+  })
+
+  // A replay of old raw touches thousands of hours that fold to nothing: each costs one fold while its rows settle.
+  it('folds an empty hour once while its rows are landing, and once more when they have settled', async () => {
+    const table = 'price_data.test_fold_empty'
+    const hour = { bucket: '2026-08-31 23:00:00', src_ingest: '2026-09-01 00:00:05', fingerprint: '0', empty: 1, settled: 0 }
+    const folds = async (over: object) => {
+      const { client, commands } = fakeClient([{ ...hour, ...over }])
+      await runHourlyFold(client, { ...fold, table })
+      return commands.filter(c => c.includes('REPLACE PARTITION')).length
+    }
+    expect(await folds({})).toBe(1)
+    expect(await folds({})).toBe(0)
+    expect(await folds({ src_ingest: '2026-09-01 00:00:09' })).toBe(1)
+    const settled = { src_ingest: '2026-09-01 00:00:09', settled: 1 }
+    expect(await folds(settled)).toBe(1)
+    expect(await folds(settled)).toBe(0)
   })
 
   it('passes a valued fold its month candle window, anchored on the cycle cut', async () => {

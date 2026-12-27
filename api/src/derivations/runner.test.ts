@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ClickHouseClient } from '../db/client.ts'
 import { DEFAULT_POLL_SECONDS, JOBS, LIVE_POLL_MS, LiveSchedule, oneStatementAtATime, parsePollSeconds, runCycle, runLanes, type DerivationJob } from './runner.ts'
-import { liveMarks } from './liveSources.ts'
+import { closedTo, liveMarks } from './liveSources.ts'
 
 // A fake client only needs `close()` — the fake jobs below never touch the
 // client argument, so no other ClickHouseClient method is exercised.
@@ -142,7 +142,7 @@ describe('runLanes', () => {
     vi.useFakeTimers()
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
-    const state = { mark: 'a', stop: false, readFails: false }
+    const state = { mark: 'a', stop: false, readFails: false, closedTo: '2026-12-25 12:00:00' as string | undefined }
     const done = runLanes({
       jobs, pollMs: over.pollMs ?? 120_000,
       loadAssets: over.loadAssets ?? (async () => {}),
@@ -150,7 +150,7 @@ describe('runLanes', () => {
       readCursor: async () => cursor,
       readSources: async () => {
         if (state.readFails) throw new Error('down')
-        return { marks: new Map(jobs.filter(j => j.lane === 'live').map(j => [j.model, state.mark])), next: cursor }
+        return { marks: new Map(jobs.filter(j => j.lane === 'live').map(j => [j.model, state.mark])), next: cursor, closedTo: state.closedTo }
       },
       stopped: () => state.stop,
     })
@@ -189,6 +189,44 @@ describe('runLanes', () => {
     await vi.advanceTimersByTimeAsync(600_000)
     for (let i = 1; i < at.length; i++) expect(at[i] - at[i - 1]).toBeLessThanOrEqual(120_000)
     expect(at.length).toBeGreaterThanOrEqual(8)
+    state.stop = true
+    await vi.advanceTimersByTimeAsync(240_000)
+    await done
+  })
+
+  it('starts a heavy cycle when an hour closes, after the live jobs that hour moved, and pauses in full otherwise', async () => {
+    const at: number[] = []
+    const order: string[] = []
+    let slow = 0
+    const live = async () => { order.push('live'); return { model: 'live', rows: 0 } }
+    const heavy = async () => { at.push(Date.now()); order.push('heavy'); await new Promise(r => setTimeout(r, slow)); return { model: 'heavy', rows: 0 } }
+    const { state, done } = lanes([{ model: 'live', run: live, lane: 'live' }, { model: 'heavy', run: heavy }])
+    const t0 = Date.now()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(at).toHaveLength(1)
+    // An unreadable or still landing hour is not a closed one.
+    state.closedTo = undefined
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_MS)
+    expect(at).toHaveLength(1)
+    order.length = 0
+    state.closedTo = '2026-12-25 13:00:00'
+    state.mark = 'b'
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_MS)
+    expect(order).toEqual(['live', 'heavy'])
+    expect(at[1] - t0).toBeLessThanOrEqual(30_000 + 2 * LIVE_POLL_MS)
+    // The same hour does not wake it again: the next cycle is a whole pause away.
+    slow = 20_000
+    await vi.advanceTimersByTimeAsync(119_000)
+    expect(at).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(at).toHaveLength(3)
+    // Closing while a cycle runs, it is folded by the one right after.
+    state.closedTo = '2026-12-25 14:00:00'
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(at).toHaveLength(4)
+    expect(at[3] - at[2]).toBeLessThan(21_000)
+    await vi.advanceTimersByTimeAsync(130_000)
+    expect(at).toHaveLength(4)
     state.stop = true
     await vi.advanceTimersByTimeAsync(240_000)
     await done
@@ -326,6 +364,19 @@ describe('liveMarks', () => {
     expect(landing.has('pool_swap_hourly')).toBe(false)
     expect(landing.has('pair_volume_5min')).toBe(false)
     expect(landing.has('account_trade_volume')).toBe(true)
+  })
+})
+
+describe('closedTo', () => {
+  const row = { raw_head: 100, raw_hour_block: 100, raw_hour: '2026-12-25 13:00:00', block_hour: '2026-12-25 13:00:00' }
+  it('moves once raw and the priced blocks have both passed the hour and the batch has landed', () => {
+    const now = Date.parse('2026-12-25T13:00:55Z')
+    expect(closedTo(row, now)).toBe('2026-12-25 13:00:00')
+    expect(closedTo({ ...row, block_hour: '2026-12-25 12:00:00' }, now)).toBe('2026-12-25 12:00:00')
+    expect(closedTo({ ...row, raw_hour_block: 101 }, now)).toBeUndefined()
+  })
+  it('is unknown while the index is catching up', () => {
+    expect(closedTo(row, Date.parse('2026-12-25T15:00:00Z'))).toBeUndefined()
   })
 })
 

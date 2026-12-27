@@ -375,16 +375,18 @@ export function staleBucketsSql(spec: StaleBucketsSpec): string {
  * A bucket whose inputs fold to no row at all (only aToken wraps, or only
  * unpriced trades, say) leaves nothing to compare, so it would read as never
  * computed on every cycle. Each process remembers the watermark and fingerprint
- * it computed such a bucket at (in memory, not a completion-marker table) and
- * skips it until either moves; a restart costs one extra pass per such bucket.
+ * it computed such a bucket at, and whether it had settled (in memory, not a
+ * completion-marker table), and skips it until one of them moves: a bucket computed
+ * while its rows were landing is computed once more when they have settled, not on
+ * every cycle until then. A restart costs one extra pass per such bucket.
  */
 const foldedEmptyBuckets = new Map<string, Map<string, string>>()
 
-const emptyMark = (b: StaleBucket) => `${b.src_ingest}|${b.fingerprint}`
+const emptyMark = (b: StaleBucket) => `${b.src_ingest}|${b.fingerprint}|${Number(b.settled) ? 'settled' : 'early'}`
 
-/** The candidates still to compute once the empty buckets this process already computed at the same watermark and fingerprint are dropped. */
+/** The candidates still to compute once the empty buckets this process already computed at the same mark are dropped. */
 export function bucketsToFold<T extends StaleBucket>(candidates: readonly T[], foldedEmpty: ReadonlyMap<string, string>): T[] {
-  return candidates.filter(c => !(Number(c.empty) && Number(c.settled) && foldedEmpty.get(c.bucket) === emptyMark(c)))
+  return candidates.filter(c => !(Number(c.empty) && foldedEmpty.get(c.bucket) === emptyMark(c)))
 }
 
 /** Buckets grouped by month partition, oldest month first. */
@@ -443,10 +445,8 @@ async function republishBuckets<T extends StaleBucket>(
       : await fold.write!(p, buckets, staging)
     await client.command({ query: `ALTER TABLE ${live} REPLACE PARTITION ${p} FROM ${staging}` })
     await client.command({ query: `ALTER TABLE ${staging} DROP PARTITION ${p}` })
-    // Only after the swap, so a month that threw anywhere above stays stale, and
-    // only once settled, so a bucket computed while its rows were landing is
-    // computed once more.
-    for (const b of buckets) if (Number(b.settled)) foldedEmpty.set(b.bucket, emptyMark(b))
+    // Only after the swap, so a month that threw anywhere above stays stale.
+    for (const b of buckets) foldedEmpty.set(b.bucket, emptyMark(b))
     rows += written
   }
   return rows
@@ -1540,10 +1540,13 @@ export async function runXykTotalShares(client: ClickHouseClient, table = XYK_TO
 //    split cold/tail at each stream's own max block_timestamp without double
 //    counting (the tail comes from raw via the same builders). computed_at is
 //    the instant the cycle read the watermarks.
-//  * Settled first. An hour is folded only once its newest source row is
-//    INGEST_SETTLE_SECONDS old, so each change is folded once instead of once
-//    while its rows land and again after (the other folds' rule). The cold edge
-//    trails by those seconds more; the raw tail covers them.
+//  * Early, then settled. An hour the table holds nothing for is folded as soon as
+//    it is closed and priced and raw-live's checkpoint has passed the block that
+//    closed it (RAW_HEAD_HOUR_LANDED_SQL), so its account sums (which have no raw
+//    tail) appear with it. A held hour is recomputed only once its newest source
+//    row is INGEST_SETTLE_SECONDS old: the early fold, made inside that margin,
+//    once more, and every later change once instead of once while its rows land and
+//    again after (the other folds' rule).
 // What does not re-mark: a repaired or late candle (not a source ingest), as in
 // the other valued folds.
 
@@ -1623,11 +1626,21 @@ function revenueV3InputsCte(): string {
     )`
 }
 
+/**
+ * Whether raw-live's checkpoint has reached the first block of the newest hour. A
+ * batch's tables land one after another and the first of them already moves the
+ * revenue cut (hourlyFoldCutSql), so until the checkpoint follows, the hour that cut
+ * closes may miss the batch's events or logs.
+ */
+const RAW_HEAD_HOUR_LANDED_SQL = `(SELECT argMax(last_block, updated_at) FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live')
+      >= (SELECT min(src_minb) FROM ${REVENUE_HOUR_WATERMARKS_TABLE} WHERE hour = (SELECT max(hour) FROM ${REVENUE_HOUR_WATERMARKS_TABLE}))`
+
 /** The revenue hours to recompute this cycle (the section note's rules), oldest first. */
 export function revenueEventsStaleHoursSql(table = REVENUE_EVENTS_TABLE): string {
   return staleBucketsSql({
     with: `${hourlyFoldCutSql({ watermarks: REVENUE_HOUR_WATERMARKS_TABLE, valued: true })} AS cut,
     ${PRICED_FLOOR_SQL} AS floor,
+    ${RAW_HEAD_HOUR_LANDED_SQL} AS landed,
     wm AS (
       SELECT hour, ev_ingest, minb, maxb, hour_assets, v3, hollar,
              -- Cumulative-state sources: staleness cascades forward.
@@ -1672,9 +1685,10 @@ export function revenueEventsStaleHoursSql(table = REVENUE_EVENTS_TABLE): string
     valued: true,
     assetInputs: 'reserve_inputs',
     fingerprintExtra: 'bitXor((SELECT fp FROM internal_payers), if(src.v3 = 1, (SELECT fp FROM v3_revenue_inputs), toUInt64(0)))',
-    // Held until settled, so an hour is folded ONCE per change rather than once
+    // A held hour waits until settled, so it is recomputed ONCE per change rather than once
     // while its rows land and again after: the hollar walk dominates an hour's cost.
-    gate: `src.bucket < cut AND src.bucket >= floor AND src.src_ingest <= now() - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND`,
+    gate: `src.bucket < cut AND src.bucket >= floor
+      AND ((der.n = 0 AND landed) OR src.src_ingest <= now() - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND)`,
     columns: 'toString(src.minb) AS minb, toString(src.maxb) AS maxb, src.hollar AS hollar',
   })
 }
@@ -2882,8 +2896,8 @@ export async function runPairRouteOhlc(client: ClickHouseClient, hoursPerCycle =
 //    first month whose anchor content is unchanged — and a crash between the
 //    facts and the anchor leaves the live anchor's fingerprint different from the
 //    month's closing_fp, which re-queues the month. The month still filling is
-//    rebuilt over its closed hours once per closed hour, right after the hourly
-//    fold published it, and otherwise an hour after its last build (closing_fp 0,
+//    rebuilt over its closed hours whenever the hourly fold published one, right
+//    after it (when the hour closes, and when it is restated), and otherwise an hour after its last build (closing_fp 0,
 //    no anchor).
 //  * user_revenue_hourly — the HOUR is the bucket, for the head's freshness: the
 //    newest stale closed hours of the current and the previous month (a month
@@ -2925,8 +2939,11 @@ export async function runPairRouteOhlc(client: ClickHouseClient, hoursPerCycle =
 //     since bound is rebuilt under the owner's key ('binding').
 // Every staleness read maps only source rows ingested after the oldest stored
 // computation (`since`) to hours; older rows cannot make anything stale.
-// Only CLOSED, PRICED, SETTLED hours are folded (below the revenue fold's cut,
-// at or after the price floor, sources older than INGEST_SETTLE_SECONDS).
+// Only CLOSED, PRICED hours are folded (below the revenue fold's cut, at or after
+// the price floor). One nothing is held for is folded once the batch that closed it
+// has landed (RAW_HEAD_HOUR_LANDED_SQL); a held one again only once it is SETTLED
+// (sources older than INGEST_SETTLE_SECONDS), the first fold made inside that margin
+// included, and the live month follows both times.
 //
 // The bounded catch-up lane: each job spends at most USER_REVENUE_CYCLE_BUDGET_S
 // per cycle — head first (the live month, the newest stale hours), then the
@@ -2969,7 +2986,9 @@ const PRICE_CARRY_HOURS = UR_PRICE_CARRY_SECONDS / 3_600
 
 /**
  * Per hour: the newest ingest of every source that moves it (own-hour and the
- * running max of the cumulative ones), and whether it may be folded at all.
+ * running max of the cumulative ones), whether it may be folded at all (closed and
+ * priced, and settled or the batch that closed it landed), and whether its sources
+ * have settled.
  *
  * `{since:DateTime}` bounds the expensive branches: a source row ingested at or
  * before it cannot make any bucket stale (every stored bucket was computed after
@@ -2993,6 +3012,7 @@ export function userRevenueSourceHoursSql(): string {
   return `
     WITH ${hourlyFoldCutSql({ watermarks: REVENUE_HOUR_WATERMARKS_TABLE, valued: true })} AS cut,
     ${PRICED_FLOOR_SQL} AS floor,
+    ${RAW_HEAD_HOUR_LANDED_SQL} AS landed,
     recent_buckets AS (
       SELECT bucket, max(src_ingest) AS ing FROM ${USER_REVENUE_BLOCK_WATERMARKS_TABLE}
       WHERE src_ingest > {since:DateTime} GROUP BY bucket
@@ -3094,7 +3114,8 @@ export function userRevenueSourceHoursSql(): string {
       GROUP BY hour
     )
     SELECT hour, greatest(own, max(cum) OVER (ORDER BY hour ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) AS src_ingest,
-           minb, maxb, hour < cut AND hour >= floor AND src_ingest <= now() - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND AS foldable
+           minb, maxb, src_ingest <= now() - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND AS settled,
+           hour < cut AND hour >= floor AND (settled OR landed) AS foldable
     FROM per_hour`
 }
 
@@ -3170,13 +3191,13 @@ export function userRevenueStaleHoursSql(tables: UserRevenueTables, ruleFp: stri
     LEFT JOIN (${storedBucketFpSql(tables.hourly, 'hour', ruleFp, 'hour >= toDateTime({fromHour:UInt32})')}) AS cur ON cur.bucket = s.hour
     WHERE s.foldable AND s.hour >= toDateTime({fromHour:UInt32})
       AND (der.n = 0
-        OR s.src_ingest > der.der_computed - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND
-        OR der.fp_max != ${expected}
-        OR der.fp_min != ${expected})
+        OR (s.settled AND (s.src_ingest > der.der_computed - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND
+          OR der.fp_max != ${expected}
+          OR der.fp_min != ${expected})))
     ORDER BY s.hour`
 }
 
-export interface UserRevenueStaleMonth { p: string; src_ingest: string; reason: string; live: number; last_foldable: string }
+export interface UserRevenueStaleMonth { p: string; src_ingest: string; reason: string; live: number; last_foldable: string; last_settled: string }
 
 /**
  * The months the account fold must rebuild (the section note's rules), oldest
@@ -3280,7 +3301,8 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
     WITH src AS (
       -- Read ONCE below: a CTE is computed again wherever it is named, and this one is the statement's cost, so each
       -- month carries the newest one (last_p) instead of a subquery naming src a second time.
-      SELECT toYYYYMM(hour) AS p, max(src_ingest) AS src_ingest, max(hour) AS last_foldable, min(hour) AS first_hour,
+      -- An unsettled hour counts as one to hold, never yet as a changed source.
+      SELECT toYYYYMM(hour) AS p, maxIf(src_ingest, settled) AS src_ingest, max(hour) AS last_foldable, maxIf(hour, settled) AS last_settled,
              max(p) OVER () AS last_p
       FROM (${userRevenueSourceHoursSql()}) WHERE foldable GROUP BY p
     ),
@@ -3306,8 +3328,8 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
     ),
     -- Per month, the newest computation of an hour the month's build already covered — an hour that starts before
     -- the marker's folded_through, the end of the last hour the build folded (never a guess from the build's own
-    -- clock: an hour that closed before the build but was not yet settled or priced is NOT covered, and its first
-    -- fold is new data, not a restatement) — when it is NEWER than the build: the hourly fold restated it since.
+    -- clock: an hour that closed before the build but was not yet priced is NOT covered, and its first fold is new
+    -- data, not a restatement) — when it is NEWER than the build: the hourly fold restated it since.
     -- Same computed_by_hour projection read as hourly_build.
     hourly_restated AS (
       SELECT h.p AS p, max(h.dc) AS r_max
@@ -3321,7 +3343,7 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
     SELECT toString(src.p) AS p, toString(src.src_ingest) AS src_ingest,
            multiIf(der.n = 0, 'unbuilt',
                    ${buildMismatch}, 'build-mismatch',
-                   -- Before hour-closed, which is tried only once per hour (rebuildLiveMonthIfRestated).
+                   -- Before hour-closed, which is tried only once for an hour just closed and once for it settled (rebuildLiveMonthIfRestated).
                    ${liveOpeningMoved}, 'opening-anchor',
                    ${liveHoursRestated}, 'hours-restated',
                    ${liveHourClosed}, 'hour-closed',
@@ -3331,7 +3353,8 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
                    ${registry}, 'registry',
                    src.p IN (SELECT p FROM rebound), 'binding',
                    'live-month') AS reason,
-           ${isLive} AS live, toString(toUnixTimestamp(src.last_foldable)) AS last_foldable
+           ${isLive} AS live, toString(toUnixTimestamp(src.last_foldable)) AS last_foldable,
+           toString(toUnixTimestamp(src.last_settled)) AS last_settled
     FROM src
     LEFT JOIN der ON der.p = src.p
     LEFT JOIN anchors AS a_open ON a_open.p = src.p
@@ -3572,13 +3595,14 @@ export async function runUserRevenueHourly(
   return { model, rows }
 }
 
-/** Per tables, the closed hour the live month was last rebuilt for. In memory: a new process may try it once more. */
-const liveMonthTriedHour = new Map<string, number>()
+/** Per tables, the closed hour the live month was last rebuilt for, and whether it had settled. In memory: a new process may try it once more. */
+const liveMonthTriedHour = new Map<string, string>()
 
 /**
  * Rebuilds the live month when the stale-month read names it (see
- * runUserRevenueHourly); the daily rows written. A closed hour is tried once: a
- * build that failed, or could not run, leaves the hour to the hourly throttle.
+ * runUserRevenueHourly); the daily rows written. A closed hour is tried once when
+ * it is first folded and once when it has settled: a build that failed, or could
+ * not run, leaves the hour to the next of these, then to the hourly throttle.
  */
 export async function rebuildLiveMonthIfRestated(client: ClickHouseClient, tables: UserRevenueTables, bounds: { floor: number; cut: number }): Promise<number> {
   const live = (await userRevenueStaleMonths(client, tables, bounds, undefined, bounds.cut)).find(s => Number(s.live))
@@ -3586,8 +3610,9 @@ export async function rebuildLiveMonthIfRestated(client: ClickHouseClient, table
   if (live.reason === 'hour-closed') {
     // The newest closed hour this build would hold.
     const hour = Math.min(Number(live.last_foldable), bounds.cut - UR_HOUR)
-    if (liveMonthTriedHour.get(tables.daily) === hour) return 0
-    liveMonthTriedHour.set(tables.daily, hour)
+    const tried = `${hour}|${Number(live.last_settled) >= hour ? 'settled' : 'early'}`
+    if (liveMonthTriedHour.get(tables.daily) === tried) return 0
+    liveMonthTriedHour.set(tables.daily, tried)
   }
   const built = await buildUserRevenueMonth(client, Number(live.p), tables, bounds)
   if (!built) return 0

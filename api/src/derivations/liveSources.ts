@@ -69,8 +69,8 @@ function liveCursor(block: number, time: number): LiveCursor {
   return { block: Math.max(0, (Math.floor(block / B) - 1) * B), time: Math.max(0, (Math.floor(time / 3_600) - 24) * 3_600) }
 }
 
-/** Reads the marks at `cursor`, and the cursor for the next read. */
-export async function readLiveSources(client: ClickHouseClient, cursor: LiveCursor): Promise<{ marks: LiveMarks; next: LiveCursor }> {
+/** Reads the marks at `cursor`, how far hours are closed for the heavy lane (closedTo), and the cursor for the next read. */
+export async function readLiveSources(client: ClickHouseClient, cursor: LiveCursor): Promise<{ marks: LiveMarks; next: LiveCursor; closedTo?: string }> {
   const res = await client.query({
     query: LIVE_SOURCES_SQL,
     query_params: { block: cursor.block, time: cursor.time },
@@ -80,7 +80,19 @@ export async function readLiveSources(client: ClickHouseClient, cursor: LiveCurs
   const r = (await res.json<LiveSourcesRow>())[0]
   if (!r) return { marks: new Map(), next: cursor }
   const head = Math.min(Number(r.priced_head), Number(r.raw_head))
-  return { marks: liveMarks(r), next: head > 0 && Number(r.head_time) > 0 ? liveCursor(head, Number(r.head_time)) : cursor }
+  return { marks: liveMarks(r), closedTo: closedTo(r), next: head > 0 && Number(r.head_time) > 0 ? liveCursor(head, Number(r.head_time)) : cursor }
+}
+
+/**
+ * The first hour the revenue and earnings folds may not write yet (hourlyFoldCutSql of a valued fold on raw's own
+ * watermarks), once the batch that moved it has landed: it moving is an hour closing for the heavy lane. Unknown while
+ * the index is an hour or more behind the clock: an index catching up closes an hour every few seconds, and those
+ * wait for the lane's own cycles.
+ */
+export function closedTo(r: Pick<LiveSourcesRow, 'raw_head' | 'raw_hour' | 'raw_hour_block' | 'block_hour'>, nowMs = Date.now()): string | undefined {
+  if (Number(r.raw_hour_block) > Number(r.raw_head)) return undefined
+  const open = [r.raw_hour, r.block_hour].sort()[0]
+  return nowMs - Date.parse(`${open.replace(' ', 'T')}Z`) < 2 * 3_600_000 ? open : undefined
 }
 
 /** The jobs whose input can be computed now, each with its input's mark. */
