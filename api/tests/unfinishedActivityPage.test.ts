@@ -20,6 +20,7 @@ describe('an activity page that may lack a row at its mark', () => {
   // Swaps queued and not filed yet, and a statement that cannot be answered.
   let waitingSwaps = 0
   let failing: string | null = null
+  let hanging: string | null = null
   let asked: string[]
   let service: typeof import('../src/services/explorerService.ts')
 
@@ -31,10 +32,12 @@ describe('an activity page that may lack a row at its mark', () => {
     waitingSwaps = 0
     filed = 0
     failing = null
+    hanging = null
     service = await import('../src/services/explorerService.ts')
     const client = {
       query: async ({ query }: { query: string }) => {
         asked.push(query)
+        if (hanging && query.includes(hanging)) await new Promise(() => {})
         if (failing && query.includes(failing)) throw new Error('unavailable')
         const rows = query.includes('raw_ingestion_state') ? [{ head: HEAD }]
           : query.includes('account_activity_bounds') ? [{ w: mark }]
@@ -115,9 +118,9 @@ describe('an activity page that may lack a row at its mark', () => {
 
   // An alert is sent once: a row of a block the page is not whole for may still change.
   describe('read to settle', () => {
-    async function settled(): Promise<number | null> {
+    async function settled(settle = { leftMs: 5_000 }): Promise<number | null> {
       let whole: number | null = null
-      await service.getAddressActivity(account, 'xcm', 25, 0, undefined, {}, undefined, undefined, { settle: true, onUnfinished: block => { whole = block } })
+      await service.getAddressActivity(account, 'xcm', 25, 0, undefined, {}, undefined, undefined, { settle, onUnfinished: block => { whole = block } })
       return whole
     }
 
@@ -142,6 +145,28 @@ describe('an activity page that may lack a row at its mark', () => {
       mark = HEAD - 100
       failing = 'raw_xcm_activity'
       expect(await settled()).toBe(HEAD - 500)
+    })
+
+    it('waits no longer than the budget it was handed, and not at all once that is spent', async () => {
+      await settled()
+      pass(200_000)
+      mark = HEAD - 100
+      hanging = 'raw_xcm_activity'
+      const budget = { leftMs: 5 }
+      expect(await settled(budget)).toBe(HEAD - 500)
+      expect(budget.leftMs).toBeLessThanOrEqual(1)
+      // Far from the three seconds one page may wait.
+      expect(budget.leftMs).toBeGreaterThan(-1_500)
+      pass(3_000)
+      const spent = { leftMs: 0 }
+      const before = locates()
+      expect(await settled(spent)).toBe(HEAD - 500)
+      expect(spent.leftMs).toBe(0)
+      // Read as it stands: built once, not again after a wait.
+      const once = locates() - before
+      pass(3_000)
+      await read()
+      expect(locates() - before).toBe(2 * once)
     })
 
     it('is whole up to the block whose swaps are filed', async () => {

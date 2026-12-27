@@ -21,6 +21,8 @@ let activityRows: Record<string, unknown>[] = []
 let failAddress: string | null = null
 // The block a watched account's page is whole up to, when it says so.
 let wholeTo: number | null = null
+// What each of its page reads may still wait; each spends three seconds of it.
+const settleLeft: number[] = []
 let failRecent: ((filters: Record<string, unknown>) => boolean) | null = null
 // The batched activity check, for the tests that drive it: the addresses it names as
 // holding something, or null for the real one (which vouches for nothing here).
@@ -36,7 +38,8 @@ vi.mock('../src/services/explorerService.ts', async importOriginal => {
       const above = scopesAbove([...scopes.values()].map(s => s.address), floor)
       return new Set([...scopes].filter(([, s]) => above.includes(s.address)).map(([key]) => key))
     },
-    getAddressActivity: async (address: string, type: string, _limit: number, _offset: number, action?: string, filters?: Record<string, unknown>, since?: string, _to?: string, opts?: { settle?: boolean; onUnfinished?: (wholeTo: number) => void }) => {
+    getAddressActivity: async (address: string, type: string, _limit: number, _offset: number, action?: string, filters?: Record<string, unknown>, since?: string, _to?: string, opts?: { settle?: { leftMs: number }; onUnfinished?: (wholeTo: number) => void }) => {
+      if (opts?.settle) { settleLeft.push(opts.settle.leftMs); opts.settle.leftMs -= 3_000 }
       if (opts?.settle && wholeTo != null) opts.onUnfinished?.(wholeTo)
       activityCalls.push({ kind: 'address', address, type, action, filters, from: since })
       if (failAddress != null && address === failAddress) throw new Error('Field value too long')
@@ -113,6 +116,7 @@ const trade = (blockHeight: number, eventIndex: number, valueUsd: number, assetI
 beforeEach(async () => {
   resetEvaluatorForTests()
   wholeTo = null
+  settleLeft.length = 0
   resetDeliveryStateForTests()
   timeline.length = 0
   activityCalls.length = 0
@@ -376,6 +380,41 @@ describe('activity source fan-out', () => {
     wholeTo = 1_007
     await runEvaluatorTick()
     expect(alerts()).toHaveLength(3)
+  })
+
+  // The queue can stand still for long while blocks go on: each block has its own wait.
+  it('lets each block of a target that stays unfinished wait two ticks, without holding the cursor', async () => {
+    await createRule(OWNER, { kind: 'account-activity', params: { address: `0x${'42'.repeat(20)}` } })
+    await runEvaluatorTick()                       // seeds at 1000
+    wholeTo = 1_000
+    const told: number[][] = []
+    const cursors: (number | undefined)[] = []
+    for (let block = 1_001; block <= 1_006; block++) {
+      setHead(block)
+      activityRows = [trade(block, 1, 50), ...activityRows]
+      const before = inbox().length
+      await runEvaluatorTick()
+      told.push(inbox().slice(before).map(r => Number(r.block_height)))
+      cursors.push(evaluatorCursors()['account-activity'])
+    }
+    expect(told).toEqual([[], [], [1_001], [1_002], [1_003], [1_004]])
+    expect(cursors).toEqual([1_000, 1_000, 1_003, 1_004, 1_005, 1_006])
+  })
+
+  // The pages of a tick are read one after another, and every other kind waits behind them.
+  it('shares one wait between all the account pages of a tick', async () => {
+    for (const byte of ['41', '42', '43']) await createRule(OWNER, { kind: 'account-activity', params: { address: `0x${byte.repeat(20)}` } })
+    await runEvaluatorTick()
+    setHead(1_010)
+    // One page too full to reach the cursor is read twice.
+    activityRows = Array.from({ length: 50 }, (_, i) => trade(1_009, i, 50))
+    await runEvaluatorTick()
+    expect(settleLeft).toEqual([5_000, 2_000, -1_000, -4_000, -7_000, -10_000])
+    settleLeft.length = 0
+    setHead(1_011)
+    activityRows = []
+    await runEvaluatorTick()
+    expect(settleLeft[0]).toBe(5_000)
   })
 
   // The cap bounds one tick; the rotation is what keeps the groups it skipped

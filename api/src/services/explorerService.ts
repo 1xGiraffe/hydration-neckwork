@@ -22701,8 +22701,11 @@ function activityReadFailure(error: unknown): Error {
 // `settle` is for a reader that acts on a scoped page once and cannot take it back (an
 // alert): in a block the page is not whole for, a swap still reads as the transfers it
 // made. It waits, for a moment, for the re-read a superseded snapshot is due, and hears
-// onUnfinished as well while the newest block's swaps are not filed.
-export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean; settle?: boolean; onUnfinished?: (wholeTo: number) => void }
+// onUnfinished as well while the newest block's swaps are not filed. The waits are taken
+// from the budget it hands in, which it can share between all the pages of one pass; once
+// that is spent a page is read as it stands.
+export interface SettleBudget { leftMs: number }
+export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean; settle?: SettleBudget; onUnfinished?: (wholeTo: number) => void }
 
 // The part of a page's cache key the options decide. Every option that changes what
 // a page holds is in it: revenue enrichment, the forward-only window and the
@@ -32003,7 +32006,7 @@ async function swapsFiledTo(height: number): Promise<boolean> {
 // The cached pages that may lack a row at or below their mark, and the block each is whole
 // up to, for whoever answers with one.
 const unfinishedActivityPages = new WeakMap<ActivityRow[], number>()
-// How long a page read to `settle` waits for its snapshot. The read is well under a second
+// The longest one page read to `settle` waits for its snapshot. The read is well under a second
 // for nearly every scope; one that takes longer goes on, and serves the next asking.
 const SETTLE_WAIT_MS = 3_000
 async function getScopedAccountActivity(
@@ -32039,12 +32042,15 @@ async function getScopedAccountActivity(
     const provenance: ActivityPageProvenance = {}
     const build = () => getAccountActivity(accounts, limit, type, offset, action, filters, from, to, opts, provenance)
     let rows = await build()
-    if (opts.settle && !builtAtWatermark(provenance.generation, mark)) {
+    if (opts.settle && opts.settle.leftMs > 0 && !builtAtWatermark(provenance.generation, mark)) {
       // The re-read the build has just started behind itself, joined.
       let timer: ReturnType<typeof setTimeout> | undefined
+      const startedAt = performance.now()
       const refreshed = supersededSnapshotRefreshed(accounts, normalizeActivityTypeKey(type), from, to).catch(() => undefined)
-      await Promise.race([refreshed, new Promise(resolve => { timer = setTimeout(resolve, SETTLE_WAIT_MS) })])
+      const waitMs = Math.min(SETTLE_WAIT_MS, opts.settle.leftMs)
+      await Promise.race([refreshed, new Promise(resolve => { timer = setTimeout(resolve, waitMs) })])
       clearTimeout(timer)
+      opts.settle.leftMs -= performance.now() - startedAt
       rows = await build()
     }
     const ttlMs = scopedActivityPageTtlMs({ settled, mark, provenance, rows, dated: Boolean(window) })

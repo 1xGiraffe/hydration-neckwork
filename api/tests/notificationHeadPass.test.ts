@@ -18,6 +18,8 @@ let wholeTo: number | null = null
 let failing: string | null = null
 let checks: number[] = []
 let pages: string[] = []
+// What each page read may still wait; each spends three seconds of it.
+let budgets: number[] = []
 // Every page read waits for `gate`; `reading` counts those under way.
 let gate: Promise<void> | null = null
 let reading = 0, mostReading = 0
@@ -29,7 +31,9 @@ vi.mock('../src/services/explorerService.ts', async importOriginal => ({
   },
   getAddressActivity: async (address: string, ...rest: unknown[]) => {
     pages.push(address)
-    const opts = rest[7] as { settle?: boolean; onUnfinished?: (wholeTo: number) => void }
+    const opts = rest[7] as { settle?: { leftMs: number }; onUnfinished?: (wholeTo: number) => void }
+    budgets.push(opts.settle!.leftMs)
+    opts.settle!.leftMs -= 3_000
     if (opts.settle && wholeTo != null) opts.onUnfinished?.(wholeTo)
     mostReading = Math.max(mostReading, ++reading)
     try {
@@ -74,7 +78,7 @@ beforeEach(async () => {
     sends.push(String(JSON.parse(init?.body ?? '{}').text ?? ''))
     return { ok: true, status: 200 } as Response
   }))
-  filed = 0; rows = []; wholeTo = null; failing = null; checks = []; pages = []; gate = null; reading = 0; mostReading = 0
+  filed = 0; rows = []; wholeTo = null; failing = null; checks = []; pages = []; budgets = []; gate = null; reading = 0; mostReading = 0
   tables = { raw_ingestion_state: [{ head: 1_000 }], user_notification_state: [] }
   client = fakeClient(tables)
   initNotifications(client)
@@ -295,6 +299,18 @@ describe('alerts on a filed block', () => {
     expect(evaluatorCounters().ticks).toBe(1)
     expect(checks).toEqual([1_001])
     expect(alerts().sort()).toEqual([1_001, 1_002])
+  })
+
+  it('wait for their pages out of one budget per pass', async () => {
+    await watch(...WATCHED)
+    await runEvaluatorTick()
+    rows = [{ blockHeight: 1_001, eventIndex: 4 }]
+    file(1_001)
+    await settle()
+    rows = [{ blockHeight: 1_002, eventIndex: 4 }]
+    file(1_002)
+    await settle()
+    expect(budgets).toEqual([5_000, 2_000, 5_000, 2_000])
   })
 
   it('stop with the evaluator', async () => {

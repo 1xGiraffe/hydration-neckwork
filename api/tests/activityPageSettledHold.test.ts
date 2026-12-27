@@ -161,7 +161,7 @@ describe('a scoped page is held past its backstop only when nothing under its ke
   // where the re-reads came from; the liquidation lane asks with revenue and keeps 30s.
   it('is the page the account-activity lane reads', () => {
     const lane = bodyOf(evaluator, 'async function accountGroupMatches')
-    expect(lane).toContain('const opts = { revenue: false, settle: true,')
+    expect(lane).toContain('const opts = { revenue: false, settle,')
     expect(lane).toContain("filters, 'all', opts,")
     expect(bodyOf(evaluator, 'async function liquidationMatches')).toContain("'mm', { revenue: true }")
   })

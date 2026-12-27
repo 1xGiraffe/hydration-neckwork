@@ -9,7 +9,7 @@ import {
   activityScopesAbove, getAddressActivity, getListTagActivity, getMarketHealthFactor, getRecentActivity, getTagActivity, isIntentFillAction,
   mmMarketByKey, mmReserveIdsForAsset, publishIndexedRawHead,
   type AccountRef, type ActivityPageOptions, type ActivityRow,
-  type ActivityScope,
+  type ActivityScope, type SettleBudget,
 } from '../services/explorerService.ts'
 import { capChangesInWindow, capIsFull, moneyMarketCapStates, tokenAmount, type CapChange, type ReserveCapState } from '../services/moneyMarketCaps.ts'
 import { getSecurityDashboard, type SafetyEvent } from '../services/securityService.ts'
@@ -2061,10 +2061,11 @@ async function runHeadPass(): Promise<void> {
     const due = [...groups.keys()].filter(key => above.has(key)).sort().slice(0, SOURCE_FETCH_CAP)
     const bounds = due.length ? await windowDayBounds(window) : null
     const matches: RuleMatch[] = []
+    const settle = { leftMs: SETTLE_BUDGET_MS }
     for (const key of due) {
       counters.sourceFetches++
       try {
-        matches.push(...(await accountGroupMatches(groups.get(key)!, window, bounds)).matches)
+        matches.push(...(await accountGroupMatches(groups.get(key)!, window, bounds, settle)).matches)
       } catch (err) {
         counters.errors++
         console.error(`[notifications] head pass: a source group failed and is left to the tick (group #${groupDigest('account-activity', key)}): ${describeError(err)}`)
@@ -2399,36 +2400,45 @@ async function accountActivityMatches(rules: NotificationRule[], window: BlockWi
   const quiet = await quietActivityGroups(groups, window)
   for (const key of unfinishedTicks.keys()) if (!groups.has(key) || quiet.has(key)) unfinishedTicks.delete(key)
   const unfinished = new Set<string>()
+  const settle = { leftMs: SETTLE_BUDGET_MS }
   const { matches, groups: visit } = await visitGroups('account-activity', groups, budget, async group => {
     const key = activitySourceKey(group[0])!
-    const waited = unfinishedTicks.get(key) ?? 0
-    const read = await accountGroupMatches(group, window, bounds, waited < UNFINISHED_TICKS)
-    if (read.unfinished) unfinishedTicks.set(key, waited + 1)
+    const waited = unfinishedTicks.get(key) ?? []
+    const waitedOut = waited.length < UNFINISHED_TICKS ? 0 : waited[0]
+    const read = await accountGroupMatches(group, window, bounds, settle, waitedOut)
+    if (read.unfinished) unfinishedTicks.set(key, [...waited, window.to].slice(-UNFINISHED_TICKS))
     else unfinishedTicks.delete(key)
-    if (read.unfinished && waited < UNFINISHED_TICKS) unfinished.add(key)
+    // A target that stays unfinished holds the cursor no longer than its first blocks wait;
+    // the later ones are matched from the stretch every tick re-reads below the cursor.
+    if (read.unfinished && !waitedOut) unfinished.add(key)
     return read.matches
   }, quiet)
   counters.unfinishedGroups += unfinished.size
   return { matches, groups: { all: visit.all, visited: visit.visited.filter(key => !unfinished.has(key)) } }
 }
 
-// How many ticks in a row a target's newest blocks may wait for its page to be whole for
-// them, and how many each target has waited. Past that they are matched as the page has
-// them: an alert that reads wrong is better than none while the filing stands still.
+// How many ticks a block may wait for a target's page to be whole for it. Past that it is
+// matched as the page has it: an alert that reads wrong is better than none while the
+// filing stands still. Per target, the head of each of its last unfinished ticks: a block
+// at or below the oldest of a full list has waited that long.
 const UNFINISHED_TICKS = 2
-const unfinishedTicks = new Map<string, number>()
+const unfinishedTicks = new Map<string, number[]>()
+
+// What all the page reads of one tick, or of one head pass, may together wait for snapshots
+// to be read again. They run one after another, with every other kind's alerts behind them.
+const SETTLE_BUDGET_MS = 5_000
 
 /**
  * One watched target's page, matched against every rule on it.
  *
  * In a block the page is not whole for (ActivityPageOptions.settle) a row can still change
  * its kind, and with it its identity: a swap reads as the transfers it made until it is
- * filed, and would be told twice. So those blocks are left out, unless `wait` is off, and
- * reported: the tick keeps the target unvisited, which holds its cursor, and the pass
- * that follows the filing or the next tick matches them.
+ * filed, and would be told twice. So those above `waitedOut` are left out and reported:
+ * the tick keeps the target unvisited, which holds its cursor, and the pass that follows
+ * the filing or the next tick matches them.
  */
 async function accountGroupMatches(
-  group: NotificationRule[], window: BlockWindow, bounds: { from: string } | null, wait = true,
+  group: NotificationRule[], window: BlockWindow, bounds: { from: string } | null, settle: SettleBudget, waitedOut = 0,
 ): Promise<{ matches: RuleMatch[]; unfinished: boolean }> {
   const params = group.map(r => r.params as RuleParams['account-activity'])
   // The type and the action cannot be merged — two rules can name different
@@ -2439,10 +2449,10 @@ async function accountGroupMatches(
   const min = floors.every(f => f != null) ? Math.min(...floors as number[]) : null
   const filters = min == null ? {} : { min, unit: 'usd' as const }
   let wholeTo = Infinity
-  const opts = { revenue: false, settle: true, onUnfinished: (block: number) => { wholeTo = Math.min(wholeTo, block) } }
+  const opts = { revenue: false, settle, onUnfinished: (block: number) => { wholeTo = Math.min(wholeTo, block) } }
   const rows = await fetchActivityPage(limit => fetchTargetActivity(params[0].target, group[0].accountId, limit, filters, 'all', opts, bounds?.from), window)
   const unfinished = wholeTo < window.to
-  const matches = evaluateAccountActivity(rows, group, unfinished && wait ? { from: window.from, to: Math.max(window.from, wholeTo) } : window)
+  const matches = evaluateAccountActivity(rows, group, { from: window.from, to: Math.max(window.from, Math.min(window.to, Math.max(wholeTo, waitedOut))) })
   // NOTIFICATIONS_DEBUG=1 prints what a group's page actually contained for the
   // window it was matched against — the one thing no unit test can show, because
   // the page is only as fresh as the moment the lane asked for it. The watched
