@@ -14226,13 +14226,39 @@ function v3PoolsForAssets(registry: V3Registry, assetIds: number[]): string[] {
 // collapsed onto NO_EXTRINSIC, since these routes run in a hook), same input
 // amount. The amount is what disambiguates several routes sharing one hookless
 // block, where the block alone cannot.
-async function routedV3Swappers(acts: readonly V3Activity[]): Promise<Map<string, string>> {
+//
+// pool_swap_legs holds that match already, so it is read first, by the acts' pools and
+// time span. A leg is written shortly after its block, and until the hop's own event was
+// matched it names the log's recipient under an `evm:` op_key, as a direct swap's leg
+// does. So only a leg with a Router id answers, and the blocks of the swaps without one
+// (the newest, the direct EVM swaps) are read from raw_events.
+export async function routedV3Swappers(acts: readonly V3Activity[]): Promise<Map<string, string>> {
   const swaps = acts.filter(a => a.kind === 'swap' && a.amountIn != null)
   if (!swaps.length) return new Map()
-  // Every distinct swap block of the pool's history: a busy pool passes the
-  // server's bound-parameter ceiling (see db/queryParams.ts), so the list is
-  // bound in byte-bounded chunks.
-  const blocks = [...new Set(swaps.map(a => a.blockHeight))]
+  const out = new Map<string, string>()
+  const collect = (rows: { block_height: number; extrinsic_index: number | null; swapper: string; amount_in: string }[]) => {
+    for (const r of rows) {
+      if (!r.swapper || !r.amount_in) continue
+      out.set(`${v3RoutedKey(r.block_height, r.extrinsic_index)}:${r.amount_in}`, r.swapper)
+    }
+  }
+  const legs = await client.query({
+    query: `SELECT block_height, extrinsic_index, swapper, amount AS amount_in
+            FROM price_data.pool_swap_legs FINAL
+            WHERE venue = 'uniswapv3' AND pool_key IN {pools:Array(String)}
+              AND block_timestamp >= {from:DateTime} AND block_timestamp <= {to:DateTime}
+              AND leg_kind = 'in' AND NOT startsWith(op_key, 'evm:')`,
+    query_params: {
+      pools: [...new Set(swaps.map(a => a.pool).filter(p => p != null))],
+      from: swaps.reduce((from, a) => (a.timestamp < from ? a.timestamp : from), swaps[0].timestamp),
+      to: swaps.reduce((to, a) => (a.timestamp > to ? a.timestamp : to), swaps[0].timestamp),
+    },
+    format: 'JSONEachRow',
+  })
+  collect(await legs.json())
+  // Bound in byte-bounded chunks (db/queryParams.ts): with the legs not yet derived this
+  // is every swap block of a busy pool's history.
+  const blocks = [...new Set(swaps.filter(a => !out.has(`${v3RoutedKey(a.blockHeight, a.extrinsicIndex)}:${a.amountIn}`)).map(a => a.blockHeight))]
   const chunks = await mapParamChunks(blocks, async chunk => {
     const res = await client.query({
       query: `SELECT block_height, extrinsic_index,
@@ -14245,11 +14271,7 @@ async function routedV3Swappers(acts: readonly V3Activity[]): Promise<Map<string
     })
     return res.json<{ block_height: number; extrinsic_index: number | null; swapper: string; amount_in: string }>()
   }, { concurrency: CHUNK_QUERY_CONCURRENCY })
-  const out = new Map<string, string>()
-  for (const r of chunks.flat()) {
-    if (!r.swapper || !r.amount_in) continue
-    out.set(`${v3RoutedKey(r.block_height, r.extrinsic_index)}:${r.amount_in}`, r.swapper)
-  }
+  collect(chunks.flat())
   return out
 }
 

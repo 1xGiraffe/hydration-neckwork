@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { v3RoutedKey } from '../src/services/explorerService.ts'
+import type { ClickHouseClient } from '../src/db/client.ts'
+import { initExplorerService, routedV3Swappers, v3RoutedKey } from '../src/services/explorerService.ts'
+import type { V3Activity } from '../src/services/uniswapV3Service.ts'
 
 const src = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 
@@ -80,5 +82,62 @@ describe('a kept routed hop names its owner, not the router', () => {
   // Everywhere else the hop is suppressed, so the lookup is wasted.
   it('only runs the lookup where routed hops are kept', () => {
     expect(src).toContain('keepRoutedHops ? routedV3Swappers(acts) : Promise.resolve(new Map<string, string>())')
+  })
+})
+
+describe('the owner of a kept hop is read from its leg, and from raw_events until the leg has it', () => {
+  const POOL = `0x${'5c'.repeat(20)}`
+  const ROUTER = `0x${'c0'.repeat(32)}`
+  const [ALICE, BOB] = ['a1', 'b0'].map(b => `0x${b.repeat(32)}`)
+  interface Leg { block: number; ext: number | null; amount: string; swapper: string; opKey: string }
+  const swap = (blockHeight: number, extrinsicIndex: number | null, amountIn: string) => (
+    { kind: 'swap', blockHeight, extrinsicIndex, amountIn, pool: POOL, timestamp: '2026-12-01 10:00:00' }) as V3Activity
+  // Answers the two reads from their own tables, the leg read under the filter it states.
+  const read = async (acts: V3Activity[], legs: Leg[], events: Omit<Leg, 'opKey'>[]) => {
+    const asked: number[][] = []
+    initExplorerService({
+      query: async ({ query, query_params }: { query: string; query_params: { blocks: number[] } }) => ({
+        json: async () => {
+          if (query.includes('price_data.pool_swap_legs')) {
+            expect(query).toContain("AND leg_kind = 'in' AND NOT startsWith(op_key, 'evm:')")
+            return legs.filter(l => !l.opKey.startsWith('evm:')).map(l => ({ block_height: l.block, extrinsic_index: l.ext, swapper: l.swapper, amount_in: l.amount }))
+          }
+          asked.push(query_params.blocks)
+          return events.filter(e => query_params.blocks.includes(e.block)).map(e => ({ block_height: e.block, extrinsic_index: e.ext, swapper: e.swapper, amount_in: e.amount }))
+        },
+      }),
+    } as unknown as ClickHouseClient)
+    return { owners: await routedV3Swappers(acts), asked: asked.flat() }
+  }
+
+  it('asks raw_events for nothing the legs answer, two routes of one hook block included', async () => {
+    const { owners, asked } = await read([swap(100, null, '7'), swap(100, null, '9')], [
+      { block: 100, ext: null, amount: '7', swapper: ALICE, opKey: '11' },
+      { block: 100, ext: null, amount: '9', swapper: BOB, opKey: '12' },
+    ], [])
+    expect([...owners]).toEqual([[`${v3RoutedKey(100, null)}:7`, ALICE], [`${v3RoutedKey(100, null)}:9`, BOB]])
+    expect(asked).toEqual([])
+  })
+
+  it('names the owner of a hop whose leg is not written, or was written before the hop event', async () => {
+    const { owners, asked } = await read([swap(103, 2, '5'), swap(102, 2, '5'), swap(101, 2, '5')], [
+      { block: 101, ext: 2, amount: '5', swapper: ALICE, opKey: '11' },
+      { block: 102, ext: 2, amount: '5', swapper: ROUTER, opKey: 'evm:102:34' },
+    ], [{ block: 102, ext: 2, amount: '5', swapper: BOB }, { block: 103, ext: 2, amount: '5', swapper: ALICE }])
+    expect([101, 102, 103].map(h => owners.get(`${v3RoutedKey(h, 2)}:5`))).toEqual([ALICE, BOB, ALICE])
+    expect(asked).toEqual([103, 102])
+  })
+
+  it('reads a block again when only one of its hops has a leg', async () => {
+    const { owners, asked } = await read([swap(100, null, '7'), swap(100, null, '9')],
+      [{ block: 100, ext: null, amount: '7', swapper: ALICE, opKey: '11' }],
+      [{ block: 100, ext: null, amount: '7', swapper: ALICE }, { block: 100, ext: null, amount: '9', swapper: BOB }])
+    expect(owners.get(`${v3RoutedKey(100, null)}:9`)).toBe(BOB)
+    expect(asked).toEqual([100])
+  })
+
+  it('leaves a direct swap to the account its log names', async () => {
+    const { owners } = await read([swap(100, 4, '7')], [{ block: 100, ext: 4, amount: '7', swapper: ALICE, opKey: 'evm:100:34' }], [])
+    expect(owners.size).toBe(0)
   })
 })
