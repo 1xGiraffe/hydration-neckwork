@@ -386,42 +386,50 @@ interface LogLedgerState {
   contracts: Map<string, Set<string>>
   loadedUpTo: number
   historyComplete: boolean
+  settled: Settled | null
   version: number
 }
 
-const ledger: LogLedgerState = { rows: new Map(), contracts: new Map(), loadedUpTo: 0, historyComplete: false, version: 0 }
+const ledger: LogLedgerState = { rows: new Map(), contracts: new Map(), loadedUpTo: 0, historyComplete: false, settled: null, version: 0 }
 let ledgerInit: Promise<void> | null = null
 let ledgerTail: Promise<void> | null = null
 let ledgerTailAt = 0
 
-function addLogRow(r: { block_height: number; event_index: number; extrinsic_index: number | null; t: number; contract_address: string; topic0: string; data: string; topics?: string[] }): void {
+const LOG_ROW_FIELDS = ['x', 't', 'c', 'topic', 'key', 'keyHash', 'value', 'reportedAt', 'round', 'asset', 'source', 'updater'] as const
+
+/** Files one log; true when the ledger did not hold it, or held it otherwise. */
+function addLogRow(r: { block_height: number; event_index: number; extrinsic_index: number | null; t: number; contract_address: string; topic0: string; data: string; topics?: string[] }): boolean {
   const c = lc(r.contract_address)
   const base: LogRow = { b: Number(r.block_height), e: Number(r.event_index), x: r.extrinsic_index == null ? null : Number(r.extrinsic_index), t: Number(r.t), c, topic: r.topic0 }
   if (r.topic0 === ORACLE_TOPICS.oracleUpdate) {
     const d = decodeOracleUpdate(r.data)
-    if (!d) return
+    if (!d) return false
     Object.assign(base, { key: d.key, value: d.value, reportedAt: d.timestamp })
   } else if (r.topic0 === ORACLE_TOPICS.intentUpdate) {
     const d = decodeIntentUpdate(r.topics ?? [], r.data)
-    if (!d) return
+    if (!d) return false
     Object.assign(base, { keyHash: d.keyHash, value: d.value, reportedAt: d.timestamp })
   } else if (r.topic0 === ORACLE_TOPICS.priceUpdated) {
     const d = decodePriceUpdated(r.topics ?? [], r.data)
-    if (!d) return
+    if (!d) return false
     Object.assign(base, { value: d.answer, reportedAt: d.timestamp, round: d.roundId })
   } else if (r.topic0 === ORACLE_TOPICS.assetSourceUpdated) {
     const d = decodeAssetSourceUpdated(r.topics ?? [])
-    if (!d) return
+    if (!d) return false
     Object.assign(base, { asset: d.asset, source: d.source })
   } else if (r.topic0 === ORACLE_TOPICS.updaterAddressChange) {
     const u = decodeUpdaterAddressChange(r.data)
-    if (!u) return
+    if (!u) return false
     Object.assign(base, { updater: u })
-  } else return
-  ledger.rows.set(`${base.b}:${base.e}`, base)
+  } else return false
+  const id = `${base.b}:${base.e}`
+  const held = ledger.rows.get(id)
+  if (held && LOG_ROW_FIELDS.every(f => held[f] === base[f])) return false
+  ledger.rows.set(id, base)
   let set = ledger.contracts.get(r.topic0)
   if (!set) ledger.contracts.set(r.topic0, set = new Set())
   set.add(c)
+  return true
 }
 
 const LOG_COLUMNS = 'block_height, event_index, extrinsic_index, toUnixTimestamp(block_timestamp) AS t, contract_address, topic0, data, topics'
@@ -436,15 +444,14 @@ async function loadLogHistory(head: number): Promise<void> {
         WHERE block_height > {lo:UInt32} AND block_height <= {hi:UInt32}`,
       query_params: { lo, hi }, format: 'JSONEachRow',
     })
-    const rows = await r.json<Parameters<typeof addLogRow>[0]>()
-    for (const row of rows) addLogRow(row)
-    if (rows.length) ledger.version++
+    let changed = false
+    for (const row of await r.json<Parameters<typeof addLogRow>[0]>()) changed = addLogRow(row) || changed
+    if (changed) ledger.version++
   }
 }
 
-/** Every new feed log above the settled floor (a key range). */
-async function readLogTail(head: number): Promise<void> {
-  const floor = Math.max(0, ledger.loadedUpTo - REORG_MARGIN_BLOCKS)
+/** Every feed log above `floor` (a key range). */
+async function readLogTail(floor: number, head: number): Promise<void> {
   for (let lo = floor; lo < head; lo += TAIL_CHUNK_BLOCKS) {
     const hi = Math.min(head, lo + TAIL_CHUNK_BLOCKS)
     const r = await client.query({
@@ -453,9 +460,9 @@ async function readLogTail(head: number): Promise<void> {
         WHERE block_height > {lo:UInt32} AND block_height <= {hi:UInt32}`,
       query_params: { lo, hi }, format: 'JSONEachRow',
     })
-    const rows = await r.json<Parameters<typeof addLogRow>[0]>()
-    for (const row of rows) addLogRow(row)
-    if (rows.length) ledger.version++
+    let changed = false
+    for (const row of await r.json<Parameters<typeof addLogRow>[0]>()) changed = addLogRow(row) || changed
+    if (changed) ledger.version++
   }
   ledger.loadedUpTo = Math.max(ledger.loadedUpTo, head)
 }
@@ -543,7 +550,9 @@ export async function ensureLogLedger(): Promise<LedgerView> {
       const head = await indexedRawHead()
       ledger.loadedUpTo = head
       try {
+        const settled = await settleAt('logs', 0, Math.max(0, head - REORG_MARGIN_BLOCKS))
         await loadLogHistory(head)
+        ledger.settled = settled
         ledger.historyComplete = true
       } catch (err) {
         ledgerInit = null // retried on the next call
@@ -558,8 +567,12 @@ export async function ensureLogLedger(): Promise<LedgerView> {
   if (ledger.loadedUpTo > 0 && Date.now() - ledgerTailAt >= TAIL_MIN_INTERVAL_MS && !ledgerTail) {
     ledgerTailAt = Date.now()
     ledgerTail = (async () => {
-      await readLogTail(await indexedRawHead())
-      if (ledger.historyComplete && await belowFloorChanged('logs')) await loadLogHistory(ledger.loadedUpTo)
+      const head = await indexedRawHead()
+      const read = Math.max(0, ledger.loadedUpTo - REORG_MARGIN_BLOCKS)
+      const probe = ledger.historyComplete ? await probeSettled('logs', 0, ledger.settled, read) : null
+      await readLogTail(probe?.readFrom ?? read, head)
+      if (probe?.changed) await loadLogHistory(ledger.loadedUpTo)
+      if (probe) ledger.settled = probe.settled
     })()
       .catch(err => console.error('[oracles] log tail read failed', err))
       .finally(() => { ledgerTail = null })
@@ -572,36 +585,60 @@ export async function ensureLogLedger(): Promise<LedgerView> {
 
 /**
  * The tails read only above a settled floor, so a row inserted BELOW it — a backfilled
- * or replayed range — would never reach a ledger. Every FLOOR_PROBE_MS the newest
- * ingest time of the rows below each floor is read (one narrow column; a version bump
- * only ever raises it) and a ledger whose figure rose is reloaded. The first probe
- * after a load sets the baseline.
+ * or replayed range, a block that came late — would never reach a ledger. So each ledger
+ * keeps the mark of the rows at or below a floor (how many, and an XOR over their
+ * identities and ingest times), and every FLOOR_PROBE_MS that mark is taken again: a
+ * different one means the ledger lacks something there, and it is reloaded.
+ *
+ * A mark is always taken BEFORE the rows it covers are read. The floor moves up with the
+ * head, and the rows it passes are marked first and then read again from the old floor
+ * on: one that landed among them after its tail had passed is in that read, and one that
+ * lands after the mark makes the next mark differ. The new floor holds only once all of
+ * it has been read, so a failed read is made up for by the next probe.
  */
 export const FLOOR_PROBE_MS = 300_000
-const floorProbe: Record<'logs' | 'ema', { at: number; seen: number | null }> = { logs: { at: 0, seen: null }, ema: { at: 0, seen: null } }
+interface Settled { probedAt: number; floor: number; mark: string }
 
-async function belowFloorChanged(which: 'logs' | 'ema'): Promise<boolean> {
-  const p = floorProbe[which]
-  if (Date.now() - p.at < FLOOR_PROBE_MS) return false
-  p.at = Date.now()
-  const floor = which === 'logs' ? Math.max(0, ledger.loadedUpTo - REORG_MARGIN_BLOCKS) : Math.max(0, ema.maxBlock - REORG_MARGIN_BLOCKS)
+/** The marks of the rows in (from, floor] and in (from, next], in one read of narrow columns. */
+async function readMarks(which: 'logs' | 'ema', from: number, floor: number, next: number): Promise<{ held: string; next: string }> {
   const r = await client.query({
-    query: which === 'logs'
-      ? `-- oracles:floor-probe
-        SELECT toUnixTimestamp(max(ingested_at)) AS m FROM price_data.oracle_feed_logs WHERE block_height <= {floor:UInt32}`
-      : `-- oracles:floor-probe
-        SELECT toUnixTimestamp(max(ingested_at)) AS m FROM price_data.ema_oracle_updates
-        WHERE block_height > {from:UInt32} AND block_height <= {floor:UInt32}`,
-    query_params: { floor, from: ema.coveredFromBlock }, format: 'JSONEachRow',
+    query: `-- oracles:floor-probe
+      SELECT concat(toString(countIf(block_height <= {floor:UInt32})), ':', toString(groupBitXorIf(id, block_height <= {floor:UInt32}))) AS held,
+             concat(toString(count()), ':', toString(groupBitXor(id))) AS next
+      FROM (
+        SELECT block_height, cityHash64(block_height, event_index, ingested_at) AS id
+        FROM price_data.${which === 'logs' ? 'oracle_feed_logs' : 'ema_oracle_updates'}
+        WHERE block_height > {from:UInt32} AND block_height <= {next:UInt32}
+      )`,
+    query_params: { from, floor, next }, format: 'JSONEachRow',
   })
-  const m = Number((await r.json<{ m: number }>())[0]?.m ?? 0)
-  const changed = p.seen != null && m > p.seen
-  p.seen = m
-  return changed
+  return (await r.json<{ held: string; next: string }>())[0]
 }
 
-/** Forget the probe baselines (a fresh load sets them again). */
-function resetFloorProbe(which: 'logs' | 'ema'): void { floorProbe[which] = { at: 0, seen: null } }
+/** The floor a load of everything settles at; its first probe is due at once. */
+async function settleAt(which: 'logs' | 'ema', from: number, floor: number): Promise<Settled> {
+  return { probedAt: 0, floor, mark: (await readMarks(which, from, floor, floor)).next }
+}
+
+interface Probe { changed: boolean; readFrom: number; settled: Settled }
+
+/**
+ * The probe of a ledger read up to `read`, when it is due: whether the rows below the
+ * held floor are still the ones it holds, the floor its tail reads from this time, and
+ * what to hold once that is done. A probe that fails is asked again with the next tail,
+ * which reads on meanwhile.
+ */
+async function probeSettled(which: 'logs' | 'ema', from: number, held: Settled | null, read: number): Promise<Probe | null> {
+  if (!held || Date.now() - held.probedAt < FLOOR_PROBE_MS) return null
+  const floor = Math.max(held.floor, read)
+  try {
+    const marks = await readMarks(which, from, held.floor, floor)
+    return { changed: marks.held !== held.mark, readFrom: Math.min(held.floor, read), settled: { probedAt: Date.now(), floor, mark: marks.next } }
+  } catch (err) {
+    console.error(`[oracles] ${which} floor probe failed`, err)
+    return null
+  }
+}
 
 export function diaFeedId(contract: string, key: string): string {
   return `dia:${lc(contract)}:${key}`
@@ -680,9 +717,10 @@ interface EmaLedgerState {
   seenTail: Set<string>
   /** The highest block a read has covered (the head at its start). */
   readUpTo: number
+  settled: Settled | null
   version: number
 }
-const freshEma = (): EmaLedgerState => ({ pairs: new Map(), maxBlock: 0, coveredFromBlock: 0, coveredFromSec: 0, complete: false, seenTail: new Set(), readUpTo: 0, version: 0 })
+const freshEma = (): EmaLedgerState => ({ pairs: new Map(), maxBlock: 0, coveredFromBlock: 0, coveredFromSec: 0, complete: false, seenTail: new Set(), readUpTo: 0, settled: null, version: 0 })
 // The served ledger. A load builds a fresh one and swaps it in whole once it has
 // finished, so a load that fails half way leaves nothing behind for a retry to add twice.
 let ema: EmaLedgerState = freshEma()
@@ -730,7 +768,8 @@ function trimEma(nowSec: number, st: EmaLedgerState = ema): void {
     if (p.recent.length > EMA_RECENT_UPDATES) p.recent = p.recent.slice(-EMA_RECENT_UPDATES)
   }
   if (st.seenTail.size > 50_000) {
-    const keep = st.maxBlock - 2 * REORG_MARGIN_BLOCKS
+    // The next probe reads again from the settled floor.
+    const keep = Math.min(st.maxBlock - 2 * REORG_MARGIN_BLOCKS, st.settled?.floor ?? Infinity)
     for (const k of st.seenTail) if (Number(k.split(':')[0]) < keep) st.seenTail.delete(k)
   }
 }
@@ -827,6 +866,7 @@ function loadEmaLedger(): Promise<void> {
     const floor = await cutoffHeightForWindow(EMA_WINDOW_SEC / 3600, head)
     st.maxBlock = head
     st.readUpTo = head
+    st.settled = await settleAt('ema', floor, Math.max(floor, head - REORG_MARGIN_BLOCKS))
     // The pairs the window holds (three narrow columns over the window).
     const pr = await client.query({
       query: `-- oracles:ema-pairs
@@ -874,7 +914,10 @@ export async function ensureEmaLedger(): Promise<void> {
     emaTailAt = Date.now()
     emaTail = (async () => {
       const head = await indexedRawHead()
-      const from = Math.max(0, ema.maxBlock - REORG_MARGIN_BLOCKS)
+      const st = ema
+      const read = Math.max(0, st.maxBlock - REORG_MARGIN_BLOCKS)
+      const probe = st.complete ? await probeSettled('ema', st.coveredFromBlock, st.settled, read) : null
+      const from = probe?.readFrom ?? read
       for (let lo = from; lo < head; lo += EMA_WINDOW_BLOCKS) {
         const r = await client.query({
           query: `-- oracles:ema-tail
@@ -887,7 +930,13 @@ export async function ensureEmaLedger(): Promise<void> {
       }
       ema.readUpTo = Math.max(ema.readUpTo, head)
       trimEma(Date.now() / 1000)
-      if (ema.complete && await belowFloorChanged('ema')) { resetFloorProbe('ema'); emaInit = loadEmaLedger() }
+      // A load that finished meanwhile has put its own ledger, and mark, in place.
+      if (!probe || ema !== st || !st.settled) return
+      if (probe.changed) {
+        // The served ledger keeps its floor, and is not reloaded twice at once.
+        st.settled = { ...st.settled, probedAt: Date.now() }
+        emaInit = loadEmaLedger()
+      } else st.settled = probe.settled
     })().catch(err => console.error('[oracles] EMA tail failed', err)).finally(() => { emaTail = null })
     await emaTail
   }
@@ -1970,7 +2019,7 @@ export const __testing = {
   reset(): void {
     ledger.rows.clear(); ledger.contracts.clear(); ledger.loadedUpTo = 0; ledger.historyComplete = false; ledger.version++
     ema = freshEma(); emaInit = null; emaTail = null; emaTailAt = 0
-    resetFloorProbe('logs'); resetFloorProbe('ema')
+    ledger.settled = null; ledgerInit = null; ledgerTail = null; ledgerTailAt = 0
     viewMemo = null; snapshot = null
   },
   emaPairs: () => ema.pairs,

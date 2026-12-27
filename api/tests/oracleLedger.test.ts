@@ -29,7 +29,7 @@ const ALL = new Map([BIG, SMALL].map(p => [p.source, rowsOf(p)]))
 interface Call { tag: string; params: Record<string, unknown> }
 let calls: Call[] = []
 let failOnce: ((c: Call) => boolean) | null = null
-let probeMax = 100
+let belowFloor = 100
 const fake = {
   query: async ({ query, query_params }: { query: string; query_params?: Record<string, unknown> }) => {
     const tag = /--\s*(oracles:[a-z-]+)/.exec(query)?.[1] ?? 'untagged'
@@ -44,7 +44,7 @@ const fake = {
         .filter(r => r.block_height > q.floor && r.block_height <= q.hi && (r.block_height > q.cb || (r.block_height === q.cb && r.event_index > q.ce)))
         .sort((x, y) => x.block_height - y.block_height || x.event_index - y.event_index)
         .slice(0, q.lim)
-    } else if (tag === 'oracles:floor-probe') out = [{ m: probeMax }]
+    } else if (tag === 'oracles:floor-probe') out = [{ held: String(belowFloor), next: String(belowFloor) }]
     return { json: async () => out }
   },
 }
@@ -52,7 +52,7 @@ const fake = {
 beforeEach(() => {
   __testing.reset()
   __testing.setClient(fake as never)
-  calls = []; failOnce = null; probeMax = 100
+  calls = []; failOnce = null; belowFloor = 100
   vi.useRealTimers()
 })
 
@@ -87,11 +87,11 @@ describe('EMA ledger load', () => {
     await ensureEmaLedger(); await __testing.emaInit()
     const loads = () => calls.filter(c => c.tag === 'oracles:ema-pairs').length
     expect(loads()).toBe(1)
-    vi.setSystemTime(1_800_000_400_000) // tail due; the first probe sets the baseline
+    vi.setSystemTime(1_800_000_400_000) // tail due
     await ensureEmaLedger()
-    expect(calls.filter(c => c.tag === 'oracles:floor-probe')).toHaveLength(1)
+    expect(calls.filter(c => c.tag === 'oracles:floor-probe')).toHaveLength(2)
     expect(loads()).toBe(1)
-    probeMax = 200 // a backfilled row below the floor
+    belowFloor = 200 // a backfilled row below the floor
     vi.setSystemTime(1_800_000_800_000)
     await ensureEmaLedger()
     await __testing.emaInit()
