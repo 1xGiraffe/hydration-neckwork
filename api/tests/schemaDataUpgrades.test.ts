@@ -552,12 +552,14 @@ describe('projection upgrades', () => {
     expect(d.sent().some(q => q.includes('DROP'))).toBe(false)
   })
 
-  it('declares each on the live table and its twin, the live one altered first, and no longer declares what it replaces', () => {
+  it('declares each on its table and, where a fold publishes from one, the twin after it, and no longer declares what it replaces', () => {
     const statements = selectSchemaFiles(readdirSync(dir)).flatMap(f => splitSqlStatements(readFileSync(new URL(f, dir), 'utf8')))
       .map(q => q.replace(/^[ \t]*--.*$/gm, '').trim())
     for (const u of PROJECTION_UPGRADES) {
-      const definitions = [u.table, `${u.table}_staging`].map(table => {
-        const create = statements.find(q => q.startsWith(`CREATE TABLE IF NOT EXISTS ${table} `))!
+      const createOf = (table: string) => statements.find(q => q.startsWith(`CREATE TABLE IF NOT EXISTS ${table} `))
+      const twin = createOf(`${u.table}_staging`) ? [`${u.table}_staging`] : []
+      const definitions = [u.table, ...twin].map(table => {
+        const create = createOf(table)!
         const at = statements.findIndex(q => q.startsWith(`ALTER TABLE ${table} ADD PROJECTION IF NOT EXISTS ${u.projection} `))
         expect(at, table).toBeGreaterThan(statements.indexOf(create))
         const definition = statements[at].split('ADD PROJECTION IF NOT EXISTS ')[1]
@@ -565,8 +567,21 @@ describe('projection upgrades', () => {
         if (u.replaces) expect(create, table).not.toContain(`PROJECTION ${u.replaces} `)
         return { at, definition }
       })
+      if (!twin.length) continue
       expect(definitions[0].at).toBeLessThan(definitions[1].at)
       expect(definitions[1].definition).toBe(definitions[0].definition)
+    }
+  })
+
+  // A replacing table that drops the projection of a merged part, or refuses the merge, would
+  // leave reads without it or parts without merges.
+  it('rebuilds the projection when a merge replaces rows, on fresh and existing databases alike', () => {
+    const statements = splitSqlStatements(readFileSync(new URL('001_tables.sql', dir), 'utf8')).map(q => q.replace(/^[ \t]*--.*$/gm, '').trim())
+    for (const table of ['price_data.erc20_transfer_deltas', 'price_data.atoken_scaled_deltas']) {
+      expect(statements.find(q => q.startsWith(`CREATE TABLE IF NOT EXISTS ${table} `))).toContain("deduplicate_merge_projection_mode = 'rebuild'")
+      const setting = statements.indexOf(`ALTER TABLE ${table} MODIFY SETTING deduplicate_merge_projection_mode = 'rebuild'`)
+      expect(setting).toBeGreaterThan(-1)
+      expect(setting).toBeLessThan(statements.findIndex(q => q.startsWith(`ALTER TABLE ${table} ADD PROJECTION`)))
     }
   })
 })

@@ -1393,15 +1393,18 @@ export async function alterViewQuery(client: ClickHouseClient, name: string, new
 }
 
 /**
- * Projections the schema files add to a table that a fold publishes from a `_staging`
- * twin. `ADD PROJECTION` covers new parts only; these are the ones worth building for the
- * parts an existing database already holds, and `replaces` names the projection that
- * goes once the new one covers every part.
+ * Projections the schema files add to a table an existing database already holds rows
+ * of. `ADD PROJECTION` covers new parts only; these are the ones worth building for the
+ * parts already there, and `replaces` names the projection that goes once the new one
+ * covers every part. Where a fold publishes the table from a `_staging` twin, both
+ * declare the projection.
  */
 export interface ProjectionUpgrade { table: string; projection: string; replaces?: string }
 export const PROJECTION_UPGRADES: ReadonlyArray<ProjectionUpgrade> = [
   { table: 'price_data.account_trade_volume', projection: 'by_account' },
   { table: 'price_data.account_user_revenue_daily', projection: 'by_account_month_1024', replaces: 'by_account_month' },
+  { table: 'price_data.erc20_transfer_deltas', projection: 'newest_by_holder' },
+  { table: 'price_data.atoken_scaled_deltas', projection: 'newest_by_holder' },
 ]
 
 async function partsLackingProjection(client: ClickHouseClient, u: ProjectionUpgrade): Promise<number> {
