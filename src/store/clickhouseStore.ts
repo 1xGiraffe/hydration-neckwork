@@ -3,6 +3,7 @@ import { type PriceRow, type TradeVolumeRow, type BlockRow, type AssetRow, type 
 import { BatchAccumulator, chunkRows } from './batch.js'
 import { getLastProcessedBlock, saveCheckpoint } from './checkpoint.js'
 import { parseClickHouseDateTime } from '../db/timestamp.js'
+import { LIVE_VIEWS_INSERT_SETTINGS } from '../raw/store.js'
 
 type BlockHeightRow = Pick<BlockRow, 'block_height'>
 type PriceKeyRow = Pick<PriceRow, 'asset_id' | 'block_height'>
@@ -236,6 +237,8 @@ export class ClickHouseStore {
       table: 'price_data.prices',
       values: newRows,
       format: 'JSONEachRow',
+      // The candles and the latest prices are views of this table; none reads what another fills.
+      clickhouse_settings: this.deferPublication ? {} : LIVE_VIEWS_INSERT_SETTINGS,
     })
   }
 

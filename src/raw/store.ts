@@ -31,9 +31,9 @@ import type { AccountStateRow } from './accountState.js'
 import type { MoneyMarketOraclePriceRow } from './moneyMarketPrices.js'
 
 /**
- * For the raw_events and raw_evm_logs inserts of the live follower: those two fire most of
- * the schema's views, one after another by default, and each block waits for all of them. An
- * insert still returns only once every view has written, so what follows it in a flush
+ * For the raw_events, raw_evm_logs and prices inserts of the live followers: those fire most
+ * of the schema's views, one after another by default, and each block waits for all of them.
+ * An insert still returns only once every view has written, so what follows it in a flush
  * finds them complete. Six threads bound what one insert takes from the server's readers.
  * Range workers run several inserts at once and leave their views in line.
  */

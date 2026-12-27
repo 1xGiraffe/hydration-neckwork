@@ -2,9 +2,9 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { SIBLING_READ_TOPICS } from '../../src/raw/store.ts'
 
-// The live follower lets the views of raw_events and raw_evm_logs run side by side. A view
-// that looks something up in a table another view of the same insert fills would then see
-// that table with or without the insert's own rows, by chance.
+// The live followers let the views of raw_events, raw_evm_logs and prices run side by side. A
+// view that looks something up in a table another view of the same insert fills would then
+// see that table with or without the insert's own rows, by chance.
 
 interface View { name: string; target: string; reads: Set<string>; query: string }
 
@@ -46,10 +46,12 @@ describe('views that run side by side in a live insert', () => {
     expect(views.length).toBeGreaterThan(150)
     expect(firedBy('raw_events').fired.length).toBeGreaterThan(50)
     expect(firedBy('raw_evm_logs').fired.length).toBeGreaterThan(30)
+    // The day closes hang on the hourly candles, one view further down.
+    expect(firedBy('prices').fired.map(view => view.name)).toEqual(expect.arrayContaining(['ohlc_1h_mv', 'ohlc_1h_day_closes_mv', 'asset_price_latest_mv']))
   })
 
-  it('has no view of raw_events that looks into a table the same insert fills', () => {
-    expect(siblingReads('raw_events')).toEqual({})
+  it.each(['raw_events', 'prices'])('has no view of %s that looks into a table the same insert fills', root => {
+    expect(siblingReads(root)).toEqual({})
   })
 
   it('knows every view of raw_evm_logs that does, and the logs that fill what it looks into', () => {

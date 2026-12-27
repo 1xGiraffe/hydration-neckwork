@@ -4,6 +4,7 @@ import { ClickHouseStore } from '../../src/store/clickhouseStore.ts'
 type InsertCall = {
   table: string
   values: any[]
+  settings?: Record<string, unknown>
 }
 
 class FakeClickHouseClient {
@@ -25,8 +26,8 @@ class FakeClickHouseClient {
     this.existingRuntimeUpgrades = new Set(existing.runtimeUpgrades ?? [])
   }
 
-  async insert(options: { table: string; values: any[] }): Promise<void> {
-    this.inserts.push({ table: options.table, values: options.values })
+  async insert(options: { table: string; values: any[]; clickhouse_settings?: Record<string, unknown> }): Promise<void> {
+    this.inserts.push({ table: options.table, values: options.values, settings: options.clickhouse_settings })
   }
 
   async query(options: { query: string; query_params?: Record<string, any> }): Promise<{ json: <T>() => Promise<T[]> }> {
@@ -181,6 +182,19 @@ describe('ClickHouseStore retry idempotency', () => {
     await historical.flushAll()
     await historical.publishDeferred()
     expect(deferred.inserts.map(insert => insert.table).at(-1)).toBe('price_data.blocks')
+  })
+
+  it('fills the views of prices side by side when it publishes live, in line when deferred', async () => {
+    const priceInsertSettings = async (deferPublication: boolean) => {
+      const fake = new FakeClickHouseClient()
+      const store = new ClickHouseStore(fake as any, 10_000, 'main', { deferPublication })
+      store.addPrices([{ asset_id: 1, block_height: 30, block_timestamp: '2026-06-21 00:01:00', usd_price: '1.000000000000' }])
+      await store.flushAll()
+      await store.publishDeferred()
+      return fake.inserts.map(insert => [insert.table, insert.settings])
+    }
+    expect(await priceInsertSettings(false)).toEqual([['price_data.prices', { parallel_view_processing: 1, max_threads: 6 }]])
+    expect(await priceInsertSettings(true)).toEqual([['price_data.prices', {}]])
   })
 
   // `assets` has no pre-insert key probe on purpose: it is a ReplacingMergeTree on
