@@ -444,7 +444,26 @@ describe('getStakerDistributions', () => {
     const seriesQuery = seen.find(s => s.query.includes('-- rev:dashboard:stakers-series'))!.query
     expect(seriesQuery).toContain("from_account IN ('0x6d6f646c66656570726f632f0000000000000000000000000000000000000000'")
     expect(seriesQuery).not.toContain('0x6d6f646c70792f7472737279')
-    expect(seriesQuery).toContain('to_account = account AND asset_id = 0')
+    expect(seriesQuery).toMatch(/WHERE asset_id = 0\s+AND from_account IN/)
+  })
+
+  it('takes no fee source for a pot, which is what makes a pot\'s row an inflow', async () => {
+    vi.setSystemTime(NOW + 3_400_000)
+    const { initRevenueService, getStakerDistributions } = await service()
+    const { seen, client } = fakeClient({})
+    initRevenueService(client)
+    await getStakerDistributions('30d')
+    const accountsIn = (query: string, column: string) =>
+      query.match(new RegExp(`\\b(?:PREWHERE|AND) ${column} IN \\(([^)]*)\\)`))![1].match(/0x[0-9a-f]{64}/g)!
+    const reads = seen.filter(s => s.query.includes('-- rev:dashboard:stakers-'))
+    expect(reads).toHaveLength(2)
+    for (const { query } of reads) {
+      const pots = accountsIn(query, 'account')
+      const sources = accountsIn(query, 'from_account')
+      expect(pots).toEqual([STAKING_POT, GIGAHDX_POT, GIGARWD_POT])
+      expect(sources).toHaveLength(3)
+      expect(sources.filter(a => pots.includes(a))).toEqual([])
+    }
   })
 
   it('derives the all-time totals from the all-range series without a second scan', async () => {

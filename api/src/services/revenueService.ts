@@ -205,19 +205,24 @@ const quotedList = (values: readonly string[]): string => values.map(v => `'${v}
  * incompleteness, same rule as the revenue streams.
  *
  * The valuation is the plain decimal operators for the reason at `pricedCteSql`
- * in valuation.ts — `sum(toDecimal256(amount, 0))` is a Decimal256(0), so the
+ * in valuation.ts — the hour's amount is a Decimal256(0), so the
  * product with a Decimal256(12) close is an exact Decimal256(12) and dividing by
  * the Decimal256(0) unit keeps that scale. Measured 3.70 → 2.76 CPU-s all-time,
- * with the folded per-pot output identical to the digit.
+ * with the folded per-pot output identical to the digit. The amounts are planck
+ * integers held as text, so an hour sums them as Int256 and becomes a decimal once.
+ *
+ * A row of this table is under its sender's account or its recipient's. No fee
+ * source is a pot, so a row under a pot that a fee source sent is one the pot
+ * received, and `to_account` need not be read.
  */
 function stakerInflowsSql(marker: string, bucketExpr: string | null, startSql: string | null): string {
   return `-- rev:dashboard:${marker}
 WITH pot_inflows AS (
   SELECT toStartOfHour(block_timestamp) AS hour_start, account AS pot,
-         toUInt32(0) AS hdx_asset, sum(toDecimal256(amount, 0)) AS amount
+         toUInt32(0) AS hdx_asset, toDecimal256(sum(toInt256(amount)), 0) AS amount
   FROM price_data.account_transfer_activity FINAL
-  WHERE account IN (${quotedList(Object.keys(STAKER_POT_BY_ACCOUNT))})
-    AND to_account = account AND asset_id = 0
+  PREWHERE account IN (${quotedList(Object.keys(STAKER_POT_BY_ACCOUNT))})
+  WHERE asset_id = 0
     AND from_account IN (${quotedList(STAKER_FEE_SOURCES)})
     ${startSql ? `AND block_timestamp >= toDateTime('${startSql}')` : ''}
   GROUP BY hour_start, pot
