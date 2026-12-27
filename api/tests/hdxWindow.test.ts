@@ -109,8 +109,9 @@ describe('holder structure SQL', () => {
     expect(weekly).not.toContain('account_balance_hour_closes')
     const hourly = hdxStructureSql('hourly')
     expect(hourly).toContain('hour >= toDateTime({w0:UInt32}) AND hour < toDateTime({end:UInt32})')
-    // Replayable AggregatingMergeTree inputs are merged per key before use.
-    expect(hourly).toContain('GROUP BY account_id, asset_id, hour')
+    // The hours' states merge once per bucket; the state's own order picks the last.
+    expect(hourly).toMatch(/argMaxMerge\(balance_state\) AS bal,[^;]*?FROM price_data\.account_balance_hour_closes\s+WHERE [^;]*?GROUP BY account_id, asset_id, bi/)
+    expect(hourly).not.toContain('GROUP BY account_id, asset_id, hour')
     expect(hourly).toContain('GROUP BY account_id, asset_id, week_start')
   })
 

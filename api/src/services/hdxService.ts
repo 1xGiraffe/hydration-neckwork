@@ -1519,20 +1519,19 @@ export function hdxStructureSql(source: HdxStructureSource, scope: HdxStructureS
     ? `if(c <= toDateTime({from:UInt32}), toInt64(0), intDiv(toInt64(toUnixTimestamp(c)) - 1 - {from:UInt32}, {step:UInt32}) + 1)`
     : `if(c <= toDateTime({w0:UInt32}), toInt64(0), toInt64(-1))`
   const parts = [`
-        SELECT account_id, asset_id, ${weeklyBucket} AS bi, max(c) AS cl, argMax(wbal, c) AS bal,
+        SELECT account_id, asset_id, ${weeklyBucket} AS bi, max(c) AS cl, toUInt256OrZero(argMax(wbal, c)) AS bal,
           minIf(week_start, asset_id = '0' AND toUInt256OrZero(wbal) > 0) AS nz, countIf(asset_id = '0' AND toUInt256OrZero(wbal) > 0) AS nzn
         FROM (${weeklyRows})
         GROUP BY account_id, asset_id, bi`]
   if (source === 'hourly') {
+    // An hour's state orders its observations by block, so the states of a bucket's hours
+    // merge to the balance of its last one, whatever the parts hold of each hour.
     parts.push(`
         SELECT account_id, asset_id,
           if(hour < toDateTime({from:UInt32}), toInt64(0), intDiv(toInt64(toUnixTimestamp(hour)) - {from:UInt32}, {step:UInt32}) + 1) AS bi,
-          max(hour) + 3600 AS cl, argMax(hbal, hour) AS bal, toDate('1970-01-01') AS nz, toUInt64(0) AS nzn
-        FROM (
-          SELECT account_id, asset_id, hour, toString(argMaxMerge(balance_state)) AS hbal
-          FROM price_data.account_balance_hour_closes
-          WHERE ${assets} AND hour >= toDateTime({w0:UInt32}) AND hour < toDateTime({end:UInt32})${scoped}
-          GROUP BY account_id, asset_id, hour)
+          max(hour) + 3600 AS cl, argMaxMerge(balance_state) AS bal, toDate('1970-01-01') AS nz, toUInt64(0) AS nzn
+        FROM price_data.account_balance_hour_closes
+        WHERE ${assets} AND hour >= toDateTime({w0:UInt32}) AND hour < toDateTime({end:UInt32})${scoped}
         GROUP BY account_id, asset_id, bi`)
   }
   // Each (account, asset) balance is carried forward on its own — its opening, then
@@ -1583,8 +1582,8 @@ export function hdxStructureSql(source: HdxStructureSource, scope: HdxStructureS
               least(min(hnz), transform(account_id, {rotAccs:Array(String)}, {rotAnchors:Array(Date)}, toDate('2100-01-01'))) AS anchor
             FROM (
               SELECT account_id, asset_id,
-                toUInt256OrZero(argMaxIf(bal, cl, bi = 0)) AS b0,
-                arraySort(p -> p.1, groupArrayIf((bi, toUInt256OrZero(bal)), bi > 0)) AS pts,
+                argMaxIf(bal, cl, bi = 0) AS b0,
+                arraySort(p -> p.1, groupArrayIf((bi, bal), bi > 0)) AS pts,
                 if(sum(nzn) = 0, toDate('2100-01-01'), minIf(nz, nzn > 0)) AS hnz,
                 multiIf(
                   account_id = '${TREASURY_ACCOUNT}', 'treasury',
