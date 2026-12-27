@@ -8,6 +8,7 @@ import type { ListDetailResponse, ListTagDetail, RevenueRange } from '../types'
 import { useSession, setSession, getSession } from '../session'
 import { clearAccountDrafts } from '../markdown/drafts'
 import { setTagMap, setTagMapError } from '../userTags'
+import { dropTagMapCopy } from '../tagMapCopy'
 import { BLOCK_STALE_MS } from '../live'
 import { useHeldRows } from './useHeldRows'
 // The same poll cadence the public feeds use — the list-tag feeds below are the
@@ -36,7 +37,8 @@ export function useTagMapSync() {
   // retries and fails never fires this effect again (data stays `undefined`,
   // unchanged), so tagMapStatus() would read 'loading' forever.
   useEffect(() => {
-    if (!session) { setTagMap(null); return }
+    // Nobody signed in here has a copy to keep, whatever ended the session.
+    if (!session) { setTagMap(null); void dropTagMapCopy(); return }
     if (q.isError) { setTagMapError(); return }
     setTagMap(q.data ?? null, true)
   }, [session, q.data, q.isError])

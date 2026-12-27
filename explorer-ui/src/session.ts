@@ -22,13 +22,19 @@ const listeners = new Set<() => void>()
 function emit() { listeners.forEach(l => l()) }
 
 export function getSession(): Session | null { return session }
+// Runs when the signed-in account stops being the current one here: a sign-out, a
+// 401, or another account signing in. For what this browser holds on its behalf.
+const leftListeners = new Set<() => void>()
+export function onAccountLeft(cb: () => void): void { leftListeners.add(cb) }
 export function setSession(next: Session | null): void {
+  const left = !!session && session.accountId !== next?.accountId
   session = next
   try {
     if (next) localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(next))
     else localStorage.removeItem(SESSION_STORAGE_KEY)
   } catch { /* ignore */ }
   emit()
+  if (left) leftListeners.forEach(l => l())
 }
 export function useSession(): Session | null {
   return useSyncExternalStore(

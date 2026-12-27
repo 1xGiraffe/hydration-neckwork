@@ -7,7 +7,7 @@ import type { JourneyDetail, MmMarketOption, JuicerDashboard, AccountJuicer, Bil
   RevenueDashboard, RevenueFlowResponse, RevenueRange, StakerDistributions, UserRevenueBreakdown, UserRevenueDashboard, UserRevenueFlowResponse, UserRevenueSummary, AssetPriceWindow, HollarDashboard, HollarWindowChart, HdxWindowChart, ChartWindowPayload, IceDashboard, IceOpenIntents, SecurityDashboard, TechCommitteeView, WormholeBridgeDetail, WithdrawBreakdown, WithdrawBreakdownQuery, TradeDetail, DcaScheduleDetail, DcaExecutionDetail, AssetDcas, AssetLimitOrderBook, XcDestinationDetail, IntentOrderDetail,
   AssetLiquidity, PoolDetail, UniswapV3PoolDetail, UniswapV3PoolHistory, UniswapV3PoolLiquidity, UniswapV3PoolLpsResponse, OmnipoolDetail, PoolLpsResponse, OmnipoolAssetLpsResponse,
   ValueEvent, ReferendumDetail,
-  ListSummaryRef, ListDetailResponse, ListTagDetail, TagMapResponse, MeResponse, ProfileRef, LoginChallengeResponse, LoginResponse,
+  ListSummaryRef, ListDetailResponse, ListTagDetail, MeResponse, ProfileRef, LoginChallengeResponse, LoginResponse,
   AccountRef, DeviceLinkResponse, DeviceLinkStatus, DeviceSession, EvmReceipt, PoolsIndexResponse,
   ApiTokensResponse, CreatedApiToken, ApiUsersResponse,
   NotificationChannel, NotificationRule, NotificationRuleInput, NotificationRulePatch,
@@ -24,6 +24,7 @@ import type {
 import type { GovClock } from '../governanceClock'
 import type { GovernanceStats, ReferendumVotesPage } from '../governanceTypes'
 import { getSession, setSession } from '../session'
+import { readTagMap } from '../tagMapCopy'
 // Live feeds stamp the pushed head onto their URLs (`h=`): the nginx
 // micro-cache keys on the URI alone, so a push-triggered refetch would
 // otherwise HIT the entry cached for the previous head — and with interval
@@ -150,18 +151,23 @@ export async function getTagged<T>(path: () => string, signal?: AbortSignal): Pr
 // not log the still-valid original session out across every tab; logout
 // clears its own session unconditionally in its caller regardless of this.
 async function authedJson<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const token = getSession()?.token
-  const response = await fetch(`/api${checkedPath(path, true)}`, {
+  return readBody<T>(await authedFetch(path, {
     method, signal,
-    headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  }))
+}
+
+// The request behind it. A 304 is an answer only to a caller that sent a tag.
+async function authedFetch(path: string, init: RequestInit & { headers: Record<string, string> }): Promise<Response> {
+  const token = getSession()?.token
+  const response = await fetch(`/api${checkedPath(path, true)}`, { ...init, headers: { ...init.headers, ...(token ? { authorization: `Bearer ${token}` } : {}) } })
   if (response.status === 401 && token && !path.startsWith('/user/auth/')) setSession(null)
-  if (!response.ok) {
+  if (!response.ok && !(response.status === 304 && init.headers['if-none-match'])) {
     const errBody = await response.json().catch(() => null) as ApiErrorBody | null
     throw new ApiError(response.status, errBody?.message || errBody?.error || `${response.status} ${response.statusText}`, errBody ?? {})
   }
-  return readBody<T>(response)
+  return response
 }
 
 // A list tag is served by two surfaces with the same twelve reads (one
@@ -547,7 +553,7 @@ export const userApi = {
   clearApiUserLimits: (accountId: string) => authedJson<{ ok: true }>('DELETE', `/user/admin/api-users/${seg(accountId)}/limits`),
   adminRevokeApiToken: (id: string) => authedJson<{ ok: true }>('DELETE', `/user/admin/api-tokens/${seg(id)}`),
   me: (signal?: AbortSignal) => authedJson<MeResponse>('GET', '/user/me', undefined, signal),
-  tagMap: (signal?: AbortSignal) => authedJson<TagMapResponse>('GET', '/user/tag-map', undefined, signal),
+  tagMap: (signal?: AbortSignal) => readTagMap(headers => authedFetch('/user/tag-map', { method: 'GET', signal, cache: 'no-store', headers })),
   setProfileName: (name: string) => authedJson<ProfileRef>('PUT', '/user/profile', { name }),
   setAvatar: (data: string) => authedJson<ProfileRef>('PUT', '/user/profile/avatar', { data }),
   clearAvatar: () => authedJson<ProfileRef>('DELETE', '/user/profile/avatar'),
