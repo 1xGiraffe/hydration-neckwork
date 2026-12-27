@@ -134,7 +134,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     expect(body).toContain("if (!viewerFold && !members && !rankOnly && !joint) {\n      const current = await loadAccountDirectorySnapshot(snapshotKey, true).catch(() => null)\n      if (current) return current.page\n    }")
     // The persist mirrors the load: a member-scoped page (a private list tag's
     // included) keyed (model, sort, 0, n) would otherwise take a shared page's key.
-    expect(body).toContain('if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page).catch(err => console.error(\'[accounts] snapshot persist failed:\', err))')
+    expect(body).toContain('if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page, stageAt).catch(err => console.error(\'[accounts] snapshot persist failed:\', err))')
   })
 
   // A viewer's fold never touches the shared entry (own key prefix), but DOES

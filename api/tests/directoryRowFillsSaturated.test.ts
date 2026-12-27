@@ -79,7 +79,7 @@ describe('a saturated directory fill lane', () => {
     const at = explorerService.indexOf('async function accountsPage(')
     const body = explorerService.slice(at, explorerService.indexOf('\n}\n', at))
     const partial = body.indexOf('if (deferred?.length) {')
-    const persist = body.indexOf('await persistAccountDirectorySnapshot(snapshotKey, page)')
+    const persist = body.indexOf('await persistAccountDirectorySnapshot(snapshotKey, page, stageAt)')
     expect(partial).toBeGreaterThan(-1)
     expect(persist).toBeGreaterThan(partial)
     expect(body.slice(partial, persist)).toContain('return page')

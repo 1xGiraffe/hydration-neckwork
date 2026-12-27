@@ -215,7 +215,7 @@ describe('member pages and viewer folds never write a shared key', () => {
 
   it('persists the page snapshot only for the shared directory\'s own pages', () => {
     const page = body('async function accountsPage(')
-    expect(page).toContain('if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page)')
+    expect(page).toContain('if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page, stageAt)')
     expect(page).toContain("const rowStoreMode = directoryRowStoreMode({ viewerFold: !!viewerFold, members: !!members, rowStore })")
     expect(page).toContain("const rowValues = await openDirectoryRowStore(partRaw, foldMembersByKey, rowStoreMode === 'write')")
   })
@@ -233,7 +233,7 @@ describe('a partial page is never persisted or installed as complete', () => {
 
   it('marks it pending, rebuilds it under that key, and returns before any persistence', () => {
     const partial = page.indexOf('if (deferred?.length) {')
-    const persist = page.indexOf('await persistAccountDirectorySnapshot(snapshotKey, page)')
+    const persist = page.indexOf('await persistAccountDirectorySnapshot(snapshotKey, page, stageAt)')
     expect(partial).toBeGreaterThan(-1)
     expect(persist).toBeGreaterThan(partial)
     const branch = page.slice(partial, persist)

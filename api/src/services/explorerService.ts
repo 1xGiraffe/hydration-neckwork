@@ -36003,13 +36003,15 @@ function mmSnapshotCollateralSql(idsSql: string, unitsSql: string): string {
     greatest(max(toFloat64(total_collateral_base)), ${folded}), ${folded})`
 }
 
-async function persistAccountDirectorySnapshot(snapshotKey: string, page: AccountsPage): Promise<void> {
+// `readAt` is when the page's build began to read. A generation published while it was
+// building is newer than the page, which must not pass for covering it.
+async function persistAccountDirectorySnapshot(snapshotKey: string, page: AccountsPage, readAt: number): Promise<void> {
   await client.insert({
     table: 'price_data.account_directory_snapshots',
     values: [{
       snapshot_key: snapshotKey,
       payload_json: JSON.stringify(page),
-      computed_at: new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ''),
+      computed_at: new Date(readAt).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ''),
     }],
     format: 'JSONEachRow',
   })
@@ -37344,7 +37346,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
         accountsPageReadAt.set(page, stageAt)
         joint.landed(n, page)
         landedMs.push(Date.now() - stageAt)
-        persisting.push(persistAccountDirectorySnapshot(`${modelVersion}:${block.sort}:${block.offset}:${ACCOUNT_PAGE_BLOCK}`, page)
+        persisting.push(persistAccountDirectorySnapshot(`${modelVersion}:${block.sort}:${block.offset}:${ACCOUNT_PAGE_BLOCK}`, page, stageAt)
           .catch(err => console.error('[accounts] snapshot persist failed:', err)))
       }
       await Promise.all(persisting)
@@ -37441,7 +37443,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     // included) and a rank-only read are other row sets and are never written there
     // — a 50-member tag would otherwise take the public directory's first-page key.
     // Mirrors the load-side skip above.
-    if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page).catch(err => console.error('[accounts] snapshot persist failed:', err))
+    if (!viewerFold && !members && !rankOnly) await persistAccountDirectorySnapshot(snapshotKey, page, stageAt).catch(err => console.error('[accounts] snapshot persist failed:', err))
     return page
   }
 
@@ -39720,7 +39722,26 @@ export function startAccountSuffixRefresh(): void {
   accountSuffixRefreshTimer = setInterval(() => { void loadAccountSuffixIndex().catch(() => {}) }, 5 * 60_000)
   accountSuffixRefreshTimer.unref()
 }
+// The directory ranks by the account values the Omnipool-claim and money-market
+// refreshes publish. Their intervals equal this pass's and are started before it, so all
+// three come due together, these two first: the pass begins once what is in flight has
+// settled, and its pages hold the generation of their own cycle, not the one before. A
+// refresh that fails leaves the published values standing; one that takes longer than
+// the bound does not hold the pages up.
+const ACCOUNT_VALUES_WAIT_MS = 30_000
+async function accountValueRefreshesSettled(): Promise<void> {
+  const inflight = [omnipoolAccountClaimsRefreshInflight, moneyMarketAccountValuesRefreshInflight].filter(p => p !== null)
+  if (!inflight.length) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    Promise.allSettled(inflight),
+    new Promise<void>(resolve => { timer = setTimeout(resolve, ACCOUNT_VALUES_WAIT_MS); timer.unref() }),
+  ])
+  clearTimeout(timer)
+}
+
 async function prewarmAccountDirectoryUncached(): Promise<void> {
+  await accountValueRefreshesSettled()
   // Every page here reads whatever activity ranking is currently published, so this pass
   // does not build one — that runs on its own, much slower interval. It does publish
   // WHICH rows it rendered: those are the demand half of the ranking's pool, so the
