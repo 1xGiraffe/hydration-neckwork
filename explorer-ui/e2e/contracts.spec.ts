@@ -49,7 +49,10 @@ test.describe('mobile', () => {
   // caps must not leak in and stop a cell short of it.
   test('right-aligns each card line to the same edge', async ({ page }) => {
     await page.goto('/contracts')
-    const edges = await page.locator('.contracts-tbl tbody tr').first().evaluate(row => {
+    const row = page.locator('.contracts-tbl tbody tr').first()
+    // The loaded card, not the skeleton that holds its place.
+    await expect(row.locator('td[data-label="Last active"]')).toBeVisible()
+    const edges = await row.evaluate(row => {
       const right = (label: string) => Math.round(row.querySelector(`td[data-label="${label}"]`)!.getBoundingClientRect().right)
       return { created: right('Created'), deployer: right('Deployer'), lastActive: right('Last active') }
     })
