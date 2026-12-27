@@ -78,7 +78,7 @@ import { HYDRATION_WORMHOLE_CHAIN_ID, parseLogMessagePublished, parseNttTranscei
 import { bridgeLabel, xcmJourneySourcesFor, xcmJourneysByOriginTx, type XcmJourneySource } from './xcmJourneyService.ts'
 import { queryLockBreakdowns, type AssetLockBreakdown, type BalanceLockComponent, type BalanceLockTranche, type BalanceUnlockSlice } from './lockBreakdownService.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
-import { candleClosesSql, loadOracleFillIds, oracleFillGeneration, oracleFillIds, oracleFillReserves, oracleFillRowsSql } from './oracleFill.ts'
+import { candleClosesSql, loadOracleFillIds, oracleFillFor, oracleFillGeneration, oracleFillRowsSql } from './oracleFill.ts'
 import { ICE_POT_ACCOUNT as ICE_SETTLEMENT_POT, readIceSettlements, type IceSettlementAmounts } from './iceSettlement.ts'
 import { FAST_RELAY_FILLED_TOPIC, FastRelayIndexStore, fastRelayFeeRaw, fastRelayLegExclusionSql, isFastRelayLeg, type FastRelayDeposit, type FastRelayFill, type FastRelayIndex, type FastRelayLeg } from './wormholeFastRelay.ts'
 import { ERC20_TRANSFER_TOPIC, buildNttManagers, decodeErc20Transfer, type Erc20Transfer, nttErc20ManagerOf, nttLegExclusionSql, nttLegPairsSql, nttManagerAccount, nttManagerH160, nttManagerOfLeg, resolveLockManagers, type NttLockObservation, type NttManagerRef, type ResolvedLockManager } from './wormholeNttManagers.ts'
@@ -1627,8 +1627,10 @@ function historicalClosesRelationSql(options: { priceIds?: string; narrowTo?: st
   // changes join the series labelled with the moment they were observed, only where
   // the venue had been silent for the staleness bound, so a fresh venue close always
   // wins and freshCloseSql judges a filled value exactly as it judges a close.
-  const fill = (from?: string) => oracleFillIds().length
-    ? `\n           UNION ALL\n           SELECT asset_id, t AS price_time, close${options.joinKey ? ', toUInt8(1) AS asof_join_key' : ''} FROM ${oracleFillRowsSql(oracleFillReserves(), from ? { from } : {})} WHERE ${assets}`
+  // Only the reserves both id lists admit: the others' rows match nothing.
+  const reserves = oracleFillFor(options.narrowTo ?? '', oracleFillFor(priceIds))
+  const fill = (from?: string) => reserves.length
+    ? `\n           UNION ALL\n           SELECT asset_id, t AS price_time, close${options.joinKey ? ', toUInt8(1) AS asof_join_key' : ''} FROM ${oracleFillRowsSql(reserves, from ? { from } : {})} WHERE ${assets}`
     : ''
   // `until`: a moment no row lies after. A close known by then opened before it.
   const ceiling = options.until ? ` AND interval_start < ${options.until}` : ''

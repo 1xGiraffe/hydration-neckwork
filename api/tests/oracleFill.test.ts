@@ -7,6 +7,7 @@ import {
   loadOracleFillIds,
   oracleFillGeneration,
   oracleFillIds,
+  oracleFillFor,
   oracleFillReserves,
   oracleFillRowsSql,
   resetOracleFill,
@@ -63,6 +64,32 @@ describe('candle readers', () => {
       expect(sql).toContain(`SELECT asset_id, ${start} AS interval_start, argMax(close, t) AS close`)
       expect(sql).toContain(`WHERE asset_id IN (19) AND ${start} >= toDateTime(0)`)
     }
+  })
+})
+
+// A literal id list says which series the reader wants; reading the fill for others
+// costs a scan whose every row the reader's own filter drops.
+describe('the reserves a reader can take the fill from', () => {
+  const fill = [{ reserveId: WBTC, priceId: WBTC }, { reserveId: 670, priceId: 0 }]
+
+  it('are the ones whose price series a literal list names', () => {
+    expect(oracleFillFor('(5,19,222)', fill)).toEqual([fill[0]])
+    expect(oracleFillFor('0', fill)).toEqual([fill[1]])
+    // By the series, not the reserve: 670 values through 0.
+    expect(oracleFillFor('(670)', fill)).toEqual([])
+    // A longer id containing the digits is another asset.
+    expect(oracleFillFor('(190,1900)', fill)).toEqual([])
+  })
+
+  it('are all of them when the ids are not known in advance', () => {
+    for (const ids of ['{ids:Array(UInt32)}', '({assets:Array(UInt32)})', 'SELECT DISTINCT asset_id FROM t WHERE x IN (5)', '']) {
+      expect(oracleFillFor(ids, fill)).toEqual(fill)
+    }
+  })
+
+  it('decide whether the candle read has a fill side', () => {
+    expect(candleClosesSql('1d', '(5,10)', 'a', 'b', fill)).toBe(candleClosesSql('1d', '(5,10)', 'a', 'b', []))
+    expect(candleClosesSql('1d', '(5,19)', 'a', 'b', fill)).toContain(WBTC_RESERVE)
   })
 })
 

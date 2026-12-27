@@ -147,6 +147,19 @@ export function oracleFillRowsSql(reserves: readonly OracleFillReserve[] = fillR
     )`
 }
 
+const LITERAL_IDS = /^\(?\d+(?:,\d+)*\)?$/
+
+/**
+ * The reserves of `fill` a reader of `idsSql` can take a row from. A literal id list
+ * names its price series, and the fill's rows of any other series would only be read to
+ * be filtered away; a parameter or a subquery is not known here, so it keeps them all.
+ */
+export function oracleFillFor(idsSql: string, fill: readonly OracleFillReserve[] = fillReserves): readonly OracleFillReserve[] {
+  if (!fill.length || !LITERAL_IDS.test(idsSql)) return fill
+  const ids = new Set(idsSql.replace(/[()]/g, '').split(',').map(Number))
+  return fill.filter(r => ids.has(r.priceId))
+}
+
 export type CandleGrain = '1h' | '1d' | '1w'
 const GRAIN_TABLE: Record<CandleGrain, string> = { '1h': 'price_data.ohlc_1h', '1d': 'price_data.ohlc_1d', '1w': 'price_data.ohlc_1w' }
 // The same bucketing the candle views apply (ohlc_*_mv), so a filled bucket lines up with a venue one.
@@ -169,12 +182,13 @@ export function candleClosesSql(grain: CandleGrain, idsSql: string, from: string
   const venue = `SELECT asset_id, interval_start, argMaxMerge(close_state) AS close FROM ${GRAIN_TABLE[grain]}
                 WHERE asset_id IN ${idsSql} AND interval_start >= ${from} AND interval_start <= ${to}
                 GROUP BY asset_id, interval_start`
-  if (!fill.length) return `(${venue})`
+  const reserves = oracleFillFor(idsSql, fill)
+  if (!reserves.length) return `(${venue})`
   const start = GRAIN_START[grain]('t')
   return `(${venue}
            UNION ALL
            SELECT asset_id, ${start} AS interval_start, argMax(close, t) AS close
-           FROM ${oracleFillRowsSql(fill, { from, to: `${to} + INTERVAL ${grain === '1w' ? 7 : grain === '1d' ? 1 : 0} DAY + INTERVAL 1 HOUR` })}
+           FROM ${oracleFillRowsSql(reserves, { from, to: `${to} + INTERVAL ${grain === '1w' ? 7 : grain === '1d' ? 1 : 0} DAY + INTERVAL 1 HOUR` })}
            WHERE asset_id IN ${idsSql} AND ${start} >= ${from} AND ${start} <= ${to}
            GROUP BY asset_id, interval_start)`
 }
