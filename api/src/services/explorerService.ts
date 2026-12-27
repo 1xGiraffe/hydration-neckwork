@@ -3365,18 +3365,39 @@ function pendingBlockDetail(b: PendingBlock): BlockDetail {
   }
 }
 
-export async function getRecentBlocks(limit: number, offset = 0): Promise<BlockSummary[]> {
-  return cached(`explorer:blocks:${await liveFeedTag()}:${limit}:${offset}`, LIVE_CACHE_MS, async () => {
-    const blocksRes = await client.query({
+interface RawBlockRow { block_height: number; ts: string; block_hash: string; author: string | null; spec_version: number }
+
+/**
+ * One page of the chain, newest first. A page that comes back full from the blocks
+ * above a floor is the page of the whole table: every block above the floor sorts
+ * before every block below it. A short page says heights are missing up there (or that
+ * the page reaches the first block), and only the whole table can fill it.
+ */
+async function recentRawBlocks(limit: number, offset: number): Promise<RawBlockRow[]> {
+  const read = async (floor: number | null): Promise<RawBlockRow[]> => {
+    const res = await client.query({
       query: `
         SELECT block_height, toString(block_timestamp) AS ts, block_hash, author, spec_version
         FROM price_data.raw_blocks FINAL
+        ${floor == null ? '' : 'WHERE block_height > {floor:UInt32}'}
         ORDER BY block_height DESC
         LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
-      query_params: { limit, offset },
+      query_params: { limit, offset, ...(floor == null ? {} : { floor }) },
       format: 'JSONEachRow',
     })
-    const blocks = await blocksRes.json<{ block_height: number; ts: string; block_hash: string; author: string | null; spec_version: number }>()
+    return res.json<RawBlockRow>()
+  }
+  const floor = await indexedRawHead() - offset - limit
+  if (floor > 0) {
+    const page = await read(floor)
+    if (page.length >= limit) return page
+  }
+  return read(null)
+}
+
+export async function getRecentBlocks(limit: number, offset = 0): Promise<BlockSummary[]> {
+  return cached(`explorer:blocks:${await liveFeedTag()}:${limit}:${offset}`, LIVE_CACHE_MS, async () => {
+    const blocks = await recentRawBlocks(limit, offset)
     if (!blocks.length) return []
     const heights = blocks.map(b => b.block_height)
     const minH = Math.min(...heights)
