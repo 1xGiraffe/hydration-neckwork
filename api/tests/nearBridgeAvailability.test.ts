@@ -121,6 +121,7 @@ describe('a first read FastNear refuses halfway', () => {
     paid(bridge, 1)
     await vi.waitFor(() => expect(paid(bridge, 20)).toBe('Tx20'))
     await vi.waitFor(() => expect(asked).toHaveLength(2)) // the refused read comes after the answered one is shown
+    await new Promise(r => setTimeout(r, 20)) // and its refusal is taken in before the clock moves
     expect(paid(bridge, 21)).toBeUndefined()
 
     refuse = false
