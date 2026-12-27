@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetCacheForTests } from '../src/services/cache.ts'
-import { getRecentActivity, inBarrierContextSql, initExplorerService, type ActivityRow } from '../src/services/explorerService.ts'
+import { blockListSpanSql, getRecentActivity, inBarrierContextSql, initExplorerService, type ActivityRow } from '../src/services/explorerService.ts'
 
 const ALICE = `0x${'a1'.repeat(32)}`
 const BOB = `0x${'b0'.repeat(32)}`
@@ -15,6 +15,7 @@ const withdrawn = (block: number, index: number, ext: number | null, amount: str
 const deposited = (block: number, index: number, ext: number | null, amount: string, who = BOB): Leg => ({ block, index, ext, name: 'Currencies.Deposited', who, amount })
 
 let head = NEW + 1_000
+const statements: string[] = []
 // Whether the candidate reads apply the barrier condition they are written with, or hand
 // the decode every leg.
 let narrowed = true
@@ -55,8 +56,8 @@ const read = async (): Promise<string[]> => {
 }
 
 beforeEach(() => {
-  head = NEW + 1_000; narrowed = true; legs = []; barriers = []; candidateReads.length = 0
-  initExplorerService({ query: vi.fn(async ({ query }: { query: string }) => ({ json: async () => answer(query) })) } as never)
+  head = NEW + 1_000; narrowed = true; legs = []; barriers = []; candidateReads.length = 0; statements.length = 0
+  initExplorerService({ query: vi.fn(async ({ query }: { query: string }) => { statements.push(query); return { json: async () => answer(query) } }) } as never)
 })
 
 // A cross-chain walk over every account asks only for the legs of an execution context
@@ -113,5 +114,25 @@ describe('candidates held to the contexts that ran an inbound message', () => {
     barriers.push({ block: NEW + 9, index: 5, ext: null, ok: true })
     head += 1
     expect(await read()).toEqual([`${NEW + 20}:4:out:950:${MESSAGE}`, `${NEW + 9}:4:out:900:${MESSAGE}`])
+  })
+})
+
+// The table those decodes read is keyed by event and asset: a block list alone is looked
+// for in every month of history.
+describe('a decode read of a block list', () => {
+  it('states the time the list spans, open-ended while its newest block is not stored', () => {
+    const span = blockListSpanSql([7, 9, 5])
+    expect(span).toContain('block_timestamp >= (SELECT min(block_timestamp) FROM price_data.blocks WHERE block_height = 5)')
+    expect(span).toContain("block_timestamp <= (SELECT if(count() = 0, toDateTime('2100-01-01 00:00:00'), max(block_timestamp)) FROM price_data.blocks WHERE block_height = 9)")
+    expect(blockListSpanSql([])).toBe('')
+  })
+
+  it('stops the inherent-context legs at the migration', async () => {
+    legs = [withdrawn(NEW + 9, 4, null, '900'), deposited(OLD + 2, 4, 1, '200')]
+    barriers = [{ block: NEW + 9, index: 5, ext: null, ok: true }, { block: OLD + 2, index: 5, ext: 1, ok: true }]
+    expect(await read()).toHaveLength(2)
+    const inherent = statements.filter(sql => sql.includes('extrinsic_index IS NOT NULL') && sql.includes('event_name, who'))
+    expect(inherent.length).toBeGreaterThan(0)
+    for (const sql of inherent) expect(sql).toContain("block_timestamp < toDateTime('2024-07-01 00:00:00')")
   })
 })

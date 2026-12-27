@@ -15890,6 +15890,18 @@ export function executedXcmPayloadLegs<T>(legs: readonly T[], key: (leg: T) => s
 // rule, a hook-context DCA withdrawal sitting below an old inherent barrier in the
 // same block would masquerade as a remote-initiated cross-chain pull.
 const MESSAGE_QUEUE_MIGRATION_BLOCK = 5_433_625
+// A moment after that block's: a read of older blocks alone states it, and skips every
+// month partition since.
+const MESSAGE_QUEUE_MIGRATED_BY = '2024-07-01 00:00:00'
+// A block list's own span of time, beside the list. xcm_event_activity is keyed by event
+// and asset, so a list alone is looked for in every month; the span leaves the months the
+// blocks lie in. A block `blocks` does not hold yet leaves its end open.
+export function blockListSpanSql(blocks: readonly number[]): string {
+  const [oldest, newest] = blocks.reduce(([lo, hi], b) => [Math.min(lo, b), Math.max(hi, b)], [Infinity, -Infinity])
+  if (!Number.isSafeInteger(oldest) || !Number.isSafeInteger(newest)) return ''
+  return `AND block_timestamp >= (SELECT min(block_timestamp) FROM price_data.blocks WHERE block_height = ${oldest})
+              AND block_timestamp <= (SELECT if(count() = 0, toDateTime('2100-01-01 00:00:00'), max(block_timestamp)) FROM price_data.blocks WHERE block_height = ${newest})`
+}
 // The old barriers execute in the inherent, so `extrinsic_index IS NULL` would drop
 // them; MessageQueue.Processed stays hook-only (its rare extrinsic-context
 // occurrences — ServiceQueues calls — were deliberately excluded before this).
@@ -16029,6 +16041,7 @@ export async function xcmInboundCreditsForBlocks(blocks: number[], whoIn?: Set<s
       query: `SELECT ${XCM_BARRIER_COLUMNS}
               FROM ${xcmEventActivityTable()}
               WHERE block_height IN (${list}) AND event_name IN (${XCM_BARRIER_EVENTS_SQL}) AND ${XCM_BARRIER_CONTEXT_SQL}
+                ${blockListSpanSql(blocks)}
               ORDER BY block_height DESC, event_index DESC`,
       format: 'JSONEachRow',
     }),
@@ -16058,7 +16071,7 @@ export async function xcmInboundCreditsForBlocks(blocks: number[], whoIn?: Set<s
         query: `SELECT block_height, event_index, extrinsic_index, event_name, who, asset_id, amount
                 FROM ${xcmEventActivityTable()}
                 WHERE block_height IN (${oldList}) AND event_name IN (${sqlEventNameList(XCM_IN_WALK_EVENTS)})
-                  AND extrinsic_index IS NOT NULL`,
+                  AND extrinsic_index IS NOT NULL AND block_timestamp < toDateTime('${MESSAGE_QUEUE_MIGRATED_BY}')`,
         format: 'JSONEachRow',
       })
       : null,
@@ -16219,6 +16232,7 @@ async function xcmOutRemoteRowsForBlocks(blocks: number[], prices: Map<number, P
       query: `SELECT ${XCM_BARRIER_COLUMNS}
               FROM ${xcmEventActivityTable()}
               WHERE block_height IN (${list}) AND event_name IN (${XCM_BARRIER_EVENTS_SQL}) AND ${XCM_BARRIER_CONTEXT_SQL}
+                ${blockListSpanSql(blocks)}
               ORDER BY block_height DESC, event_index ASC`,
       format: 'JSONEachRow',
     }),
@@ -16243,7 +16257,8 @@ async function xcmOutRemoteRowsForBlocks(blocks: number[], prices: Map<number, P
         query: `SELECT block_height, event_index, extrinsic_index, who, asset_id, amount
                 FROM ${xcmEventActivityTable()}
                 WHERE block_height IN (${list}) AND event_name = 'Currencies.Withdrawn'
-                  AND (extrinsic_index IS NULL OR block_height < ${MESSAGE_QUEUE_MIGRATION_BLOCK})`,
+                  AND (extrinsic_index IS NULL OR block_height < ${MESSAGE_QUEUE_MIGRATION_BLOCK})
+                  ${blockListSpanSql(blocks)}`,
         format: 'JSONEachRow',
       }),
   ])
