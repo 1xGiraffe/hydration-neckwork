@@ -118,6 +118,16 @@ describe('pairChart', () => {
     expect(route.mock.calls[1][1]).toMatchObject({ headFloor: 15_338_001 })
   })
 
+  // Route prices and swaps of a block come from the raw pipeline, which may land it later.
+  it('builds the chart again once the raw pipeline has reached the price head', async () => {
+    cross.mockResolvedValue([])
+    const settled = [{ block: 99 }, { block: 100 }]
+    for (const s of settled) await pairChart({} as never, 5, 0, '1h', 24, NOW, 'route', 100, s)
+    const charts = keys.filter(k => k.startsWith('explorer:pair-chart:'))
+    expect(new Set(charts).size).toBe(2)
+    expect(pairVolume.mock.calls.map(c => c[1].head)).toEqual(settled.map(s => ({ block: 100, time: NOW, settled: s })))
+  })
+
   it('carries the pair\'s own volume per bucket, in USD and in base and quote units', async () => {
     cross.mockResolvedValue([{ intervalStart: HOUR, open: '160', high: '165', low: '158', close: '163', volumeBuy: '0', volumeSell: '0', volumeTotal: '0' }])
     pairVolume.mockResolvedValue(new Map([[HOUR, { usd: 1_500_000_000_000_000n, baseBoughtUsd: 0n, base: 2_500_000_000_000_000_000n, quote: 400_000_000_000_000_000_000n }]]))

@@ -84,10 +84,9 @@ describe('LIVE_PUSH_KEYS', () => {
   // Price pushes refetch the price-bearing reads, each of which must be a real
   // query key prefix, or that page silently stops following the price.
   it('price pushes cover the price-bearing reads, and each is a real query key', () => {
-    expect([...PRICE_PUSH_KEYS]).toEqual(['asset', 'assets', 'holders', 'address', 'oracles', 'pair-chart'])
+    expect([...PRICE_PUSH_KEYS]).toEqual(['asset', 'assets', 'holders', 'address', 'oracles'])
     const hooks = readFileSync(new URL('../src/hooks/useExplorerData.ts', import.meta.url), 'utf8')
       + readFileSync(new URL('../src/api/oracles.ts', import.meta.url), 'utf8')
-      + readFileSync(new URL('../src/components/IntentPriceChart.tsx', import.meta.url), 'utf8')
     for (const key of PRICE_PUSH_KEYS) expect(hooks, `queryKey prefix '${key}' missing`).toMatch(new RegExp(`\\['${key}'[,\\]]`))
   })
 

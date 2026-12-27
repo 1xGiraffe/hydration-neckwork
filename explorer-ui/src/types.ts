@@ -527,7 +527,8 @@ export interface IntentOrderDetail {
 // `baseSeries`/`quoteSeries` name the series each leg was read from (aUSDC reads USDC).
 export interface PairChart {
   baseSeries: number; quoteSeries: number; interval: string
-  candles: { t: number; o: number; h: number; l: number; c: number }[]
+  // `priceSource` is 'route' where the pair's on-chain trade route priced the candle.
+  candles: { t: number; o: number; h: number; l: number; c: number; priceSource?: string }[]
   // The median fee the pair's recent trades paid over the price before fees; null when too few.
   tradeFee?: { fee: number; trades: number } | null
 }

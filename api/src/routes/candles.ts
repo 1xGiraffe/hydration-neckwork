@@ -125,9 +125,12 @@ export async function candlesRoutes(fastify: FastifyInstance, opts: { client: Cl
     if (base === quote) return reply.status(400).send({ error: 'base and quote must be different assets' })
     // Keyed on the price head the current price generation was composed at — the
     // SSE poller recomposes it before it pushes, so a refetch on the pushed `price`
-    // (stamped `pg=` past the micro-cache) is built at the pushed head.
+    // (stamped `pg=` past the micro-cache) is built at the pushed head. Route prices
+    // and the pair's volume also wait for the raw pipeline, which may reach that block
+    // later: the settled head keeps an answer from before out of a refetch after.
     const priceHead = (await ensurePriceState()).head
-    return pairChart(opts.client, base, quote, interval, count, undefined, resolvePairPriceSource(source), priceHead)
+    const { block } = await settledHead(opts.client, { block: priceHead, time: 0 })
+    return pairChart(opts.client, base, quote, interval, count, undefined, resolvePairPriceSource(source), priceHead, { block })
   })
 
   // The pair price source this deployment serves, for clients that offer

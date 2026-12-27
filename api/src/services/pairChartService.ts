@@ -52,7 +52,7 @@ const num = (value: string | number): number => (typeof value === 'number' ? val
  * drawing a resting order against it. Two ids reading one series (aUSDC and USDC)
  * have no pair to draw and answer empty.
  */
-export function pairChart(client: ClickHouseClient, baseId: number, quoteId: number, interval: PairChartInterval, count: number, nowSec = Math.floor(Date.now() / 1000), source: PairPriceSource = pairPriceSource(), priceHead = 0): Promise<PairChart> {
+export function pairChart(client: ClickHouseClient, baseId: number, quoteId: number, interval: PairChartInterval, count: number, nowSec = Math.floor(Date.now() / 1000), source: PairPriceSource = pairPriceSource(), priceHead = 0, settled?: { block: number }): Promise<PairChart> {
   const baseSeries = priceAssetId(baseId)
   const quoteSeries = priceAssetId(quoteId)
   const seconds = INTERVAL_SECONDS[interval]
@@ -62,11 +62,12 @@ export function pairChart(client: ClickHouseClient, baseId: number, quoteId: num
   // on the price pipeline's head (`priceHead`, the block the explorer's price
   // generation was composed at): the bucket in progress moves exactly when a new
   // block is priced, so a chart refetched on a pushed price generation is rebuilt
-  // for it, and every request at one head shares one build. The TTL only bounds
-  // memory (and a caller without a head).
+  // for it, and every request at one head shares one build. `settled` (settledHead)
+  // keys it on the raw pipeline catching up with that block too, which brings its route
+  // price and swaps. The TTL only bounds memory (and a caller without a head).
   const currentStart = Math.floor((nowSec - anchor) / seconds) * seconds + anchor
   const fromSec = currentStart - (n - 1) * seconds
-  return cached(`explorer:pair-chart:${baseSeries}:${quoteSeries}:${interval}:${n}:${currentStart}:h${priceHead}${source === 'route' ? ':route' : ''}`, 30_000, async (): Promise<PairChart> => {
+  return cached(`explorer:pair-chart:${baseSeries}:${quoteSeries}:${interval}:${n}:${currentStart}:h${priceHead}${settled ? `:s${settled.block}` : ''}${source === 'route' ? ':route' : ''}`, 30_000, async (): Promise<PairChart> => {
     if (baseSeries === quoteSeries) return { baseSeries, quoteSeries, interval, candles: [], tradeFee: null }
     const startTime = new Date(fromSec * 1000)
     const endTime = new Date(nowSec * 1000)
@@ -92,7 +93,7 @@ export function pairChart(client: ClickHouseClient, baseId: number, quoteId: num
       baseId: baseSeries, quoteId: quoteSeries, interval, fromSec, toSec: currentStart,
       // The tail is shared per head block; the legs it reads are written with the
       // prices, so reading them to the wall clock stops at that head anyway.
-      ...(priceHead > 0 ? { head: { block: priceHead, time: nowSec } } : {}),
+      ...(priceHead > 0 ? { head: { block: priceHead, time: nowSec, settled } } : {}),
     })
     candles = candles.map(c => {
       const pv = volume.get(c.t)

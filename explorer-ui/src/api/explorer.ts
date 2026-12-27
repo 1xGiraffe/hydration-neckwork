@@ -258,9 +258,10 @@ export const api = {
   journey: (id: string, locate: boolean, signal?: AbortSignal) => getJson<JourneyDetail>(`/explorer/journey/${seg(id)}${locate ? '' : '?locate=0'}`, signal),
   journeysUnderWay: (scope: { address?: string; tag?: string }, limit = 25, signal?: AbortSignal) => getJson<ActivityRow[]>(withQuery('/explorer/journeys/under-way', { ...scope, limit }), signal),
   intentOrder: (intentId: string, offset = 0, limit = 25, signal?: AbortSignal) => getJson<IntentOrderDetail>(withQuery(`/explorer/intent/${seg(intentId)}`, { offset, limit }), signal),
-  // One pair's candles (quote per base), ending with the bucket in progress.
+  // One pair's candles (quote per base), ending with the bucket in progress. Priced
+  // from both pipelines, so its URL names the finalized head beside the price.
   pairChart: (base: number, quote: number, interval: string, count: number, signal?: AbortSignal) =>
-    getTagged<PairChart>(() => withQuery('/explorer/pair-chart', { base, quote, interval, count, pg: priceHeadTag() || undefined }), signal),
+    getTagged<PairChart>(() => withQuery('/explorer/pair-chart', { base, quote, interval, count, pg: priceHeadTag() || undefined, h: finalHeadTag() || undefined }), signal),
   trade: (height: number, index: number, signal?: AbortSignal) => getJson<TradeDetail>(`/explorer/trade/${height}/${index}`, signal),
   tradeEvent: (height: number, index: number, signal?: AbortSignal) => getJson<TradeDetail>(`/explorer/trade-event/${height}/${index}`, signal),
   events: (limit = 25, from?: string, to?: string, offset = 0, filters?: EventFilters, signal?: AbortSignal) => getTagged<EventRow[]>(() => withQuery('/explorer/events', { limit, offset, from, to, ...filters, h: liveHeadTag() || undefined }), signal),

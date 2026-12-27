@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/explorer'
 import { AssetIcon } from './ui'
 import { useMediaQuery } from '../hooks/useMediaQuery'
+import { usePairChartPush } from '../pairChartPush'
 import { limitBinding } from '../utils/limitBinding'
 import {
   CHART_INTERVALS, INTERVAL_COUNT, INTERVAL_LABEL, INTERVAL_SECONDS, chartOrientation, chartTimeframe, feeAdjustedLimit, fillPoints, measuredFee, placementRead, priceRange,
@@ -45,6 +46,7 @@ export function IntentPriceChart({ data }: { data: IntentOrderDetail }) {
     refetchInterval: 30_000,
     staleTime: 20_000,
   })
+  usePairChartPush(chart.data)
   const [hover, setHover] = useState<number | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const narrow = useMediaQuery('(max-width: 720px)')

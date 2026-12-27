@@ -8,6 +8,7 @@ vi.mock('../src/services/assetsService.ts', async original => ({
 }))
 vi.mock('../src/services/crossPair.ts', async original => ({ ...await original<object>(), queryPairCandles: async () => [] }))
 vi.mock('../src/services/tradeVolumeService.ts', async original => ({ ...await original<object>(), queryTradeVolumeSummaries: async () => new Map() }))
+vi.mock('../src/services/explorerService.ts', async original => ({ ...await original<object>(), ensurePriceState: async () => ({ head: 103 }) }))
 const heads: unknown[] = []
 vi.mock('../src/services/pairVolume.ts', async original => ({
   ...await original<object>(), queryPairVolume: async (_: unknown, options: { head?: unknown }) => { heads.push(options.head); return new Map() },
@@ -27,14 +28,16 @@ beforeEach(() => {
   heads.length = 0
 })
 
+const get = async (url: string) => {
+  const app = Fastify()
+  await app.register(candlesRoutes, { client })
+  const res = await app.inject(url)
+  await app.close()
+  expect(res.statusCode).toBe(200)
+}
+
 describe('/candles pair volume', () => {
-  const read = async (to: number) => {
-    const app = Fastify()
-    await app.register(candlesRoutes, { client })
-    const res = await app.inject(`/candles?baseId=5&quoteId=420&interval=5min&from=${to - 600}&to=${to}`)
-    await app.close()
-    expect(res.statusCode).toBe(200)
-  }
+  const read = (to: number) => get(`/candles?baseId=5&quoteId=420&interval=5min&from=${to - 600}&to=${to}`)
 
   // Legs land after their block's prices: volume built without them is not reused
   // once the raw pipeline has reached the block.
@@ -49,5 +52,18 @@ describe('/candles pair volume', () => {
   it('asks for no head on a window that ended long ago', async () => {
     await read(now - 30 * 86_400)
     expect(heads).toEqual([undefined])
+  })
+})
+
+describe('/explorer/pair-chart', () => {
+  it('is built again once the raw pipeline reaches the price head, on the tail /candles reads', async () => {
+    const read = () => get('/explorer/pair-chart?base=5&quote=420&interval=1h&count=24')
+    await read()
+    await read()
+    expect(heads).toEqual([expect.objectContaining({ block: 103, settled: { block: 100 } })])
+    publishRouteTailHead(103)
+    await read()
+    await read()
+    expect(heads.slice(1)).toEqual([expect.objectContaining({ block: 103, settled: { block: 103 } })])
   })
 })

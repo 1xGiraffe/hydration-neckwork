@@ -35,12 +35,12 @@ export const LIVE_PUSH_KEYS = ['stats', 'blocks', 'extrinsics', 'events', 'activ
 // data that did not change.
 export const POOL_PUSH_KEYS = ['extrinsics', 'events', 'activity'] as const
 // The price-bearing reads: an asset's detail and holders, the asset directory,
-// an account's detail, the oracle overview and the pair chart (an intent's
-// market, keyed on the price head server-side). The api re-values them per PRICE
+// an account's detail and the oracle overview. (The pair chart needs the raw
+// pipeline too: pairChartPush.ts.) The api re-values them per PRICE
 // GENERATION (the frame's `price`), which advances only when a current price
 // actually moved — so they refetch on that, not on every block, and stamp it on
 // their URLs (`priceHeadTag`) to get past the micro-cache's previous entry.
-export const PRICE_PUSH_KEYS = ['asset', 'assets', 'holders', 'address', 'oracles', 'pair-chart'] as const
+export const PRICE_PUSH_KEYS = ['asset', 'assets', 'holders', 'address', 'oracles'] as const
 // One asset's and one pool's activity. The api rebuilds both per finalized block, so
 // they refetch when that head moves — not on the several best-block and pool frames
 // between two of them — and stamp it on their URLs (`finalHeadTag`).
@@ -322,7 +322,24 @@ function connectHead(): void {
     setStreamHealthy(false)
     reconnectTimer ??= setTimeout(() => { reconnectTimer = null; connectHead() }, reconnectDelayMs(failedConnects++))
   })
+  // Registered after the listener above, so a refetch it causes carries the tags
+  // this frame set.
+  source.addEventListener('head', e => {
+    lastFrame = (e as MessageEvent<string>).data
+    for (const listener of frameListeners) listener(lastFrame)
+  })
 }
+// Every frame as it came, for a reader of watermarks the pushes above do not carry
+// (pairChartPush.ts), starting with the newest one. It listens on the stream the
+// pushes hold open and opens none itself.
+let lastFrame: string | null = null
+const frameListeners = new Set<(data: string) => void>()
+export function subscribeFrames(cb: (data: string) => void): () => void {
+  frameListeners.add(cb)
+  if (lastFrame != null) cb(lastFrame)
+  return () => { frameListeners.delete(cb) }
+}
+
 function disconnectHead(): void {
   source?.close()
   source = null
