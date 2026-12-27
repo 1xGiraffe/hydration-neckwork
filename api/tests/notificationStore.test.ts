@@ -395,6 +395,58 @@ describe('inbox', () => {
     expect(await unreadCount(OWNER)).toBe(1)
   })
 
+  describe('the unread count', () => {
+    // A client that counts the inbox's unread rows as they stand when it is asked, and can be
+    // made to answer late.
+    let unread: Map<string, number>, reads: number, answer: Promise<void> | null
+    const added = (accountId: string) => ({ notificationId: `n${Math.random()}`, accountId, ruleId: 'r1', kind: 'safety', title: 't', body: 'b', url: '/', blockHeight: 1 })
+    beforeEach(() => {
+      unread = new Map([[OWNER, 2], [OTHER, 5]]); reads = 0; answer = null
+      initNotifications({
+        query: async ({ query_params }: { query_params: { account: string } }) => {
+          reads++
+          const count = unread.get(query_params.account)
+          if (answer) await answer
+          return { json: async () => [{ unread: count }] }
+        },
+        insert: async ({ values }: { values: { account_id: string }[] }) => {
+          for (const v of values) unread.set(v.account_id, unread.get(v.account_id)! + 1)
+        },
+      } as unknown as FakeClient)
+    })
+
+    it('is read once and again only after a write to that inbox', async () => {
+      expect([await unreadCount(OWNER), await unreadCount(OWNER), await unreadCount(OTHER)]).toEqual([2, 2, 5])
+      expect(reads).toBe(2)
+      await insertInboxRows([added(OWNER)])
+      expect([await unreadCount(OWNER), await unreadCount(OTHER)]).toEqual([3, 5])
+      expect(reads).toBe(3)
+    })
+
+    it('is not kept from a read that a write overtook', async () => {
+      let release!: () => void
+      answer = new Promise(resolve => { release = resolve })
+      const early = unreadCount(OWNER)
+      await insertInboxRows([added(OWNER)])
+      release()
+      await early
+      answer = null
+      expect(await unreadCount(OWNER)).toBe(3)
+    })
+
+    it('is read again in time for the rows the table lets go', async () => {
+      vi.useFakeTimers()
+      try {
+        await unreadCount(OWNER)
+        unread.set(OWNER, 1)
+        vi.advanceTimersByTime(59 * 60_000)
+        expect(await unreadCount(OWNER)).toBe(2)
+        vi.advanceTimersByTime(60_000)
+        expect(await unreadCount(OWNER)).toBe(1)
+      } finally { vi.useRealTimers() }
+    })
+  })
+
   it('marks rows read by re-inserting the WHOLE row, preserving created_at', async () => {
     const client = inboxClient([row('a'), row('b')])
     initNotifications(client)

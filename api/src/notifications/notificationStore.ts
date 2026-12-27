@@ -94,7 +94,7 @@ export function initNotifications(c: ClickHouseClient): void {
   client = c
   channels.clear(); channelsByAccount.clear(); telegramChannelByChat.clear()
   rules.clear(); rulesByAccount.clear(); rulesByKind.clear()
-  state.clear(); recentNotificationIds.clear()
+  state.clear(); recentNotificationIds.clear(); unreadKept.clear()
   lastPruneMs = 0
 }
 
@@ -507,6 +507,27 @@ export async function expireRule(ruleId: string): Promise<void> {
 // notification's timestamp the moment it is marked read.
 const chDateTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ')
 
+// Every write to the inbox goes through here, and no other process writes the table: that is
+// what lets unreadCount keep an account's count between them.
+async function writeInbox(values: ({ account_id: string } & Record<string, unknown>)[]): Promise<void> {
+  const forget = () => {
+    unreadEpoch++
+    for (const v of values) unreadKept.delete(v.account_id)
+  }
+  // Before the write as well as after it: a count read while it is under way may or may not
+  // hold its rows.
+  forget()
+  try {
+    await client.insert({ table: TABLES.inbox, values, format: 'JSONEachRow' })
+  } catch (err) {
+    // The server may still take an insert this side has given up on.
+    setTimeout(forget, UNREAD_SETTLE_MS).unref?.()
+    throw err
+  } finally {
+    forget()
+  }
+}
+
 export type InboxInsert = Omit<InboxRow, 'read' | 'createdAt'> & { read?: boolean; createdAtMs?: number }
 
 // One insert for a whole batch. An evaluator tick can match thousands of rows
@@ -514,15 +535,11 @@ export type InboxInsert = Omit<InboxRow, 'read' | 'createdAt'> & { read?: boolea
 // the mercy of the match count.
 export async function insertInboxRows(rows: readonly InboxInsert[]): Promise<void> {
   if (!rows.length) return
-  await client.insert({
-    table: TABLES.inbox,
-    values: rows.map(row => ({
-      notification_id: row.notificationId, account_id: row.accountId, rule_id: row.ruleId, kind: row.kind,
-      title: row.title, body: row.body, url: row.url, block_height: row.blockHeight,
-      read: row.read ? 1 : 0, deleted: 0, created_at: chDateTime(row.createdAtMs ?? Date.now()),
-    })),
-    format: 'JSONEachRow',
-  })
+  await writeInbox(rows.map(row => ({
+    notification_id: row.notificationId, account_id: row.accountId, rule_id: row.ruleId, kind: row.kind,
+    title: row.title, body: row.body, url: row.url, block_height: row.blockHeight,
+    read: row.read ? 1 : 0, deleted: 0, created_at: chDateTime(row.createdAtMs ?? Date.now()),
+  })))
 }
 
 interface InboxDbRow {
@@ -557,14 +574,26 @@ export async function queryInbox(accountId: string, limit: number, offset: numbe
   return { rows, total: Number(t?.total ?? 0), unread: Number(t?.unread ?? 0) }
 }
 
+// Each account's unread count as last read, until its inbox is written to (writeInbox). Read
+// again after an hour all the same: the table drops rows of its own accord as they age out.
+const UNREAD_KEPT_MS = 60 * 60_000
+const UNREAD_SETTLE_MS = 60_000
+const unreadKept = new Map<string, { count: number; at: number }>()
+let unreadEpoch = 0
+
 export async function unreadCount(accountId: string): Promise<number> {
+  const kept = unreadKept.get(accountId)
+  if (kept && Date.now() - kept.at < UNREAD_KEPT_MS) return kept.count
+  const epoch = unreadEpoch
   const res = await client.query({
     query: `SELECT count() AS unread FROM ${TABLES.inbox} FINAL WHERE deleted = 0 AND read = 0 AND account_id = {account:String}`,
     query_params: { account: accountId },
     format: 'JSONEachRow',
   })
   const [r] = await res.json<{ unread: number | string }>()
-  return Number(r?.unread ?? 0)
+  const count = Number(r?.unread ?? 0)
+  if (epoch === unreadEpoch) unreadKept.set(accountId, { count, at: Date.now() })
+  return count
 }
 
 // Marking read re-inserts the WHOLE row with read = 1: ReplacingMergeTree
@@ -586,15 +615,11 @@ export async function markInboxRead(accountId: string, ids?: string[]): Promise<
     .filter(r => r.account_id === accountId && Number(r.read) !== 1)
     .filter(r => !selected || selected.includes(r.notification_id))
   if (!rows.length) return 0
-  await client.insert({
-    table: TABLES.inbox,
-    values: rows.map(r => ({
-      notification_id: r.notification_id, account_id: r.account_id, rule_id: r.rule_id, kind: r.kind,
-      title: r.title, body: r.body ?? '', url: r.url ?? '', block_height: Number(r.block_height) || 0,
-      read: 1, deleted: 0, created_at: r.created_at,
-    })),
-    format: 'JSONEachRow',
-  })
+  await writeInbox(rows.map(r => ({
+    notification_id: r.notification_id, account_id: r.account_id, rule_id: r.rule_id, kind: r.kind,
+    title: r.title, body: r.body ?? '', url: r.url ?? '', block_height: Number(r.block_height) || 0,
+    read: 1, deleted: 0, created_at: r.created_at,
+  })))
   return rows.length
 }
 
@@ -620,15 +645,11 @@ export async function clearInbox(accountId: string): Promise<number> {
   // never clear another account's inbox.
   const rows = (await res.json<InboxDbRow>()).filter(r => r.account_id === accountId)
   if (!rows.length) return 0
-  await client.insert({
-    table: TABLES.inbox,
-    values: rows.map(r => ({
-      notification_id: r.notification_id, account_id: r.account_id, rule_id: r.rule_id, kind: r.kind,
-      title: r.title, body: r.body ?? '', url: r.url ?? '', block_height: Number(r.block_height) || 0,
-      read: Number(r.read) === 1 ? 1 : 0, deleted: 1, created_at: r.created_at,
-    })),
-    format: 'JSONEachRow',
-  })
+  await writeInbox(rows.map(r => ({
+    notification_id: r.notification_id, account_id: r.account_id, rule_id: r.rule_id, kind: r.kind,
+    title: r.title, body: r.body ?? '', url: r.url ?? '', block_height: Number(r.block_height) || 0,
+    read: Number(r.read) === 1 ? 1 : 0, deleted: 1, created_at: r.created_at,
+  })))
   return rows.length
 }
 
