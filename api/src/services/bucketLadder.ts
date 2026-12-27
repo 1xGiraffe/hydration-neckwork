@@ -160,6 +160,13 @@ export function makeBucketing(
   // The first height IN each bucket, so a height landing exactly on a bucket-end
   // resolves to that bucket rather than the next — the (start, end] rule above.
   const startHeights = [floorHeight, ...endHeights.slice(0, N).map(h => h + 1)]
+  // A height's bucket, counted from 1: roundDown lands on the bucket's start height and
+  // transform looks that up in a hash map, where indexOf would search the list for every
+  // row. Buckets sharing a start height resolve to the first of them.
+  const firstAt = new Map<number, number>()
+  startHeights.forEach((h, b) => { if (!firstAt.has(h)) firstAt.set(h, b + 1) })
+  const starts = `[${[...firstAt.keys()].join(',')}]`
+  const positionOf = (heightExpr: string) => `transform(roundDown(${heightExpr}, ${starts}), ${starts}, [${[...firstAt.values()].join(',')}], 0)`
   const clamp = (b: number) => Math.max(0, Math.min(N, b))
   return {
     t0,
@@ -178,12 +185,11 @@ export function makeBucketing(
     floorHeight,
     ...(dating ? { dating } : {}),
     // Height-keyed sources resolve through the same boundaries, so they agree
-    // with the timestamped ones bucket for bucket. roundDown lands on the
-    // bucket's start height; indexOf turns that into its index.
+    // with the timestamped ones bucket for bucket.
     ofHeight: heightExpr =>
-      `toUInt32(indexOf([${startHeights.join(',')}], roundDown(greatest(${heightExpr}, ${floorHeight}), [${startHeights.join(',')}])) - 1)`,
+      `toUInt32(${positionOf(`greatest(${heightExpr}, ${floorHeight})`)} - 1)`,
     ofHeightCarry: heightExpr =>
-      `toInt32(if(${heightExpr} < ${floorHeight}, -1, indexOf([${startHeights.join(',')}], roundDown(${heightExpr}, [${startHeights.join(',')}])) - 1))`,
+      `toInt32(if(${heightExpr} < ${floorHeight}, -1, ${positionOf(heightExpr)} - 1))`,
     bucketOfHeight: height => {
       if (height <= startHeights[0]) return 0
       let lo = 0

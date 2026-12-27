@@ -125,6 +125,47 @@ describe('makeBucketing interval convention', () => {
   })
 })
 
+// A height-keyed row must land in the bucket bucketOfHeight names. ClickHouse is not at
+// hand here, so its two functions are evaluated as documented: roundDown gives the
+// largest element at or below the value (the smallest one when all are above it),
+// transform the value paired with it.
+describe('the height bucket SQL', () => {
+  const H = 3_600
+  const bucketSql = (sql: string, height: number): number => {
+    const m = /transform\(roundDown\((?:greatest\(h, (\d+)\)|h), \[([\d,]+)\]\), \[([\d,]+)\], \[([\d,]+)\], 0\)/.exec(sql)!
+    expect(m, sql).not.toBeNull()
+    const [rounded, from, to] = [m[2], m[3], m[4]].map(l => l.split(',').map(Number))
+    const h = m[1] == null ? height : Math.max(height, Number(m[1]))
+    const start = Math.max(...rounded.filter(x => x <= h))
+    return to[from.indexOf(Number.isFinite(start) ? start : Math.min(...rounded))] - 1
+  }
+
+  it('agrees with bucketOfHeight on, below and above every boundary', () => {
+    const clock = { hours: [0, H, 2 * H, 3 * H, 4 * H], heights: [100, 200, 300, 400, 500], builtAt: 0 }
+    const bk = makeBucketing(clock, 0, 4 * H, 100)
+    for (const h of [50, 100, 101, 199, 200, 201, 300, 301, 400, 401, 500, 900]) {
+      expect(bucketSql(bk.ofHeight('h'), h), `height ${h}`).toBe(bk.bucketOfHeight(h))
+    }
+    expect(bk.ofHeightCarry('h')).toContain('if(h < 100, -1, ')
+    for (const h of [100, 200, 201, 401, 900]) expect(bucketSql(bk.ofHeightCarry('h'), h)).toBe(bk.bucketOfHeight(h))
+  })
+
+  it('gives a start height several buckets share to the first of them', () => {
+    // No block between the first two boundaries: buckets 1 and 2 open at one height.
+    const clock = { hours: [0, H, 2 * H, 3 * H, 4 * H], heights: [100, 200, 200, 400, 500], builtAt: 0 }
+    const bk = makeBucketing(clock, 0, 4 * H, 100)
+    expect(bk.endHeight(0)).toBe(bk.endHeight(1))
+    const lists = [...bk.ofHeight('h').matchAll(/\[([\d,]+)\]/g)].map(m => m[1])
+    expect(lists[0]).toBe(lists[1])
+    expect(lists).toEqual(['100,201,401', '100,201,401', '1,2,4'])
+  })
+
+  it('has one bucket for a range shorter than a step', () => {
+    const bk = makeBucketing({ hours: [0, H], heights: [100, 200], builtAt: 0 }, 0, 600, 100)
+    for (const h of [1, 100, 5_000]) expect(bucketSql(bk.ofHeight('h'), h)).toBe(0)
+  })
+})
+
 describe('canonical grids', () => {
   const H = 3_600
   const T0 = 1_000 * H
