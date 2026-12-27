@@ -1,5 +1,9 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider, type Query, type QueryObserverOptions } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userApi } from '../src/api/explorer'
+import { useTagMapSync } from '../src/hooks/useUser'
 import { getSession, setSession } from '../src/session'
 
 const A = { token: 'a'.repeat(64), accountId: '0x' + 'aa'.repeat(32), address: '15A' }
@@ -123,5 +127,19 @@ describe('the kept tag map', () => {
     sent = []
     expect(await userApi.tagMap()).toEqual(mapOf('one'))
     expect(sent).toEqual(['W/"a-one"', null])
+  })
+})
+
+describe('an open tab', () => {
+  it('asks for the map again every five minutes while visible, every ten seconds after a failure', () => {
+    const client = new QueryClient()
+    const Probe = () => { useTagMapSync(); return null }
+    renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(Probe)))
+    const query = client.getQueryCache().getAll().find(q => q.queryKey[1] === 'tag-map')!
+    const options = query.options as QueryObserverOptions
+    const interval = options.refetchInterval as (q: Query) => number
+    expect(options.refetchIntervalInBackground).toBeFalsy()
+    expect(interval(query)).toBe(300_000)
+    expect(interval({ ...query, state: { ...query.state, status: 'error' } } as Query)).toBe(10_000)
   })
 })
