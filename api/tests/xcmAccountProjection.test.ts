@@ -14,10 +14,10 @@ function occurrences(text: string, needle: string): number {
 
 // One function's source, ending where the next top-level declaration or comment begins.
 function functionBody(name: string): string {
-  const at = explorerService.indexOf(`function ${name}`)
+  const at = Math.max(explorerService.indexOf(`function ${name}`), explorerService.indexOf(`function* ${name}`))
   expect(at, name).toBeGreaterThan(-1)
   const rest = explorerService.slice(at + 1)
-  const next = rest.search(/\n(?:async function |function |export |interface |type |const |\/\/)/)
+  const next = rest.search(/\n(?:async function |function\*? |export |interface |type |const |\/\/)/)
   expect(next, name).toBeGreaterThan(-1)
   return rest.slice(0, next)
 }
@@ -410,10 +410,13 @@ describe('the three XCM materialized views cannot drift apart', () => {
 // The row build is shared with the block page's hook arm (xcmOutSendRowsForBlocks), so
 // a send is one row set wherever it is read. These pin what moved with it.
 describe('the shared outbound row builder owns the decode and its companion reads', () => {
-  const builder = functionBody('buildOutboundXcmRows').split('\n').filter(line => !line.trim().startsWith('//')).join('\n')
+  // The builder and its two passes over the messages.
+  const builder = ['buildOutboundXcmRows', 'parsedSendSteps', 'outboundXcmRowSteps'].map(functionBody).join('\n')
+    .split('\n').filter(line => !line.trim().startsWith('//')).join('\n')
 
   it('holds the decode and the legacy-pairs read', () => {
-    expect(occurrences(builder, 'args_json')).toBe(1) // the decode (its row type is declared outside)
+    expect(occurrences(builder, 'safeJson(event.args_json)')).toBe(1) // each payload is parsed once
+    expect(occurrences(builder, 'transactDestinationsByExtrinsic')).toBe(0) // which would parse it again
     expect(occurrences(builder, "source_kind='event'")).toBe(1) // the legacy-pairs read
     expect(occurrences(builder, 'FROM price_data.raw_xcm_activity')).toBe(1)
   })

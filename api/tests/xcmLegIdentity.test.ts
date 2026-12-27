@@ -85,7 +85,8 @@ describe('the outbound XCM feed', () => {
     // predicate is enforced on built rows instead.
     expect(body).toContain(`event_name='Currencies.Withdrawn'`)
     expect(body).not.toContain('assetIdFilterSql')
-    expect(body).toContain('xcmLegAssets(parsed.amounts, available)')
+    const rowsAt = explorerService.indexOf('function* outboundXcmRowSteps')
+    expect(explorerService.slice(rowsAt, explorerService.indexOf('\n}\n', rowsAt))).toContain('xcmLegAssets(parsed.amounts, available)')
   })
 
   it('identifies a row by its send and leg ordinal, never by asset and amount', () => {

@@ -2799,7 +2799,7 @@ function transferHistPick(r: TransferRow): HistPick {
 // as the alternative, the moved asset of a transfer, both tokens of an LP act, …)
 // and the row's timestamp, or null to leave the row untouched.
 type ResolvedHistPick = { sum: HistLeg[] } | { alternatives: HistLeg[] }
-export async function applyHistoricalUsd<T>(rows: T[], pick: (r: T) => HistPick): Promise<void> {
+export async function applyHistoricalUsd<T>(rows: T[], pick: (r: T) => HistPick, valuePass: <R>(steps: Generator<void, R>) => R | Promise<R> = runWhole): Promise<void> {
   const picks = rows.map((r): ResolvedHistPick | null => {
     const p = pick(r)
     if (p == null) return null
@@ -2811,9 +2811,14 @@ export async function applyHistoricalUsd<T>(rows: T[], pick: (r: T) => HistPick)
   const pairs = picks.flatMap(p => (p ? legsOf(p) : [])).map(leg => ({ assetId: leg.assetId, ts: leg.ts }))
   if (!pairs.length) return
   const closes = await historicalCloses(pairs)
-  rows.forEach((r, i) => {
+  await valuePass(historicalUsdSteps(rows, picks, closes))
+}
+
+function* historicalUsdSteps<T>(rows: T[], picks: (ResolvedHistPick | null)[], closes: Map<string, string>): Generator<void, void> {
+  for (const [i, r] of rows.entries()) {
+    yield
     const p = picks[i]
-    if (!p) return
+    if (!p) continue
     const priceLeg = (leg: HistLeg) => exactUsdLeg(leg.raw, leg.decimals, bondAdjustedClose(leg.assetId, leg.ts, closes.get(historicalPriceKey(leg.assetId, leg.ts))))
     let priced: ExactUsdLeg[] | null
     if ('sum' in p) {
@@ -2833,7 +2838,7 @@ export async function applyHistoricalUsd<T>(rows: T[], pick: (r: T) => HistPick)
     }
     const value = priced?.reduce((sum, leg) => sum + Number(leg.raw) / 10 ** leg.decimals * Number(leg.closeRaw), 0)
     ;(r as { valueUsd: number | null }).valueUsd = value != null && Number.isFinite(value) ? value : null
-  })
+  }
 }
 
 // A vote is worth the CAPITAL behind it — the HDX it locks, never its conviction-
@@ -15457,18 +15462,17 @@ function outboundXcmFeeLegs(parsed: ParsedOutboundXcm, assetOf: (amount: string)
 // → parachain ids, from the extrinsic's own PolkadotXcm.Sent events.
 function transactDestinationsByExtrinsic(sentEvents: { block_height: number; extrinsic_index: number | null; args_json: string }[]): Map<string, Set<number>> {
   const out = new Map<string, Set<number>>()
-  for (const e of sentEvents) {
-    if (e.extrinsic_index == null) continue
-    const args = safeJson(e.args_json)
-    if (!sentMessageIsTransact(args)) continue
-    const dest = xcmDestination({ dest: (args as { destination?: { parents?: number; interior?: { value?: unknown } } }).destination })
-    if (dest.destParachainId == null) continue
-    const key = `${e.block_height}:${e.extrinsic_index}`
-    const set = out.get(key) ?? new Set<number>()
-    set.add(dest.destParachainId)
-    out.set(key, set)
-  }
+  for (const e of sentEvents) if (e.extrinsic_index != null) noteTransactDestination(out, e, safeJson(e.args_json))
   return out
+}
+function noteTransactDestination(out: Map<string, Set<number>>, e: { block_height: number; extrinsic_index: number | null }, args: unknown): void {
+  if (e.extrinsic_index == null || !sentMessageIsTransact(args)) return
+  const dest = xcmDestination({ dest: (args as { destination?: { parents?: number; interior?: { value?: unknown } } }).destination })
+  if (dest.destParachainId == null) return
+  const key = `${e.block_height}:${e.extrinsic_index}`
+  const set = out.get(key) ?? new Set<number>()
+  set.add(dest.destParachainId)
+  out.set(key, set)
 }
 // The signatory of a multisig or a proxy call sends nothing: the message carries the
 // funds of the account the call ran as, and what left the signatory is the extrinsic's
@@ -15732,12 +15736,45 @@ async function buildOutboundXcmRows(
   // The rare extrinsic emitting both events yields one row set: the legacy
   // event wins and the pallet_xcm mirror is suppressed.
   const xtokensExts = new Set(legacyPairs.map(event => `${event.block_height}:${event.extrinsic_index}`))
-  const transactDests = transactDestinationsByExtrinsic(evs.filter(event => event.name === 'PolkadotXcm.Sent'))
-  const out: ActivityRow[] = []
+  const mirrored = (event: OutboundXcmSendEvent) => event.name === 'PolkadotXcm.Sent' && xtokensExts.has(`${event.block_height}:${event.extrinsic_index}`)
+  // A deep walk's page is tens of thousands of messages, so the passes over them go in slices,
+  // and each payload is parsed once. The messages, legs and prices are held here and do not
+  // change between slices; names (the registry's, the accounts') are read as of each row's
+  // slice, as they are between a walk's pages.
+  const sends = await runInSlices(parsedSendSteps(evs, mirrored))
+  const out = await runInSlices(outboundXcmRowSteps(sends, prices, withdrawalsByExtrinsic, sovereignByExtrinsic))
+  await applyHistoricalUsd(out, activityHistPick, runInSlices)
+  return out
+}
+
+interface ParsedSends {
+  sends: { event: Omit<OutboundXcmSendEvent, 'args_json'>; parsed: ParsedOutboundXcm }[]
+  transactDests: Map<string, Set<number>>
+}
+/** The sends' messages, each payload parsed once. `mirrored` sends have no row of their own. */
+function* parsedSendSteps(evs: OutboundXcmSendEvent[], mirrored: (event: OutboundXcmSendEvent) => boolean): Generator<void, ParsedSends> {
+  const sends: ParsedSends['sends'] = []
+  const transactDests: ParsedSends['transactDests'] = new Map()
   for (const event of evs) {
-    if (event.name === 'PolkadotXcm.Sent' && xtokensExts.has(`${event.block_height}:${event.extrinsic_index}`)) continue
-    const parsed = parseOutboundXcm(safeJson(event.args_json))
-    if (!parsed) continue
+    yield
+    const args = safeJson(event.args_json)
+    if (event.name === 'PolkadotXcm.Sent') noteTransactDestination(transactDests, event, args)
+    const parsed = mirrored(event) ? null : parseOutboundXcm(args)
+    if (parsed) sends.push({ event, parsed })
+  }
+  return { sends, transactDests }
+}
+
+/** The rows of parsed sends, one per leg whose asset the extrinsic's own legs name. */
+function* outboundXcmRowSteps(
+  { sends, transactDests }: ParsedSends,
+  prices: Map<number, PriceInfo>,
+  withdrawalsByExtrinsic: Map<string, XcmWithdrawnLeg[]>,
+  sovereignByExtrinsic: Map<string, XcmTransferLeg[]>,
+): Generator<void, ActivityRow[]> {
+  const out: ActivityRow[] = []
+  for (const { event, parsed } of sends) {
+    yield
     const extKey = `${event.block_height}:${event.extrinsic_index}`
     const available = [
       ...(withdrawalsByExtrinsic.get(extKey) ?? []),
@@ -15757,7 +15794,6 @@ async function buildOutboundXcmRows(
       out.push({ ...outboundXcmRow(event, parsed, assetId, amount, prices, fees), xcmLegIndex: index })
     })
   }
-  await applyHistoricalUsd(out, activityHistPick)
   return out
 }
 
