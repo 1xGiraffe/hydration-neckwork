@@ -109,3 +109,7 @@ export function usePoolVolume(poolId: number | null) {
 export function useV3PoolVolume(address: string) {
   return useQuery({ queryKey: ['volume-v3', address], queryFn: ({ signal }) => volumeApi.v3Pool(address, signal), staleTime: STALE })
 }
+/** Whether a pool page's volume rows hold their place: on the first read only, so a pool without an answer keeps no empty rows. */
+export function volumeRowsPending(q: { isLoading: boolean; errorUpdateCount: number }): boolean {
+  return q.isLoading && q.errorUpdateCount === 0
+}

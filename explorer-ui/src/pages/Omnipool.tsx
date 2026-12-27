@@ -9,7 +9,7 @@ import { AddrPill, Usd, AssetAmount, AssetChip, ChartSkeleton, Crumbs, Dash, F, 
 import { ChartLegend, ShareBar, StackedAreaChart, type ShareSegment } from '../components/HdxCharts'
 import { useAssetColors } from '../utils/iconColor'
 import { OmnipoolVolumeSection, PoolVolumeRows, TvlSection, VolumeTvlSection } from '../components/VolumeCharts'
-import { useOmnipoolVolume, volumeApi } from '../api/volume'
+import { useOmnipoolVolume, volumeApi, volumeRowsPending } from '../api/volume'
 import type { AssetRef } from '../types'
 import { PoolApr } from '../components/positions/PoolApr'
 
@@ -128,7 +128,7 @@ export function Omnipool() {
           <div className="dd"><AssetAmount asset={HUB_ASSET} raw={data.hubReserveTotal} />{hubUsd != null && <span className="muted mono" style={{ marginLeft: 8 }}><Usd v={hubUsd} /></span>} <span className="muted">· mirrors the other assets, not counted in TVL</span></div>
           <div className="dt">H2O price</div><div className="dd mono">{data.lrnaPrice != null ? F.priceUsd(data.lrnaPrice) : <Dash />}</div>
           <div className="dt">Pool account</div><div className="dd"><AddrPill account={data.account} /></div>
-          <PoolVolumeRows d={volume.data} />
+          <PoolVolumeRows d={volume.data} pending={volumeRowsPending(volume)} />
         </div></div>
 
         <div className="sec-title">Composition</div>

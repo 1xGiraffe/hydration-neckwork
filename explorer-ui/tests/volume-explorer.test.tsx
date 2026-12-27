@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AssetVolumeSection, PoolVolumeRows, TvlSection, VolumeTvlSection } from '../src/components/VolumeCharts'
 import { VENUE_COLOR, VENUE_LABEL, VENUE_ORDER } from '../src/components/volumeColors'
 import { asOfLabel, changeColor, fmtChange, fmtVolumeTvl, venueBands, volumeTipLabel } from '../src/utils/volume'
-import type { AssetVolume, PoolVolume } from '../src/api/volume'
+import { volumeRowsPending, type AssetVolume, type PoolVolume } from '../src/api/volume'
 
 // The asset/pool/platform volume surfaces: the venue palette, the formatters
 // every figure goes through, and the asset section's render contract (hidden
@@ -133,6 +133,18 @@ describe('PoolVolumeRows', () => {
     expect(html).toContain('4.20% fee APR')
     expect(html).toContain('97.5%')
     expect(html).toContain('396.0%')
+  })
+
+  it('holds its three rows while the first read is out, and no rows for a pool without an answer', () => {
+    const rows = (q: { isLoading: boolean; errorUpdateCount: number }) =>
+      renderToStaticMarkup(<div className="dl"><PoolVolumeRows d={undefined} pending={volumeRowsPending(q)} /></div>)
+    const waiting = rows({ isLoading: true, errorUpdateCount: 0 })
+    expect(waiting.match(/class="dt"/g)).toHaveLength(3)
+    expect(waiting.match(/class="dd mono"/g)).toHaveLength(3)
+    for (const label of ['Volume', 'Fees to LPs', 'Volume / TVL']) expect(waiting).toContain(`<div class="dt">${label}</div>`)
+    expect(rows({ isLoading: false, errorUpdateCount: 1 })).toBe('<div class="dl"></div>')
+    // A failed read that is asked again must not bring the rows back for its duration.
+    expect(rows({ isLoading: true, errorUpdateCount: 1 })).toBe('<div class="dl"></div>')
   })
 })
 

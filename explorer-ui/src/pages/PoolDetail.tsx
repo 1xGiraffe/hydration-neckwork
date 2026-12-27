@@ -12,7 +12,7 @@ import { ChartLegend, MultiLineChart, ShareBar, StackedAreaChart, type ShareSegm
 import { ActivityTable } from '../components/ActivityTable'
 import { useAssetColors } from '../utils/iconColor'
 import { PoolVolumeRows, PoolVolumeSection, TvlSection, VolumeTvlSection } from '../components/VolumeCharts'
-import { usePoolVolume, volumeApi } from '../api/volume'
+import { usePoolVolume, volumeApi, volumeRowsPending } from '../api/volume'
 import type { PegSourceInfo, PoolDetail as PoolDetailData } from '../types'
 import { useYields } from '../hooks/usePositions'
 import { PoolApr, PoolAprHover } from '../components/positions/PoolApr'
@@ -136,7 +136,7 @@ function PoolBody({ d, activity }: { d: PoolDetailData; activity: ReturnType<typ
           <div className="dd"><PoolAprHover y={yields.data?.omnipool[String(omniListing.assetId)] ?? null} label={`${omniListing.symbol} in the Omnipool`} omnipoolAsset={omniListing} />{' '}
             <span className="muted">· for providing {omniListing.symbol} to the Omnipool, with farm rewards at the full rate · <Link to={`${paths.asset(omniListing.assetId)}?tab=liquidity`} className="hash">Omnipool liquidity</Link></span></div>
         </>}
-        <PoolVolumeRows d={volume.data} />
+        <PoolVolumeRows d={volume.data} pending={volumeRowsPending(volume)} />
         {d.amplification != null && <>
           <div className="dt">Amplification</div>
           <div className="dd mono">{F.int(d.amplification.current)}

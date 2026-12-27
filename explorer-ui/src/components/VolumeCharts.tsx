@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { Fragment, useMemo, type ReactNode } from 'react'
 import { ChartLegend, StackedBarChart, type AreaSeries } from './HdxCharts'
 import { AreaChart, ChartCardSkeleton, F, Usd } from './ui'
 import { UNFILTERED_COLOR } from './activityColors'
@@ -243,9 +243,25 @@ export function VolumeTvlSection({ d, points: pointsProp, refine: refineProp, fe
   )
 }
 
-/** The `.dl` rows a pool page's header card carries: volume, fees to LPs, volume/TVL and the stableswap fee APR. */
-export function PoolVolumeRows({ d }: { d: PoolVolume | undefined }) {
-  if (!d) return null
+const ROW_BAR = <span className="sk-bar" style={{ width: '6ch' }} />
+
+/**
+ * The `.dl` rows a pool page's header card carries: volume, fees to LPs, volume/TVL and the stableswap fee APR.
+ * While `pending` they stand at their full height with bars for the figures, so the page below does not move when they arrive.
+ */
+export function PoolVolumeRows({ d, pending = false }: { d: PoolVolume | undefined; pending?: boolean }) {
+  if (!d) return !pending ? null : (
+    <>
+      {['Volume', 'Fees to LPs', 'Volume / TVL'].map(label => (
+        <Fragment key={label}>
+          <div className="dt">{label}</div>
+          <div className="dd mono" aria-hidden="true">{ROW_BAR} <span className="muted">24H</span>
+            <span style={{ marginLeft: 12 }}>{ROW_BAR} <span className="muted">7D</span></span>
+          </div>
+        </Fragment>
+      ))}
+    </>
+  )
   return (
     <>
       <div className="dt">Volume</div>
