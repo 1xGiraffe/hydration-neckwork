@@ -8,6 +8,7 @@ import {
 import { blocksPerHour } from '../src/services/blockTime.ts'
 
 const explorerSource = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
+const tables = readFileSync(new URL('../../clickhouse/schema/001_tables.sql', import.meta.url), 'utf8')
 
 // Timestamp-derived cutoff heights back the "24h"/"7d" windows so they track
 // wall-clock time as block production drifts (blocks now run ~5.6s, not the 6s
@@ -144,5 +145,16 @@ describe('explorer stats count isolation', () => {
     const listCounts = explorerSource.slice(explorerSource.indexOf('export async function getListCounts'))
     const transfersTotal = listCounts.slice(0, listCounts.indexOf('contracts: allContracts().length'))
     expect(transfersTotal).toContain("transferMovementsSql('1', false)")
+  })
+
+  // FINAL counts distinct rows only while a table's sort key is the row's identity.
+  it('counts the listed blocks and extrinsics by their own sort key', () => {
+    const at = explorerSource.indexOf('export async function getListCounts')
+    const body = explorerSource.slice(at, explorerSource.indexOf('\n}\n', at))
+    expect(body).toContain('SELECT toString(count()) AS c FROM price_data.raw_blocks FINAL`')
+    expect(body).toContain('SELECT toString(count()) AS c FROM price_data.raw_extrinsics FINAL WHERE signer.null = 0 OR effective_signer.null = 0`')
+    const ddl = (table: string) => tables.split('\n').find(line => line.startsWith(`CREATE TABLE IF NOT EXISTS price_data.${table} `)) ?? ''
+    expect(ddl('raw_blocks')).toMatch(/ENGINE = ReplacingMergeTree\(ingested_at\) .*ORDER BY block_height SETTINGS/)
+    expect(ddl('raw_extrinsics')).toMatch(/ENGINE = ReplacingMergeTree\(ingested_at\) .*ORDER BY \(block_height, extrinsic_index\) SETTINGS/)
   })
 })

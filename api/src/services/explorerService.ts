@@ -40096,8 +40096,11 @@ export async function getListCounts(): Promise<{ blocks: number; extrinsics: num
   return cached('explorer:counts', 60000, async () => {
     const q = async (sql: string) => Number((await (await client.query({ query: sql, format: 'JSONEachRow' })).json<{ c: string }>())[0]?.c ?? 0)
     const [blocks, extrinsics, events, transfers] = await Promise.all([
-      q(`SELECT toString(uniqExact(block_height)) AS c FROM price_data.raw_blocks`),
-      q(`SELECT toString(uniqExact((block_height, extrinsic_index))) AS c FROM price_data.raw_extrinsics WHERE coalesce(signer, effective_signer) IS NOT NULL`),
+      // The sort key of both tables is the row's identity, so FINAL is what makes the count
+      // distinct; a set of every identity would hold millions of keys. The null maps are
+      // named by hand: IS NOT NULL on the column itself reads its strings.
+      q(`SELECT toString(count()) AS c FROM price_data.raw_blocks FINAL`),
+      q(`SELECT toString(count()) AS c FROM price_data.raw_extrinsics FINAL WHERE signer.null = 0 OR effective_signer.null = 0`),
       // The two event totals stay plain counts: deduplicating 300M rows costs ~12s
       // per cold call, against an overcount of a couple of hundred replayed rows
       // (0.0001%) on a value that only sizes the pager.
