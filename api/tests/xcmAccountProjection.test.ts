@@ -90,8 +90,8 @@ describe('the account-scoped XCM readers use the account-first projection', () =
     // remote-pull withdrawal decode, the pre-migration inherent-context family read
     // (the hook-only walk projection cannot hold those rows), the asset surface, and
     // the NTT arrival candidates' global arm, the executed-send arm's global
-    // withdrawal decode, and the asset surface's reserve-transfer candidates (their
-    // join to the send event). One definition + eleven call sites — the hook-context
+    // withdrawal decode, the asset surface's reserve-transfer candidates (their
+    // join to the send event) and the barrier condition of the global candidate walks. One definition + eleven call sites — the hook-context
     // inbound deposit run moved to the block-first projection below.
     //
     // The executed-send decode names an event family with no asset, so this table's
@@ -100,7 +100,7 @@ describe('the account-scoped XCM readers use the account-first projection', () =
     // raw_events drags a whole granule of args_json in for every claimed block —
     // 898 MiB against 24.6 MiB for the same rows, and a cold DOT asset feed ran it
     // ~60 times. Rows are not the cost of this read; bytes are.
-    expect(occurrences(explorerService, 'xcmEventActivityTable(')).toBe(16)
+    expect(occurrences(explorerService, 'xcmEventActivityTable(')).toBe(17)
     expect(functionBody('xcmExecutedRowsForBlocks')).toContain('FROM ${xcmEventActivityTable()}')
     expect(functionBody('xcmExecutedRowsForBlocks')).not.toContain('FROM price_data.raw_events')
     expect(functionBody('xcmInRowsForBlocks')).not.toContain('xcmEventActivityByAccountTable')
@@ -201,9 +201,9 @@ describe('the account-scoped XCM readers use the account-first projection', () =
     expect(occurrences(explorerService, "event_name = 'MessageQueue.Processed'")).toBe(0)
     expect(occurrences(explorerService, "'XTokens.TransferredAssets','PolkadotXcm.Sent'")).toBe(0)
     expect(occurrences(explorerService, "name='XTokens.TransferredAssets'")).toBe(0)
-    // Exactly the barrier sites read the era-wide list: the two block decoders + the
-    // value-events gate, plus the definition itself.
-    expect(occurrences(explorerService, 'XCM_BARRIER_EVENTS_SQL')).toBe(4)
+    // Exactly the barrier sites read the era-wide list: the two block decoders, the
+    // candidates' barrier condition and the value-events gate, plus the definition itself.
+    expect(occurrences(explorerService, 'XCM_BARRIER_EVENTS_SQL')).toBe(5)
   })
 
   // The inbound deposit run is the one read that has to see a block's WHOLE run, so it can

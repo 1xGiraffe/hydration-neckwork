@@ -15870,6 +15870,15 @@ const MESSAGE_QUEUE_MIGRATION_BLOCK = 5_433_625
 // them; MessageQueue.Processed stays hook-only (its rare extrinsic-context
 // occurrences — ServiceQueues calls — were deliberately excluded before this).
 const XCM_BARRIER_CONTEXT_SQL = `(extrinsic_index IS NULL OR event_name != 'MessageQueue.Processed')`
+// The candidate legs of a global or per-asset walk, held to the execution contexts under
+// `pageBound` that ran an inbound message: a leg pairs only with a barrier of its own
+// block and context, so every other hook-context deposit or withdrawal (DCA, staking,
+// payouts) decodes to nothing. The bound names whole blocks, so a leg and its barrier are
+// always on the same side of it. An account's own candidates are few and stated without it.
+export const inBarrierContextSql = (pageBound: string): string =>
+  `AND (block_height, ifNull(extrinsic_index, 4294967295)) IN (
+     SELECT block_height, ifNull(extrinsic_index, 4294967295) FROM ${xcmEventActivityTable()}
+     WHERE (${pageBound}) AND event_name IN (${XCM_BARRIER_EVENTS_SQL}) AND ${XCM_BARRIER_CONTEXT_SQL})`
 // Three of a barrier's fields are read — success, the message topic id, and the origin
 // network — and `weightUsed`, which none of them reads, is about half the payload.
 // Extract the three in SQL: the barrier is read for every block of every XCM page
@@ -16491,6 +16500,7 @@ async function getRecentXcmOutRemote(limit: number, from?: string, to?: string, 
                   ${candidateValue.joinSql}
                   WHERE ${pageBound}
                     AND event_name = 'Currencies.Withdrawn' AND (extrinsic_index IS NULL OR block_height < ${MESSAGE_QUEUE_MIGRATION_BLOCK})
+                    ${inBarrierContextSql(pageBound)}
                     AND NOT match(${candidateWho}, '${RESERVED_ACCOUNT_RE.source}')
                     ${candidateToken} ${candidateValue.predicateSql}
                   ORDER BY block_height DESC, event_index DESC LIMIT {limit:UInt32}`,
@@ -16852,6 +16862,7 @@ async function getRecentXcmIn(limit: number, from?: string, to?: string, account
                   ${candidateValue.joinSql}
                   WHERE ${pageBound}
                     AND event_name IN (${sqlEventNameList(XCM_IN_DEPOSIT_EVENTS)}) AND (extrinsic_index IS NULL OR block_height < ${MESSAGE_QUEUE_MIGRATION_BLOCK})
+                    ${inBarrierContextSql(pageBound)}
                     AND NOT match(${candidateWho}, '${RESERVED_ACCOUNT_RE.source}')
                     ${candidateToken} ${candidateValue.predicateSql}
                   ORDER BY block_height DESC, event_index DESC LIMIT {limit:UInt32}`,
@@ -26716,6 +26727,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
                   ${xcmInValueFilter.joinSql}
                   WHERE ${pageBound}
                     AND event_name IN ('Currencies.Deposited','Tokens.Deposited') AND extrinsic_index IS NULL
+                    ${inBarrierContextSql(pageBound)}
                     AND asset_id = {assetId:UInt32}
                     AND NOT match(who, '${RESERVED_ACCOUNT_RE.source}')
                     ${xcmInValueFilter.predicateSql}
