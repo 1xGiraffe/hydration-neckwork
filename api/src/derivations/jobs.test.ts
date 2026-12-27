@@ -31,8 +31,13 @@ import {
   keptTradeRowsSql,
   runAccountTradeVolume,
   ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE,
+  ASSET_VOLUME_HOURLY_FOLD,
+  PAIR_VOLUME_5MIN_FOLD,
   POOL_SWAP_HOURLY_FOLD,
   POOL_VOLUME_HOURLY_FOLD,
+  ROUTED_VOLUME_HOURLY_FOLD,
+  pairRouteStaleHoursSql,
+  staleBucketsSql,
   PRICED_FLOOR_SQL,
   REVENUE_EVENT_STREAMS_INSERTED,
   REVENUE_HOUR_WATERMARKS_TABLE,
@@ -363,7 +368,7 @@ describe('accountTradeVolumeStaleBucketsSql', () => {
   it('re-values a bucket whose registry fingerprint moved, the v3 inputs included where it holds direct v3 swaps', () => {
     expect(sql).toContain(`SELECT a, ${valuationRegistryFingerprintSql('a')} AS h`)
     expect(sql).toContain('groupUniqArrayArray(assets) AS bucket_assets')
-    const current = 'bitXor(fp.fp, if(src.v3 = 1, (SELECT fp FROM v3_inputs), toUInt64(0)))'
+    const current = 'bitXor(src.fp, if(src.v3 = 1, (SELECT fp FROM v3_inputs), toUInt64(0)))'
     expect(sql).toContain(`toString(${current}) AS fingerprint`)
     expect(sql).toContain(`OR der.fp_min != ${current} OR der.fp_max != ${current}`)
     expect(sql).toContain('FROM price_data.uniswap_v3_pools')
@@ -660,7 +665,7 @@ describe('revenueEventsStaleHoursSql', () => {
     expect(flat).toContain('LEFT JOIN reserve_inputs AS ai ON ai.a = x.a')
     expect(flat).toContain('FROM price_data.atoken_reserve_map FINAL')
     expect(flat).toContain('FROM price_data.atoken_scaled_anchor AS x FINAL')
-    const current = 'bitXor(fp.fp, bitXor((SELECT fp FROM internal_payers), if(src.v3 = 1, (SELECT fp FROM v3_revenue_inputs), toUInt64(0))))'
+    const current = 'bitXor(src.fp, bitXor((SELECT fp FROM internal_payers), if(src.v3 = 1, (SELECT fp FROM v3_revenue_inputs), toUInt64(0))))'
     expect(sql).toContain(`toString(${current}) AS fingerprint`)
     expect(sql).toContain(`OR der.fp_min != ${current} OR der.fp_max != ${current}`)
     expect(flat).toContain('FROM price_data.account_tags FINAL')
@@ -971,10 +976,47 @@ describe('hourlyFoldStaleHoursSql', () => {
     const valuedNow = hourlyFoldStaleHoursSql(POOL_VOLUME_HOURLY_FOLD)
     expect(valuedNow).toContain(`SELECT a, ${valuationRegistryFingerprintSql('a')} AS h`)
     expect(valued).toContain('groupUniqArrayArray(assets) AS bucket_assets')
-    expect(valued).toContain('groupBitXor(f.h) AS fp')
-    expect(valued).toContain('OR der.fp_min != fp.fp OR der.fp_max != fp.fp')
+    expect(valued).toContain('OR der.fp_min != src.fp OR der.fp_max != src.fp')
     expect(raw).not.toContain('registry_fp')
     expect(raw).toContain('toUInt64(0) AS fp')
+  })
+})
+
+// A fingerprint computed another way than the stored one marks every bucket stale and
+// rebuilds all history; one that misses an asset leaves its buckets stale unnoticed.
+describe('staleBucketsSql fingerprints', () => {
+  const valued: Array<[string, () => string, string[]]> = [
+    ['pool_volume_hourly', () => hourlyFoldStaleHoursSql(POOL_VOLUME_HOURLY_FOLD), [POOL_SWAP_HOUR_WATERMARKS_TABLE]],
+    ['asset_volume_hourly', () => hourlyFoldStaleHoursSql(ASSET_VOLUME_HOURLY_FOLD), [POOL_SWAP_HOUR_WATERMARKS_TABLE]],
+    ['routed_volume_hourly', () => hourlyFoldStaleHoursSql(ROUTED_VOLUME_HOURLY_FOLD), [POOL_SWAP_HOUR_WATERMARKS_TABLE]],
+    ['pair_volume_5min', () => hourlyFoldStaleHoursSql(PAIR_VOLUME_5MIN_FOLD), [POOL_SWAP_HOUR_WATERMARKS_TABLE]],
+    ['account_trade_volume', () => accountTradeVolumeStaleBucketsSql(), [ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE]],
+    ['revenue_events', () => revenueEventsStaleHoursSql(), [REVENUE_HOUR_WATERMARKS_TABLE, POOL_SWAP_HOUR_WATERMARKS_TABLE]],
+  ]
+
+  it.each(valued)('%s looks an asset\'s hash up in one array of (asset, hash) pairs', (_model, build) => {
+    const flat = build().replace(/\s+/g, ' ')
+    // Two arrays from two reads may list the assets in different orders, pairing an asset with another's hash.
+    expect(flat.match(/groupArray\(/g)).toHaveLength(1)
+    expect(flat).toContain('(SELECT arraySort(groupArray((a, h))) FROM (')
+    expect(flat).toContain("arrayReduce('groupBitXor', arrayMap(x -> transform(x, asset_fps.1, asset_fps.2, toUInt64(0)), bucket_assets)) AS fp FROM src) AS src")
+  })
+
+  it.each(valued)('%s hashes the assets of every table its buckets\' asset sets come from', (_model, build, sources) => {
+    const flat = build().replace(/\s+/g, ' ')
+    expect(flat).toContain(`(SELECT DISTINCT a FROM (${sources.map(t => `SELECT arrayJoin(assets) AS a FROM ${t}`).join(' UNION ALL ')}))`)
+    const read = [...flat.matchAll(/groupUniqArrayArray\(assets\).*?FROM (price_data\.\w+)/g)].map(m => m[1])
+    expect(new Set(read)).toEqual(new Set(sources))
+  })
+
+  it('computes the source buckets once', () => {
+    for (const build of [...valued.map(v => v[1]), () => hourlyFoldStaleHoursSql(POOL_SWAP_HOURLY_FOLD), () => pairRouteStaleHoursSql({ fees: [], levels: [] }), xykTotalSharesStalePoolsSql]) {
+      expect(build().match(/\bFROM src\b/g)).toHaveLength(1)
+    }
+  })
+
+  it('refuses a valued fold that names no asset source', () => {
+    expect(() => staleBucketsSql({ with: 'src AS (SELECT 1)', derived: 'SELECT 1', valued: true, gate: '1' })).toThrow()
   })
 })
 

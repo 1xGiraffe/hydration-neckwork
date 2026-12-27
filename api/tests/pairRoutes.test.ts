@@ -707,7 +707,7 @@ describe('the fold\'s staleness', () => {
     expect(pairRouteFeesSql()).toMatch(/argMax\(amount, ingested_at\) AS amount[\s\S]*GROUP BY pool_key, block_height, event_index, leg_kind, leg_index/)
   })
   it('compares each hour\'s stored rule fingerprint with the rule in force for it, scoped by venue', () => {
-    expect(sql).toMatch(/der\.fp_min != fp\.fp OR der\.fp_max != fp\.fp/)
+    expect(sql).toMatch(/der\.fp_min != src\.fp OR der\.fp_max != src\.fp/)
     expect(sql).toMatch(/tupleElement\(max\(der_rule\), 2\) AS fp_min/)
     expect(sql).toContain(`cityHash64('pair-route:v3', toUInt64(1))`)
     expect(sql).toContain(`cityHash64('pair-route:omni-slip', toUInt64(1))`)

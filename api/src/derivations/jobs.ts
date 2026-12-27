@@ -311,6 +311,8 @@ export interface StaleBucketsSpec {
   /** One row per bucket the fold holds: `bucket`, `n`, `der_computed` and, valued, `fp_min`/`fp_max`. */
   derived: string
   valued: boolean
+  /** For a valued fold: the watermark tables whose `assets` columns `src` builds `bucket_assets` from. */
+  assetSources?: readonly string[]
   /** A UInt64 expression XOR-ed into a bucket's fingerprint: inputs outside its asset set. */
   fingerprintExtra?: string
   /**
@@ -334,36 +336,35 @@ export interface StaleBucketsSpec {
 
 /** The buckets a fold must recompute this cycle, oldest first (the rules are the section note's). */
 export function staleBucketsSql(spec: StaleBucketsSpec): string {
-  // The registry fingerprint is hashed once per distinct asset and XOR-ed per
-  // bucket, rather than re-hashed for every (bucket, asset) pair.
+  // ClickHouse computes a CTE again at every mention, so `src` is mentioned once: a
+  // bucket's fingerprint is worked out on its row. The registry fingerprint is hashed
+  // once per distinct asset, over the watermarks' own asset lists, and XOR-ed per
+  // bucket. asset_fps is ONE sorted array of (asset, hash) pairs: two arrays read
+  // separately need not list the assets in the same order, which would pair an asset
+  // with another's hash and mark every bucket stale.
+  if (spec.valued && !spec.assetSources?.length) throw new Error('a valued fold names its asset sources')
+  const assets = (spec.assetSources ?? []).map(t => `SELECT arrayJoin(assets) AS a FROM ${t}`).join(' UNION ALL ')
   const assetFp = spec.assetInputs
     ? `SELECT x.a AS a, bitXor(${valuationRegistryFingerprintSql('x.a')}, ai.fp) AS h
-      FROM (SELECT DISTINCT arrayJoin(bucket_assets) AS a FROM src) AS x
+      FROM (SELECT DISTINCT a FROM (${assets})) AS x
       LEFT JOIN ${spec.assetInputs} AS ai ON ai.a = x.a`
     : `SELECT a, ${valuationRegistryFingerprintSql('a')} AS h
-      FROM (SELECT DISTINCT arrayJoin(bucket_assets) AS a FROM src)`
-  const fingerprint = spec.valued
-    ? `,
-    asset_fp AS (
+      FROM (SELECT DISTINCT a FROM (${assets}))`
+  const assetFps = spec.valued ? `,
+    (SELECT arraySort(groupArray((a, h))) FROM (
       ${assetFp}
-    ),
-    bucket_fp AS (
-      SELECT s.bucket AS bucket, groupBitXor(f.h) AS fp
-      FROM (SELECT bucket, arrayJoin(bucket_assets) AS a FROM src) AS s
-      INNER JOIN asset_fp AS f ON f.a = s.a
-      GROUP BY s.bucket
-    )`
-    : `,
-    bucket_fp AS (SELECT bucket, toUInt64(${spec.bucketFingerprint ?? '0'}) AS fp FROM src)`
-  const current = spec.fingerprintExtra ? `bitXor(fp.fp, ${spec.fingerprintExtra})` : 'fp.fp'
+    )) AS asset_fps` : ''
+  const bucketFp = spec.valued
+    ? `arrayReduce('groupBitXor', arrayMap(x -> transform(x, asset_fps.1, asset_fps.2, toUInt64(0)), bucket_assets))`
+    : `toUInt64(${spec.bucketFingerprint ?? '0'})`
+  const current = spec.fingerprintExtra ? `bitXor(src.fp, ${spec.fingerprintExtra})` : 'src.fp'
   const fingerprintMoved = spec.valued || spec.bucketFingerprint ? `\n         OR der.fp_min != ${current} OR der.fp_max != ${current}` : ''
   return `
-    WITH ${spec.with}${fingerprint}
+    WITH ${spec.with}${assetFps}
     SELECT toString(src.bucket) AS bucket, toString(src.src_ingest) AS src_ingest, toString(${current}) AS fingerprint,
            der.n = 0 AS empty,
            src.src_ingest <= now() - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND AS settled${spec.columns ? `,\n           ${spec.columns}` : ''}
-    FROM src
-    LEFT JOIN bucket_fp AS fp ON fp.bucket = src.bucket
+    FROM (SELECT *, ${bucketFp} AS fp FROM src) AS src
     LEFT JOIN (${spec.derived}) AS der ON der.bucket = src.bucket
     -- ClickHouse LEFT JOINs fill a miss with type defaults (this client leaves
     -- join_use_nulls off), so a bucket the fold holds nothing for has n = 0 and an
@@ -562,6 +563,7 @@ export function hourlyFoldStaleHoursSql(fold: HourlyFold): string {
       WHERE ${fold.heldRows}` : ''}
       GROUP BY hour`,
     valued: fold.valued,
+    assetSources: [fold.watermarks],
     gate: fold.valued ? 'src.bucket < cut AND src.bucket >= floor' : 'src.bucket < cut',
   })
 }
@@ -794,6 +796,7 @@ export function accountTradeVolumeStaleBucketsSql(table = ACCOUNT_TRADE_VOLUME_T
       FROM ${table}
       GROUP BY bucket`,
     valued: true,
+    assetSources: [ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE],
     fingerprintExtra: `if(src.v3 = 1, (SELECT fp FROM v3_inputs), toUInt64(0))`,
     gate: 'src.src_min_ts >= priced_from AND priced_to >= src.src_maxb',
     columns: 'toString(src.src_min_ts) AS src_min_ts, toString(src.src_max_ts) AS src_max_ts',
@@ -1689,6 +1692,7 @@ export function revenueEventsStaleHoursSql(table = REVENUE_EVENTS_TABLE): string
       FROM ${table}
       GROUP BY bucket`,
     valued: true,
+    assetSources: [REVENUE_HOUR_WATERMARKS_TABLE, POOL_SWAP_HOUR_WATERMARKS_TABLE],
     assetInputs: 'reserve_inputs',
     fingerprintExtra: 'bitXor((SELECT fp FROM internal_payers), if(src.v3 = 1, (SELECT fp FROM v3_revenue_inputs), toUInt64(0)))',
     // A held hour waits until settled, so it is recomputed ONCE per change rather than once
