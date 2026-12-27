@@ -5,7 +5,9 @@ import {
 } from '../src/services/userListService.ts'
 import { listDetailResponse } from '../src/routes/user.ts'
 import { resolveActivityTarget } from '../src/notifications/ruleTargets.ts'
-import { externalChainRef } from '../src/services/explorerService.ts'
+import { externalChainRef, zecOnward, type ActivityRow } from '../src/services/explorerService.ts'
+import { swapSend } from '../src/services/contractSends.ts'
+import { base58Check } from '../src/services/nearBridge.ts'
 import { foreignMemberRef, parseForeignAddress } from '../src/services/foreignAddress.ts'
 import { hydrationAddress } from '../src/services/omniwatchIdentity.ts'
 import { fakeClient, insertedRows } from './helpers/userFakes.ts'
@@ -14,13 +16,26 @@ const OWNER = '0x' + 'aa'.repeat(32)
 const LOCAL = '0x' + '11'.repeat(32)
 const SS58 = '15DajYeqgb4ADkb8scVCcNaXjfM1SV9PLvqjNDkpH6kBDRLZ'
 const SOL = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'
+const NEAR_KEY = 'c3'.repeat(32)
+const ZEC = base58Check(Buffer.from('1cb8' + '7e'.repeat(20), 'hex'))
 const SUI = '0x6a07fa01f106d6b4822007ab2f47270bbf31ee446db302d049b4615c46f01c7d'
 
-describe('an address on Solana or Sui', () => {
+describe('an address on another chain', () => {
   it('is named by its chain: Solana bare, Sui by its prefix', () => {
     expect(parseForeignAddress(SOL)?.id).toBe(`solana:${SOL}`)
     expect(parseForeignAddress(`solana:${SOL}`)?.id).toBe(`solana:${SOL}`)
     expect(parseForeignAddress(`SUI:${SUI.toUpperCase().replace('0X', '0x')}`)?.id).toBe(`sui:${SUI}`)
+  })
+
+  it('is a NEAR account by its name or its key, and a transparent Zcash address', () => {
+    expect(parseForeignAddress('Alice.near')?.id).toBe('near:alice.near')
+    expect(parseForeignAddress(NEAR_KEY)?.id).toBe(`near:${NEAR_KEY}`)
+    expect(parseForeignAddress('near:alice.sweat')?.id).toBe('near:alice.sweat')
+    expect(parseForeignAddress(ZEC)?.id).toBe(`zcash:${ZEC}`)
+    expect(foreignMemberRef(`near:${NEAR_KEY}`)).toMatchObject({ address: NEAR_KEY, foreign: { chain: 'NEAR', url: `https://nearblocks.io/address/${NEAR_KEY}` } })
+    expect(foreignMemberRef(`zcash:${ZEC}`)).toMatchObject({ address: ZEC, foreign: { chain: 'Zcash', url: `https://blockchair.com/zcash/address/${ZEC}` } })
+    for (const text of ['alice.sweat', 'alice', 'a..near', '.near', 'al ice.near', `${'a'.repeat(60)}.near`, `${ZEC.slice(0, -1)}${ZEC.endsWith('a') ? 'b' : 'a'}`, 'near:', `zcash:${SOL}`])
+      expect(parseForeignAddress(text)).toBeNull()
   })
 
   it('is never read from a Hydration address, a bare 32-byte key or a malformed text', () => {
@@ -29,10 +44,13 @@ describe('an address on Solana or Sui', () => {
   })
 
   it('has the id a cross-chain transfer names its far end by', () => {
-    const bytes = parseForeignAddress(SOL)!.bytes
+    const bytes = parseForeignAddress(SOL)!.seed
     expect(externalChainRef('solana:101', bytes)?.account?.tagKey).toBe(`solana:${SOL}`)
     expect(externalChainRef('sui:0x35834a8a', SUI)?.account?.tagKey).toBe(`sui:${SUI}`)
     expect(externalChainRef('polkadot:1000', SUI)?.account?.tagKey).toBeUndefined()
+    expect(zecOnward({ zcashAddress: ZEC }).account?.tagKey).toBe(`zcash:${ZEC}`)
+    const swap = { type: 'xcswap', who: { accountId: LOCAL }, xcswapDestChainName: 'NEAR', xcswapRecipient: 'alice.near', xcswapRecipientTagKey: 'near:alice.near' } as ActivityRow
+    expect(swapSend(swap, LOCAL)?.onward.account?.tagKey).toBe('near:alice.near')
   })
 })
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { base58Check } from '../src/services/nearBridge.ts'
 import { decodeXcswapTerms } from '../src/services/xcswapTerms.ts'
 import { intentOrderKey, settlementsFromTrade, type SwapTradeResponse } from '../src/services/xcswapSettlements.ts'
 import {
@@ -44,6 +45,12 @@ describe('an intent-placed order as a row', () => {
       xcswapRecipient: 'bc1q4ezg3rdnu5wkkn5lypragrdrqpf26laz3vph63',
     })
     expect(row).not.toHaveProperty('xcswapMaxRelayFee')
+  })
+  it('names its recipient as a user tag would, on a chain tags can hold', () => {
+    const settled = { status: 'SUCCESS', destinationAsset: 'nep141:zec.omft.near', destinationChain: 'zec', recipient: null } as unknown as Parameters<typeof xcswapRowFromOrder>[2]
+    const t1 = base58Check(Buffer.from('1cb8' + '7e'.repeat(20), 'hex'))
+    expect(xcswapRowFromOrder(order, new Map(), null).xcswapRecipientTagKey).toBeNull()
+    expect(xcswapRowFromOrder({ ...order, terms: null } as unknown as typeof order, new Map(), { ...settled!, recipient: t1 }).xcswapRecipientTagKey).toBe(`zcash:${t1}`)
   })
   it('names no sold asset it could not resolve', () => {
     const row = xcswapRowFromOrder({ ...order, asset_in: null }, new Map(), null)

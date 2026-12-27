@@ -54,7 +54,7 @@ import { locateVenuePage, poolVenueForScope, venueKeysUnionSql, venueLiquidityEv
 import { identityForAccount, searchIdentitiesByDisplay, type AccountIdentity } from './identityService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress, reservedH160AccountId, evmAddressOfAccount, type NormalizedAddress } from './addressIdentity.ts'
 import { accountIcon, emojisMatchingName, emojiNameFor, parseSuffixEmojiQuery } from './omniwatchIdentity.ts'
-import { foreignMemberId } from './foreignAddress.ts'
+import { foreignMemberId, parseForeignAddress } from './foreignAddress.ts'
 import { encodeAddress, base58Encode } from '@polkadot/util-crypto'
 import { hexToU8a } from '@polkadot/util'
 import { proxyInfoFor, multisigCompositionFor, multisigMembershipsFor, pendingMultisigOps, threshold1OpsFor, type ProxyRelation, type PendingMultisigOp } from './proxyMultisigService.ts'
@@ -10173,6 +10173,13 @@ export function xcswapRowFromOrder(
   }
 }
 
+// The chains a user tag can hold a swap's recipient on, by the 1Click registry's name for each.
+const SWAP_TAG_CHAINS: Record<string, string> = { near: 'near', zec: 'zcash', sol: 'solana', sui: 'sui' }
+function swapRecipientTagKey(chain: string | null, recipient: string): string | null {
+  const name = chain ? SWAP_TAG_CHAINS[chain] : undefined
+  return name ? parseForeignAddress(`${name}:${recipient}`)?.id ?? null : null
+}
+
 // The half of a cross-chain swap row the 1Click settlement states, in the row's own
 // field order. Settles after the order's block, so a served page restates it from the
 // current snapshot (refreshSettlingAnnotations) as well as the build stating it once.
@@ -10208,6 +10215,7 @@ function xcswapSettlementFields(settlement: XcswapSettlement | null, terms?: { d
     xcswapDestAmountUsd: settlement?.amountOutUsd ?? null,
     xcswapPayout: settlement?.sharedPayout ?? null,
     xcswapRecipient: recipient,
+    xcswapRecipientTagKey: recipient ? swapRecipientTagKey(settlement?.destinationChain ?? dest?.chain ?? null, recipient) : null,
     xcswapDestTxHash: settlement?.destinationTxHash ?? null,
     xcswapRefundReason: settlement?.refundReason ?? null,
   }
@@ -13637,6 +13645,8 @@ export interface ActivityRow {
   xcswapPayout?: { amount: string; orders: number } | null
   /** Recipient in the destination chain's own address format, never an SS58/H160. */
   xcswapRecipient?: string | null
+  /** The id a user tag holds that recipient under, on a chain tags can hold (foreignAddress.ts). */
+  xcswapRecipientTagKey?: string | null
   xcswapDestTxHash?: string | null
   xcswapRefundReason?: string | null
   /** The trade an intent-placed order belongs to; every order of a DCA intent names the same one. */
@@ -13672,7 +13682,7 @@ export interface ActivityRow {
     tag?: { id: string; name: string; color: string; icon: string; memberCount?: number } | null
     identity?: { display: string; verified: boolean } | null
     profile?: { name: string; avatarVersion: number } | null
-    // On Solana and Sui: the id a user tag holds this address under (foreignAddress.ts).
+    // On Solana, Sui, NEAR and Zcash: the id a user tag holds this address under (foreignAddress.ts).
     tagKey?: string
     // A far end the chain names no address for, said in words instead (a Zcash
     // deposit spent from a shielded balance: "shielded sender"). Shown in place of
@@ -17832,7 +17842,7 @@ export function nttSendRow(
 
 export const zecOnward = (w: Pick<ZecWithdrawal, 'zcashAddress'>): OnwardLeg => ({
   contract: accountRef(h160AccountId(ZEC_GATEWAY)), chain: 'Zcash',
-  account: farAccountRef({ address: w.zcashAddress, url: `${XC_DESTINATIONS.find(d => d.platform === 'zec')!.explorerAccountBase}${w.zcashAddress}` }),
+  account: farAccountRef({ address: w.zcashAddress, url: `${XC_DESTINATIONS.find(d => d.platform === 'zec')!.explorerAccountBase}${w.zcashAddress}` }, farTagKey('Zcash', w.zcashAddress)),
 })
 
 // Every send the ZEC gateway made, for the pages of the people who made them: the send's
@@ -17907,9 +17917,10 @@ export function nttArrivalRow(leg: NttLeg, entry: NttExtrinsicLogs | undefined, 
 // logs name a NEAR account only by its sha256, and an arrival's VAA only by the contract
 // that called the manager. Read from an in-memory index — a miss schedules its sync and
 // leaves the row chain-only until a later request.
-export function farAccountRef(account: FarAccount): NonNullable<ActivityRow['destAccount']> {
-  return { kind: 'AccountId32', accountId: '', raw: '', address: account.address, subscanUrl: account.url, ...(account.label ? { label: account.label } : {}) }
+export function farAccountRef(account: FarAccount, tagKey?: string): NonNullable<ActivityRow['destAccount']> {
+  return { kind: 'AccountId32', accountId: '', raw: '', address: account.address, subscanUrl: account.url, ...(account.label ? { label: account.label } : tagKey ? { tagKey } : {}) }
 }
+const farTagKey = (chain: 'NEAR' | 'Zcash', address: string): string | undefined => parseForeignAddress(`${chain}:${address}`)?.id
 export function applyNearDestination(row: ActivityRow, sent: NttTransferSent): void {
   if (sent.recipientChain !== NEAR_WORMHOLE_CHAIN_ID || (row.destAccount && row.destTxUrl)) return
   const found = nearSendDestination(sent.recipient, sent.amount, row.messageId)
@@ -17918,7 +17929,7 @@ export function applyNearDestination(row: ActivityRow, sent: NttTransferSent): v
   const implicit = found ? null : nearRecipientFromRefund(sent.recipient, sent.refundAddress)
   const account = found?.account ?? (implicit ? { address: implicit, url: nearAccountUrl(implicit) } : null)
   if (!account) return
-  row.destAccount ??= farAccountRef(account)
+  row.destAccount ??= farAccountRef(account, farTagKey('NEAR', account.address))
   if (found?.txUrl) row.destTxUrl = found.txUrl
 }
 export function applyNearOrigin(row: ActivityRow): void {
@@ -17929,7 +17940,7 @@ export function applyNearOrigin(row: ActivityRow): void {
   if (!origin) return
   row.fromChain = origin.chain
   row.fromParachainId = null
-  if (origin.account) row.fromAccount = farAccountRef(origin.account)
+  if (origin.account) row.fromAccount = farAccountRef(origin.account, farTagKey(origin.chain, origin.account.address))
   row.fromTxUrl = origin.txUrl
 }
 

@@ -28,7 +28,7 @@ export function swapSend(row: ActivityRow, contract: string): ContractSend | nul
     who: row.who,
     onward: {
       contract: accountRef(contract), chain: row.xcswapDestChainName ?? null,
-      account: row.xcswapRecipient ? farAccountRef({ address: row.xcswapRecipient, url: row.xcswapRecipientUrl ?? null }) : null,
+      account: row.xcswapRecipient ? farAccountRef({ address: row.xcswapRecipient, url: row.xcswapRecipientUrl ?? null }, row.xcswapRecipientTagKey ?? undefined) : null,
       status: row.xcswapStatus ?? null,
     },
   }
