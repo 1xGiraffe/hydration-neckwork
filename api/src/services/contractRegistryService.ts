@@ -5,6 +5,7 @@ import { substrateAllKeys, substrateStorageBatch, substrateStorageBatchResults }
 import { loadPinnedSubstrateBlock } from './pinnedBlock.ts'
 import { RareEventLedger, type RareEventRow } from './rareEventLedger.ts'
 import { blake2128Concat } from './chainPrimitives.ts'
+import { asJob } from './runningJobs.ts'
 
 // EVM smart-contract registry.
 //
@@ -719,7 +720,7 @@ export function loadContractRegistry(): Promise<void> {
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 export function startContractRegistryRefresh(intervalMs = 5 * 60_000): void {
   if (refreshTimer) return
-  refreshTimer = setInterval(() => { void loadContractRegistry().catch(() => {}) }, intervalMs)
+  refreshTimer = setInterval(() => { void asJob('contract-registry', () => loadContractRegistry()).catch(() => {}) }, intervalMs)
   refreshTimer.unref()
 }
 export function stopContractRegistryRefresh(): void {

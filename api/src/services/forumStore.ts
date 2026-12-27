@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ClickHouseClient } from '../db/client.ts'
+import { asJob } from './runningJobs.ts'
 
 // The governance forum's in-process snapshot (forum_* tables, 021_forum.sql).
 //
@@ -290,7 +291,7 @@ export function refreshForumStore(): Promise<void> {
 
 export function startForumStoreRefresh(intervalMs = FORUM_REFRESH_MS): void {
   if (timer) return
-  timer = setInterval(() => { refreshForumStore().catch(err => console.warn('[forum] snapshot refresh failed; serving the previous one', err instanceof Error ? err.message : err)) }, intervalMs)
+  timer = setInterval(() => { asJob('forum', () => refreshForumStore()).catch(err => console.warn('[forum] snapshot refresh failed; serving the previous one', err instanceof Error ? err.message : err)) }, intervalMs)
   timer.unref()
 }
 

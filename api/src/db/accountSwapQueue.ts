@@ -1,5 +1,6 @@
 import { createLongOpClickHouseClient, type ClickHouseClient } from './client.ts'
 import { onBehalfActorsFor } from '../services/onBehalfActors.ts'
+import { asJob } from '../services/runningJobs.ts'
 
 export interface AccountSwapQueueRow {
   queued_at: string
@@ -428,7 +429,7 @@ export function startAccountSwapActivityQueueDrain(): void {
     if (drainRunning) return
     drainRunning = true
     try {
-      await work()
+      await asJob('account-swaps', work)
     } catch (error) {
       console.error('[API] account swap queue drain failed', error)
     } finally {

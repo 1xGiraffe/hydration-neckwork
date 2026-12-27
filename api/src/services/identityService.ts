@@ -1,4 +1,5 @@
 import type { ClickHouseClient } from '../db/client.ts'
+import { asJob } from './runningJobs.ts'
 
 // On-chain identities snapshotted into price_data.account_identities from the
 // Identity pallet of Hydration and of every other configured chain (the Polkadot
@@ -84,7 +85,7 @@ function ownRegistration(r: { display: string; email: string; web: string; twitt
 
 export function loadIdentities(): Promise<void> {
   if (loadInflight) return loadInflight
-  const request = loadIdentitiesUncached().finally(() => {
+  const request = asJob('identities', loadIdentitiesUncached).finally(() => {
     if (loadInflight === request) loadInflight = null
   })
   loadInflight = request

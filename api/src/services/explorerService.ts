@@ -109,6 +109,7 @@ import { BIL_ACTIONS, BIL_ACTION_SLUGS, BIL_ASSET_ID, BIL_CONTRACTS, BIL_HOLLAR_
 import { resolveBridgeMarkers } from './valueEventBridges.ts'
 import { TREASURY_POT, XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, liquidityLegAssetIds, matchLiquidityAmounts, missingLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg } from './liquidityLegs.ts'
 import { HOLLAR_ASSET_ID as JUICER_HOLLAR_ASSET_ID, JUICER_ACTION_SLUGS, JUICER_CONTRACTS, LOOP_INTENT_ENTRY, PRIME_ASSET_ID, JUICER_ACTION_TOPIC, JUICER_SUBLOOP, JUICER_TOPIC, JUICER_VAULTS, decodeJuicerLog, isJuicerSynthetic, juicerVaultByAddress, type JuicerAction, type JuicerEvent, type JuicerLogRow } from './juicer.ts'
+import { asJob } from './runningJobs.ts'
 export { XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, matchLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg }
 
 let client: ClickHouseClient
@@ -325,7 +326,7 @@ export async function pollNewEvmBindings(): Promise<void> {
 
 export function loadEvmBindings(): Promise<void> {
   if (evmBindingsInflight) return evmBindingsInflight
-  const request = loadEvmBindingsUncached().finally(() => {
+  const request = asJob('evm-bindings', loadEvmBindingsUncached).finally(() => {
     if (evmBindingsInflight === request) evmBindingsInflight = null
   })
   evmBindingsInflight = request
@@ -7713,7 +7714,7 @@ async function refreshMoneyMarketAccountValuesUncached(): Promise<'republished' 
 
 export function refreshMoneyMarketAccountValues(): Promise<'republished' | 'unchanged'> {
   if (moneyMarketAccountValuesRefreshInflight) return moneyMarketAccountValuesRefreshInflight
-  const request = refreshMoneyMarketAccountValuesUncached().finally(() => {
+  const request = asJob('money-market-values', refreshMoneyMarketAccountValuesUncached).finally(() => {
     if (moneyMarketAccountValuesRefreshInflight===request) moneyMarketAccountValuesRefreshInflight=null
   })
   moneyMarketAccountValuesRefreshInflight=request
@@ -8725,7 +8726,7 @@ async function refreshOmnipoolAccountClaimsUncached(): Promise<'republished' | '
 
 export function refreshOmnipoolAccountClaims(): Promise<'republished' | 'unchanged'> {
   if (omnipoolAccountClaimsRefreshInflight) return omnipoolAccountClaimsRefreshInflight
-  const request = refreshOmnipoolAccountClaimsUncached().finally(() => {
+  const request = asJob('omnipool-claims', refreshOmnipoolAccountClaimsUncached).finally(() => {
     if (omnipoolAccountClaimsRefreshInflight === request) omnipoolAccountClaimsRefreshInflight = null
   })
   omnipoolAccountClaimsRefreshInflight = request
@@ -36442,7 +36443,7 @@ export function startFoldActivitySweep(): void {
   if (foldSweepTimer) return
   const tick = async (): Promise<void> => {
     let worked = false
-    try { worked = await sweepOneFoldGroup() } catch (error) { console.warn('[explorer] fold activity sweep failed', error) }
+    try { worked = await asJob('fold-totals', sweepOneFoldGroup) } catch (error) { console.warn('[explorer] fold activity sweep failed', error) }
     foldSweepTimer = setTimeout(() => { void tick() }, worked ? FOLD_COUNT_COOLDOWN_MS : FOLD_SWEEP_IDLE_MS)
     foldSweepTimer.unref()
   }
@@ -38359,7 +38360,7 @@ async function refreshContractMetricsUncached(): Promise<void> {
 
 function refreshContractMetrics(): Promise<void> {
   if (contractMetricsInflight) return contractMetricsInflight
-  const request = refreshContractMetricsUncached().finally(() => {
+  const request = asJob('contract-metrics', refreshContractMetricsUncached).finally(() => {
     if (contractMetricsInflight === request) contractMetricsInflight = null
   })
   contractMetricsInflight = request
@@ -39421,7 +39422,7 @@ async function loadAccountSuffixIndexUncached(): Promise<void> {
 
 export function loadAccountSuffixIndex(): Promise<void> {
   if (accountSuffixInflight) return accountSuffixInflight
-  const request = loadAccountSuffixIndexUncached().finally(() => {
+  const request = asJob('account-suffixes', loadAccountSuffixIndexUncached).finally(() => {
     if (accountSuffixInflight === request) accountSuffixInflight = null
   })
   accountSuffixInflight = request
@@ -39456,7 +39457,7 @@ async function prewarmAccountDirectoryUncached(): Promise<void> {
 let activityLeaderboardInflight: Promise<void> | null = null
 function refreshActivityLeaderboard(): Promise<void> {
   if (activityLeaderboardInflight) return activityLeaderboardInflight
-  const request = refreshActivityLeaderboardUncached().finally(() => {
+  const request = asJob('activity-leaderboard', refreshActivityLeaderboardUncached).finally(() => {
     if (activityLeaderboardInflight === request) activityLeaderboardInflight = null
   })
   activityLeaderboardInflight = request
@@ -39486,7 +39487,7 @@ export function startActivityLeaderboardRefresh(): void {
 
 function prewarmAccountDirectory(): Promise<void> {
   if (accountsPrewarmInflight) return accountsPrewarmInflight
-  const request = prewarmAccountDirectoryUncached().finally(() => {
+  const request = asJob('account-directory', prewarmAccountDirectoryUncached).finally(() => {
     if (accountsPrewarmInflight === request) accountsPrewarmInflight = null
   })
   accountsPrewarmInflight = request
@@ -39527,7 +39528,7 @@ async function prewarmTagTabCountsUncached(): Promise<void> {
 
 function prewarmTagTabCounts(): Promise<void> {
   if (tagCountsPrewarmInflight) return tagCountsPrewarmInflight
-  const request = prewarmTagTabCountsUncached().finally(() => {
+  const request = asJob('tag-counts', prewarmTagTabCountsUncached).finally(() => {
     if (tagCountsPrewarmInflight === request) tagCountsPrewarmInflight = null
   })
   tagCountsPrewarmInflight = request
@@ -39541,7 +39542,7 @@ export function startTagCountsPrewarm(): void {
   tagCountsPrewarmTimer.unref()
   const prewarmDetails = (): Promise<void> => {
     if (tagDetailsPrewarmInflight) return tagDetailsPrewarmInflight
-    const request = (async () => {
+    const request = asJob('tag-details', async () => {
       for (const tagId of new Set([...PINNED_HOT_TAG_DETAILS, ...tagsStillInDemand(hotTagDetails, Date.now())])) {
         const tag = getTagRecord(tagId)
         // Reconstructing a tag whose stored payload a request would still accept
@@ -39555,7 +39556,7 @@ export function startTagCountsPrewarm(): void {
         // snapshot instead of joining this exact, multi-second reconstruction.
         await getTag(tagId, { refresh: true })
       }
-    })().finally(() => {
+    }).finally(() => {
       if (tagDetailsPrewarmInflight === request) tagDetailsPrewarmInflight = null
     })
     tagDetailsPrewarmInflight = request

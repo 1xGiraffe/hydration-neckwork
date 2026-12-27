@@ -14,6 +14,7 @@ import { getOraclesOverview } from '../services/oracleService.ts'
 import { LISTED_POST_KINDS } from '../services/forumRead.ts'
 import { SUBJECT_ROUTES } from './routePages.ts'
 import { PUBLIC_URL, SECURITY_SECTIONS, UNBOUNDED_PREFIXES, isThinArchivePost } from './seo.ts'
+import { asJob } from '../services/runningJobs.ts'
 
 // What the explorer offers a search engine, as a sitemap index plus one file per
 // kind of thing. A sitemap is a discovery hint, not an inventory: the chain has
@@ -246,7 +247,7 @@ async function rebuild(): Promise<void> {
   if (building) return
   building = true
   try {
-    cache = await buildSections()
+    cache = await asJob('sitemap', buildSections)
   } catch (err) {
     // A stale sitemap still points at pages that exist, so the previous copy
     // stands rather than being cleared.

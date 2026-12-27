@@ -1,4 +1,5 @@
 import { cacheFreshUntil } from './cache.ts'
+import { asJob } from './runningJobs.ts'
 
 // Keeps the explorer's stale-while-revalidate dashboards (/hdx, /hollar, /intents)
 // fresh between visits.
@@ -61,7 +62,7 @@ export function startDashboardWarmup(list: readonly WarmedDashboard[], tickMs: n
         const failed = failures.get(d.name)
         if (failed && Date.now() < failed.retryAt) continue
         try {
-          await d.refresh()
+          await asJob(`${d.name}-dashboard`, () => d.refresh())
           failures.delete(d.name)
         } catch (err) {
           const count = (failed?.count ?? 0) + 1

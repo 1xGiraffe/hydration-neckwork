@@ -1,5 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { weightedVotePower } from './convictionWeight.ts'
+import { asJob } from './runningJobs.ts'
 
 // ConvictionVoting state per account: what each account is voting on now, what it has
 // locked and until when, and what an unlock would free.
@@ -477,7 +478,7 @@ export const __snapshotTest = { mergeStates, mergeLocks, delegationIndex }
 
 export function startConvictionSnapshotRefresh(intervalMs = 6_000): void {
   if (timer) return
-  timer = setInterval(() => { refreshConvictionSnapshot().catch(err => console.warn('[conviction-state] refresh failed; serving the previous snapshot', err instanceof Error ? err.message : err)) }, intervalMs)
+  timer = setInterval(() => { asJob('conviction-state', () => refreshConvictionSnapshot()).catch(err => console.warn('[conviction-state] refresh failed; serving the previous snapshot', err instanceof Error ? err.message : err)) }, intervalMs)
   timer.unref()
 }
 

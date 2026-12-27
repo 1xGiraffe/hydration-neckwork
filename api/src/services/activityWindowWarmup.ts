@@ -1,6 +1,7 @@
 import { cacheFreshUntil } from './cache.ts'
 import { asBackground } from '../db/admission.ts'
 import { withQueryLogComment } from '../db/client.ts'
+import { asJob } from './runningJobs.ts'
 
 // Keeps the merged activity feed's live windows (explorerService's activityWindow,
 // `…:ui` for `type=all`, which is what registers here) built while people are
@@ -93,7 +94,7 @@ export function startActivityWindowWarmup(tickMs: number = ACTIVITY_WINDOW_WARM_
         const w = windows.get(key)
         if (!w) continue
         try {
-          await asBackground(() => withQueryLogComment('activity:window-warmup', () => w.refresh()))
+          await asJob('activity-windows', () => asBackground(() => withQueryLogComment('activity:window-warmup', () => w.refresh())))
         } catch (err) {
           w.retryAt = Date.now() + ACTIVITY_WINDOW_WARM_RETRY_MS
           console.warn(`[activity-warmup] ${key} rebuild failed; readers keep the held window, retry in ${ACTIVITY_WINDOW_WARM_RETRY_MS / 1000}s`, err instanceof Error ? err.message : err)

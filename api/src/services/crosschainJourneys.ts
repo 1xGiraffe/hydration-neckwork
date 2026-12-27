@@ -8,6 +8,7 @@
 // which one background loop keeps; nothing here asks another chain.
 
 import type { ClickHouseClient } from '../db/client.ts'
+import { asJob } from './runningJobs.ts'
 
 export const HYDRATION_CHAIN = 'polkadot:2034'
 /** Two thirds of the 19 Wormhole guardians plus one: what makes a message redeemable. */
@@ -413,7 +414,7 @@ export function startJourneysUnderWay(index: HydrationIndex): void {
   const timer = setInterval(() => {
     if (running) return
     running = true
-    refreshJourneysUnderWay(index).catch(error => warnOnce('in-flight refresh failed', error)).finally(() => { running = false })
+    asJob('crosschain-journeys', () => refreshJourneysUnderWay(index)).catch(error => warnOnce('in-flight refresh failed', error)).finally(() => { running = false })
   }, TICK_MS)
   timer.unref()
 }

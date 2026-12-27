@@ -46,6 +46,7 @@ import {
   governanceGroupMatches, govAccountKey, govSource, renderGovMatch, resetGovernanceLaneForTests, ruleFloors,
   type GovKind, type GovMatchPayload,
 } from './governanceLane.ts'
+import { asJob } from '../services/runningJobs.ts'
 
 // The trigger evaluator: one always-on loop that turns each new stretch of the
 // chain into notifications.
@@ -1867,7 +1868,7 @@ export function evaluatorIntervalMs(): number {
 
 export function startNotificationEvaluator(intervalMs = evaluatorIntervalMs()): void {
   if (timer) return
-  timer = setInterval(() => { void withQueryLogComment('notifications:tick', runEvaluatorTick) }, intervalMs)
+  timer = setInterval(() => { void asJob('notifications:tick', () => withQueryLogComment('notifications:tick', runEvaluatorTick)) }, intervalMs)
   // Never a reason to hold the process open: the loop is a follower, not work
   // anybody is waiting on.
   timer.unref?.()
@@ -2039,7 +2040,7 @@ function wantHeadPass(): void {
   headPassWanted = true
   if (!caughtUp || inFlight || headPass) return
   headPassWanted = false
-  headPass = withQueryLogComment('notifications:head', runHeadPass).finally(() => {
+  headPass = asJob('notifications:head', () => withQueryLogComment('notifications:head', runHeadPass)).finally(() => {
     headPass = null
     if (headPassWanted) wantHeadPass()
   })
@@ -2081,7 +2082,7 @@ async function runHeadPass(): Promise<void> {
 // reads as `notifications:tick`: the loop runs outside any request, so nothing else would
 // name it.
 async function guard(what: string, run: () => Promise<void>): Promise<void> {
-  try { await withQueryLogComment(`notifications:${what}`, run) } catch (err) {
+  try { await asJob(`notifications:${what}`, () => withQueryLogComment(`notifications:${what}`, run)) } catch (err) {
     counters.errors++
     markLaneFailed(what)
     console.error(`[notifications] ${what} lane failed: ${describeError(err)}`)

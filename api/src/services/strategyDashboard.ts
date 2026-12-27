@@ -1,6 +1,7 @@
 import { cacheRefresh, cachedSwr } from './cache.ts'
 import { currentPriceOf, displayDescriptor } from './explorerAssets.ts'
 import { accountRef, type AccountRef, type PriceInfo } from './explorerService.ts'
+import { asJob } from './runningJobs.ts'
 
 // What every strategy dashboard (Juicer's /explorer/juicer, BIL's /explorer/bil) shares:
 // it is never built on a reader's request. The first build starts at process init
@@ -44,12 +45,13 @@ export function strategyDashboardCache<S extends { readAt: number }, D>(opts: {
       running = false
     }
   }
+  const prewarmJob = () => asJob(`${opts.name}-dashboard`, prewarm)
   return {
     init() {
       if (timer) return
-      timer = setInterval(() => { void prewarm() }, opts.everyMs ?? 15_000)
+      timer = setInterval(() => { void prewarmJob() }, opts.everyMs ?? 15_000)
       timer.unref?.()
-      setTimeout(() => { void prewarm() }, 0).unref?.()
+      setTimeout(() => { void prewarmJob() }, 0).unref?.()
     },
     prewarm,
     get() {

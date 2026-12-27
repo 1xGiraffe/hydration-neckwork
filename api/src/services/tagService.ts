@@ -5,6 +5,7 @@ import { blake2AsU8a } from '@polkadot/util-crypto'
 import { u8aToHex } from '@polkadot/util'
 import { RareEventLedger, type RareEventRow } from './rareEventLedger.ts'
 import { JUICER_CONTRACTS, JUICER_KEEPERS } from './juicer.ts'
+import { asJob } from './runningJobs.ts'
 
 // Address tags. The whole tag set is user-curated and small, so it lives in
 // memory (refreshed on every edit) for O(1) display resolution, and is also
@@ -545,7 +546,7 @@ export async function syncStructuralTags(): Promise<void> {
 let structuralTagRefreshTimer: ReturnType<typeof setInterval> | null = null
 export function startStructuralTagRefresh(): void {
   if (structuralTagRefreshTimer) return
-  structuralTagRefreshTimer = setInterval(() => { void syncStructuralTags().catch(() => {}) }, 60 * 60_000)
+  structuralTagRefreshTimer = setInterval(() => { void asJob('structural-tags', () => syncStructuralTags()).catch(() => {}) }, 60 * 60_000)
   structuralTagRefreshTimer.unref()
 }
 
@@ -554,7 +555,7 @@ export function startMoneyMarketTagRefresh(): void {
   if (mmTagRefreshTimer) return
   // New reserves are rare; an hourly re-sync picks them up well before anyone
   // notices an unlabeled contract.
-  mmTagRefreshTimer = setInterval(() => { void syncMoneyMarketTag().catch(() => {}) }, 60 * 60_000)
+  mmTagRefreshTimer = setInterval(() => { void asJob('money-market-tag', () => syncMoneyMarketTag()).catch(() => {}) }, 60 * 60_000)
   mmTagRefreshTimer.unref()
 }
 

@@ -15,6 +15,7 @@ import { refreshBilState } from './bilState.ts'
 import { refreshBondState } from './bondState.ts'
 import { refreshPreimageDeposits } from './governanceDeposits.ts'
 import { refreshTreasurySpends } from './governanceTreasury.ts'
+import { asJob } from './runningJobs.ts'
 
 // Coordinated scheduler for the background refreshers that read node-full
 // (chain-state enumeration and EVM eth_call). On independent timers their phases
@@ -235,7 +236,7 @@ function runGuardedBatch(tasks: RefreshTask[]): Promise<void> {
   return (async () => {
     for (const task of tasks) {
       try {
-        await task.run()
+        await asJob(task.name, task.run)
       } catch (err) {
         console.error(`[refresh] ${task.name} failed`, err)
       }

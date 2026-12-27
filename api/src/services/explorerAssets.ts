@@ -2,6 +2,7 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { JUICER_VAULTS } from './juicer.ts'
 import { bondFamilyOf, bondValueFactorWad, familyRounds, saleAnchor, type BondSale, type BondTerms } from './bonds.ts'
 import { loadBondSales } from './bondSales.ts'
+import { asJob } from './runningJobs.ts'
 
 // Full asset registry (all 113 assets), independent of the trading-filtered
 // cache in assetsService.ts. The Explorer must resolve symbol/decimals for every
@@ -281,7 +282,7 @@ async function loadExplorerAssetsUncached(client: ClickHouseClient): Promise<voi
 
 export function loadExplorerAssets(client: ClickHouseClient): Promise<void> {
   if (loadInflight) return loadInflight
-  const request = loadExplorerAssetsUncached(client).then(() => { markRegistryLoaded() }).finally(() => {
+  const request = asJob('asset-registry', () => loadExplorerAssetsUncached(client)).then(() => { markRegistryLoaded() }).finally(() => {
     if (loadInflight === request) loadInflight = null
   })
   loadInflight = request
