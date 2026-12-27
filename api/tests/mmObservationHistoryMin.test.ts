@@ -43,7 +43,10 @@ describe('loadObservationHistory', () => {
     const out = await loadObservationHistory(client, [H160], [POOL], bucketing())
     const read = seen.find(s => s.query.includes('-- mm:observations\n'))!
     expect(read.query).toContain('toString(min(toUInt256OrNull(health_factor))) AS hf_min')
-    expect(read.query).toContain('argMin(block_height, toUInt256OrNull(health_factor)) AS hf_min_block')
+    // The same minimum at several blocks: always the earliest, never whichever part answered first.
+    expect(read.query).toContain('argMinIf(block_height, (toUInt256OrNull(health_factor), block_height), toUInt256OrNull(health_factor) IS NOT NULL) AS hf_min_block')
+    // One argMax over the row, so every figure is of the same newest observation.
+    expect(read.query.match(/argMax\(/g)).toHaveLength(1)
     expect(read.query).not.toMatch(/min\(health_factor\)/)
     expect(read.query).not.toMatch(/argMin\(block_height, health_factor\)/)
     const series = out.get(POOL)!

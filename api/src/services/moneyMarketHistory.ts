@@ -597,21 +597,20 @@ export async function loadObservationHistory(
   // digits (0.996e18), a healthy one 19 (1.04e18) and a debt-free one 78 (the
   // contract's uint256 max), and '1' < '9' sorts every one of those wrong — the
   // dip below 1 that a LiquidationCall observed never won a bucket, and a
-  // debt-free observation "undercut" a 2.2 to draw the bucket at the cap.
+  // debt-free observation "undercut" a 2.2 to draw the bucket at the cap. Where
+  // several blocks observed that minimum, the earliest is the one named; the rows
+  // without a number are left out by hand, as a NULL inside a tuple is not skipped.
   const hfNum = 'toUInt256OrNull(health_factor)'
   const read = async (tag: string, bucketSql: string, poolsIn: string[], lo: number, hi: number): Promise<Row[]> => {
     const res = await client.query(tagged({
       query: `-- ${tag}
+              WITH argMax(tuple(block_height, total_collateral_base, total_debt_base, available_borrows_base,
+                current_liquidation_threshold, ltv, health_factor), ${o}) AS newest
               SELECT pool_address AS pool, ${bucketSql} AS b,
-                argMax(block_height, ${o}) AS obs_block,
-                argMax(total_collateral_base, ${o}) AS coll,
-                argMax(total_debt_base, ${o}) AS debt,
-                argMax(available_borrows_base, ${o}) AS avail,
-                argMax(current_liquidation_threshold, ${o}) AS lt,
-                argMax(ltv, ${o}) AS max_ltv,
-                argMax(health_factor, ${o}) AS hf,
+                newest.1 AS obs_block, newest.2 AS coll, newest.3 AS debt, newest.4 AS avail,
+                newest.5 AS lt, newest.6 AS max_ltv, newest.7 AS hf,
                 toString(min(${hfNum})) AS hf_min,
-                argMin(block_height, ${hfNum}) AS hf_min_block
+                argMinIf(block_height, (${hfNum}, block_height), ${hfNum} IS NOT NULL) AS hf_min_block
               FROM price_data.account_money_market_position_history
               WHERE account_id IN {accs:Array(String)} AND pool_address IN {pools:Array(String)}
                 AND block_height >= {lo:UInt32} AND block_height <= {hi:UInt32} ${holderFilter}
