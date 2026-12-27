@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { api } from '../src/api/explorer'
+import { api, PUBLIC_LIST_TAG, userApi } from '../src/api/explorer'
 import { useAddressHistory, useAssetFilterOptions, useAssets } from '../src/hooks/useExplorerData'
 import { tokenFilterOptions } from '../src/components/Filters'
 import { mockSync } from './fixtures/mockApi'
@@ -43,6 +43,22 @@ describe('narrowing is opt-in on the wire', () => {
       `/api/explorer/address/${ADDRESS}/history?series=1`,
       '/api/explorer/assets?fields=filter',
     ])
+  })
+
+  // The value chart's fine windows (its 24H / 7D figures and its zoom) read the series
+  // alone; the Balances treemap's zoom draws the per-asset history and keeps it.
+  it('narrows the value chart windows and leaves the treemap windows whole', async () => {
+    const fetchMock = stubFetch()
+    await api.addressHistorySeriesWindow(ADDRESS, 10, 20)
+    await api.tagHistorySeriesWindow('kraken', 10, 20)
+    await userApi.listTagHistorySeriesWindow(PUBLIC_LIST_TAG, 'tag-1', 10, 20)
+    await api.addressHistoryWindow(ADDRESS, 10, 20)
+    await api.tagHistoryWindow('kraken', 10, 20)
+    await userApi.listTagHistoryWindow(PUBLIC_LIST_TAG, 'tag-1', 10, 20)
+    const urls = fetchMock.mock.calls.map(call => String(call[0]))
+    expect(urls.slice(0, 3).map(url => url.split('?')[1])).toEqual(Array(3).fill('fromBlock=10&toBlock=20&series=1'))
+    expect(urls.slice(3).map(url => url.split('?')[1])).toEqual(Array(3).fill('fromBlock=10&toBlock=20'))
+    expect(urls.slice(3)).toEqual(urls.slice(0, 3).map(url => url.replace('&series=1', '')))
   })
 })
 

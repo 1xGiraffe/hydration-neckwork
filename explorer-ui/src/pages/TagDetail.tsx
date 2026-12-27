@@ -222,7 +222,7 @@ function SystemTagDetail({ tagId }: { tagId: string }) {
                   refine={tagHistoryBlocks ? async (fromSec, toSec) => {
                     const range = blockRangeForWindow(data.portfolioDates ?? [], tagHistoryBlocks, fromSec, toSec)
                     if (!range) return null
-                    const w = await api.tagHistoryWindow(tagId, range.fromBlock, range.toBlock)
+                    const w = await api.tagHistorySeriesWindow(tagId, range.fromBlock, range.toBlock)
                     // See the account page: both curves refine together or neither does.
                     const overlay = w.portfolioSeriesExHdx?.length === w.portfolioSeries.length ? w.portfolioSeriesExHdx : undefined
                     return w.portfolioSeries.length > 1 ? { data: w.portfolioSeries, dates: w.portfolioDates, overlay } : null

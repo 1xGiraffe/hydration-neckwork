@@ -431,6 +431,10 @@ export const api = {
   assetPrices: (assetId: number, from: number, to: number, points: number, signal?: AbortSignal) => getJson<AssetPriceWindow>(withQuery(`/explorer/asset/${assetId}/prices`, { fromTs: from, toTs: to, points }), signal),
   addressHistoryWindow: (address: string, fromBlock: number, toBlock: number, signal?: AbortSignal) => getJson<AccountHistoryResponse>(withQuery(`/explorer/address/${seg(address)}/history`, { fromBlock, toBlock }), signal),
   tagHistoryWindow: (tagId: string, fromBlock: number, toBlock: number, signal?: AbortSignal) => getJson<AccountHistoryResponse>(withQuery(`/explorer/tag/${seg(tagId)}/history`, { fromBlock, toBlock }), signal),
+  // The same windows as the value chart reads them: `series=1` leaves out the per-asset
+  // balance history, which only the Balances treemap's zoom draws.
+  addressHistorySeriesWindow: (address: string, fromBlock: number, toBlock: number, signal?: AbortSignal) => getJson<AccountHistoryResponse>(withQuery(`/explorer/address/${seg(address)}/history`, { fromBlock, toBlock, series: '1' }), signal),
+  tagHistorySeriesWindow: (tagId: string, fromBlock: number, toBlock: number, signal?: AbortSignal) => getJson<AccountHistoryResponse>(withQuery(`/explorer/tag/${seg(tagId)}/history`, { fromBlock, toBlock, series: '1' }), signal),
   // Trading volume on the value chart's grid; the window (zoom) form takes the same block
   // range. A list tag reads its own surface (authed, or the public one — see listTagPath).
   volumeHistory: (scope: VolumeScope, window?: { fromBlock: number; toBlock: number }, signal?: AbortSignal) =>
@@ -562,6 +566,9 @@ export const userApi = {
   // Chart-zoom refinement over the list tag's member set (block window).
   listTagHistoryWindow: (listId: string, tagId: string, fromBlock: number, toBlock: number, signal?: AbortSignal) =>
     authedJson<AccountHistoryResponse>('GET', withQuery(listTagPath(listId, tagId, '/history'), { fromBlock, toBlock }), undefined, signal),
+  // Its value-chart form, without the per-asset balance history.
+  listTagHistorySeriesWindow: (listId: string, tagId: string, fromBlock: number, toBlock: number, signal?: AbortSignal) =>
+    authedJson<AccountHistoryResponse>('GET', withQuery(listTagPath(listId, tagId, '/history'), { fromBlock, toBlock, series: '1' }), undefined, signal),
   // The same activity feeds as the public ones, with the viewer's OWN and
   // subscribed tags counting as names for the identity filter. Identical params
   // and response shape, so a caller swaps endpoints and reads it unchanged.

@@ -189,7 +189,7 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
                   refine={historyBlocks ? async (fromSec, toSec) => {
                     const range = blockRangeForWindow(data.portfolioDates ?? [], historyBlocks, fromSec, toSec)
                     if (!range) return null
-                    const w = await userApi.listTagHistoryWindow(listId, tagId, range.fromBlock, range.toBlock)
+                    const w = await userApi.listTagHistorySeriesWindow(listId, tagId, range.fromBlock, range.toBlock)
                     return w.portfolioSeries.length > 1 ? { data: w.portfolioSeries, dates: w.portfolioDates } : null
                   } : undefined} />
               </SectionBoundary>

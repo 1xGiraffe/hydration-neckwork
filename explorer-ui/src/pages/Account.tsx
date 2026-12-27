@@ -309,7 +309,7 @@ export function Account({ address }: { address: string }) {
                   refine={historyBlocks ? async (fromSec, toSec) => {
                     const range = blockRangeForWindow(history.data?.portfolioDates ?? data.portfolioDates ?? [], historyBlocks, fromSec, toSec)
                     if (!range) return null
-                    const w = await api.addressHistoryWindow(canonicalAddress ?? address, range.fromBlock, range.toBlock)
+                    const w = await api.addressHistorySeriesWindow(canonicalAddress ?? address, range.fromBlock, range.toBlock)
                     // The refined window carries the ex-HDX curve only when it covers
                     // the same points; useZoomRefine drops a half-refined payload, so
                     // handing over a mismatched pair would lose the zoom entirely.
