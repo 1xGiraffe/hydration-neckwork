@@ -1,6 +1,7 @@
 import type { ClickHouseSettings } from '@clickhouse/client'
 import { type ClickHouseClient } from '../db/client.js'
 import { BatchAccumulator } from '../store/batch.js'
+import { UNISWAP_V3_TOPICS } from '../price/uniswapV3.js'
 import { integerFromEnvironment } from '../util/env.js'
 import { getRawIngestionState, saveRawCheckpoint } from './checkpoint.js'
 import {
@@ -29,13 +30,26 @@ import type { AccountStateRow } from './accountState.js'
 import type { MoneyMarketOraclePriceRow } from './moneyMarketPrices.js'
 
 /**
- * For the raw_events insert of the live follower: that one insert fires most of the
- * schema's views, one after another by default, and each block waits for all of them. The
+ * For the raw_events and raw_evm_logs inserts of the live follower: those two fire most of
+ * the schema's views, one after another by default, and each block waits for all of them. An
  * insert still returns only once every view has written, so what follows it in a flush
  * finds them complete. Three threads bound what one insert takes from the server's readers.
  * Range workers run several inserts at once and leave their views in line.
  */
-export const LIVE_EVENTS_INSERT_SETTINGS = { parallel_view_processing: 1, max_threads: 3 } as const
+export const LIVE_VIEWS_INSERT_SETTINGS = { parallel_view_processing: 1, max_threads: 3 } as const
+
+/**
+ * The logs that announce a Uniswap v3 pool (PoolCreated) or a Gamma vault
+ * (HypervisorCreated). One view of raw_evm_logs keeps the announced address and others look
+ * it up (clickhouse/schema/010_uniswap_v3.sql), so an insert holding such a log leaves its
+ * views in the server's default order: whether a lookup sees the insert's own announcement
+ * must not depend on which view happens to finish first.
+ * tests/raw/viewSiblings.test.ts fails when a view with another such lookup joins the schema.
+ */
+export const SIBLING_READ_TOPICS: ReadonlySet<string | null> = new Set([
+  UNISWAP_V3_TOPICS.poolCreated,
+  '0x16682fe0a2ffae99e47dc4431cb60eb5afccc35b1d4a4d0184d4516ed6031bbd',
+])
 
 function chunkSizeForBalanceObservations(): number {
   return Math.min(integerFromEnvironment('RAW_BALANCE_INSERT_CHUNK_SIZE', 5_000), 50_000)
@@ -59,7 +73,7 @@ async function sideBySide(...lanes: Array<() => Promise<void>>): Promise<void> {
 
 export class RawClickHouseStore {
   private readonly client: ClickHouseClient
-  private readonly eventsInsertSettings: ClickHouseSettings
+  private readonly viewsInsertSettings: ClickHouseSettings
   private readonly blocksBatch: BatchAccumulator<RawBlockRow>
   private readonly extrinsicsBatch: BatchAccumulator<RawExtrinsicRow>
   private readonly callsBatch: BatchAccumulator<RawCallRow>
@@ -78,9 +92,9 @@ export class RawClickHouseStore {
   private readonly moneyMarketCollateralAnchorsBatch: BatchAccumulator<RawMoneyMarketCollateralFlagRow>
   private readonly parserWarningsBatch: BatchAccumulator<RawParserWarningRow>
 
-  constructor(client: ClickHouseClient, flushThreshold: number = 10_000, eventsInsertSettings: ClickHouseSettings = {}) {
+  constructor(client: ClickHouseClient, flushThreshold: number = 10_000, viewsInsertSettings: ClickHouseSettings = {}) {
     this.client = client
-    this.eventsInsertSettings = eventsInsertSettings
+    this.viewsInsertSettings = viewsInsertSettings
     this.blocksBatch = new BatchAccumulator<RawBlockRow>(flushThreshold)
     this.extrinsicsBatch = new BatchAccumulator<RawExtrinsicRow>(flushThreshold)
     this.callsBatch = new BatchAccumulator<RawCallRow>(flushThreshold)
@@ -184,7 +198,7 @@ export class RawClickHouseStore {
   private async flushBatch<T extends { block_height: number }>(
     batch: BatchAccumulator<T>,
     table: string,
-    settings: ClickHouseSettings = {},
+    settingsFor: (rows: T[]) => ClickHouseSettings = () => ({}),
   ): Promise<void> {
     for (const rows of batch.flushChunks()) {
       await this.client.insert({
@@ -192,7 +206,7 @@ export class RawClickHouseStore {
         values: rows,
         format: 'JSONEachRow',
         // Added to the client's own settings, not in place of them.
-        clickhouse_settings: settings,
+        clickhouse_settings: settingsFor(rows),
       })
     }
   }
@@ -210,7 +224,7 @@ export class RawClickHouseStore {
   }
 
   async flushEvents(): Promise<void> {
-    await this.flushBatch(this.eventsBatch, 'price_data.raw_events', this.eventsInsertSettings)
+    await this.flushBatch(this.eventsBatch, 'price_data.raw_events', () => this.viewsInsertSettings)
   }
 
   async flushSnapshots(): Promise<void> {
@@ -253,7 +267,8 @@ export class RawClickHouseStore {
   }
 
   async flushEvmLogs(): Promise<void> {
-    await this.flushBatch(this.evmLogsBatch, 'price_data.raw_evm_logs')
+    await this.flushBatch(this.evmLogsBatch, 'price_data.raw_evm_logs', rows =>
+      rows.some(row => SIBLING_READ_TOPICS.has(row.topic0)) ? {} : this.viewsInsertSettings)
   }
 
   async flushMoneyMarketEvents(): Promise<void> {

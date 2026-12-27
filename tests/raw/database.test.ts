@@ -165,9 +165,12 @@ describe('RawDatabase insert settings', () => {
   // async-insert buffer only delays its rows; parallel range workers keep the default. The
   // settings are read off the requests themselves, as the client library sends them.
   it.each([
-    ['live', null],
-    ['range', { fromBlock: 0, toBlock: 1_000 }],
-  ] as const)('sends each insert of the %s pipeline with its settings', async (pipeline, range) => {
+    ['live', null, 'logs', '0xddf2'],
+    ['live', null, 'the announcement of a pool', '0x783cca1c0412dd0d695e784568c96da2e9c22ff989357a2e8b1d9b2b4e6b7118'],
+    ['live', null, 'the announcement of a vault', '0x16682fe0a2ffae99e47dc4431cb60eb5afccc35b1d4a4d0184d4516ed6031bbd'],
+    ['range', { fromBlock: 0, toBlock: 1_000 }, 'logs', '0xddf2'],
+  ] as const)('sends each insert of the %s pipeline with its settings (range %j, holding %s)', async (pipeline, range, holding, topic0) => {
+    const logs = [{ block_height: 5, topic0: null }, { block_height: 5, topic0 }]
     const inserts = new Map<string, Record<string, string>>()
     const server = createServer((req, res) => {
       const params = new URL(req.url!, 'http://localhost').searchParams
@@ -192,7 +195,7 @@ describe('RawDatabase insert settings', () => {
         store.addBlocks(row)
         store.addEvents(row)
         store.addBalanceObservations(row)
-        store.addEvmLogs(row)
+        store.addEvmLogs(logs as never)
       })
       await (database as unknown as { store: { close(): Promise<void> } }).store.close()
     } finally {
@@ -202,9 +205,9 @@ describe('RawDatabase insert settings', () => {
     }
 
     const usual = pipeline === 'live' ? { async_insert: '0' } : {}
-    const events = pipeline === 'live' ? { ...usual, parallel_view_processing: '1', max_threads: '3' } : usual
+    const parallel = pipeline === 'live' ? { ...usual, parallel_view_processing: '1', max_threads: '3' } : usual
     expect(Object.fromEntries(inserts)).toEqual({
-      raw_blocks: usual, raw_events: events, raw_balance_observations: usual, raw_evm_logs: usual, raw_ingestion_state: usual,
+      raw_blocks: usual, raw_events: parallel, raw_balance_observations: usual, raw_evm_logs: holding === 'logs' ? parallel : usual, raw_ingestion_state: usual,
     })
   })
 })
