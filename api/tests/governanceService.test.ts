@@ -721,13 +721,6 @@ describe('referendum voter value', () => {
     expect(byWho.get(A)!.valueUsd).toBeCloseTo(capital * 0.01, 6)
     expect(byWho.get(B)!.valueUsd).toBeCloseTo(capital * 0.02, 6)
     expect(seen.some(sql => sql.includes("(0,'2025-03-07 09:00:00')") && sql.includes("(0,'2025-03-08 14:00:00')"))).toBe(true)
-
-    // A tallies-only read (the turnout stats) neither values nor reads a price.
-    seen.length = 0
-    const bare = await getReferendum('democracy', 3205, 10, { valued: false })
-    expect(bare!.voters.every(v => v.valueUsd === null)).toBe(true)
-    expect(bare!.directTally).toEqual(detail!.directTally)
-    expect(seen.some(sql => sql.includes('ohlc_1h'))).toBe(false)
   })
 })
 
@@ -745,10 +738,8 @@ describe('referendum page read bounds', () => {
         who: `0x${'11'.repeat(32)}`, kind: 'Standard', vote_byte: 129, balance: '1000', aye: '', nay: '', abstain: '',
       }]
     }
-    if (query.includes('price_data.governance_vote_calls')) return [{ block_height: 9_800_000, extrinsic_index: 2, n: 1 }]
-    if (query.includes("event_name = 'ConvictionVoting.Voted'") && query.includes('count()')) {
-      return [{ block_height: 9_800_000, extrinsic_index: 2, n: 1 }, { block_height: 9_810_000, extrinsic_index: 4, n: 1 }]
-    }
+    // The extrinsics whose vote events and calls differ in number: one event no call explains.
+    if (query.includes('explained')) return [{ block_height: 9_810_000, extrinsic_index: 4, n: 1, explained: 0 }]
     if (query.includes("event_name = 'ConvictionVoting.Voted'")) {
       return [{
         block_height: 9_800_000, event_index: 7, extrinsic_index: 2, ts: '2025-10-05 00:00:00',

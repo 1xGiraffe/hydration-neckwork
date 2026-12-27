@@ -991,34 +991,55 @@ export function unexplainedVoteKeys(voted: ExtrinsicVoteCount[], calls: Extrinsi
   return keys
 }
 
-// The (block, extrinsic) keys of a bounded window's rows matching one predicate.
-// Declared once: two callers need exactly this shape, and a second copy is how
-// the two drift apart.
+const HIDDEN_ACTS = {
+  vote: { events: 'price_data.vote_activity', event: 'ConvictionVoting.Voted', calls: ['ConvictionVoting.vote'] },
+  // VoteRemoved lives only in raw_events — vote_activity carries the Voted events, not
+  // the removals.
+  removal: { events: 'price_data.raw_events', event: 'ConvictionVoting.VoteRemoved', calls: ['ConvictionVoting.remove_vote', 'ConvictionVoting.remove_other_vote', 'ConvictionVoting.force_remove_vote'] },
+}
+/** The extrinsics of [fromBlock, toBlock] whose votes, or whose removals, a wrapper hides (unexplainedVoteKeys). */
+type HiddenActs = (act: keyof typeof HIDDEN_ACTS, fromBlock: number, toBlock: number) => Promise<Set<string>>
+
+// Both counts per extrinsic, where they differ: an extrinsic with as many events as calls
+// is explained, whatever window it is asked in.
 //
 // The null filter reads the SOURCE column through the table alias, not the bare
 // name: a SELECT alias outranks the column it shadows for the rest of its own
 // statement, so an unqualified `extrinsic_index IS NOT NULL` beside
 // `toUInt32(extrinsic_index) AS extrinsic_index` tests the converted value
 // instead of the column.
-function extrinsicsMatching(table: string, predicate: string, fromBlock: number, toBlock: number) {
-  return client.query({
-    query: `SELECT block_height, toUInt32(t.extrinsic_index) AS extrinsic_index, count() AS n
-            FROM ${table} AS t
-            WHERE ${predicate}
-              AND block_height >= {from:UInt32} AND block_height <= {to:UInt32}
-              AND t.extrinsic_index IS NOT NULL
-            GROUP BY block_height, extrinsic_index`,
-    query_params: { from: fromBlock, to: toBlock }, format: 'JSONEachRow',
+const readHiddenActs: HiddenActs = async (act, fromBlock, toBlock) => {
+  const { events, event, calls } = HIDDEN_ACTS[act]
+  const side = (table: string, isCall: 0 | 1, predicate: string) => `
+              SELECT t.block_height AS block_height, toUInt32(t.extrinsic_index) AS extrinsic_index, ${isCall} AS is_call
+              FROM ${table} AS t
+              WHERE ${predicate}
+                AND t.block_height >= {from:UInt32} AND t.block_height <= {to:UInt32}
+                AND t.extrinsic_index IS NOT NULL`
+  const res = await client.query({
+    query: `SELECT block_height, extrinsic_index, countIf(is_call = 0) AS n, countIf(is_call = 1) AS explained FROM (${side(events, 0, 'event_name = {event:String}')}
+              UNION ALL${side('price_data.governance_vote_calls', 1, `pallet = 'opengov' AND call_name IN {calls:Array(String)} AND success = 1`)}
+            ) GROUP BY block_height, extrinsic_index HAVING n != explained`,
+    query_params: { event, calls, from: fromBlock, to: toBlock }, format: 'JSONEachRow',
   })
+  const rows = await res.json<ExtrinsicVoteCount & { explained: number }>()
+  return unexplainedVoteKeys(rows, rows.map(row => ({ ...row, n: row.explained })))
 }
 
-async function unexplainedVoteExtrinsics(fromBlock: number, toBlock: number): Promise<Set<string>> {
-  const perExtrinsic = (table: string, predicate: string) => extrinsicsMatching(table, predicate, fromBlock, toBlock)
-  const [votedRes, callsRes] = await Promise.all([
-    perExtrinsic('price_data.vote_activity', `event_name = 'ConvictionVoting.Voted'`),
-    perExtrinsic('price_data.governance_vote_calls', `pallet = 'opengov' AND call_name = 'ConvictionVoting.vote' AND success = 1`),
-  ])
-  return unexplainedVoteKeys(await votedRes.json<ExtrinsicVoteCount>(), await callsRes.json<ExtrinsicVoteCount>())
+/**
+ * The same answers out of one read of all history per act, for a caller that walks many
+ * concluded referenda: their windows overlap, and each alone would count its blocks again.
+ * It states the chain as of its first use, so it is made per walk and never kept.
+ */
+export function hiddenActsOfAllHistory(): HiddenActs {
+  const all = new Map<keyof typeof HIDDEN_ACTS, Promise<Set<string>>>()
+  return async (act, fromBlock, toBlock) => {
+    if (!all.has(act)) all.set(act, readHiddenActs(act, 0, 0xffff_ffff))
+    return new Set([...await all.get(act)!].filter(key => {
+      const block = Number(key.split(':')[0])
+      return block >= fromBlock && block <= toBlock
+    }))
+  }
 }
 
 // Top-level calls whose args can hide a ConvictionVoting call — the only place a wrapped
@@ -1040,7 +1061,7 @@ const WRAPPER_CALL_NAMES = [
 // reuses the decoders the activity feed already relies on. Skipping it would drop
 // 2.2% of votes with no visible sign, which is exactly the kind of silent
 // incompleteness this codebase refuses.
-async function convictionVoteExtrinsics(calls: VoteCallRow[], index: number, fromBlock: number, toBlock: number): Promise<Set<string>> {
+async function convictionVoteExtrinsics(calls: VoteCallRow[], index: number, fromBlock: number, toBlock: number, hiddenActs: HiddenActs): Promise<Set<string>> {
   const keys = new Set<string>()
   for (const row of calls) keys.add(`${row.block_height}:${row.extrinsic_index}`)
 
@@ -1048,7 +1069,7 @@ async function convictionVoteExtrinsics(calls: VoteCallRow[], index: number, fro
   // in a long window reads hundreds of MB of JSON and tripped the query memory
   // ceiling on referendum 44, while the unmatched set is tiny and can be addressed
   // by key.
-  const candidateKeys = await unexplainedVoteExtrinsics(fromBlock, toBlock)
+  const candidateKeys = await hiddenActs('vote', fromBlock, toBlock)
   if (!candidateKeys.size) return keys
 
   const wanted = String(index)
@@ -1126,7 +1147,7 @@ export function voteRowFromCall(row: VoteCallRow): VoteEventRow {
   }
 }
 
-async function loadConvictionVotes(index: number, fromBlock: number, toBlock: number): Promise<VoteEventRow[]> {
+async function loadConvictionVotes(index: number, fromBlock: number, toBlock: number, hiddenActs: HiddenActs = readHiddenActs): Promise<VoteEventRow[]> {
   const calls = await loadVoteCalls('opengov', index, fromBlock, toBlock)
   // ConvictionVoting.Voted did not exist before block 7,175,436, but successful
   // ConvictionVoting.vote calls go back to 6,641,707. OpenGov referenda 0-43 closed
@@ -1136,7 +1157,7 @@ async function loadConvictionVotes(index: number, fromBlock: number, toBlock: nu
   // "nobody voted" rather than "this is not indexed".
   if (toBlock < CONVICTION_VOTED_FIRST_BLOCK) return calls.map(voteRowFromCall)
 
-  const keys = await convictionVoteExtrinsics(calls, index, fromBlock, toBlock)
+  const keys = await convictionVoteExtrinsics(calls, index, fromBlock, toBlock, hiddenActs)
   if (!keys.size) return []
   const blocks = [...new Set([...keys].map(key => Number(key.split(':')[0])))]
   const res = await client.query({
@@ -1194,16 +1215,8 @@ const REMOVAL_CALLS: Record<ReferendumPallet, string[]> = {
 // borrower) is hidden from both: no call names the poll, so it is read off the account's
 // own voting state (pollsDroppedAt). A vote left standing here would put the tally above
 // the chain's own support.
-async function wrappedRemovalExtrinsics(index: number, fromBlock: number, toBlock: number): Promise<{ block_height: number; extrinsic_index: number }[]> {
-  const perExtrinsic = (table: string, predicate: string) => extrinsicsMatching(table, predicate, fromBlock, toBlock)
-  // VoteRemoved lives only in raw_events — vote_activity carries the Voted events, not
-  // the removals.
-  const [removedRes, callsRes] = await Promise.all([
-    perExtrinsic('price_data.raw_events', `event_name = 'ConvictionVoting.VoteRemoved'`),
-    perExtrinsic('price_data.governance_vote_calls',
-      `pallet = 'opengov' AND success = 1 AND call_name IN ('ConvictionVoting.remove_vote', 'ConvictionVoting.remove_other_vote', 'ConvictionVoting.force_remove_vote')`),
-  ])
-  const candidateKeys = unexplainedVoteKeys(await removedRes.json<ExtrinsicVoteCount>(), await callsRes.json<ExtrinsicVoteCount>())
+async function wrappedRemovalExtrinsics(index: number, fromBlock: number, toBlock: number, hiddenActs: HiddenActs): Promise<{ block_height: number; extrinsic_index: number }[]> {
+  const candidateKeys = await hiddenActs('removal', fromBlock, toBlock)
   if (!candidateKeys.size) return []
 
   const wanted = String(index)
@@ -1286,7 +1299,7 @@ async function wrappedRemovalExtrinsics(index: number, fromBlock: number, toBloc
 // the tally trajectory replays them all).
 async function loadRemovals(
   pallet: ReferendumPallet, index: number, fromBlock: number, toBlock: number,
-  concludedAt: VotePosition | null,
+  concludedAt: VotePosition | null, hiddenActs: HiddenActs = readHiddenActs,
 ): Promise<{ who: string; at: VotePosition }[]> {
   // OpenGov's post-event-era rows need no positional bound at all: their
   // ConvictionVoting.VoteRemoved confirmation below is emitted only while the
@@ -1311,7 +1324,7 @@ async function loadRemovals(
     // A wrapped removal has no call row at all, so its extrinsic is recovered by decoding
     // the wrapper. It then joins the same VoteRemoved confirmation as every other
     // post-event-era removal, which is where its account comes from.
-    const wrapped = await wrappedRemovalExtrinsics(index, fromBlock, toBlock)
+    const wrapped = await wrappedRemovalExtrinsics(index, fromBlock, toBlock, hiddenActs)
     const confirmable = [
       ...removals.filter(row => row.extrinsic_index != null && Number(row.block_height) >= CONVICTION_VOTED_FIRST_BLOCK),
       ...wrapped,
@@ -1339,10 +1352,10 @@ async function loadRemovals(
 
 async function loadWithdrawals(
   pallet: ReferendumPallet, index: number, fromBlock: number, toBlock: number,
-  concludedAt: VotePosition | null,
+  concludedAt: VotePosition | null, hiddenActs: HiddenActs,
 ): Promise<Map<string, VotePosition>> {
   const latest = new Map<string, VotePosition>()
-  for (const { who, at } of await loadRemovals(pallet, index, fromBlock, toBlock, concludedAt)) {
+  for (const { who, at } of await loadRemovals(pallet, index, fromBlock, toBlock, concludedAt, hiddenActs)) {
     const held = latest.get(who)
     if (!held || isAfter(at, held)) latest.set(who, at)
   }
@@ -1608,67 +1621,98 @@ export { liveReferendumState, indexedHead }
 const RUNNING_TTL_MS = 6_000
 export const CONCLUDED_TTL_MS = 60_000
 
-// `valued: false` leaves every voter's valueUsd null and skips the price read: for a
-// caller that reads only the tallies (the turnout stats walk every referendum).
-export async function getReferendum(pallet: ReferendumPallet, index: number, limit = 500, opts: { valued?: boolean } = {}): Promise<ReferendumDetail | null> {
-  const valued = opts.valued ?? true
-  // Which of the two this is comes from the lifecycle, so that is read first — under
-  // its own single-flight cache, so a page polling a running referendum still costs one
-  // lifecycle query per window rather than one per reader.
-  const lifecycle = await cached(`explorer:referendum:lifecycle:${pallet}:${index}`, RUNNING_TTL_MS, () => loadLifecycle(pallet, index))
+// A referendum's standing direct votes, heaviest first, and their tally: the one reading of
+// them, shared by the referendum page and the turnout statistics. Null for a referendum
+// with neither a lifecycle nor a vote.
+async function loadDirectTally(pallet: ReferendumPallet, index: number, lifecycle: LifecycleRow[], hiddenActs: HiddenActs) {
+  // Deposit refunds and other housekeeping land long after the vote closes, and
+  // votes cannot be cast after it, so vote windows end at the CONCLUSION. Using
+  // the last lifecycle event instead widened some windows enough to read
+  // hundreds of MB of call JSON.
+  const concludedRow = [...lifecycle].reverse().find(row => isConcludingEvent(row.event_name)) ?? null
+  const conclusionBlock = concludedRow?.block_height ?? null
+  const closePosition: VotePosition | null = concludedRow
+    ? { blockHeight: concludedRow.block_height, extrinsicIndex: concludedRow.extrinsic_index }
+    : null
+  // A running referendum needs the head twice: to close its vote window and to
+  // place "now" on its track's decision-period clock. A concluded one needs
+  // neither, so the read is skipped.
+  const headBlock = conclusionBlock == null && lifecycle.length
+    ? await (async () => {
+      const headRes = await client.query({ query: 'SELECT max(block_height) AS h FROM price_data.blocks', format: 'JSONEachRow' })
+      return Number((await headRes.json<{ h: number }>())[0]?.h ?? lifecycle[lifecycle.length - 1].block_height)
+    })()
+    : null
+  const votes = pallet === 'democracy'
+    ? await loadDemocracyVotes(index)
+    // Votes can only be cast between submission and conclusion, so the
+    // referendum's own lifecycle bounds every vote read. Without lifecycle rows
+    // there is nothing to bound and nothing to show.
+    : lifecycle.length
+      ? await loadConvictionVotes(index, lifecycle[0].block_height, conclusionBlock ?? headBlock ?? lifecycle[lifecycle.length - 1].block_height, hiddenActs)
+      : ([] as VoteEventRow[])
+
+  if (!lifecycle.length && !votes.length) return null
+
+  // Withdrawals only count up to the moment the referendum closed (see
+  // loadWithdrawals); a still-open referendum has no such ceiling.
+  const withdrawals = lifecycle.length
+    ? await loadWithdrawals(pallet, index, lifecycle[0].block_height, conclusionBlock ?? 0xffff_ffff, closePosition, hiddenActs)
+    : new Map<string, VotePosition>()
+
+  const { decimals } = assetDescriptor(HDX_ASSET_ID)
+  const latest = latestVotePerAccount(votes)
+  const voters = latest
+    .map(row => toVoter(row, withdrawals, null, decimals))
+    // Heaviest voice first: the page and its bubble map are about who moved the vote.
+    .sort((a, b) => (big(b.weighted) > big(a.weighted) ? 1 : big(b.weighted) < big(a.weighted) ? -1 : 0))
+  return { concludedRow, headBlock, voters, directTally: tallyVoters(voters) }
+}
+
+// How a referendum ended, its enactment included.
+async function loadOutcome(pallet: ReferendumPallet, index: number, lifecycle: LifecycleRow[]) {
+  // Only an approved OpenGov referendum has an enactment to look up. Democracy states its
+  // own in Democracy.Executed, which the lifecycle projection already carries.
+  const approved = pallet === 'opengov'
+    && lifecycle.some(row => row.event_name === 'Referenda.Confirmed' || row.event_name === 'Referenda.Approved')
+  const enactment = approved ? await loadEnactment(index) : null
+  const enactmentOutcome = enactment ? enactmentOutcomeFrom(enactment.event_name, enactment.args_json) : null
+  // Same upgrade as the directory: an approved referendum whose call has run
+  // reads 'executed' — its true final state (a CallUnavailable is not an
+  // execution and stays 'approved', with the fault in `enactment`).
+  const status = referendumStatusFrom(pallet, lifecycle.map(row => row.event_name))
+  return { enactment, enactmentOutcome, status: status === 'approved' && (enactmentOutcome === 'ok' || enactmentOutcome === 'failed') ? 'executed' : status }
+}
+
+// Whether a referendum still runs comes from its lifecycle, so that is read first — under
+// its own single-flight cache, so a page polling a running referendum still costs one
+// lifecycle query per window rather than one per reader.
+const cachedLifecycle = (pallet: ReferendumPallet, index: number): Promise<LifecycleRow[]> =>
+  cached(`explorer:referendum:lifecycle:${pallet}:${index}`, RUNNING_TTL_MS, () => loadLifecycle(pallet, index))
+
+/** An OpenGov referendum's status and direct tally as its page states them, without the rest of the page. */
+export async function getReferendumTurnout(index: number, hiddenActs: HiddenActs = readHiddenActs): Promise<Pick<ReferendumDetail, 'status' | 'directTally'> | null> {
+  const lifecycle = await cachedLifecycle('opengov', index)
+  const tally = await loadDirectTally('opengov', index, lifecycle, hiddenActs)
+  return tally && { status: (await loadOutcome('opengov', index, lifecycle)).status, directTally: tally.directTally }
+}
+
+export async function getReferendum(pallet: ReferendumPallet, index: number, limit = 500): Promise<ReferendumDetail | null> {
+  const lifecycle = await cachedLifecycle(pallet, index)
   const ttlMs = lifecycle.some(row => isConcludingEvent(row.event_name)) ? CONCLUDED_TTL_MS : RUNNING_TTL_MS
 
-  const detail = await cached(`explorer:referendum:${pallet}:${index}:${limit}${valued ? '' : ':unvalued'}`, ttlMs, async () => {
-    // Deposit refunds and other housekeeping land long after the vote closes, and
-    // votes cannot be cast after it, so vote windows end at the CONCLUSION. Using
-    // the last lifecycle event instead widened some windows enough to read
-    // hundreds of MB of call JSON.
-    const concludedRow = [...lifecycle].reverse().find(row => isConcludingEvent(row.event_name)) ?? null
-    const conclusionBlock = concludedRow?.block_height ?? null
-    const closePosition: VotePosition | null = concludedRow
-      ? { blockHeight: concludedRow.block_height, extrinsicIndex: concludedRow.extrinsic_index }
-      : null
-    // A running referendum needs the head twice: to close its vote window and to
-    // place "now" on its track's decision-period clock. A concluded one needs
-    // neither, so the read is skipped.
-    const headBlock = conclusionBlock == null && lifecycle.length
-      ? await (async () => {
-        const headRes = await client.query({ query: 'SELECT max(block_height) AS h FROM price_data.blocks', format: 'JSONEachRow' })
-        return Number((await headRes.json<{ h: number }>())[0]?.h ?? lifecycle[lifecycle.length - 1].block_height)
-      })()
-      : null
-    const votes = pallet === 'democracy'
-      ? await loadDemocracyVotes(index)
-      // Votes can only be cast between submission and conclusion, so the
-      // referendum's own lifecycle bounds every vote read. Without lifecycle rows
-      // there is nothing to bound and nothing to show.
-      : lifecycle.length
-        ? await loadConvictionVotes(index, lifecycle[0].block_height, conclusionBlock ?? headBlock ?? lifecycle[lifecycle.length - 1].block_height)
-        : ([] as VoteEventRow[])
-
-    if (!lifecycle.length && !votes.length) return null
+  const detail = await cached(`explorer:referendum:${pallet}:${index}:${limit}`, ttlMs, async () => {
+    const tally = await loadDirectTally(pallet, index, lifecycle, readHiddenActs)
+    if (!tally) return null
+    const { concludedRow, headBlock, voters, directTally } = tally
 
     const assetRef = assetDescriptor(HDX_ASSET_ID)
-    const decimals = assetRef.decimals
-
-    // Withdrawals only count up to the moment the referendum closed (see
-    // loadWithdrawals); a still-open referendum has no such ceiling.
-    const withdrawals = lifecycle.length
-      ? await loadWithdrawals(pallet, index, lifecycle[0].block_height, conclusionBlock ?? 0xffff_ffff, closePosition)
-      : new Map<string, VotePosition>()
-
-    const latest = latestVotePerAccount(votes)
-    const voters = latest
-      .map(row => toVoter(row, withdrawals, null, decimals))
-      // Heaviest voice first: the page and its bubble map are about who moved the vote.
-      .sort((a, b) => (big(b.weighted) > big(a.weighted) ? 1 : big(b.weighted) < big(a.weighted) ? -1 : 0))
     // A vote is a past event: its capital is valued at the HDX close it was cast under,
     // exactly as the same vote is in the activity feed. Only the voters this read
-    // returns are valued (the turnout stats read one).
+    // returns are valued.
     const shown = voters.slice(0, limit)
-    if (valued) await applyVoteTimeUsd(shown, v => v.balance)
+    await applyVoteTimeUsd(shown, v => v.balance)
 
-    const directTally = tallyVoters(voters)
     const onChainTally = onChainTallyFrom(lifecycle)
     const submitted = lifecycle.find(row => row.event_name === 'Referenda.Submitted' || row.event_name === 'Democracy.Started')
     const submittedArgs = submitted ? (() => { try { return JSON.parse(submitted.args_json) as Record<string, unknown> } catch { return {} } })() : {}
@@ -1681,12 +1725,7 @@ export async function getReferendum(pallet: ReferendumPallet, index: number, lim
       : executedBlock != null ? await democracyProposalHash(executedBlock, index) : null
     const proposalCall = proposalHash ? await loadProposalCall(proposalHash) : null
 
-    // Only an approved OpenGov referendum has an enactment to look up. Democracy states its
-    // own in Democracy.Executed, which the lifecycle projection already carries.
-    const approved = pallet === 'opengov'
-      && lifecycle.some(row => row.event_name === 'Referenda.Confirmed' || row.event_name === 'Referenda.Approved')
-    const enactment = approved ? await loadEnactment(index) : null
-    const enactmentOutcome = enactment ? enactmentOutcomeFrom(enactment.event_name, enactment.args_json) : null
+    const { enactment, enactmentOutcome, status } = await loadOutcome(pallet, index, lifecycle)
     // An enactment that only filed further work leaves its referendum's real effects in later
     // blocks; the chain walk names each of them so the timeline points at the block that
     // actually did the thing (see loadEnactmentChain).
@@ -1712,13 +1751,7 @@ export async function getReferendum(pallet: ReferendumPallet, index: number, lim
       track: trackId,
       proposalHash,
       proposalCall,
-      // Same upgrade as the directory: an approved referendum whose call has run
-      // reads 'executed' — its true final state (a CallUnavailable is not an
-      // execution and stays 'approved', with the fault in `enactment`).
-      status: (() => {
-        const status = referendumStatusFrom(pallet, lifecycle.map(row => row.event_name))
-        return status === 'approved' && (enactmentOutcome === 'ok' || enactmentOutcome === 'failed') ? 'executed' : status
-      })(),
+      status,
       enactment: enactmentOutcome,
       submittedAt: submitted ? { blockHeight: submitted.block_height, extrinsicIndex: submitted.extrinsic_index, timestamp: submitted.ts } : null,
       // A conclusion is usually a block hook rather than an extrinsic, so its extrinsic

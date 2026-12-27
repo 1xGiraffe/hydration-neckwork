@@ -1,12 +1,12 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { cached, cachedSwr } from './cache.ts'
-import { CONCLUDED_TTL_MS, getReferendum } from './governanceService.ts'
+import { CONCLUDED_TTL_MS, getReferendumTurnout, hiddenActsOfAllHistory } from './governanceService.ts'
 import { getGovernanceTracks, opengovReferenda, type OpengovRef } from './governanceRead.ts'
 import { CONVICTION_STATE_FROM_BLOCK } from './convictionState.ts'
 
 // The hub's Stats view: how many take part and how it ends, from tables the explorer
 // already reads — never a second definition of a figure another page shows.
-//   - Turnout per referendum is the referendum page's own direct tally (getReferendum's
+//   - Turnout per referendum is the referendum page's own direct tally (getReferendumTurnout's
 //     `directTally`: the standing votes at the conclusion, delegated power excluded) —
 //     voters and the HDX behind each side, before conviction. A concluded referendum's
 //     tally only changes when votes inside its window are indexed late (a backfill, a
@@ -59,8 +59,8 @@ export interface GovernanceStats {
  * Concluded referenda's turnout, kept across rebuilds. Vote rows ingested late into a
  * concluded referendum's window [submitted, concluded] drop its row, and it is read
  * again on every rebuild — not remembered — until the read started `settleMs` after
- * the newest such row was ingested: the referendum page's own cached answer, which
- * the read goes through, may predate that row until then.
+ * the newest such row was ingested: an answer the read goes through may predate that
+ * row until then.
  */
 export class ConcludedTurnout {
   private readonly rows = new Map<number, TurnoutRow>()
@@ -90,7 +90,7 @@ export class ConcludedTurnout {
   }
 }
 
-/** The referendum page's answer for a concluded referendum is cached this long; 30 s more covers clocks and insert visibility. */
+/** No answer about a concluded referendum is cached longer than CONCLUDED_TTL_MS; 30 s more covers clocks and insert visibility. */
 const concludedTurnout = new ConcludedTurnout(CONCLUDED_TTL_MS + 30_000)
 /** Ingest time (ClickHouse clock, unix seconds) read up to by the previous rebuild; null before the first. */
 let lateVotesFrom: number | null = null
@@ -133,11 +133,14 @@ async function turnout(): Promise<TurnoutRow[]> {
   const startedMs = await noteLateVotes(all)
   const todo = all.filter(r => !(r.concluded && concludedTurnout.get(r.index)))
   const fresh = new Map<number, TurnoutRow>()
+  // Read after `startedMs`, so a row it lacks is ingested later than that and drops the
+  // referendum at the next rebuild. A running referendum's window is read at its own turn.
+  const concludedActs = hiddenActsOfAllHistory()
   let next = 0
   const worker = async () => {
     while (next < todo.length) {
       const r = todo[next++]
-      const d = await getReferendum('opengov', r.index, 1, { valued: false })
+      const d = await getReferendumTurnout(r.index, r.concluded ? concludedActs : undefined)
       if (!d) continue
       const t = d.directTally
       const row: TurnoutRow = {

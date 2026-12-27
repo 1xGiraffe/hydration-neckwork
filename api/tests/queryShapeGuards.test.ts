@@ -104,7 +104,7 @@ describe('verifier calls are bounded through the body, not just the headers', ()
 // otherwise keep backing the tally.
 describe('withdrawals may land in the conclusion block itself', () => {
   it('passes the conclusion block unmodified, with its position', () => {
-    expect(governanceService).toContain('conclusionBlock ?? 0xffff_ffff, closePosition)')
+    expect(governanceService).toContain('conclusionBlock ?? 0xffff_ffff, closePosition, hiddenActs)')
     expect(governanceService).not.toContain('? conclusionBlock - 1 :')
   })
 
