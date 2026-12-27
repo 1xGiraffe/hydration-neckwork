@@ -87,16 +87,16 @@ describe('the shared reconstruction outlives an account-value generation', () =>
       .toContain('for (let i = 1; i < series.length - 1; i++)')
   })
 
-  // A reconstruction that fails must leave the wallet-only series enrichAccountRows
-  // already produced; a row must never regress to an empty sparkline.
+  // A row the reconstruction gives no series takes the wallet-only one; it must never
+  // regress to an empty sparkline.
   it('never turns a failed reconstruction into a blank row', () => {
     const body = fn('enrichAccountSparklines')
 
     // Two writes, each only of a series that exists: a stored one placed on today's
     // grid, or a fresh reconstruction with more than one point (directoryRowSeries).
     expect([...body.matchAll(/rows\[i\]\.sparkline = /g)]).toHaveLength(2)
-    expect(body).toContain('if (fromStore) rows[i].sparkline = fromStore')
-    expect(body).toContain('if (series) rows[i].sparkline = series')
+    expect(body).toContain('if (fromStore) { rows[i].sparkline = fromStore; walletOnly.delete(i) }')
+    expect(body).toContain('if (series) { rows[i].sparkline = series; walletOnly.delete(i) }')
     expect(fn('directoryRowSeries')).toContain('history.portfolioSeries.length > 1 ?')
     const at = body.indexOf('} catch {')
     expect(at).toBeGreaterThan(-1)

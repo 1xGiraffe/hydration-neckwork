@@ -12,7 +12,7 @@ const fn = (name: string) => {
 // Two enrichers build account sets for the same directory rows, and they must treat
 // pallet/sovereign members differently:
 //
-// enrichAccountRows scans raw balance observations, where the omnipool pallet alone owns
+// enrichWalletSparklines scans raw balance observations, where the omnipool pallet alone owns
 // ~60M events, so it keeps them out of the history scan (and only counts their activity).
 //
 // enrichAccountSparklines runs the detail page's own shared reconstruction, which already
@@ -35,11 +35,10 @@ describe('sparkline account sets', () => {
   })
 
   it('still keeps them out of the raw-observation scan', () => {
-    const body = fn('enrichAccountRows')
+    const body = fn('enrichWalletSparklines')
 
     expect(body).toContain('const isModuleAccount')
     expect(body).toContain('members.filter(m => !isModuleAccount(m))')
-    // Their activity counters are still collected, only the balance history is skipped.
     expect(body).toContain('members.filter(isModuleAccount)')
   })
 
@@ -74,7 +73,7 @@ describe('sparkline account sets', () => {
   // accounts (xyk-pools alone: 730 members and their twins) ran past the client's
   // result-row cap, and the whole enrichment pass failed with them.
   it('folds the weekly states per row in SQL, never per account on the wire', () => {
-    const body = fn('enrichAccountRows')
+    const body = fn('enrichWalletSparklines')
 
     // Carry per (account, asset) over every week of the window …
     expect(body).toContain('arrayLast(x -> tupleElement(x, 1) <= w, states)')
@@ -99,8 +98,8 @@ describe('sparkline account sets', () => {
     expect(body).toContain('const obs = obsByRow.get(String(i)) ?? []')
   })
 
-  // A row whose members produce no usable account set must keep whatever
-  // enrichAccountRows already produced rather than rendering an empty series.
+  // A row whose members produce no usable account set is left to the wallet-only
+  // fallback rather than rendering an empty series.
   it('leaves rows with no account set alone', () => {
     expect(fn('enrichAccountSparklines')).toContain('if (!accounts.length) continue')
   })
@@ -119,7 +118,7 @@ describe('ERC-20 history reads never shorten a curve', () => {
   })
 
   it('marks the sparkline unavailable on a failed combined read', () => {
-    const body = fn('enrichAccountRows')
+    const body = fn('enrichWalletSparklines')
     const at = body.indexOf('const allDeltas')
     const read = body.slice(at, body.indexOf('const deltasByContract', at))
     expect(read).not.toContain('.catch(() => null)')

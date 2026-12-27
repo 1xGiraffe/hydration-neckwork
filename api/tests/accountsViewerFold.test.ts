@@ -180,22 +180,23 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     expect(viewerKeySites).toHaveLength(1)
   })
 
-  // The three best-effort enrichment passes (sparkline, activity/volume
-  // counters, top-asset refinement) each re-derive "which accounts does this
+  // The best-effort enrichment passes (volume columns, full and wallet-only
+  // sparklines, top-asset refinement) each re-derive "which accounts does this
   // row cover" — a viewer-fold row carries no system label, so without this
   // they would silently narrow a multi-member fold down to its one sampled
-  // account. All three take the SAME foldMembersByKey map.
+  // account. All of them take the SAME foldMembersByKey map.
   it('every per-row enrichment pass accepts foldMembersByKey and is called with it', () => {
     expect(explorerService).toContain('function rowMemberAccounts(r: { label_id: string; sample: string; gkey?: string }, foldMembersByKey: Map<string, string[]> | null): string[] {')
-    for (const fn of ['enrichTopAssets', 'enrichAccountRows', 'enrichAccountSparklines']) {
+    for (const fn of ['enrichTopAssets', 'enrichAccountRows', 'enrichAccountSparklines', 'enrichWalletSparklines']) {
       const at = explorerService.indexOf(`async function ${fn}(`)
       expect(at, fn).toBeGreaterThan(-1)
-      const sig = explorerService.slice(at, explorerService.indexOf('): Promise<void> {', at))
+      const sig = explorerService.slice(at, explorerService.indexOf('): Promise<', at))
       expect(sig, fn).toContain('foldMembersByKey: Map<string, string[]> | null = null')
     }
     const body = accountsPageBody()
     expect(body).toContain('await enrichAccountRows(raw, rows, foldMembersByKey)')
     expect(body).toContain('await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred, rowValues)')
+    expect(body).toContain('await enrichWalletSparklines(walletOnly.map(i => raw[i]), walletOnly.map(i => rows[i]), foldMembersByKey)')
     expect(body).toContain('await enrichTopAssets(raw, rows, prices, foldMembersByKey, deferred, rowValues)')
   })
 

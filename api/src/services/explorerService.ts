@@ -37150,12 +37150,19 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     const rowValues = await openDirectoryRowStore(raw, foldMembersByKey, rowStoreMode === 'write')
     stageMark = stage('rowStore', stageMark)
 
-    // Overwrite the wallet-only sparkline with the full-portfolio series the detail
-    // page shows (parity). Best-effort — on failure the wallet-only fallback stands.
+    // The full-portfolio series the detail page shows (parity), then the wallet-only
+    // fallback for the rows it gives none. Best-effort: a row neither fills has no
+    // sparkline.
+    let walletOnly = [...rows.keys()]
     try {
-      await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred, rowValues)
+      walletOnly = await enrichAccountSparklines(raw, rows, foldMembersByKey, deferred, rowValues)
     } catch (err) {
       console.error('[accounts] sparkline parity enrichment failed:', err)
+    }
+    try {
+      await enrichWalletSparklines(walletOnly.map(i => raw[i]), walletOnly.map(i => rows[i]), foldMembersByKey)
+    } catch (err) {
+      console.error('[accounts] wallet sparkline enrichment failed:', err)
     }
     stageMark = stage('sparklines', stageMark)
 
@@ -37474,7 +37481,7 @@ export function sparklineGridFrom(now: Date = new Date()): string {
 
 // A row's sparkline as the directory stores it: the full-history series resampled onto
 // the trailing-year grid, final bucket NOT yet pinned; [] when the history has no
-// series (the row then keeps enrichAccountRows' wallet-only fallback).
+// series (the row then takes enrichWalletSparklines' wallet-only fallback).
 export function directoryRowSeries(history: { portfolioSeries: number[]; portfolioDates: string[] }, now: Date = new Date()): { series: number[]; from: string } {
   return {
     series: history.portfolioSeries.length > 1 ? resampleValueSeriesToTrailingYear(history.portfolioSeries, history.portfolioDates, now) : [],
@@ -37700,6 +37707,66 @@ async function enrichAccountRows(
   rows: TopAccountRow[],
   foldMembersByKey: Map<string, string[]> | null = null,
 ): Promise<void> {
+  // Account set per row: tag rows expand to their members, and each member contributes
+  // its ETH-prefixed twin (its EVM-side pot, where MM/HOLLAR activity lives).
+  const rowMembers: string[][] = raw.map(r => rowMemberAccounts(r, foldMembersByKey).filter(m => ACCOUNT_RE.test(m)))
+  // Trading, liquidations, revenue and User Revenue read EVERY member, pallet and
+  // sovereign ones too (the Treasury's pots trade, a foreign treasury's sovereign is a
+  // `user`), and their twins: the set the account and tag pages sum
+  // (tradingVolumeAccountSet) and the sorts rank by.
+  const rowFlowAccounts: string[][] = rowMembers.map(tradingVolumeAccountSet)
+  const flowAccounts = [...new Set(rowFlowAccounts.flat())]
+
+  if (!flowAccounts.length) return
+
+  // Each read is independent: one failing blanks only its own cells (volume, revenue:
+  // absent; User Revenue: null = not published; class: none), never the other columns.
+  const optionalSource = <T,>(label: string, read: Promise<T>, fallback: T): Promise<T> =>
+    read.catch(error => { console.warn(`[accounts] ${label} enrichment unavailable:`, error instanceof Error ? error.message : error); return fallback })
+  const [volumeByAccount, liquidationByAccount, revenueByAccountAll, userRevenueAll, userRevenueOwners, holderClasses] = await Promise.all([
+    optionalSource('trading volume', tradingVolumeByAccount(flowAccounts), new Map<string, number>()),
+    optionalSource('liquidation volume', liquidationVolumeByAccount(flowAccounts), new Map<string, number>()),
+    optionalSource('revenue', revenueByAccount(flowAccounts), new Map<string, number>()),
+    optionalSource('user revenue', userRevenueNetByAccount(client, flowAccounts), { complete: false, byAccount: new Map<string, bigint>() }),
+    optionalSource('user revenue identities', userRevenueTwinOwners(client), new Map<string, string>()),
+    // Without it a row simply carries no class and renders as before.
+    optionalSource('holder class', loadHolderClassifier(client), null),
+  ])
+
+  rows.forEach((row, i) => {
+    const flowAccs = rowFlowAccounts[i]
+    const volume = flowAccs.reduce((s, a) => s + (volumeByAccount.get(a) ?? 0), 0)
+    if (volume > 0) row.tradingVolumeUsd = volume
+    const liquidationVolume = flowAccs.reduce((s, a) => s + (liquidationByAccount.get(a) ?? 0), 0)
+    if (liquidationVolume > 0) row.liquidationVolumeUsd = liquidationVolume
+    const revenue = flowAccs.reduce((s, a) => s + (revenueByAccountAll.get(a) ?? 0), 0)
+    if (revenue > 0) row.revenueUsd = revenue
+    // Every row's User Revenue, or null while unpublished (a module-only row —
+    // pallet and sovereign accounts are never holder class `user` — reads 0).
+    // Whether User Revenue describes this row at all: over the row's OWN accounts
+    // (members, pallet and sovereign forms included), never their ETH twins, which
+    // share the substrate account's class. A row it does not describe has no
+    // User Revenue figure (null), never a "$0 earned".
+    const holderClass = holderClasses ? rowHolderClass(rowMembers[i], holderClasses) : undefined
+    if (holderClass) row.holderClass = holderClass
+    row.userRevenueUsd = userRevenueAll.complete && (holderClass == null || holderClass === 'user')
+      ? userRevenueUsdOf(userRevenueAll.byAccount, userRevenueRowAccounts(rowMembers[i], userRevenueOwners))
+      : null
+  })
+}
+
+// The wallet-only 1Y sparkline: weekly balance states × weekly closes plus the ERC-20
+// wallet assets' transfer history. It states less than the full-portfolio series (no
+// money-market or LP principal), so the directory asks for it only for the rows the
+// full reconstruction left without a series (enrichAccountSparklines); /contracts,
+// which never runs that reconstruction, asks for every row. A row's series depends on
+// that row's accounts alone, so a subset of rows gets what the whole page would.
+async function enrichWalletSparklines(
+  raw: { label_id: string; sample: string; usd: number; usd_total?: number; gkey?: string }[],
+  rows: TopAccountRow[],
+  foldMembersByKey: Map<string, string[]> | null = null,
+): Promise<void> {
+  if (!rows.length) return
   // Account set per row: tag rows expand to their members; each substrate account
   // also contributes its ETH-prefixed twin (its EVM-side pot, where MM/HOLLAR
   // activity lives). Pallet/sovereign accounts (modl/sibl/para) are excluded from
@@ -37718,28 +37785,6 @@ async function enrichAccountRows(
   const all = [...new Set(rowAccounts.flat())]
   const moduleAccounts = [...new Set(rowModuleAccounts.flat())]
   if (!all.length && !moduleAccounts.length) return
-  // Trading, liquidations, revenue and User Revenue read EVERY member (the module exclusion above is the observation
-  // scan's alone: the Treasury's pots trade, a foreign treasury's sovereign is a `user`) and their twins: the set the
-  // account and tag pages sum (tradingVolumeAccountSet) and the sorts rank by.
-  const rowFlowAccounts: string[][] = rowMembers.map(tradingVolumeAccountSet)
-  const flowAccounts = [...new Set(rowFlowAccounts.flat())]
-
-  // The per-column reads depend only on the account set, so they start now and
-  // run beside the sparkline reads below rather than after them. Each is
-  // independent: one failing blanks only its own cells (volume, revenue: absent;
-  // User Revenue: null = not published; class: none), never the other columns or
-  // the sparklines.
-  const optionalSource = <T,>(label: string, read: Promise<T>, fallback: T): Promise<T> =>
-    read.catch(error => { console.warn(`[accounts] ${label} enrichment unavailable:`, error instanceof Error ? error.message : error); return fallback })
-  const columnSources = Promise.all([
-    optionalSource('trading volume', tradingVolumeByAccount(flowAccounts), new Map<string, number>()),
-    optionalSource('liquidation volume', liquidationVolumeByAccount(flowAccounts), new Map<string, number>()),
-    optionalSource('revenue', revenueByAccount(flowAccounts), new Map<string, number>()),
-    optionalSource('user revenue', userRevenueNetByAccount(client, flowAccounts), { complete: false, byAccount: new Map<string, bigint>() }),
-    optionalSource('user revenue identities', userRevenueTwinOwners(client), new Map<string, string>()),
-    // Without it a row simply carries no class and renders as before.
-    optionalSource('holder class', loadHolderClassifier(client), null),
-  ])
 
   const winStart = sparklineCalendarWindowStart().toISOString().slice(0, 10)
 
@@ -37959,7 +38004,6 @@ async function enrichAccountRows(
   for (const r of baseRows) (baseByRow.get(r.account_id) ?? baseByRow.set(r.account_id, []).get(r.account_id)!).push(r)
   const moduleBalancesByAccount = new Map<string, { account_id: string; asset_id: string; bal: string }[]>()
   for (const r of moduleBalanceRows) (moduleBalancesByAccount.get(r.account_id) ?? moduleBalancesByAccount.set(r.account_id, []).get(r.account_id)!).push(r)
-  const [volumeByAccount, liquidationByAccount, revenueByAccountAll, userRevenueAll, userRevenueOwners, holderClasses] = await columnSources
 
   rows.forEach((row, i) => {
     const accs = rowAccounts[i]
@@ -37984,30 +38028,11 @@ async function enrichAccountRows(
     // as the detail chart): snapshot-seeded accounts can lack organic observation
     // history, and weekly closes drift from spot. `usd_total` where the caller has one
     // — it is the number the Value column beside the sparkline shows (wallet plus
-    // money-market collateral, less debt), and /contracts runs this pass WITHOUT
-    // enrichAccountSparklines, so this is where its series ends.
+    // money-market collateral, less debt).
     if (spark) {
       spark[SPARK_WEEKS - 1] = +Number(raw[i].usd_total ?? raw[i].usd ?? 0).toFixed(2)
       row.sparkline = spark
     }
-    const flowAccs = rowFlowAccounts[i]
-    const volume = flowAccs.reduce((s, a) => s + (volumeByAccount.get(a) ?? 0), 0)
-    if (volume > 0) row.tradingVolumeUsd = volume
-    const liquidationVolume = flowAccs.reduce((s, a) => s + (liquidationByAccount.get(a) ?? 0), 0)
-    if (liquidationVolume > 0) row.liquidationVolumeUsd = liquidationVolume
-    const revenue = flowAccs.reduce((s, a) => s + (revenueByAccountAll.get(a) ?? 0), 0)
-    if (revenue > 0) row.revenueUsd = revenue
-    // Every row's User Revenue, or null while unpublished (a module-only row —
-    // pallet and sovereign accounts are never holder class `user` — reads 0).
-    // Whether User Revenue describes this row at all: over the row's OWN accounts
-    // (members, pallet and sovereign forms included), never their ETH twins, which
-    // share the substrate account's class. A row it does not describe has no
-    // User Revenue figure (null), never a "$0 earned".
-    const holderClass = holderClasses ? rowHolderClass(rowMembers[i], holderClasses) : undefined
-    if (holderClass) row.holderClass = holderClass
-    row.userRevenueUsd = userRevenueAll.complete && (holderClass == null || holderClass === 'user')
-      ? userRevenueUsdOf(userRevenueAll.byAccount, userRevenueRowAccounts(rowMembers[i], userRevenueOwners))
-      : null
   })
 }
 
@@ -38053,9 +38078,9 @@ export function resampleValueSeriesToTrailingYear(values: number[], dates: strin
 // account/tag value-history chart are computed by the SAME code path (wallet + HOLLAR + money-market net worth +
 // Omnipool/XYK LP principal, historical closes) and therefore cannot diverge; a
 // wallet-only weekly approximation understates LP/MM-heavy accounts by ~2-3×.
-// Overwrites the wallet-only series enrichAccountRows produced, which stays as the
-// fallback when the history reconstruction yields nothing (a row never regresses to
-// blank). Module/sovereign accounts are excluded — reconstructing their millions of
+// Returns the rows it gives no series (the reconstruction failed or yields nothing):
+// those alone take the wallet-only one (enrichWalletSparklines), so a row never
+// regresses to blank and the wallet-only series is never computed to be replaced. Module/sovereign accounts are excluded — reconstructing their millions of
 // pallet observations per directory refresh is far too heavy — so they keep no list
 // sparkline (their detail pages still chart in full), matching prior behaviour.
 async function enrichAccountSparklines(
@@ -38064,11 +38089,14 @@ async function enrichAccountSparklines(
   foldMembersByKey: Map<string, string[]> | null = null,
   deferred: Promise<void>[] | null = null,
   store: DirectoryRowStore | null = null,
-): Promise<void> {
+): Promise<number[]> {
+  // The rows the full reconstruction gives no series: the caller's to fill with the
+  // wallet-only one. A row left pending without a value is not one of them.
+  const walletOnly = new Set(rows.keys())
   // Row account set = the row's members + their EVM twins, i.e. exactly the
   // relatedAccountIds the detail page feeds getAccountHistory (directoryRowAccounts).
   //
-  // Pallet/sovereign members (modl/sibl/para) are kept. enrichAccountRows drops them
+  // Pallet/sovereign members (modl/sibl/para) are kept. enrichWalletSparklines drops them
   // from its raw-observation scan because the omnipool pallet alone owns ~60M balance
   // events, but this path is the detail page's own reconstruction, which already charts
   // those accounts: /explorer/address/<pallet>/history returns a full 180-bucket series
@@ -38088,7 +38116,7 @@ async function enrichAccountSparklines(
     while (next < rows.length) {
       const i = next++
       const accounts = rowAccounts[i]
-      if (!accounts.length) continue   // module-only/tagless → keep enrichAccountRows' fallback
+      if (!accounts.length) continue   // no usable account set → the wallet-only fallback
       try {
         const { scopeKey } = directoryRowScope(raw[i], foldMembersByKey)
         const usdTotal = Number(raw[i].usd_total ?? 0)
@@ -38103,13 +38131,13 @@ async function enrichAccountSparklines(
         const fromStore = held ? storedDirectorySparkline(held.sparkline, held.sparkFrom, usdTotal, now) : undefined
         const plan = directoryRowPlan(history != null, fromStore !== undefined ? held : undefined, deferred != null)
         if (plan === 'store' || plan === 'stale') {
-          // A stored "no series" (null) keeps the wallet-only fallback, as a fresh
+          // A stored "no series" (null) takes the wallet-only fallback, as a fresh
           // reconstruction with no series would.
-          if (fromStore) rows[i].sparkline = fromStore
+          if (fromStore) { rows[i].sparkline = fromStore; walletOnly.delete(i) }
           if (plan === 'store') continue
         }
         if ((plan === 'stale' || plan === 'none') && deferred) {
-          if (plan === 'none') delete rows[i].sparkline
+          if (plan === 'none') walletOnly.delete(i)
           markRowPending(rows[i], 'sparkline')
           deferRowFill(directoryRowFills, deferred, accountHistorySharedKey(accounts, scopeKey), () => getAccountHistoryShared(accounts, scopeKey))
           continue
@@ -38122,18 +38150,19 @@ async function enrichAccountSparklines(
         const composed = directoryRowSeries(history, now)
         store?.spark.set(i, composed)
         const series = pinnedDirectorySparkline(composed.series, usdTotal)
-        if (series) rows[i].sparkline = series
-      } catch { /* keep the wallet-only fallback from enrichAccountRows */ }
+        if (series) { rows[i].sparkline = series; walletOnly.delete(i) }
+      } catch { /* the row takes the wallet-only fallback */ }
     }
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, rows.length) }, worker))
+  return [...walletOnly].sort((a, b) => a - b)
 }
 
 // ---- contracts directory: account-shaped metrics -----------------------------
 //
 // A contract IS an account, so /contracts shows what it holds and does on the
 // SAME models /accounts does — reusing the directory's own enrichment passes
-// (enrichAccountRows, enrichTopAssets) over synthetic single-account rows rather
+// (enrichAccountRows, enrichWalletSparklines, enrichTopAssets) over synthetic single-account rows rather
 // than a second implementation that could disagree with them. The whole registry
 // is ~375 rows, small enough for one background pass to cover every row, so the
 // value/volume/activity sorts rank the full directory instead of a page.
@@ -38350,11 +38379,12 @@ async function refreshContractMetricsUncached(): Promise<void> {
     if (mm.debt > 0) rows[i].borrowedUsd = mm.debt
   })
 
-  // The sparkline/volume pass batches every query across the whole set; the
+  // The volume and sparkline passes batch every query across the whole set; the
   // top-holdings pass is per row, so give it only the rows that hold something.
   const holding = raw.map((_, i) => i).filter(i => raw[i].usd_total !== 0 || rows[i].suppliedUsd != null || rows[i].borrowedUsd != null)
   await Promise.all([
-    enrichAccountRows(raw, rows).catch(err => console.warn('[contracts] metrics history failed', err)),
+    enrichAccountRows(raw, rows).catch(err => console.warn('[contracts] metrics volume failed', err)),
+    enrichWalletSparklines(raw, rows).catch(err => console.warn('[contracts] metrics history failed', err)),
     enrichTopAssets(holding.map(i => raw[i]), holding.map(i => rows[i]), prices)
       .catch(err => console.warn('[contracts] metrics holdings failed', err)),
   ])

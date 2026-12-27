@@ -85,13 +85,13 @@ describe('a sweep records every attempt, answered or not', () => {
   })
 })
 
-// The accounts directory overwrites enrichAccountRows' pin with the full-portfolio
-// series; /contracts never runs that pass, so its sparkline ends wherever
-// enrichAccountRows left it — and a contract holding money-market collateral or debt
+// The accounts directory shows the full-portfolio series, pinned to its Value column;
+// /contracts never runs that pass, so its sparkline ends wherever
+// enrichWalletSparklines left it — and a contract holding money-market collateral or debt
 // would end its series on a wallet-only number while the value beside it nets both.
 describe('a sparkline ends on the value shown beside it', () => {
   it('pins the final bucket from the rows total value', () => {
-    expect(body('async function enrichAccountRows')).toContain('raw[i].usd_total ?? raw[i].usd')
+    expect(body('async function enrichWalletSparklines')).toContain('raw[i].usd_total ?? raw[i].usd')
     expect(body('async function enrichAccountSparklines')).toContain('raw[i].usd_total')
   })
 

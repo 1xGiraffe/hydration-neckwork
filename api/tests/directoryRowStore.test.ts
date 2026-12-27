@@ -70,7 +70,7 @@ describe('a stored directory row states the detail reconstruction exactly (parit
     expect(storedDirectorySparkline(stored.series.slice(1), stored.from, 1, composedAt)).toBeUndefined()
     expect(storedDirectorySparkline(stored.series, 'not-a-date', 1, composedAt)).toBeUndefined()
     // A one-point history has no series: stored as [], read back as null (the row keeps
-    // enrichAccountRows' wallet-only series, exactly as a fresh reconstruction would).
+    // the wallet-only series, exactly as a fresh reconstruction would).
     const empty = directoryRowSeries({ portfolioSeries: [5], portfolioDates: ['2026-12-16 00:00:00'] }, composedAt)
     expect(empty.series).toEqual([])
     expect(storedDirectorySparkline(empty.series, empty.from, 1, composedAt)).toBeNull()
@@ -117,7 +117,7 @@ describe('a persisted row is served, and refreshed once stale', () => {
 
   it('marks what it served without the exact value pending, and never draws the wallet-only stand-in for it', () => {
     const fn = body('async function enrichAccountSparklines(')
-    expect(fn).toContain("if (plan === 'none') delete rows[i].sparkline")
+    expect(fn).toContain("if (plan === 'none') walletOnly.delete(i)")
     expect(fn).toContain("markRowPending(rows[i], 'sparkline')")
     expect(fn).toContain('deferRowFill(directoryRowFills, deferred, accountHistorySharedKey(accounts, scopeKey), () => getAccountHistoryShared(accounts, scopeKey))')
     const top = body('async function enrichTopAssets(')
