@@ -109,6 +109,7 @@ import { BIL_ACTIONS, BIL_ACTION_SLUGS, BIL_ASSET_ID, BIL_CONTRACTS, BIL_HOLLAR_
 import { resolveBridgeMarkers } from './valueEventBridges.ts'
 import { TREASURY_POT, XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, liquidityLegAssetIds, matchLiquidityAmounts, missingLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg } from './liquidityLegs.ts'
 import { HOLLAR_ASSET_ID as JUICER_HOLLAR_ASSET_ID, JUICER_ACTION_SLUGS, JUICER_CONTRACTS, LOOP_INTENT_ENTRY, PRIME_ASSET_ID, JUICER_ACTION_TOPIC, JUICER_SUBLOOP, JUICER_TOPIC, JUICER_VAULTS, decodeJuicerLog, isJuicerSynthetic, juicerVaultByAddress, type JuicerAction, type JuicerEvent, type JuicerLogRow } from './juicer.ts'
+import { runInSlices, runWhole } from './loopSlices.ts'
 import { asJob } from './runningJobs.ts'
 export { XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, matchLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg }
 
@@ -7318,7 +7319,12 @@ export interface MoneyMarketAccountValueClaim {
 // claims. Aggregate Aave base values stay on one header row per account/market;
 // reserve rows retain integer principal so request-time valuation can use the
 // same current Explorer prices as account detail.
-export function buildMoneyMarketAccountValueClaims(
+export function buildMoneyMarketAccountValueClaims(...inputs: Parameters<typeof moneyMarketAccountValueClaimSteps>): MoneyMarketAccountValueClaim[] {
+  return runWhole(moneyMarketAccountValueClaimSteps(...inputs))
+}
+
+// The same pass for the background rebuild, which gives the event loop back between rows.
+export function* moneyMarketAccountValueClaimSteps(
   holdings: MoneyMarketScaledHolding[],
   tokens: MmReserveToken[],
   indices: Map<string, { liq: bigint; vbi: bigint }>,
@@ -7329,7 +7335,7 @@ export function buildMoneyMarketAccountValueClaims(
   collateralFlags: ReadonlyMap<string, ReadonlyMap<string, boolean>> = new Map(),
   // Collects the reserves skipped for having no registry asset (see below).
   unmapped: Set<string> = new Set(),
-): MoneyMarketAccountValueClaim[] {
+): Generator<void, MoneyMarketAccountValueClaim[]> {
   const contractMap = new Map<string, { token: MmReserveToken; side: 'supplied' | 'debt' }>()
   for (const token of tokens) {
     const poolAddress = token.poolProxy.toLowerCase()
@@ -7346,6 +7352,7 @@ export function buildMoneyMarketAccountValueClaims(
   const holderMarkets = new Set<string>()
   const seenHoldings = new Set<string>()
   for (const holding of holdings) {
+    yield
     if (holding.scaled <= 0n) continue
     const holder = holding.holder.toLowerCase()
     const holdingKey = `${holder}|${holding.contract.toLowerCase()}`
@@ -7373,6 +7380,7 @@ export function buildMoneyMarketAccountValueClaims(
 
   const aggregateByHolderMarket = new Map<string, LatestMoneyMarketAggregate>()
   for (const aggregate of aggregates) {
+    yield
     const holder = aggregate.holder.toLowerCase()
     const poolAddress = aggregate.poolAddress.toLowerCase()
     const key = `${holder}|${poolAddress}`
@@ -7385,6 +7393,7 @@ export function buildMoneyMarketAccountValueClaims(
   // holders, and this runs on the thread that answers requests.
   const reservesByHolderMarket = new Map<string, [string, ReserveClaim][]>()
   for (const entry of reserves) {
+    yield
     const holderMarket = entry[0].slice(0, entry[0].lastIndexOf('|'))
     const own = reservesByHolderMarket.get(holderMarket)
     if (own) own.push(entry)
@@ -7394,6 +7403,7 @@ export function buildMoneyMarketAccountValueClaims(
   const claims: MoneyMarketAccountValueClaim[] = []
   const sortedHolderMarkets = [...holderMarkets].sort()
   for (const holderMarket of sortedHolderMarkets) {
+    yield
     const separator = holderMarket.lastIndexOf('|')
     const holder = holderMarket.slice(0, separator)
     const poolAddress = holderMarket.slice(separator + 1)
@@ -7585,6 +7595,15 @@ export async function moneyMarketAccountValueSnapshotReady(): Promise<boolean> {
 export const moneyMarketClaimChecksumFields = (claim: MoneyMarketAccountValueClaim): string =>
   `${claim.accountId}|${claim.poolAddress}|${moneyMarketClaimReservePresent(claim)}|${claim.assetId}|${claim.supplied}|${claim.debt}|${claim.totalCollateralBase}|${claim.totalDebtBase}|${claim.availableBorrowsBase}|${claim.liquidationThreshold}|${claim.ltv}|${claim.healthFactor}|${claim.blockHeight}|${claim.blockTimestamp}\n`
 
+function* moneyMarketClaimDigestSteps(ordered: MoneyMarketAccountValueClaim[]): Generator<void, string> {
+  const checksum = createHash('sha256')
+  for (const claim of ordered) {
+    yield
+    checksum.update(moneyMarketClaimChecksumFields(claim))
+  }
+  return checksum.digest('hex')
+}
+
 // Two price maps are the same price generation only if every asset carries the
 // same price and 24h change: caches keyed on the generation hold values computed
 // against the whole map, so any moved figure is a changed generation.
@@ -7607,7 +7626,7 @@ async function refreshMoneyMarketAccountValuesUncached(): Promise<'republished' 
   // collateral reserve the fold holds nothing of is stored beside the amounts.
   const collateralFlags = await mmCollateralFlagsByHolder([...new Set([...holdings.map(h => h.holder), ...aggregates.map(a => a.holder)])])
   const unmapped = new Set<string>()
-  const claims = buildMoneyMarketAccountValueClaims(holdings, tokens, indices, aggregates, collateralFlags, unmapped)
+  const claims = await runInSlices(moneyMarketAccountValueClaimSteps(holdings, tokens, indices, aggregates, collateralFlags, unmapped))
   if (unmapped.size) console.warn(`[mm-account-values] ${unmapped.size} reserve(s) with no registry asset left out of the claims: ${[...unmapped].join(', ')}`)
   if (!claims.length) throw new Error('money-market account value generation is empty')
 
@@ -7616,13 +7635,11 @@ async function refreshMoneyMarketAccountValuesUncached(): Promise<'republished' 
   // Hash in the stored table's own order. The claim array's order follows the
   // unordered ClickHouse reads it was built from, so an order-sensitive digest
   // would report a changed generation whenever two identical rows swapped.
-  const checksum = createHash('sha256')
   const ordered = [...claims].sort((a, b) => a.accountId.localeCompare(b.accountId)
     || a.poolAddress.localeCompare(b.poolAddress)
     || moneyMarketClaimReservePresent(a) - moneyMarketClaimReservePresent(b)
     || a.assetId - b.assetId)
-  for (const claim of ordered) checksum.update(moneyMarketClaimChecksumFields(claim))
-  const digest = checksum.digest('hex')
+  const digest = await runInSlices(moneyMarketClaimDigestSteps(ordered))
 
   if (await canSkipRepublish(client, {
     dataTable: 'money_market_account_value_snapshots', stateTable: 'money_market_account_value_snapshot_state',
