@@ -242,8 +242,7 @@ async function resolveText(id: string, ctx: ToolContext): Promise<Resolved | Too
       ?? notFound(`Nothing on Hydration resolves ${JSON.stringify(id)}. ${grammar} Try ${callHint('search', { query: id })} for a fuzzy match.`)
     return failure(error)
   }
-  // An exact name beats resolution order: `/explorer/search` appends tags before
-  // assets, so a bare `HDX` would otherwise read as the "HDX Kraken LP" tag.
+  // An exact name beats every other match.
   // `preferredHit` is the shared rule — `search`'s closing nudge applies the same
   // one, so the two tools cannot point a caller at two different entities.
   const preferred = preferredHit(viewSearchHits(hits, base), id)?.pair.view ?? views[0]

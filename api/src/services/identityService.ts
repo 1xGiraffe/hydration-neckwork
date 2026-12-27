@@ -1,5 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { asJob } from './runningJobs.ts'
+import { nameRank } from './searchNames.ts'
 
 // On-chain identities snapshotted into price_data.account_identities from the
 // Identity pallet of Hydration and of every other configured chain (the Polkadot
@@ -120,28 +121,26 @@ export function hasVerifiedIdentity(accountId: string): boolean {
   return !!accountId && verifiedAccounts.has(accountId.toLowerCase())
 }
 
-// Search the in-memory identity map by display name (case-insensitive substring).
-// The set is small (~thousands) so a linear scan is cheaper than a ClickHouse query.
-// Ranked exact → prefix → substring and only then cut to `limit`, the same order
-// emojisMatchingName uses: truncating during the scan dropped the account whose
-// display IS the query whenever enough other names merely contained it — searching
-// "Validator" never found the account called "Validator".
-export function searchIdentitiesByDisplay(q: string, limit = 5): { accountId: string; identity: AccountIdentity }[] {
-  // NFKC then lower case, as the explorer search folds every name (searchFold).
-  const fold = (t: string) => t.normalize('NFKC').toLowerCase()
-  const ql = fold(q.trim())
-  if (!ql) return []
-  type Match = { accountId: string; identity: AccountIdentity }
-  const exact: Match[] = [], prefix: Match[] = [], sub: Match[] = []
+export function allIdentities(): { accountId: string; identity: AccountIdentity }[] {
+  return [...byAccount].map(([accountId, identity]) => ({ accountId, identity }))
+}
+
+// Search the in-memory identity map by display name. The set is small (~thousands),
+// so a linear scan is cheaper than a ClickHouse query. Ranked first and only then cut
+// to `limit`: a cut during the scan dropped the account whose display IS the query
+// whenever enough other names merely contained it. Among equal matches a verified name
+// goes first, then the account in use (`activityRank`, lower is busier), then the
+// shortest name, and the account id decides last, so the map's order never shows.
+export function searchIdentitiesByDisplay(q: string, limit = 5, activityRank: (accountId: string) => number = () => 0): { accountId: string; identity: AccountIdentity }[] {
+  const ranked: { accountId: string; identity: AccountIdentity; rank: number; activity: number }[] = []
   for (const [accountId, identity] of byAccount) {
-    const display = fold(identity.display)
-    if (display === ql) exact.push({ accountId, identity })
-    else if (display.startsWith(ql)) prefix.push({ accountId, identity })
-    else if (display.includes(ql)) sub.push({ accountId, identity })
+    const rank = nameRank(identity.display, q)
+    if (rank != null) ranked.push({ accountId, identity, rank, activity: activityRank(accountId) })
   }
-  // Shortest display first inside a bucket, account id as the tiebreak, so the
-  // closest name wins and the result does not depend on map iteration order.
-  const rank = (rows: Match[]) => rows.sort((a, b) =>
-    a.identity.display.length - b.identity.display.length || a.accountId.localeCompare(b.accountId))
-  return [...rank(exact), ...rank(prefix), ...rank(sub)].slice(0, limit)
+  return ranked
+    .sort((a, b) => a.rank - b.rank || Number(b.identity.verified) - Number(a.identity.verified)
+      || (a.activity === b.activity ? 0 : a.activity - b.activity)
+      || a.identity.display.length - b.identity.display.length || a.accountId.localeCompare(b.accountId))
+    .slice(0, limit)
+    .map(({ accountId, identity }) => ({ accountId, identity }))
 }

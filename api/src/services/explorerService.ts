@@ -1,4 +1,6 @@
 import { textFold } from './forumView.ts'
+import { RANK, nameRank, typoRank } from './searchNames.ts'
+import { rankSearchHits } from './searchRank.ts'
 import { wormholeAssetBridge, wormholeRemoteToken, type WormholeAssetBridge, type WormholeRemoteToken } from './wormholeRemoteTokens.ts'
 import { NEAR_WORMHOLE_CHAIN_ID, nearAccountUrl, nearArrivalOrigin, nearRecipientFromRefund, nearSendDestination, type FarAccount } from './nearBridge.ts'
 import { ZEC_GATEWAY, ZEC_WITHDRAW_TOPIC, ZecGatewayStore, decodeZecWithdrawal, isWithdrawalSend, type ZecGatewaySend, type ZecWithdrawal } from './zecGateway.ts'
@@ -51,7 +53,7 @@ import { createActivityCountLane, type LaneAnswer } from './activityCountLane.ts
 import { USER_REVENUE_DISPLAY_STREAMS, userRevenueDisplayStream, type HolderClass } from './userRevenueStreams.ts'
 import { tagForAccount, taggedAccountByH160, taggedTruncationPairs, ammPoolAccounts, getTag as getTagRecord, allTags, economicModuleAccounts, showsExHdxValue, INCENTIVES_REWARD_POT, lbpPools, stableswapPoolAccount, DEFAULT_TAGS } from './tagService.ts'
 import { locateVenuePage, poolVenueForScope, venueKeysUnionSql, venueLiquidityEvents, venueLiquidityKeysSql, venueTradeKeysSql, venueTradeSource, walkVenueRows, type PoolVenue, type VenueKey, type VenueKeyReader, type VenueSourceSql } from './poolVenue.ts'
-import { identityForAccount, searchIdentitiesByDisplay, type AccountIdentity } from './identityService.ts'
+import { identityForAccount, allIdentities, searchIdentitiesByDisplay, type AccountIdentity } from './identityService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress, reservedH160AccountId, evmAddressOfAccount, type NormalizedAddress } from './addressIdentity.ts'
 import { accountIcon, emojisMatchingName, emojiNameFor, parseSuffixEmojiQuery } from './omniwatchIdentity.ts'
 import { foreignMemberId, parseForeignAddress } from './foreignAddress.ts'
@@ -39988,6 +39990,9 @@ export interface SearchResult {
   tvlUsd?: number | null
   index?: number
   status?: string
+  // How good a hit is, across all kinds; lower is better (rankSearchHits). The
+  // response is in this order, and a client that adds hits of its own merges by it.
+  rank?: number
 }
 
 // Two in-memory account indexes, both built from the ~100k accounts the explorer
@@ -40002,6 +40007,10 @@ let acctSuffixIndex = new Map<string, string[]>()
 let acctEmojiIndex = new Map<string, string[]>()
 // id → displayed-address suffix ('' when it has none), from the last build.
 let acctSuffixOf = new Map<string, string>()
+// The accounts with an on-chain identity by activity, 0 the most active: names are
+// not unique, and the account in use is the one meant.
+let namedActivityRank = new Map<string, number>()
+const activityRankOf = (accountId: string): number => namedActivityRank.get(accountId) ?? Infinity
 const SUFFIX_INDEX_YIELD_ROWS = 1_000
 let accountSuffixRefreshTimer: ReturnType<typeof setInterval> | null = null
 let accountSuffixInflight: Promise<void> | null = null
@@ -40040,6 +40049,7 @@ async function loadAccountSuffixIndexUncached(): Promise<void> {
     // pure function of the id, so it is carried over from the previous build, and
     // the loop yields every SUFFIX_INDEX_YIELD_ROWS rows.
     const suffixes = new Map<string, string>()
+    const activityRank = new Map<string, number>()
     for (let i = 0; i < rows.length; i++) {
       if (i > 0 && i % SUFFIX_INDEX_YIELD_ROWS === 0) await new Promise<void>(resolve => setImmediate(resolve))
       const id = rows[i].account_id
@@ -40050,6 +40060,7 @@ async function loadAccountSuffixIndexUncached(): Promise<void> {
         s = disp && disp.length >= 3 ? disp.slice(-3).toLowerCase() : ''
       }
       suffixes.set(id, s)
+      if (identityForAccount(id)) activityRank.set(id, i)
       if (!s) continue
       const sArr = suf.get(s)
       if (sArr) { if (sArr.length < 25) sArr.push(id) } else suf.set(s, [id])
@@ -40065,6 +40076,7 @@ async function loadAccountSuffixIndexUncached(): Promise<void> {
     acctSuffixIndex = suf
     acctEmojiIndex = emo
     acctSuffixOf = suffixes
+    namedActivityRank = activityRank
   } catch (e) { console.error('[suffix-index] load failed', e) }
 }
 
@@ -40290,13 +40302,6 @@ function referendumSearchResult(r: ReferendumListRow): SearchResult {
   return { type: 'referendum', value: referendumTitleKey(r.pallet, r.index), label: r.title ?? undefined, pallet: r.pallet, index: r.index, status: r.status }
 }
 
-// Case-insensitive rank for a name/title substring match: exact, then prefix,
-// then a word start ("spend" in "Treasury spend for X"), then any other
-// substring — so a query naming the start of a name outranks one that only
-// lands mid-word. Shared by the referendum-title matcher and the tag-name
-// matcher below: without it, tag results came back in directory/insertion
-// order, so an exact "Treasury" tag sat under "Moonbeam Treasury" and
-// "Polkadot Treasury" merely because they were inserted first.
 // Forum discussions from the api's in-process forum snapshot (forumStore.ts): by
 // title (ranked like every name match), then by excerpt, and by number — a native
 // discussion's id is a decimal and an imported one is 's' plus Subsquare's post
@@ -40314,7 +40319,7 @@ async function discussionSearchResults(query: string, asNumber: number | null): 
     const ids = asNumber != null ? [String(asNumber), `s${asNumber}`] : /^s\d{1,10}$/.test(ql) ? [ql] : []
     const byId = ids.flatMap(id => posts.filter(p => p.postId === id))
     const byTitle = SEARCH_HAS_LETTER.test(query)
-      ? posts.map(p => ({ p, rank: nameMatchRank(p.title, ql) })).filter(x => x.rank >= 0)
+      ? posts.flatMap(p => { const rank = nameRank(p.title, query); return rank == null ? [] : [{ p, rank }] })
         .sort((a, b) => a.rank - b.rank || b.p.lastActivityAt - a.p.lastActivityAt).map(x => x.p)
       : []
     const byExcerpt = SEARCH_HAS_LETTER.test(query) && [...ql].length >= DISCUSSION_EXCERPT_MIN_QUERY
@@ -40329,6 +40334,7 @@ async function discussionSearchResults(query: string, asNumber: number | null): 
       out.push({
         type: 'discussion', value: p.postId, label: p.title || `Discussion ${p.postId}`,
         desc: `Discussion · ${comments} ${comments === 1 ? 'comment' : 'comments'}`,
+        ...(byId.includes(p) ? { rank: RANK.lookup } : {}),
       })
     }
     return out
@@ -40361,15 +40367,6 @@ function poolSearchResult(p: import('./poolService.ts').PoolListEntry): SearchRe
     // largest leg. The Omnipool hit deliberately carries no asset — no single icon is it.
     asset: p.kind === 'stableswap' && p.poolId != null ? asset(p.poolId) : p.kind === 'xyk' || p.kind === 'uniswapv3' ? p.composition[0]?.asset : undefined,
   }
-}
-
-function nameMatchRank(name: string, ql: string): number {
-  const t = searchFold(name)
-  if (t === ql) return 0
-  if (t.startsWith(ql)) return 1
-  const idx = t.indexOf(ql)
-  if (idx < 0) return -1
-  return /[\p{L}\p{N}]/u.test(t[idx - 1]) ? 3 : 2
 }
 
 // How search compares text: NFKC (so a full-width 'ＨＤＸ', a ligature or a
@@ -40433,7 +40430,7 @@ async function intentSearchResults(where: string, params: Record<string, unknown
     query_params: params, format: 'JSONEachRow',
   })
   return (await res.json<{ id: string; kind: string; asset_in: number; asset_out: number }>()).map(r => ({
-    type: 'intent' as const, value: r.id,
+    type: 'intent' as const, value: r.id, rank: RANK.lookup,
     label: `${r.kind === 'dca' ? 'DCA intent' : 'Limit order'} #${intentSeqOf(r.id)}`,
     desc: `${asset(Number(r.asset_in)).symbol} → ${asset(Number(r.asset_out)).symbol}`,
   }))
@@ -40448,13 +40445,21 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
   // referendum and a pool, and is answered with those below.
   else if (/^#\s*\d{1,10}$/.test(query.trim())) results.push(...await intentSearchResults('seq = {seq:UInt64}', { seq: Number(compact) }))
 
+  // "#483", "ref 483", "referendum #483": the referendum of that number, on either pallet.
+  const refNumber = /^(?:#|(?:ref|referendum|opengov|proposal)\s*#?)\s*(\d{1,6})$/i.exec(query)?.[1]
+  if (refNumber) {
+    const { getReferenda } = await import('./governanceService.ts')
+    const named = (await getReferenda(REFERENDA_SEARCH_DIRECTORY_LIMIT, 0)).filter(r => r.index === Number(refNumber))
+    for (const r of named) results.push({ ...referendumSearchResult(r), rank: RANK.lookup })
+  }
+
   const asNumber = searchNumber(query)
   if (asNumber != null) {
     const h = asNumber
     const digits = String(h)
     const res = await client.query({ query: `SELECT count() AS c FROM price_data.raw_blocks WHERE block_height = {h:UInt32}`, query_params: { h }, format: 'JSONEachRow' })
     if (Number((await res.json<{ c: string }>())[0]?.c ?? 0) > 0) {
-      results.push({ type: 'block', value: digits })
+      results.push({ type: 'block', value: digits, rank: RANK.lookup })
     } else {
       // Not indexed. Either the chain has not reached it — which the block page
       // renders as a countdown, and is the whole point of offering it — or it is
@@ -40473,7 +40478,7 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
         // Only past that lag is a height genuinely unproduced.
         const ahead = h - head
         const lag = Math.round(FUTURE_BLOCK_INDEX_LAG_MINUTES * (perHour / 60))
-        results.push({ type: 'block', value: digits, desc: ahead <= lag ? 'not indexed yet' : 'future block' })
+        results.push({ type: 'block', value: digits, desc: ahead <= lag ? 'not indexed yet' : 'future block', rank: RANK.lookup })
       }
     }
 
@@ -40486,11 +40491,11 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
       ...directory.filter(r => String(r.index) === digits),
       ...directory.filter(r => String(r.index) !== digits && String(r.index).startsWith(digits)),
     ].slice(0, MAX_REFERENDUM_RESULTS)
-    for (const r of refHits) results.push(referendumSearchResult(r))
+    for (const r of refHits) results.push({ ...referendumSearchResult(r), rank: String(r.index) === digits ? RANK.lookup : RANK.prefix })
 
     // Pool id — the share/LP asset id the pool pages route by (e.g. 690).
     const poolHit = (await poolDirectoryForSearch()).find(p => p.poolId === h)
-    if (poolHit) results.push(poolSearchResult(poolHit))
+    if (poolHit) results.push({ ...poolSearchResult(poolHit), rank: RANK.lookup })
 
     // An intent's short handle, the "#5807" its pages print.
     results.push(...await intentSearchResults('seq = {seq:UInt64}', { seq: h }))
@@ -40504,7 +40509,7 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
       query_params: { h: Number(extId[1]), i: Number(extId[2]) },
       format: 'JSONEachRow',
     })
-    if (Number((await res.json<{ c: string }>())[0]?.c ?? 0) > 0) results.push({ type: 'extrinsic', value: query })
+    if (Number((await res.json<{ c: string }>())[0]?.c ?? 0) > 0) results.push({ type: 'extrinsic', value: query, rank: RANK.lookup })
   }
 
   const is64Hex = /^0x[0-9a-fA-F]{64}$/.test(query)
@@ -40521,13 +40526,13 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
       evmTransactionExtrinsic(lc),
     ])
     const blockHit = (await blockRes.json<{ block_height: number }>())[0]
-    if (blockHit) { results.push({ type: 'block', value: String(blockHit.block_height) }); hashHit = true }
+    if (blockHit) { results.push({ type: 'block', value: String(blockHit.block_height), rank: RANK.lookup }); hashHit = true }
     const extHit = (await extRes.json<{ extrinsic_hash: string }>())[0]
-    if (extHit) { results.push({ type: 'extrinsic', value: lc }); hashHit = true }
+    if (extHit) { results.push({ type: 'extrinsic', value: lc, rank: RANK.lookup }); hashHit = true }
     // Same result shape as the extrinsic-hash hit — getExtrinsic resolves either
     // meaning of the hash, and the page canonicalizes to the extrinsic id. Only
     // when the substrate hash missed, so the dropdown never lists one hash twice.
-    if (evmTx && !extHit) { results.push({ type: 'extrinsic', value: lc }); hashHit = true }
+    if (evmTx && !extHit) { results.push({ type: 'extrinsic', value: lc, rank: RANK.lookup }); hashHit = true }
   }
 
   // A 64-hex value is ambiguous (could be an AccountId32 or a block/extrinsic hash);
@@ -40540,7 +40545,7 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
     const lc = query.toLowerCase()
     const poolAddress = registry.pools.has(lc) ? lc : registry.vaults.get(lc)?.pool ?? null
     const hit = poolAddress ? (await poolDirectoryForSearch()).find(p => p.kind === 'uniswapv3' && p.address === poolAddress) : undefined
-    if (hit) results.push(poolSearchResult(hit))
+    if (hit) results.push({ ...poolSearchResult(hit), rank: RANK.lookup })
   }
   const norm = await canonicalizeAddress(query)
   if (norm?.accountId && (!is64Hex || !hashHit)) {
@@ -40548,27 +40553,18 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
     const ic = accountIcon(norm.accountId)
     results.push({
       type: 'address', value: norm.accountId, label: norm.evmAddress ?? polkadotAddress(norm.accountId) ?? norm.ss58 ?? undefined,
-      emoji: ic.emoji, emojiName: ic.emojiName, emojiUrl: ic.emojiUrl, identity: id,
+      emoji: ic.emoji, emojiName: ic.emojiName, emojiUrl: ic.emojiUrl, identity: id, rank: RANK.lookup,
     })
     seenAccounts.add(norm.accountId.toLowerCase())
   }
 
-  // Tag name — ranked exact/prefix/word-start/substring match (same tiering
-  // as the referendum-title matcher below), e.g. "kraken". Placed ahead of
-  // every fuzzy account/identity matcher below: a name query naming a system
-  // tag or a tag in the viewer's own lists should surface that tag before the
-  // identities it happens to also match, not after — an exact address/hash/
-  // block lookup above still wins outright, since this only fires on a query
-  // containing letters. Without the ranking, an exact "Treasury" tag sorted
-  // below "Moonbeam Treasury"/"Polkadot Treasury" on directory order alone.
+  // Tag name, e.g. "kraken".
   if (SEARCH_HAS_LETTER.test(query)) {
     const { allTags } = await import('./tagService.ts')
-    const ql = searchFold(query)
-    const rankedTags = allTags()
-      .map(t => ({ t, rank: nameMatchRank(t.name, ql) }))
-      .filter(x => x.rank >= 0)
+    const named = allTags()
+      .flatMap(t => { const rank = nameRank(t.name, query); return rank == null ? [] : [{ t, rank }] })
       .sort((a, b) => a.rank - b.rank || a.t.name.localeCompare(b.t.name))
-    for (const { t } of rankedTags) results.push({ type: 'tag', value: t.tagId, label: t.name, icon: t.icon, color: t.color })
+    for (const { t } of named) results.push({ type: 'tag', value: t.tagId, label: t.name, icon: t.icon, color: t.color })
 
     // Verified contract names, from the in-memory verified map — cheap and
     // additive (§5.5). Rendered as account hits: `value` is the contract's
@@ -40662,9 +40658,8 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
   // reader typing a fragment shared by several pools ('pool', 'DOT') means the
   // big one far more often than the best string match.
   if (SEARCH_HAS_LETTER.test(query)) {
-    const ql = searchFold(query)
     const poolHits = (await poolDirectoryForSearch())
-      .filter(p => nameMatchRank(p.name, ql) >= 0)
+      .filter(p => nameRank(p.name, query) != null)
       .sort((a, b) => (b.tvlUsd ?? -1) - (a.tvlUsd ?? -1))
       .slice(0, MAX_POOL_RESULTS)
     for (const p of poolHits) results.push(poolSearchResult(p))
@@ -40679,7 +40674,7 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
     // MAX_ACCOUNT_RESULTS. Identity was the one source with its own smaller number,
     // so a name many accounts carry — 52 accounts spell "Parity" — surfaced five of
     // them and left the rest of the budget unspent.
-    for (const m of searchIdentitiesByDisplay(query, MAX_ACCOUNT_RESULTS)) {
+    for (const m of searchIdentitiesByDisplay(query, MAX_ACCOUNT_RESULTS, activityRankOf)) {
       if (results.filter(r => r.type === 'address').length >= MAX_ACCOUNT_RESULTS) break
       if (seenAccounts.has(m.accountId.toLowerCase())) continue
       seenAccounts.add(m.accountId.toLowerCase())
@@ -40737,11 +40732,9 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
   // the digit branch above uses.
   if (SEARCH_HAS_LETTER.test(query)) {
     const { getReferenda } = await import('./governanceService.ts')
-    const ql = searchFold(query)
     const directory = await getReferenda(REFERENDA_SEARCH_DIRECTORY_LIMIT, 0)
     const ranked = directory
-      .map(r => (r.title ? { r, rank: nameMatchRank(r.title, ql) } : null))
-      .filter((x): x is { r: ReferendumListRow; rank: number } => x != null && x.rank >= 0)
+      .flatMap(r => { const rank = r.title ? nameRank(r.title, query) : null; return rank == null ? [] : [{ r, rank }] })
       .sort((a, b) => a.rank - b.rank)
       .slice(0, MAX_REFERENDUM_RESULTS)
     for (const { r } of ranked) results.push(referendumSearchResult(r))
@@ -40756,11 +40749,39 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
     const s = (await treasuryFold()).spends.find(x => x.index === Number(spend[1]))
     if (s) {
       const whole = (BigInt(s.amount) / 10n ** 12n).toLocaleString('en-US')
-      results.push({ type: 'spend', value: String(s.index), label: `Treasury spend #${s.index}`, desc: `${whole} HDX · ${s.state}` })
+      results.push({ type: 'spend', value: String(s.index), label: `Treasury spend #${s.index}`, desc: `${whole} HDX · ${s.state}`, rank: RANK.lookup })
     }
   }
 
-  return results
+  const ranked = rankSearchHits(query, results)
+  // Nothing by that name: try it with a letter or two wrong.
+  if (SEARCH_HAS_LETTER.test(query) && !ranked.some(r => r.rank! < RANK.typo)) ranked.unshift(...await misspelledResults(query))
+  return ranked
+}
+
+const MAX_TYPO_RESULTS_PER_KIND = 5
+async function misspelledResults(query: string): Promise<SearchResult[]> {
+  const { allTags } = await import('./tagService.ts')
+  const { getReferenda } = await import('./governanceService.ts')
+  const close = <T>(rows: T[], name: (row: T) => string | null | undefined, hit: (row: T) => SearchResult): SearchResult[] => rows
+    .flatMap(row => { const rank = typoRank(name(row) ?? '', query); return rank == null ? [] : [{ row, rank }] })
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, MAX_TYPO_RESULTS_PER_KIND)
+    .map(({ row, rank }) => ({ ...hit(row), rank }))
+  return [
+    ...close(allTags(), t => t.name, t => ({ type: 'tag', value: t.tagId, label: t.name, icon: t.icon, color: t.color })),
+    ...close(allExplorerAssets().map(a => displayDescriptor(a.assetId)), a => `${a.symbol} ${a.name ?? ''}`,
+      a => ({ type: 'asset', value: String(a.assetId), label: a.symbol, desc: a.name ?? undefined, asset: a })),
+    ...close(await poolDirectoryForSearch(), p => p.name, poolSearchResult),
+    ...close(allIdentities(), i => i.identity.display, ({ accountId, identity }) => {
+      const ic = accountIcon(accountId)
+      return {
+        type: 'address', value: accountId, label: evmFromAccountId(accountId) ?? polkadotAddress(accountId) ?? undefined,
+        emoji: ic.emoji, emojiName: ic.emojiName, emojiUrl: ic.emojiUrl, identity,
+      }
+    }),
+    ...close(await getReferenda(REFERENDA_SEARCH_DIRECTORY_LIMIT, 0), r => r.title, referendumSearchResult),
+  ].sort((a, b) => a.rank! - b.rank!)
 }
 
 function safeJson(s: string | null | undefined): unknown {

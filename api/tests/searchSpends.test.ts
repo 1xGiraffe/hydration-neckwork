@@ -17,7 +17,7 @@ describe('search: treasury spends', () => {
     initGovernanceService(client as never)
     for (const q of ['spend 3', 'Spend #3', 'treasury spend 3']) {
       const hits = (await search(q)).filter(h => h.type === 'spend')
-      expect(hits).toEqual([{ type: 'spend', value: '3', label: 'Treasury spend #3', desc: '2,052,272 HDX · paid' }])
+      expect(hits).toEqual([{ type: 'spend', value: '3', rank: -10, label: 'Treasury spend #3', desc: '2,052,272 HDX · paid' }])
     }
     expect((await search('spend 9')).filter(h => h.type === 'spend')).toEqual([])
   })

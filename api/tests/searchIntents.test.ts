@@ -30,7 +30,7 @@ describe('search: ICE intents', () => {
     const seen: { query: string; params?: Record<string, unknown> }[] = []
     init(seen)
     const hits = (await search(ID)).filter(h => h.type === 'intent')
-    expect(hits).toEqual([{ type: 'intent', value: ID, label: `Limit order #${SEQ}`, desc: expect.stringContaining('→') }])
+    expect(hits).toEqual([{ type: 'intent', value: ID, rank: -10, label: `Limit order #${SEQ}`, desc: expect.stringContaining('→') }])
     expect(seen.some(s => s.query.includes('intent_id = toUInt128({id:String})'))).toBe(true)
   })
   it('finds it by the short handle, with or without the #', async () => {

@@ -4,6 +4,7 @@ import { cached } from './cache.ts'
 import { contractByH160 } from './contractRegistryService.ts'
 import { fetchDeployedBytecode, resolveCreationTransaction, verifyStandardJson, type CreationTransaction, type MatchType } from './verifierClient.ts'
 import { createSerialQueue } from './verifierQueue.ts'
+import { nameRank } from './searchNames.ts'
 import { chDateTime as toClickHouseDateTime } from './clickhouseTime.ts'
 
 // Contract verification: owns the job lifecycle and the three ClickHouse tables
@@ -219,27 +220,11 @@ export function verificationDisplay(info: VerifiedContractInfo | null, currentCo
   }
 }
 
-// Verified contract names for /explorer/search. Same exact/prefix/word-start/
-// substring tiering as explorerService's nameMatchRank (kept local: importing
-// it from there would make the two modules mutually dependent).
+// Verified contract names for /explorer/search.
 export function searchVerifiedNames(q: string, entries: Map<string, VerifiedContractInfo>): { address: string; name: string }[] {
-  const ql = q.trim().toLowerCase()
-  if (!ql || !/[a-z]/i.test(ql)) return []
-  const ranked: { address: string; name: string; rank: number }[] = []
-  for (const info of entries.values()) {
-    if (!info.name) continue
-    const t = info.name.toLowerCase()
-    let rank: number
-    if (t === ql) rank = 0
-    else if (t.startsWith(ql)) rank = 1
-    else {
-      const idx = t.indexOf(ql)
-      if (idx < 0) continue
-      rank = /[a-z0-9]/i.test(info.name[idx - 1]) ? 3 : 2
-    }
-    ranked.push({ address: info.address, name: info.name, rank })
-  }
-  return ranked
+  if (!/\p{L}/u.test(q)) return []
+  return [...entries.values()]
+    .flatMap(({ address, name }) => { const rank = name ? nameRank(name, q) : null; return rank == null ? [] : [{ address, name, rank }] })
     .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name) || a.address.localeCompare(b.address))
     .map(({ address, name }) => ({ address, name }))
 }

@@ -253,7 +253,7 @@ export async function runSearch(upstream: UpstreamClient, query: string): Promis
  */
 export interface SearchHitPair { hit: SearchResult; view: SearchHitView }
 
-/** Every hit this surface can act on, in the upstream's resolution order. */
+/** Every hit this surface can act on, in the upstream's order, best name match first. */
 export function viewSearchHits(hits: readonly SearchResult[], base: string): SearchHitPair[] {
   return hits
     .map(hit => ({ hit, view: viewSearchHit(hit, base) }))
@@ -261,9 +261,8 @@ export function viewSearchHits(hits: readonly SearchResult[], base: string): Sea
 }
 
 /**
- * Kind preference for a free-text query: the specific before the fuzzy.
- * `/explorer/search` appends tags before assets, so a bare `HDX` would
- * otherwise read as the "HDX Kraken LP" tag rather than as the native token.
+ * Kind preference for a free-text query: the specific before the fuzzy, so
+ * a text that starts both a tag's and an asset's name reads as the asset.
  */
 export const HIT_KIND_PREFERENCE: readonly SearchResult['type'][] =
   ['asset', 'tag', 'xcDestination', 'pool', 'referendum', 'block', 'intent', 'extrinsic', 'address']
@@ -273,7 +272,7 @@ export interface PreferredHit { pair: SearchHitPair; exact: boolean }
 /**
  * Which hit the caller most likely MEANT, and whether that is a fact or a guess.
  *
- * The upstream's array order is resolution order, not a ranking (catalogue § 3),
+ * The upstream's order is how well a name matches, not which entity is meant,
  * so "the first hit" is not an answer to "which one is it". An exact match on the
  * hit's own name or value IS an answer; without one the best this can do is take
  * the most specific kind present, and `exact: false` says so, so the caller can
