@@ -223,13 +223,18 @@ async function hookSwapActors(client: ClickHouseClient, rows: AccountSwapQueueRo
   if (!hooks.length) return out
   const tuples = [...new Set(hooks.map(row => `(${row.block_height},${row.event_index})`))]
   for (let start = 0; start < tuples.length; start += 5_000) {
+    const page = tuples.slice(start, start + 5_000)
+    // The join's own block equality, written out for swap_actor: the pairs are not carried
+    // across the join, and without a bound on its key all of it is read.
+    const blocks = [...new Set(page.map(t => t.slice(1, t.indexOf(','))))]
     const result = await client.query({
       query: `SELECT e.block_height AS block_height, e.event_index AS event_index, a.swapper AS swapper
               FROM price_data.raw_events AS e
               INNER JOIN price_data.swap_actor AS a
                 ON a.block_height = e.block_height
                AND a.operation_event_id = toUInt64(greatest(0, JSONExtractInt(e.args_json, 'eventId')))
-              WHERE (e.block_height, e.event_index) IN (${tuples.slice(start, start + 5_000).join(',')})
+              WHERE (e.block_height, e.event_index) IN (${page.join(',')})
+                AND a.block_height IN (${blocks.join(',')})
                 AND a.via_dca = 0`,
       format: 'JSONEachRow',
     })

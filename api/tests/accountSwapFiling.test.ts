@@ -21,6 +21,8 @@ let state: Queued | null
 let written: { account: string; block_height: number; event_index: number }[]
 let failWrites: boolean
 let newestActivity: number
+let actors: { block_height: number; event_index: number; swapper: string }[]
+let actorReads: string[]
 
 const stamp = (second: number): string => `2026-12-01 12:00:${String(second).padStart(2, '0')}.000`
 const swap = (block: number, second: number, extrinsic: number | null = 2, event = 7): Queued =>
@@ -47,6 +49,13 @@ const client = {
         return [...query.matchAll(/\((\d+),(\d+)\)/g)].filter(m => signers.has(`${m[1]}:${m[2]}`))
           .map(m => ({ block_height: Number(m[1]), extrinsic_index: Number(m[2]), signer: signers.get(`${m[1]}:${m[2]}`), effective_signer: null }))
       }
+      if (query.includes('price_data.swap_actor AS a')) {
+        actorReads.push(query)
+        const listed = (of: string) => new Set(of.split(',').map(Number))
+        const blocks = listed(/a\.block_height IN \(([\d,]+)\)/.exec(query)![1]!)
+        const pairs = new Set([...query.matchAll(/\((\d+,\d+)\)/g)].map(m => m[1]))
+        return actors.filter(a => blocks.has(a.block_height) && pairs.has(`${a.block_height},${a.event_index}`))
+      }
       return []
     },
   }),
@@ -61,7 +70,7 @@ const accounts = () => written.map(r => `${r.account}@${r.block_height}`)
 
 beforeEach(() => {
   resetLiveSwapsForTests()
-  queue = []; checkpoint = 0; settledBefore = stamp(0); signers = new Map(); state = null; written = []; failWrites = false; newestActivity = 0
+  queue = []; checkpoint = 0; settledBefore = stamp(0); signers = new Map(); state = null; written = []; failWrites = false; newestActivity = 0; actors = []; actorReads = []
 })
 
 describe('filing the live chain\'s swaps ahead of the settled cursor', () => {
@@ -216,5 +225,29 @@ describe('the mark an account\'s feed is keyed by', () => {
     settledBefore = stamp(20)
     await drainAccountSwapActivityQueue(client)
     expect(await mark()).toBe(200)
+  })
+})
+
+describe('a hook swap\'s Broadcast actor', () => {
+  const who = `0x${'ab'.repeat(32)}`
+
+  // The read is split every 5,000 swaps, and both halves can hold a swap of one block.
+  it('is found for every swap of a batch, the ones at the ends of its blocks and of each read included', async () => {
+    const at = (i: number) => ({ block: 100 + Math.floor(i / 3), event: 7 + (i % 3) })
+    queue = Array.from({ length: 5_002 }, (_, i) => swap(at(i).block, 5, null, at(i).event))
+    actors = queue.map(r => ({ block_height: r.block_height, event_index: r.event_index, swapper: who }))
+    settledBefore = stamp(20)
+    expect(await drainAccountSwapActivityQueue(client, { batchSize: 6_000 })).toBe(5_002)
+    expect(actorReads).toHaveLength(2)
+    expect(new Set(written.map(r => `${r.block_height}:${r.event_index}`)).size).toBe(5_002)
+  })
+
+  it('bounds swap_actor by the blocks asked for, each named once', async () => {
+    queue = [swap(100, 5, null, 7), swap(100, 5, null, 9), swap(104, 5, null, 7)]
+    settledBefore = stamp(20)
+    await drainAccountSwapActivityQueue(client)
+    expect(actorReads).toHaveLength(1)
+    expect(actorReads[0]).toContain('(e.block_height, e.event_index) IN ((100,7),(100,9),(104,7))')
+    expect(actorReads[0]).toContain('a.block_height IN (100,104)')
   })
 })

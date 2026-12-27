@@ -67,7 +67,11 @@ describe('attachHookSwapActors — one resolution shared by every surface', () =
   it('joins on the operation id Router.Executed reports, not on amounts', () => {
     expect(explorerService).toMatch(/a\.operation_event_id = toUInt64\(greatest\(0, JSONExtractInt\(e\.args_json, 'eventId'\)\)\)/)
     // Both sides are primary-key matched.
-    expect(explorerService).toMatch(/\(e\.block_height, e\.event_index\) IN \(\$\{tuples\}\)/)
+    const lookup = explorerService.match(/async function hookSwapActorsFor[^]*?\n}/)?.[0] ?? ''
+    expect(lookup).toMatch(/\(e\.block_height, e\.event_index\) IN \(\$\{tuples\}\)/)
+    // The blocks are those of the same keys, so the bound can leave no asked swap out.
+    expect(lookup).toMatch(/const blocks = \[\.\.\.new Set\(chunk\.map\(k => k\.slice\(0, k\.indexOf\(':'\)\)\)\)\]/)
+    expect(lookup).toMatch(/AND a\.block_height IN \(\$\{blocks\}\)/)
   })
 
   // Only rows nothing cheaper attributed: a signer, or the DCA execution that

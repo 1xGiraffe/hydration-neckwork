@@ -13289,13 +13289,17 @@ async function hookSwapActorsFor(rows: { blockHeight: number; eventIndex: number
   if (!keys.length) return out
   const chunks = await mapChunksConcurrently(keys, 5_000, CHUNK_QUERY_CONCURRENCY, async chunk => {
     const tuples = chunk.map(k => { const [h, i] = k.split(':'); return `(${h},${i})` }).join(',')
+    // The join's own block equality, written out for swap_actor: the pairs above are not
+    // carried across the join, and without a bound on its key all of it is read.
+    const blocks = [...new Set(chunk.map(k => k.slice(0, k.indexOf(':'))))].join(',')
     const res = await client.query({
       query: `SELECT e.block_height AS block_height, e.event_index AS event_index, a.swapper AS swapper
               FROM price_data.raw_events AS e
               INNER JOIN price_data.swap_actor AS a
                 ON a.block_height = e.block_height
                AND a.operation_event_id = toUInt64(greatest(0, JSONExtractInt(e.args_json, 'eventId')))
-              WHERE (e.block_height, e.event_index) IN (${tuples})`,
+              WHERE (e.block_height, e.event_index) IN (${tuples})
+                AND a.block_height IN (${blocks})`,
       format: 'JSONEachRow',
     })
     return res.json<{ block_height: number; event_index: number; swapper: string }>()
