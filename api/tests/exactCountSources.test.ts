@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClickHouseClient } from '../src/db/client.ts'
+import { FAST_RELAY_FILLED_TOPIC } from '../src/services/wormholeFastRelay.ts'
 
 const account = `0x${'a1'.repeat(32)}`
 const HEAD = 1_000_000
@@ -16,7 +17,7 @@ const EVM_TRANSFERS = 'SELECT block_height, event_index, xi, from_account, to_ac
 describe('the exact count’s statement', () => {
   let asked: string[]
   let sources: Sources | null
-  let headers: Array<{ rule_fp: string; family: string }>
+  let headers: Array<{ rule_fp: string; enum_fp: string; family: string }>
   // Sources above a stored head, when they differ; served only once a header is `kept`.
   let above: Sources | null
   let kept: boolean
@@ -24,6 +25,7 @@ describe('the exact count’s statement', () => {
   let evmTransfer: boolean
   // A read that fails the first time it is asked.
   let failing: string | null
+  let fills: number[]
   let service: typeof import('../src/services/explorerService.ts')
 
   beforeEach(async () => {
@@ -36,6 +38,7 @@ describe('the exact count’s statement', () => {
     hsmTrades = false
     evmTransfer = false
     failing = null
+    fills = []
     service = await import('../src/services/explorerService.ts')
     const client = {
       query: async ({ query }: { query: string }) => {
@@ -53,7 +56,8 @@ describe('the exact count’s statement', () => {
           : evmTransfer && query.startsWith('SELECT 1 FROM price_data.erc20_transfer_deltas') ? [{ 1: 1 }]
           : evmTransfer && query.startsWith(EVM_TRANSFERS) ? [{ block_height: 900_123, event_index: 4, xi: 2, from_account: account, to_account: `0x${'b2'.repeat(32)}`, asset_id: 222, amount: '5', free: 1 }]
           : query.includes('account_swap_activity_queue') ? [{ n: 0 }]
-            : query.includes(' AS swaps,') && sources ? [sources] : []
+            : query.includes(' AS swaps,') && sources ? [sources]
+              : query.includes(FAST_RELAY_FILLED_TOPIC) ? fills.map(block => ({ block_height: block, event_index: 1, contract: `0x${'99'.repeat(20)}` })) : []
         return { json: async () => rows }
       },
       command: async ({ query }: { query: string }) => { asked.push(query) },
@@ -219,6 +223,25 @@ describe('the exact count’s statement', () => {
     expect(headers).toHaveLength(2)
     expect(headers[0].rule_fp).toMatch(/^[0-9a-f]{40}$/)
     expect(headers[1].rule_fp).toBe(headers[0].rule_fp)
+  })
+
+  // Every scope's transfers leave out every relay delivery's legs, so a new delivery, which
+  // changes no block below it, must not retire the relations stored below it.
+  it('keeps a stored relation through a relay delivery above its head, and not through one below', async () => {
+    const stored = async (blocks: number[]) => {
+      fills = blocks
+      asked = []
+      ;(await import('../src/services/cache.ts')).resetCacheForTests()
+      const sql = await statement('all', EVERYTHING)
+      for (const block of blocks) expect(sql).toMatch(new RegExp(`toUInt32\\(block_height\\) IN \\([\\d,]*\\b${block}\\b`))
+      const { rule_fp, enum_fp } = headers.pop()!
+      return { rule_fp, enum_fp }
+    }
+    const before = await stored([500_000])
+    expect(await stored([500_000, HEAD])).toEqual(before)
+    const below = await stored([500_000, 600_000, HEAD])
+    expect(below.rule_fp).toBe(before.rule_fp)
+    expect(below.enum_fp).not.toBe(before.enum_fp)
   })
 
   // The routes state the default unit on every request, the sweep of the totals states none.

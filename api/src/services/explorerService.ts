@@ -28928,7 +28928,9 @@ function resolvedAccountIdSql(column: string, accounts: string[]): string {
 // H160 by the time these apply: only the money-market, NTT and fast-relay exclusions can
 // still remove one, so the noisy-pot, sovereign and pool clauses — the pool list alone is
 // ~50 KB of literals per side — are left out rather than re-stated as no-ops.
-async function transferCandidatePotFiltersSql(accCond: string[], opts: { erc20?: boolean } = {}): Promise<string> {
+// `relay` is the index the fast-relay exclusion names its fills from, the current one
+// unless given.
+async function transferCandidatePotFiltersSql(accCond: string[], opts: { erc20?: boolean; relay?: Pick<FastRelayIndex, 'fillBlocksByPool'> } = {}): Promise<string> {
   const parts: string[] = []
   if (!opts.erc20 && !accCond.some(a => NOISY_TRANSFER_POTS.includes(a))) {
     parts.push(`AND from_account NOT IN (${noisyPotList()}) AND to_account NOT IN (${noisyPotList()})`)
@@ -28959,9 +28961,22 @@ async function transferCandidatePotFiltersSql(accCond: string[], opts: { erc20?:
   if (nttExclusion) parts.push(nttExclusion)
   // A Wormhole Relay fast delivery likewise lives in the cross-chain family
   // (getRecentFastRelayIn), for the recipient and the pool alike.
-  const fastRelayExclusion = fastRelayLegExclusionSql(await fastRelayIndex())
+  const fastRelayExclusion = fastRelayLegExclusionSql(opts.relay ?? await fastRelayIndex())
   if (fastRelayExclusion) parts.push(fastRelayExclusion)
   return parts.join('\n                ')
+}
+
+// A plan's filters over one relay index: as it counts by (`sql`), and as a rule that names
+// no fill (`rule`). Every scope states every delivery, so a plan shape that carried them
+// would retire each stored relation at each delivery; the fills are data instead,
+// fingerprinted at the stored head like the enumerated rows.
+const FAST_RELAY_RULE = { fillBlocksByPool: new Map([['pool', [0]]]) }
+async function transferPotFilters(accCond: string[]): Promise<{ relay: FastRelayIndex; sql: string; rule: string }> {
+  const relay = await fastRelayIndex()
+  const [sql, rule] = await Promise.all([
+    transferCandidatePotFiltersSql(accCond, { relay }), transferCandidatePotFiltersSql(accCond, { relay: FAST_RELAY_RULE }),
+  ])
+  return { relay, sql, rule }
 }
 
 // Whether this account's transfer history is larger than the arm will take on.
@@ -30429,21 +30444,21 @@ async function planExactActivity(
   // A transfer carries no action of its own, so every action keeps every transfer —
   // exactly what activityRowMatchesAction's default arm says.
   const transferTokenFilter = armTokenFilter(tokenIds, ids => `asset_id IN (${ids})`)
-  // The EVM-only transfer candidates are read per arm bound (the whole window, or only
-  // the blocks above a stored head), and only when arms are actually built: a request
-  // the exact store answers never reads the whole window's.
-  const erc20RowsFor = (armBound: string): Promise<Erc20CandidateRow[]> => transferInputs
-    ? Promise.all([erc20CandidateScope(accCond), transferCandidatePotFiltersSql(accCond, { erc20: true })])
-      .then(([scope, filters]) => scope ? erc20CandidateRows(scope, armBound, filters, transferTokenFilter) : [])
-    : Promise.resolve([])
   const [enumerated, withHsm, overBudget, potFilters] = await Promise.all([
     enumeratedActivityRows(accounts, type, from, to),
     wantTrades || wantTransfers ? hasDirectHsmTrades(list) : Promise.resolve(false),
     transferInputs ? transferCandidatesExceedExactBudget(accCond) : Promise.resolve(false),
-    transferInputs ? transferCandidatePotFiltersSql(accCond) : Promise.resolve(''),
+    transferInputs ? transferPotFilters(accCond) : Promise.resolve(null),
   ])
   if (!enumerated) return null
   if (transferInputs && overBudget) return null
+  // The EVM-only transfer candidates are read per arm bound (the whole window, or only
+  // the blocks above a stored head), and only when arms are actually built: a request
+  // the exact store answers never reads the whole window's.
+  const erc20RowsFor = (armBound: string): Promise<Erc20CandidateRow[]> => potFilters
+    ? Promise.all([erc20CandidateScope(accCond), transferCandidatePotFiltersSql(accCond, { erc20: true, relay: potFilters.relay })])
+      .then(([scope, filters]) => scope ? erc20CandidateRows(scope, armBound, filters, transferTokenFilter) : [])
+    : Promise.resolve([])
 
   // Money-market rows are indexed under the account's truncated-H160 form. A module
   // account's rows are protocol internals the feed never shows, so one that only HAS a
@@ -30534,8 +30549,8 @@ async function planExactActivity(
   // block — so the arms over the blocks above a floor give exactly the whole relation's
   // rows above it, which is what lets the exact store add a live delta to a stored head.
   // `withEnumerated: false` over every source builds the plan's SHAPE alone (no enumerated
-  // or EVM-candidate data), which the store fingerprints as the rule its rows were
-  // classified under: what an account happens to have rows in is no part of the rule.
+  // or EVM-candidate data, no relay fill), which the store fingerprints as the rule its
+  // rows were classified under: what an account happens to have rows in is no part of it.
   const buildArms = (armBound: string, floor: number | null, erc20Rows: readonly Erc20CandidateRow[], src: CountedSources, withEnumerated = true): ActivityCountArm[] => {
     const keep = <T extends readonly [number, ...unknown[]]>(pairs: readonly T[]): T[] =>
       withEnumerated ? pairs.filter(([block]) => floor == null || block > floor) : []
@@ -30556,10 +30571,10 @@ async function planExactActivity(
     if ((type === 'all' || type === 'mm') && userEvmList && src.mm) {
       arms.push(accountMoneyMarketArm(userEvmList, moneyMarketEventNames(action), armBound, tokenIds, filters.market))
     }
-    if (transferInputs && (src.transfers || erc20Rows.length)) {
+    if (potFilters && (src.transfers || erc20Rows.length)) {
       arms.push(accountTransferArm({
         accounts, accList: accSqlList, list, evmList, bound: armBound,
-        potFilters, tokenFilter: transferTokenFilter, withHsm, src,
+        potFilters: withEnumerated ? potFilters.sql : potFilters.rule, tokenFilter: transferTokenFilter, withHsm, src,
         erc20Candidates: withEnumerated ? erc20CandidateLiteralSql(erc20Rows) : '',
         viewingTreasury: accCond.includes(TREASURY_POT),
         enumeratedExtrinsics: keep(enumeratedExtrinsics),
@@ -30613,6 +30628,8 @@ async function planExactActivity(
         ...(partialExtrinsics.length ? [['extrinsics:part', partialExtrinsics] as [string, [number, number][]]] : []),
         ['owners', enumeratedOwners.map(([block, event, owner]) => [block, `${event}:${owner}`] as [number, string])],
         ...strategyExtrinsics.map(x => [`strategy:${x.type}`, x.pairs] as [string, [number, number][]]),
+        // A relay fill takes the pool's legs of its own block out of the transfers.
+        ...(potFilters?.relay.pairs.length ? [['relay', potFilters.relay.pairs.map(fill => [fill.block, fill.pool] as [number, string])] as [string, [number, string][]]] : []),
       ], head),
     },
   }

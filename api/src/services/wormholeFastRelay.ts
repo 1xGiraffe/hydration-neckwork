@@ -223,7 +223,7 @@ export function buildFastRelayIndex(rows: FastRelayRows, inputs: Map<string, str
 // lowercase throughout history (verified on every row of transfer_activity,
 // transfer_activity_by_time and account_transfer_activity), and wrapping the column in
 // lower() cost ~8x the scan CPU; a raw-events caller passes its own lower(…).
-export function fastRelayLegExclusionSql(index: FastRelayIndex, blockExpr = 'block_height', fromExpr = 'from_account'): string {
+export function fastRelayLegExclusionSql(index: Pick<FastRelayIndex, 'fillBlocksByPool'>, blockExpr = 'block_height', fromExpr = 'from_account'): string {
   if (!index.fillBlocksByPool.size) return ''
   const groups = [...index.fillBlocksByPool].map(([pool, blocks]) =>
     `(${fromExpr} IN ('${pool}') AND toUInt32(${blockExpr}) IN (${blocks.join(',')}))`)
