@@ -28,12 +28,12 @@
          1.75s against a 1.41s first paint). Preloading starts both with the
          stylesheet, and since the LCP element IS this title, it paints once in its
          final form: at 390px on regular 3G, CLS 0.117 -> 0.000 and LCP 2.44s -> 1.73s.
-         It reorders rather than adds bytes, so on a 400kbps link — where 71kB of font
-         is ~1.4s of the pipe — it costs ~0.4s of LCP to buy the stable layout.
-         Only the `-latin` halves are preloaded: a title is Latin text, and the
-         `-ext` halves exist for the rare accented or Cyrillic name, so preloading
-         them would spend the pipe on bytes the page almost never draws.
-         GeistMono Regular (18kB) joins them: it sets a title's subtitle, the filter
+         It reorders rather than adds bytes, so on a 400kbps link — where 34kB of font
+         is ~0.7s of the pipe — it costs some LCP to buy the stable layout.
+         Only the `-latin` parts are preloaded: a title is Latin text, and the
+         `-symbols` and `-ext` parts exist for the rare symbol or Cyrillic name, so
+         preloading them would spend the pipe on bytes the page almost never draws.
+         GeistMono Regular (12kB) joins them: it sets a title's subtitle, the filter
          chips and inline code, and once the route chunk and its api read are
          preloaded too (seo.ts), the page paints before it arrives and its swap
          re-wraps those lines — up to 0.07 of shift on a governance page at 390px. -->

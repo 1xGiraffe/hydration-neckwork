@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Regenerate the two-part web faces both UIs serve from `fonts-src/`.
+"""Regenerate the split web faces both UIs serve from `fonts-src/`.
 
-Each licensed face in `fonts-src/` is split into two woff2 files declared with
+Each licensed face in `fonts-src/` is split into woff2 files declared with
 complementary `unicode-range`s in `explorer-ui/src/styles/global.css` and
 `preis-ui/src/styles/global.css`:
 
@@ -17,6 +17,15 @@ complementary `unicode-range`s in `explorer-ui/src/styles/global.css` and
                       an accented or Cyrillic identity name still renders in the
                       brand face instead of falling back to a system font.
 
+The explorer splits the first of these once more, because it preloads it:
+
+  <Face>-latin.woff2    ASCII, the accented Latin-1 letters and the symbols most
+                        pages draw. The letters stay together because kerning and
+                        automatic hinting both work inside one file. It carries
+                        only the layout features a browser applies by itself plus
+                        `tnum`, the one the stylesheets ask for.
+  <Face>-symbols.woff2  The rest of the `-latin` list above.
+
 Coverage is therefore unchanged from the unsplit faces; only transfer shrinks.
 The script asserts that conservation per face rather than trusting it.
 
@@ -30,7 +39,9 @@ re-opening that layout shift. With hinting kept, the split faces render
 pixel-identically to the source faces at identical advance widths.
 
 Requires `fonttools` and `brotli` (`pip install fonttools brotli`); it is a
-one-off asset step, not part of `npm run check`.
+one-off asset step, not part of `npm run check`. Run it from anywhere with no
+arguments, then copy the printed `unicode-range`s into the two stylesheets
+(`explorer-ui/tests/font-coverage.test.ts` compares them with the files).
 """
 import os
 import sys
@@ -41,10 +52,8 @@ from fontTools import subset
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "fonts-src")
-OUT_DIRS = [
-    os.path.join(ROOT, "explorer-ui", "public", "fonts"),
-    os.path.join(ROOT, "preis-ui", "public", "fonts"),
-]
+EXPLORER = os.path.join(ROOT, "explorer-ui", "public", "fonts")
+PREIS = os.path.join(ROOT, "preis-ui", "public", "fonts")
 
 # The faces the two stylesheets actually declare. GazpachoBlack and GeistBold
 # are licensed but unreferenced, so they are not shipped.
@@ -73,6 +82,13 @@ LATIN_RANGES = [
     (0xFFFD, 0xFFFD),
 ]
 LATIN = {c for a, b in LATIN_RANGES for c in range(a, b + 1)}
+# The explorer's own `-latin` part.
+CORE = {
+    *range(0x0000, 0x0080), *range(0x00C0, 0x0100),
+    *range(0x2080, 0x208A),  # the subscript digits of a small price
+    *map(ord, "\u00a0«»·‹›–—‘’“”…←→↗↵−≈▲▼"),
+}
+CORE_FEATURES = "kern,liga,clig,calt,ccmp,locl,mark,mkmk,rlig,tnum"
 
 
 def css_ranges(cps):
@@ -88,32 +104,37 @@ def css_ranges(cps):
     return ", ".join(out)
 
 
+def parts_of(covered, out_dir):
+    """The files a face is split into for one UI: name -> (codepoints, layout features)."""
+    latin, ext = covered & LATIN, covered - LATIN
+    if out_dir != EXPLORER:
+        return {"latin": (latin, "*"), "ext": (ext, "*")}
+    return {"latin": (latin & CORE, CORE_FEATURES), "symbols": (latin - CORE, "*"), "ext": (ext, "*")}
+
+
 def build(face, out_dir):
     src = os.path.join(SRC, face + ".woff2")
     with TTFont(src, lazy=True) as f:
         covered = set(f.getBestCmap())
-    halves = {"latin": covered & LATIN, "ext": covered - LATIN}
     written, regained = {}, set()
-    for half, cps in halves.items():
-        path = os.path.join(out_dir, f"{face}-{half}.woff2")
+    for part, (cps, features) in parts_of(covered, out_dir).items():
+        path = os.path.join(out_dir, f"{face}-{part}.woff2")
         if not cps:
-            if os.path.exists(path):
-                os.remove(path)
             continue
         args = [
             src, "--flavor=woff2", f"--output-file={path}",
             "--unicodes=" + ",".join(f"U+{c:04X}" for c in sorted(cps)),
-            # Keep shaping (kerning, ligatures) and the full name table so the
-            # licence and designer records survive into the shipped file.
-            "--layout-features=*", "--name-IDs=*", "--name-legacy",
+            # Keep the full name table so the licence and designer records survive
+            # into the shipped file.
+            f"--layout-features={features}", "--name-IDs=*", "--name-legacy",
             "--drop-tables+=FFTM", "--notdef-outline", "--recalc-bounds",
         ]
         subset.main(args)
         with TTFont(path, lazy=True) as f:
             regained |= set(f.getBestCmap())
-        written[half] = (os.path.getsize(path), css_ranges(cps))
+        written[part] = (os.path.getsize(path), css_ranges(cps))
     assert regained == covered, (
-        f"{face}: the two halves no longer cover the source face "
+        f"{face}: the parts no longer cover the source face "
         f"(missing {sorted(covered - regained)[:8]}, extra {sorted(regained - covered)[:8]})"
     )
     return os.path.getsize(src), written
@@ -122,33 +143,19 @@ def build(face, out_dir):
 def main():
     if not os.path.isdir(SRC):
         sys.exit(f"missing {SRC}")
-    for out_dir in OUT_DIRS:
+    for name, out_dir in (("explorer-ui", EXPLORER), ("preis-ui", PREIS)):
         os.makedirs(out_dir, exist_ok=True)
         # Drop any previously shipped face so an unreferenced file cannot linger.
         for stale in glob.glob(os.path.join(out_dir, "*.woff2")):
             os.remove(stale)
-    rows = []
-    for face in FACES:
-        for out_dir in OUT_DIRS:
+        print(f"{name}\n{'face':22s} {'source':>7s} {'latin':>7s} {'symbols':>7s} {'ext':>7s}")
+        ranges = []
+        for face in FACES:
             src_size, written = build(face, out_dir)
-        rows.append((face, src_size, written))
-
-    print(f"{'face':22s} {'source':>7s} {'latin':>7s} {'ext':>7s} {'first-paint saving':>19s}")
-    tot = [0, 0, 0]
-    for face, src_size, w in rows:
-        lat = w.get("latin", (0, ""))[0]
-        ext = w.get("ext", (0, ""))[0]
-        print(f"{face:22s} {src_size:7d} {lat:7d} {ext:7d} {src_size - lat:19d}")
-        tot[0] += src_size
-        tot[1] += lat
-        tot[2] += ext
-    print(f"{'TOTAL':22s} {tot[0]:7d} {tot[1]:7d} {tot[2]:7d} {tot[0] - tot[1]:19d}")
-
-    print("\nunicode-range for the -latin half (identical for every face):")
-    print("  " + rows[0][2]["latin"][1])
-    print("\nunicode-range for each -ext half:")
-    for face, _, w in rows:
-        print(f"  {face}: {w['ext'][1] if 'ext' in w else '(none)'}")
+            sizes = [written.get(part, (0, ""))[0] for part in ("latin", "symbols", "ext")]
+            print(f"{face:22s} {src_size:7d} " + " ".join(f"{size:7d}" for size in sizes))
+            ranges += [f"  {face}-{part}: {css}" for part, (_, css) in written.items()]
+        print("unicode-range of each part:\n" + "\n".join(ranges) + "\n")
 
 
 if __name__ == "__main__":
