@@ -303,11 +303,11 @@ describe('POOL_LIFECYCLE_EVENTS confines the pool_account admission arm', () => 
   // count arm's suppression context), and collectAccountActivity's liquidity page read
   // must all call the one shared builder — not three copies that can drift apart.
   it('is shared verbatim by all three liquidity reads that admit a pool account', () => {
-    // 4 = the definition plus the three reads. Each read hands its source to
-    // routerHopLiquiditySql as the candidate scope too, so the admission is never
-    // stated a second time.
-    expect((explorerService.match(/liquidityScopedSourceSql\(/g) ?? []).length).toBe(4)
-    for (const name of ['accountLiquidityArm', 'semanticExtrinsicSql']) {
+    // 5 = the definition, the three reads and the plan's question whether they can hold a
+    // row at all. Each read hands its source to routerHopLiquiditySql as the candidate
+    // scope too, so the admission is never stated a second time.
+    expect((explorerService.match(/liquidityScopedSourceSql\(/g) ?? []).length).toBe(5)
+    for (const name of ['accountLiquidityArm', 'semanticExtrinsicSql', 'countedSourcesOf']) {
       const at = explorerService.indexOf(`function ${name}`)
       expect(at, name).toBeGreaterThan(-1)
       const fn = explorerService.slice(at, explorerService.indexOf('\n}\n', at))

@@ -28510,6 +28510,8 @@ const SWAP_GROUP_KEY_SQL = 'ifNull(toInt64(extrinsic_index), -toInt64(event_inde
 // trailing run with no summary is one more route represented by its highest event. So
 // the count and the page cannot disagree about how many trades an extrinsic held.
 //
+// Without a liquidity row of the accounts (withLiquidity) no trade is dropped for one.
+//
 // The liquidation set is the liquidation_extrinsics projection, not raw_events: an
 // event_name predicate there is only a set(200) skip index, so it prunes no granules and
 // the scan pulled args_json along with it — 17.2M rows for 8k extrinsics.
@@ -28517,7 +28519,7 @@ const SWAP_GROUP_KEY_SQL = 'ifNull(toInt64(extrinsic_index), -toInt64(event_inde
 // The token filter reads the SAME representative the page renders, so a multi-hop route
 // is matched on its NET assets in both halves and an intermediate asset the user never
 // named does not pull the route in on one side only.
-function accountSwapTradeArm(list: string, bound: string, tokenIds: number[] | undefined, withHsm: boolean): ActivityCountArm {
+function accountSwapTradeArm(list: string, bound: string, tokenIds: number[] | undefined, withHsm: boolean, withLiquidity = true): ActivityCountArm {
   const tokenFilter = armTokenFilter(tokenIds, ids => `(rep_in IN (${ids}) OR rep_out IN (${ids}))`)
   const accountSwapBlocks = `SELECT block_height FROM price_data.account_swap_activity WHERE ${bound} AND account IN (${list})${withHsm ? `
       UNION ALL SELECT block_height FROM (${hsmDirectTradeKeysSql(list, bound)})` : ''}`
@@ -28556,12 +28558,12 @@ function accountSwapTradeArm(list: string, bound: string, tokenIds: number[] | u
       AND (ext_index IS NULL OR hsm = 1 OR (block_height, ext_index) NOT IN (
         -- Read whole and without FINAL: this is the right side of a NOT IN, which is
         -- set-semantic, so an unmerged replacement duplicate cannot change the answer.
-        SELECT block_height, extrinsic_index FROM price_data.liquidation_extrinsics))
+        SELECT block_height, extrinsic_index FROM price_data.liquidation_extrinsics))${withLiquidity ? `
       AND NOT ((rep_in IN (${shareAssetIdsSql()}) OR rep_out IN (${shareAssetIdsSql()}))
         AND (block_height, ext_index) IN (
           SELECT block_height, extrinsic_index FROM price_data.liquidity_activity_by_account
           WHERE ${bound} AND who IN (${list}) AND event_name IN (${sqlEventNameList(LIQUIDITY_EVENTS)})
-            AND extrinsic_index IS NOT NULL))
+            AND extrinsic_index IS NOT NULL))` : ''}
       -- A swap that only bought a cross-chain send its fee is that send's cost, not a
       -- trade (suppressSubordinateActivityRows / isFeePurchaseSwap): every trade of an
       -- executor send, or the one whose output is the fee asset. Bounded to the account's
@@ -28870,6 +28872,36 @@ export async function mmActivityMarketKeys(accounts: string[]): Promise<string[]
 // extrinsic lookup in semanticExtrinsicSql and the treasury call test both restrict
 // raw_events/raw_extrinsics to blocks the bounded candidate set already named — so a
 // timestamp filter there would be redundant, not missing.
+
+// An attempt of a schedule, which owns its dispatch's transfer legs whether it traded or not.
+const DCA_ATTEMPT_EVENTS = ['DCA.TradeExecuted', 'DCA.TradeFailed']
+
+// Which of the sources behind the counted arms hold a row of the account set under a
+// bound. Most accounts have rows in one or two of them, and an arm over an empty source
+// still reads every part's granule at the account's place, once per mention, so the plan
+// asks first and states only what can answer. Leaving out an arm, an ownership set or an
+// exclusion built on a source without a row changes no block's rows, because each selects
+// from that source alone.
+interface CountedSources { swaps: boolean; liquidity: boolean; dca: boolean; mm: boolean; transfers: boolean }
+const EVERY_COUNTED_SOURCE: CountedSources = { swaps: true, liquidity: true, dca: true, mm: true, transfers: true }
+// The arms' own tables, account columns and bound, with no more than the conditions every
+// reader of the source shares, so a source reported empty is empty for all of them.
+// Read without FINAL: an unmerged replacement is still a row.
+async function countedSourcesOf(list: string, evmList: string, accList: string, bound: string): Promise<CountedSources> {
+  const any = (rows: string) => `(SELECT count() FROM (SELECT 1 FROM ${rows} LIMIT 1))`
+  const res = await client.query({
+    query: `SELECT ${any(`price_data.account_swap_activity WHERE ${bound} AND account IN (${list})`)} AS swaps,
+      ${any(liquidityScopedSourceSql(bound, list))} AS liquidity,
+      ${any(`price_data.dca_events_by_account WHERE ${bound} AND event_name IN (${sqlEventNameList(DCA_ATTEMPT_EVENTS)}) AND who IN (${list})`)} AS dca,
+      ${evmList ? any(`price_data.account_money_market_activity WHERE ${moneyMarketActionRowsSql(evmList, bound)}`) : '0'} AS mm,
+      ${accList ? any(`price_data.account_transfer_activity WHERE ${bound} AND account IN (${accList})`) : '0'} AS transfers`,
+    clickhouse_settings: { log_comment: EXACT_SOURCES_LOG_COMMENT }, format: 'JSONEachRow',
+  })
+  const row = (await res.json<Record<keyof CountedSources, string | number>>())[0]
+  // An answer that is not there is no proof of an empty source.
+  const has = (value: string | number | undefined) => value == null || Number(value) > 0
+  return { swaps: has(row?.swaps), liquidity: has(row?.liquidity), dca: has(row?.dca), mm: has(row?.mm), transfers: has(row?.transfers) }
+}
 
 // The equivalence between an account's forms, as SQL. suppressSubordinateActivityRows
 // and the dust match compare `accountRef(x).accountId`, which folds a truncated-H160
@@ -29477,21 +29509,21 @@ function erc20CandidateLiteralSql(rows: readonly Erc20CandidateRow[]): string {
 // sets: a liquidation's internal swap and a share-routed pool leg produce no trade row
 // yet still own their extrinsic's transfer legs, which is exactly the distinction the
 // builder draws with `tradeExt` before it drops those rows.
-function swapExtrinsicSql(list: string, bound: string, withHsm: boolean): string {
+function swapExtrinsicSql(list: string, bound: string, withHsm: boolean, withSwaps = true): string {
   return [
-    `SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index FROM price_data.account_swap_activity FINAL
-       WHERE ${bound} AND account IN (${list}) AND extrinsic_index IS NOT NULL`,
+    ...(withSwaps ? [`SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index FROM price_data.account_swap_activity FINAL
+       WHERE ${bound} AND account IN (${list}) AND extrinsic_index IS NOT NULL`] : []),
     // A direct HSM trade is a trade like any other (hsmDirectTradeRows).
     ...(withHsm ? [`SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index FROM (${hsmDirectTradeKeysSql(list, bound)})
        WHERE extrinsic_index IS NOT NULL`] : []),
   ].join('\n      UNION DISTINCT\n      ')
 }
-function semanticExtrinsicSql(list: string, bound: string, enumeratedExtrinsics: [number, number][]): string {
-  const arms = [
+function semanticExtrinsicSql(list: string, bound: string, enumeratedExtrinsics: [number, number][], withLiquidity = true): string {
+  const arms = withLiquidity ? [
     `SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index FROM ${liquidityScopedSourceSql(bound, list)}
        WHERE event_name IN (${sqlEventNameList(LIQUIDITY_EVENTS)})
          AND extrinsic_index IS NOT NULL`,
-  ]
+  ] : []
   // Every OTC settlement, not only the ones this account's own rows reveal. The page
   // drops both parties' legs (see otcSettlementExtrinsics), so a total that counted the
   // maker's would exceed the rows it can serve.
@@ -29537,16 +29569,17 @@ const NO_HOOK_EVENT = 4294967295
 // never a block-only rule, so an unrelated transfer in a busy block is not swallowed.
 // The event places the owner in its dispatch (accountTransferArm's hook_scope); an
 // enumerated owner whose event is unknown carries NO_HOOK_EVENT and owns its whole block.
-function hookOwnerSql(list: string, accounts: string[], evmList: string, bound: string, enumeratedOwners: EnumeratedHookOwner[], withHsm: boolean): string {
+// Empty when no source the accounts have rows in (`src`) can hold such a row.
+function hookOwnerSql(list: string, accounts: string[], evmList: string, bound: string, enumeratedOwners: EnumeratedHookOwner[], withHsm: boolean, src: CountedSources): string {
   const who = (column: string) => resolvedAccountIdSql(column, accounts)
   // Both arms read the account-first twins (who, block_height, event_index):
   // `dca_events` is keyed (event_name, block_height, …) and `liquidity_activity`
   // (block_height, event_index), so on the sources `who` pruned nothing and each
   // arm scanned its table whole (271 MiB and 345 MiB per count).
   const arms = [
-    `SELECT e.block_height AS block_height, toUInt32(e.event_index) AS event_index, ${who('e.who')} AS owner FROM price_data.dca_events_by_account AS e FINAL
+    ...(src.dca ? [`SELECT e.block_height AS block_height, toUInt32(e.event_index) AS event_index, ${who('e.who')} AS owner FROM price_data.dca_events_by_account AS e FINAL
        WHERE ${bound.replaceAll('block_height', 'e.block_height').replaceAll('block_timestamp', 'e.block_timestamp')}
-         AND e.event_name IN ('DCA.TradeExecuted','DCA.TradeFailed') AND e.who IN (${list})`,
+         AND e.event_name IN (${sqlEventNameList(DCA_ATTEMPT_EVENTS)}) AND e.who IN (${list})`] : []),
     // Bare `who IN (${list})` here, not liquidityScopedSourceSql's who-OR-pool_account —
     // safe only because this arm is confined to extrinsic_index IS NULL and no
     // lifecycle row has one: 0 of 1746 XYK.PoolCreated/PoolDestroyed rows carry a null
@@ -29555,18 +29588,18 @@ function hookOwnerSql(list: string, accounts: string[], evmList: string, bound: 
     // (fillMissingLiquidityAmounts) — it would own no hook sibling here, so its
     // withdrawal legs would surface on the pool's page as raw transfers instead of
     // folding behind the liquidity row.
-    `SELECT block_height, toUInt32(event_index) AS event_index, ${who('who')} AS owner FROM price_data.liquidity_activity_by_account
+    ...(src.liquidity ? [`SELECT block_height, toUInt32(event_index) AS event_index, ${who('who')} AS owner FROM price_data.liquidity_activity_by_account
        WHERE ${bound} AND who IN (${list}) AND event_name IN (${sqlEventNameList(LIQUIDITY_EVENTS)})
-         AND extrinsic_index IS NULL`,
+         AND extrinsic_index IS NULL`] : []),
     // A trade dispatched from a hook — a governance-enacted Treasury swap, through the
     // Router or straight against the HSM — is a hook row like the two above, owned by its
     // swapper (the account the builder files it under).
-    `SELECT block_height, toUInt32(event_index) AS event_index, ${who('account')} AS owner FROM price_data.account_swap_activity FINAL
-       WHERE ${bound} AND account IN (${list}) AND extrinsic_index IS NULL`,
+    ...(src.swaps ? [`SELECT block_height, toUInt32(event_index) AS event_index, ${who('account')} AS owner FROM price_data.account_swap_activity FINAL
+       WHERE ${bound} AND account IN (${list}) AND extrinsic_index IS NULL`] : []),
     ...(withHsm ? [`SELECT block_height, toUInt32(event_index) AS event_index, ${who('who')} AS owner FROM (${hsmDirectTradeKeysSql(list, bound)})
        WHERE extrinsic_index IS NULL`] : []),
   ]
-  if (evmList) {
+  if (evmList && src.mm) {
     arms.push(`SELECT block_height, toUInt32(event_index) AS event_index, ${who('account_id')} AS owner FROM price_data.account_money_market_activity FINAL
        WHERE ${moneyMarketActionRowsSql(evmList, bound)}
          AND (block_height, event_index) NOT IN (
@@ -29620,8 +29653,10 @@ function accountTransferArm(args: {
   enumeratedOwners: EnumeratedHookOwner[]
   // Whether the accounts have a direct HSM trade at all (hasDirectHsmTrades).
   withHsm: boolean
+  // The sources the accounts have rows in under the bound (countedSourcesOf).
+  src: CountedSources
 }): ActivityCountArm {
-  const { accounts, accList, list, evmList, bound, potFilters, tokenFilter, viewingTreasury } = args
+  const { accounts, accList, list, evmList, bound, potFilters, tokenFilter, viewingTreasury, src } = args
   // A transfer INTO the treasury pot is a fee or a deposit unless the extrinsic that
   // emitted it dispatches a token-transfer call — only then is it a donation the
   // account made (transferCallDispatchSql, the page read's rule), asked of the
@@ -29645,19 +29680,22 @@ function accountTransferArm(args: {
   // two (one per kind) cost the count ~100 ms more.
   const partKey = `toUInt8(${partOwnsTransferSql('from_account', 'to_account', 'erc20', 'part_venues')})`
   const owned = `SELECT block_height, extrinsic_index, arrayJoin([toUInt8(0), toUInt8(1)]) AS part_key
-           FROM (${semanticExtrinsicSql(list, bound, args.enumeratedExtrinsics)})
+           FROM (${semanticExtrinsicSql(list, bound, args.enumeratedExtrinsics, src.liquidity)})${src.swaps || args.withHsm ? `
            UNION DISTINCT
-           SELECT block_height, extrinsic_index, toUInt8(1) AS part_key FROM (${swapExtrinsicSql(list, bound, args.withHsm)})${evmList ? `
+           SELECT block_height, extrinsic_index, toUInt8(1) AS part_key FROM (${swapExtrinsicSql(list, bound, args.withHsm, src.swaps)})` : ''}${evmList && src.mm ? `
            UNION DISTINCT
            SELECT block_height, extrinsic_index, toUInt8(1) AS part_key FROM (${moneyMarketExtrinsicSql(evmList, bound)})` : ''}${args.partialExtrinsics.length ? `
            UNION DISTINCT
            SELECT tupleElement(pair, 1) AS block_height, tupleElement(pair, 2) AS extrinsic_index, toUInt8(1) AS part_key
            FROM (SELECT arrayJoin(${sortedBlockPairsSql(args.partialExtrinsics)}) AS pair)` : ''}`
+  // Nothing the accounts did in a hook: no hook transfer is anyone's, so the dispatch
+  // boundaries are not asked for either.
+  const hookOwners = hookOwnerSql(list, accounts, evmList, bound, args.enumeratedOwners, args.withHsm, src)
   return `SELECT block_height, count() AS rows FROM (
       WITH CAST([${args.partVenues.map(a => `'${a}'`).join(',')}] AS Array(String)) AS part_venues,
            cand AS (${candidates}),
-           own_ext AS (${owned}),
-           hook_owner AS (${hookOwnerSql(list, accounts, evmList, bound, args.enumeratedOwners, args.withHsm)}),
+           own_ext AS (${owned})${hookOwners ? `,
+           hook_owner AS (${hookOwners}),
            -- The dispatch boundaries of the blocks a hook act is in (hookDispatchEnds), and each
            -- act's dispatch: an act whose event is unknown claims every dispatch of its block.
            hook_end AS (SELECT block_height AS hb, arraySort(groupArray(${hookDispatchBoundarySql()})) AS ends FROM price_data.raw_events
@@ -29667,14 +29705,14 @@ function accountTransferArm(args: {
            hook_scope AS (SELECT o.block_height AS block_height,
                arrayJoin(if(o.event_index = ${NO_HOOK_EVENT}, range(toUInt32(length(e.ends) + 1)), [toUInt32(arrayCount(x -> x < o.event_index, e.ends))])) AS dispatch,
                o.owner AS owner
-             FROM hook_owner AS o LEFT JOIN hook_end AS e ON e.hb = o.block_height)
-      SELECT block_height FROM cand LEFT JOIN hook_end ON hook_end.hb = cand.block_height
+             FROM hook_owner AS o LEFT JOIN hook_end AS e ON e.hb = o.block_height)` : ''}
+      SELECT block_height FROM cand${hookOwners ? ' LEFT JOIN hook_end ON hook_end.hb = cand.block_height' : ''}
       WHERE (xi = 4294967295 OR free = 1 OR (block_height, xi, ${partKey}) NOT IN (SELECT block_height, extrinsic_index, part_key FROM own_ext))${args.strategyExtrinsics.filter(x => x.pairs.length).map(x => `
         AND (xi = 4294967295 OR free = 1 OR NOT ${strategyOwnsTransferSql(x.type, 'from_account', 'to_account')}
-          OR (block_height, xi) NOT IN (SELECT tupleElement(pair, 1), tupleElement(pair, 2) FROM (SELECT arrayJoin(${sortedBlockPairsSql(x.pairs)}) AS pair)))`).join('')}
+          OR (block_height, xi) NOT IN (SELECT tupleElement(pair, 1), tupleElement(pair, 2) FROM (SELECT arrayJoin(${sortedBlockPairsSql(x.pairs)}) AS pair)))`).join('')}${hookOwners ? `
         AND (xi != 4294967295 OR free = 1 OR (
           (block_height, toUInt32(arrayCount(x -> x < event_index, ends)), ${resolvedAccountIdSql('from_account', accounts)}) NOT IN (SELECT block_height, dispatch, owner FROM hook_scope)
-          AND (block_height, toUInt32(arrayCount(x -> x < event_index, ends)), ${resolvedAccountIdSql('to_account', accounts)}) NOT IN (SELECT block_height, dispatch, owner FROM hook_scope)))
+          AND (block_height, toUInt32(arrayCount(x -> x < event_index, ends)), ${resolvedAccountIdSql('to_account', accounts)}) NOT IN (SELECT block_height, dispatch, owner FROM hook_scope)))` : ''}
         ${treasuryFilter}
         AND (block_height, event_index + 1, ${resolvedAccountIdSql('from_account', accounts)}, asset_id, amount) NOT IN (
           -- Read whole and without FINAL: this is the right side of a NOT IN, which is
@@ -29746,12 +29784,14 @@ const EXACT_ACTIVITY_QUERY_SETTINGS = { max_query_size: '33554432' }
 // the enumerated literal — and ClickHouse hashes the LOGGED text, which
 // log_queries_cut_to_length truncates there, so in system.query_log they collide into
 // one normalized_query_hash. The comment is the only thing that tells them apart. The
-// store's statements are told apart the same way: the relation written whole
-// (`exact-store`), the live rows above a stored head (`exact-delta`) and the sampled
-// recount a stored answer is checked against (`exact-shadow`).
+// store's statements are told apart the same way: which sources the plan's arms have rows
+// in (`exact-sources`), the relation written whole (`exact-store`), the live rows above a
+// stored head (`exact-delta`) and the sampled recount a stored answer is checked against
+// (`exact-shadow`).
 const EXACT_TOTAL_LOG_COMMENT = 'activity:exact-total'
 const EXACT_LOCATE_LOG_COMMENT = 'activity:exact-locate'
 const EXACT_STORE_LOG_COMMENT = 'activity:exact-store'
+const EXACT_SOURCES_LOG_COMMENT = 'activity:exact-sources'
 const EXACT_DELTA_LOG_COMMENT = 'activity:exact-delta'
 const EXACT_SHADOW_LOG_COMMENT = 'activity:exact-shadow'
 
@@ -30375,6 +30415,7 @@ async function planExactActivity(
   const wantTransfers = type === 'all' || type === 'transfer'
   const accCond = [...new Set(accounts.map(a => a.toLowerCase()))].filter(a => ACCOUNT_RE.test(a))
   const transferInputs = wantTransfers && accCond.length
+  const accSqlList = accCond.map(a => `'${a}'`).join(',')
   // Every read the plan needs besides the enumerated sources is independent of them, so
   // they run side by side rather than one round trip after another.
   const bound = timeWindow(from, to) ?? '1'
@@ -30485,15 +30526,16 @@ async function planExactActivity(
   // (block, extrinsic) or (block, owner), the dust pair is two adjacent events of one
   // block — so the arms over the blocks above a floor give exactly the whole relation's
   // rows above it, which is what lets the exact store add a live delta to a stored head.
-  // `withEnumerated: false` builds the plan's SHAPE alone (no enumerated or EVM-candidate
-  // data), which the store fingerprints as the rule its rows were classified under.
-  const buildArms = (armBound: string, floor: number | null, erc20Rows: readonly Erc20CandidateRow[], withEnumerated = true): ActivityCountArm[] => {
+  // `withEnumerated: false` over every source builds the plan's SHAPE alone (no enumerated
+  // or EVM-candidate data), which the store fingerprints as the rule its rows were
+  // classified under: what an account happens to have rows in is no part of the rule.
+  const buildArms = (armBound: string, floor: number | null, erc20Rows: readonly Erc20CandidateRow[], src: CountedSources, withEnumerated = true): ActivityCountArm[] => {
     const keep = <T extends readonly [number, ...unknown[]]>(pairs: readonly T[]): T[] =>
       withEnumerated ? pairs.filter(([block]) => floor == null || block > floor) : []
     const arms: ActivityCountArm[] = [enumeratedArm(keep(perBlockPairs))]
     if (wantTrades) {
-      arms.push(swapArmAction ? accountSwapTradeArm(list, armBound, tokenIds, withHsm) : emptyActivityCountArm())
-      arms.push(dcaArmAction ? accountDcaTradeArm(list, armBound, tokenIds) : emptyActivityCountArm())
+      arms.push(swapArmAction && (src.swaps || withHsm) ? accountSwapTradeArm(list, armBound, tokenIds, withHsm, src.liquidity) : emptyActivityCountArm())
+      arms.push(dcaArmAction && src.dca ? accountDcaTradeArm(list, armBound, tokenIds) : emptyActivityCountArm())
     }
     // The action applies whatever the TYPE is. `type=all&action=swap` keeps only the
     // trade rows that are swaps, so the liquidity and money-market arms must select
@@ -30501,16 +30543,16 @@ async function planExactActivity(
     // that ignored the action because the type is not its own would count a feed the page
     // never renders. (Measured: it inflated one account's `all&action=swap` total by its
     // 319,179 liquidity rows.)
-    if (type === 'all' || type === 'liquidity') {
+    if ((type === 'all' || type === 'liquidity') && src.liquidity) {
       arms.push(accountLiquidityArm(list, armBound, liquidityActionEventNames(action), tokenIds))
     }
-    if ((type === 'all' || type === 'mm') && userEvmList) {
+    if ((type === 'all' || type === 'mm') && userEvmList && src.mm) {
       arms.push(accountMoneyMarketArm(userEvmList, moneyMarketEventNames(action), armBound, tokenIds, filters.market))
     }
-    if (transferInputs) {
+    if (transferInputs && (src.transfers || erc20Rows.length)) {
       arms.push(accountTransferArm({
-        accounts, accList: accCond.map(a => `'${a}'`).join(','), list, evmList, bound: armBound,
-        potFilters, tokenFilter: transferTokenFilter, withHsm,
+        accounts, accList: accSqlList, list, evmList, bound: armBound,
+        potFilters, tokenFilter: transferTokenFilter, withHsm, src,
         erc20Candidates: withEnumerated ? erc20CandidateLiteralSql(erc20Rows) : '',
         viewingTreasury: accCond.includes(TREASURY_POT),
         enumeratedExtrinsics: keep(enumeratedExtrinsics),
@@ -30522,9 +30564,22 @@ async function planExactActivity(
     }
     return arms
   }
+  // Asked per arm bound, right before the arms are stated, which for a stored relation is
+  // after its source marks were read (rebuild): a source whose first row lands between the
+  // question and the statement is past the marks the answer is held for, like any row that
+  // lands during the statement. A feed of one counted family has nothing to leave out.
+  const sourcesFor = (armBound: string): Promise<CountedSources> => wantTrades || wantTransfers
+    ? countedSourcesOf(list, evmList, transferInputs ? accSqlList : '', armBound)
+    : Promise.resolve(EVERY_COUNTED_SOURCE)
   let wholeArms: Promise<ActivityCountArm[]> | undefined
   const arms = async (floor?: number): Promise<ActivityCountArm[]> => {
-    if (floor == null) return (wholeArms ??= erc20RowsFor(bound).then(rows => buildArms(bound, null, rows)))
+    // Held for the plan's later statements, but never as a failure: the count that stands
+    // in for a store write whose reads failed asks them again.
+    if (floor == null) {
+      return (wholeArms ??= Promise.all([erc20RowsFor(bound), sourcesFor(bound)])
+        .then(([rows, src]) => buildArms(bound, null, rows, src))
+        .catch(error => { wholeArms = undefined; throw error }))
+    }
     // The floor's own timestamp beside its height, as a block-floor `from` is stated
     // (timeWindow): the height cuts exactly, the timestamp prunes the month partitions.
     // Without it every part of every month is still asked for each account's last
@@ -30533,7 +30588,8 @@ async function planExactActivity(
     // it ~175k rows / 14 MiB, the granules of the current month's parts.
     const at = await blockTimestampOf(floor)
     const floored = `(${bound}) AND ${at ? `block_timestamp >= '${at}' AND ` : ''}block_height > ${Math.trunc(floor)}`
-    return buildArms(floored, floor, await erc20RowsFor(floored))
+    const [rows, src] = await Promise.all([erc20RowsFor(floored), sourcesFor(floored)])
+    return buildArms(floored, floor, rows, src)
   }
   return {
     arms,
@@ -30542,7 +30598,7 @@ async function planExactActivity(
       accounts,
       gkey: scopeGkey(accounts),
       family: scopeFamily(type, action, from, to, filterKey(filters)),
-      ruleFp: sha256Hex(`${ACTIVITY_SCOPE_STORE_RULE}\n${buildArms(bound, null, [], false).join('\n;\n')}`),
+      ruleFp: sha256Hex(`${ACTIVITY_SCOPE_STORE_RULE}\n${buildArms(bound, null, [], EVERY_COUNTED_SOURCE, false).join('\n;\n')}`),
       enumFp: head => enumeratedFingerprint([
         ['per_block', perBlockPairs],
         ['extrinsics', enumeratedExtrinsics],

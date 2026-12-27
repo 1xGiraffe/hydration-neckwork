@@ -217,7 +217,7 @@ describe('a swap owns only part of its extrinsic', () => {
     expect(body('semanticExtrinsicSql')).not.toContain('account_swap_activity')
     expect(body('swapExtrinsicSql')).toContain('account_swap_activity')
     const arm = body('accountTransferArm')
-    expect(arm).toContain('toUInt8(1) AS part_key FROM (${swapExtrinsicSql(list, bound, args.withHsm)})')
+    expect(arm).toContain('toUInt8(1) AS part_key FROM (${swapExtrinsicSql(list, bound, args.withHsm, src.swaps)})')
     expect(arm).toContain('AS Array(String)) AS part_venues')
   })
 })
