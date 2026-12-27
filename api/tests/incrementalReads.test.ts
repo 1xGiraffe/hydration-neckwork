@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ClickHouseClient } from '@clickhouse/client'
-import { ASSET_PAGE_RECENT_WINDOWS, AssetPageAboveSaturated, assetPageAboveSql, assetPageHoldable, assetPageSwapFloorApplies, eventValueAlternativesFilterSql, initExplorerService, nextRecentWindow, poolShareFloor, recentWindowFirst, sealedPartitionsBelow } from '../src/services/explorerService.ts'
+import { ASSET_PAGE_RECENT_WINDOWS, AssetPageAboveSaturated, assetPageAboveSql, assetPageHoldable, assetPageSwapFloorApplies, eventValueAlternativesFilterSql, initExplorerService, nextRecentWindow, poolShareFloor, recentWindowFirst, sealedPartitionsBelow, sealedSlicesOf } from '../src/services/explorerService.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 const evaluator = readFileSync(new URL('../src/notifications/evaluator.ts', import.meta.url), 'utf8')
@@ -43,21 +43,77 @@ describe('sealed months of the source watermark', () => {
 
   it('reads the sealed and live halves in one statement shape, FINAL per partition', () => {
     const refs = body(explorerService, 'async function activitySourceMarksOf(')
-    expect(refs).toContain("_partition_id IN {months:Array(String)}")
+    expect(refs).toContain("_partition_id IN {months:Array(String)} AND block_height >= {from:UInt32} AND block_height < {to:UInt32}")
     expect(refs).toContain("_partition_id NOT IN {months:Array(String)} AND block_height <= {head:UInt32}")
     // The signature is read before the fold, so a part landing in between is never
     // stored under a key that could be asked again.
-    expect(refs.indexOf('await sealedPartitionSignatures(table)')).toBeLessThan(refs.indexOf("read(chunk, [month], 'sealed')"))
+    expect(refs.indexOf('await sealedPartitionSignatures(table)')).toBeLessThan(refs.indexOf("read(chunk, [month], 'sealed', 0, slice)"))
   })
 
-  // A cold fold over the busiest ids is hundreds of millions of rows; as one statement
-  // it ran into the 20 s cap on every cycle and was never installed. Each sealed month
-  // is its own statement, so every one stays bounded.
-  it('reads each stale sealed month in a statement of its own', () => {
-    const refs = body(explorerService, 'async function activitySourceMarksOf(')
-    expect(refs).toContain('chunkByParamBytes([...group]).flatMap(chunk => stale.map(month => ({ chunk, month })))')
-    expect(refs).toContain("read(chunk, [month], 'sealed')")
-    expect(refs).not.toContain("read(chunk, stale, 'sealed')")
+  it('cuts a partition by its rows, into ranges that cover every block once', () => {
+    expect(sealedSlicesOf(2_000_000, 100, 199)).toEqual([{ from: 0, to: 4294967295 }])
+    expect(sealedSlicesOf(90_000_000, 100, 399)).toEqual([{ from: 0, to: 200 }, { from: 200, to: 300 }, { from: 300, to: 4294967295 }])
+    // A year no block is known for is still covered.
+    const slices = sealedSlicesOf(200_000_000, 0, 0)
+    expect([slices[0].from, slices[slices.length - 1].to]).toEqual([0, 4294967295])
+    for (const [i, slice] of slices.slice(1).entries()) expect(slice.from).toBe(slices[i].to)
+  })
+})
+
+// The marks are the same whether a year is read at the head or folded, in one piece or
+// several: heads on both sides of a year's turn must compare equal over the same rows.
+describe('the source marks across a year’s turn', () => {
+  // Two busy accounts over two years: blocks 100-199 are 2025, 200-299 are 2026.
+  const rows = [105, 120, 150, 180, 199, 200, 210].flatMap(block => ['a', 'b'].map((account, i) => ({ account: `0x${account.repeat(64)}`, block, hash: BigInt(block * 7919 + i) })))
+  const year = (block: number) => (block < 200 ? '2025' : '2026')
+  const accounts = [...new Set(rows.map(row => row.account))]
+
+  interface Params { ids?: string[]; months?: string[]; from?: number; to?: number; head?: number; hs?: number[]; name?: string }
+  async function marksAt(heads: number[], partitionRows: number) {
+    vi.resetModules()
+    const service = await import('../src/services/explorerService.ts')
+    const sealed: { months: string[]; blocks: number }[] = []
+    service.initExplorerService({
+      query: async ({ query, query_params: p = {} }: { query: string; query_params?: Params }) => ({
+        json: async () => {
+          if (query.includes('toYear(block_timestamp) =')) return [{ first: 100, last: 199, rows: String(partitionRows) }]
+          if (query.includes('FROM system.parts')) return p.name === 'account_activity_v3' ? [{ p: '2025', sig: '1' }, { p: '2026', sig: '2' }] : []
+          if (query.includes('toYYYYMM(block_timestamp) AS m')) return p.hs!.map(h => ({ h, m: h < 200 ? 202512 : 202601 }))
+          if (!query.includes('FROM price_data.account_activity_v3 FINAL')) return []
+          const folded = query.includes('_partition_id IN')
+          const hit = rows.filter(row => p.ids!.includes(row.account) && p.months!.includes(year(row.block)) === folded
+            && (folded ? row.block >= p.from! && row.block < p.to! : row.block <= p.head!))
+          if (folded) sealed.push({ months: p.months!, blocks: new Set(hit.map(row => row.block)).size })
+          return accounts.filter(account => hit.some(row => row.account === account)).map(account => {
+            const own = hit.filter(row => row.account === account)
+            return { id: account, p: folded ? p.months![0] : '', refs: String(own.length), change: String(own.reduce((x, row) => x ^ row.hash, 0n)), fp: '' }
+          })
+        },
+      }),
+    } as unknown as ClickHouseClient)
+    const marks = await service.activitySourceMarksOf(new Map(heads.map(head => [String(head), { accounts, head }])))
+    return { marks: heads.map(head => marks.get(String(head))!), sealed }
+  }
+  const expected = (head: number) => {
+    const at = rows.filter(row => row.block <= head)
+    return { activity: at.length, activityChange: String(at.reduce((x, row) => x ^ row.hash, 0n)) }
+  }
+
+  it('states the same marks for a year read at its head, folded whole and folded in slices', async () => {
+    const before = await marksAt([199], 90_000_000)
+    expect(before.marks[0]).toMatchObject(expected(199))
+    expect(before.sealed).toEqual([])
+    for (const [partitionRows, reads] of [[1_000, 1], [90_000_000, 3]]) {
+      const after = await marksAt([210], partitionRows)
+      expect(after.marks[0]).toMatchObject(expected(210))
+      expect(after.sealed.map(read => read.months)).toEqual(Array.from({ length: reads }, () => ['2025']))
+      expect(after.sealed.reduce((n, read) => n + read.blocks, 0)).toBe(5)
+    }
+  })
+
+  it('serves heads on both sides of the turn in one call', async () => {
+    const { marks } = await marksAt([180, 200, 210], 90_000_000)
+    expect(marks).toMatchObject([180, 200, 210].map(expected))
   })
 })
 

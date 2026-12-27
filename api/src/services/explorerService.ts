@@ -35739,8 +35739,8 @@ const ACTIVITY_SOURCE_TABLES: Record<ActivitySource, ActivitySourceTable> = {
  * into a few heads, and each group is one query per source per param chunk on the
  * table's leading key (account, block_height) with a constant bound. FINAL deduplicates
  * by the sort key — exactly the identity — and stays per partition
- * (do_not_merge_across_partitions_select_final: both tables partition by the block's
- * month, so no identity spans two partitions). Measured over the 477 swept entities'
+ * (do_not_merge_across_partitions_select_final: the tables partition by the block's month
+ * or year, so no identity spans two partitions). Measured over the 477 swept entities'
  * accounts (150.9M identities, 2026-10-05): 3.1 s / 547 MiB against 1.4 s / 23 MiB for
  * the physical count() it replaced, which read 611k replayed duplicates as rows;
  * uniqExact or groupBitmap over the identity cost 9.9–11 s / 4.6 s on the Omnipool
@@ -35750,7 +35750,7 @@ async function activitySourceRefs(heads: ReadonlyMap<string, number>): Promise<M
   return activitySourceMarksOf(new Map([...heads].map(([gkey, head]) => [gkey, { accounts: activitySourceAccounts(gkey), head }])))
 }
 // The same marks for any keyed account sets, each at its own head.
-async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accounts: string[]; head: number }>): Promise<Map<string, ActivitySourceMarks>> {
+export async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accounts: string[]; head: number }>): Promise<Map<string, ActivitySourceMarks>> {
   const sources = Object.keys(ACTIVITY_SOURCE_TABLES) as ActivitySource[]
   const idsOf = new Map<string, Record<ActivitySource, string[]>>()
   const heads = new Map<string, number>()
@@ -35769,17 +35769,17 @@ async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accounts: str
       for (const id of idsOf.get(gkey)![source]) group.add(id)
     }
     const partitions = await sealedPartitionSignatures(table)
-    // One statement shape for both halves: the sealed months, per month (no head bound —
-    // every row in them is below it), or the rest at or below a head.
-    const read = (chunk: string[], months: string[], scope: 'sealed' | 'live', head = 0) => client.query({
+    // One statement shape for both halves: a slice of a sealed month (no head bound —
+    // every row in it is below it), or the rest at or below a head.
+    const read = (chunk: string[], months: string[], scope: 'sealed' | 'live', head = 0, slice: SealedSlice = { from: 0, to: BLOCKS_END }) => client.query({
       query: subquery
         ? `SELECT ${column} AS id, '' AS p, toString(count()) AS refs, ${change} AS change, ${fingerprint ?? "''"} AS fp FROM (${subquery})
               WHERE ${column} IN {ids:Array(String)} AND block_height <= {head:UInt32}${where ? ` AND ${where}` : ''}
               GROUP BY ${column}`
         : `SELECT ${column} AS id, ${scope === 'sealed' ? '_partition_id' : "''"} AS p, toString(count()) AS refs, ${change} AS change, ${fingerprint ?? "''"} AS fp FROM ${table} FINAL
-              WHERE ${column} IN {ids:Array(String)} AND ${scope === 'sealed' ? '_partition_id IN {months:Array(String)}' : '_partition_id NOT IN {months:Array(String)} AND block_height <= {head:UInt32}'}${where ? ` AND ${where}` : ''}
+              WHERE ${column} IN {ids:Array(String)} AND ${scope === 'sealed' ? '_partition_id IN {months:Array(String)} AND block_height >= {from:UInt32} AND block_height < {to:UInt32}' : '_partition_id NOT IN {months:Array(String)} AND block_height <= {head:UInt32}'}${where ? ` AND ${where}` : ''}
               GROUP BY ${column}${scope === 'sealed' ? ', _partition_id' : ''}`,
-      query_params: { ids: chunk, head, months }, format: 'JSONEachRow',
+      query_params: { ids: chunk, head, months, ...slice }, format: 'JSONEachRow',
       clickhouse_settings: { max_threads: 4, do_not_merge_across_partitions_select_final: 1 },
     }).then(res => res.json<{ id: string; p: string; refs: string; change: string; fp: string }>())
     // Every head of this call seals a prefix of the months below the newest head's, so
@@ -35807,17 +35807,18 @@ async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accounts: str
         // each under the part signature it was read at (the one read above, before the fold).
         const sigs = new Map([...(prior ? [...prior].filter(([month, sig]) => partitions.get(month) === sig) : []), ...stale.map(month => [month, partitions.get(month)!] as [string, string])])
         const fresh = new Map<string, Map<string, SourceMark>>()
-        // One statement per (id chunk, month). The read groups by month and FINAL stays
-        // inside each partition, so the per-month statements return exactly the rows one
-        // statement over every stale month would, but each stays bounded: a cold fold
-        // (every sealed month, as after a restart) over the busiest ids is ~350M rows,
-        // which as one statement ran into the 20 s cap on every cycle and so was never
-        // installed. A failed statement fails the whole group, which the next cycle reads again.
-        const reads = chunkByParamBytes([...group]).flatMap(chunk => stale.map(month => ({ chunk, month })))
-        await mapChunksConcurrently(reads, 1, CHUNK_QUERY_CONCURRENCY, async ([{ chunk, month }]) => {
-          for (const r of await read(chunk, [month], 'sealed')) {
+        // One statement per id chunk and slice of a stale month (sealedSlices). FINAL stays
+        // inside each partition and the block is part of its key, so no identity spans two
+        // statements and their marks add up to exactly what one statement over every stale
+        // month would return. Each stays bounded: a cold fold (every sealed month, as after
+        // a restart) over the busiest ids is ~350M rows, and a statement that runs into the
+        // 20 s cap fails the whole group, which the next cycle reads again from the start.
+        const slices = (await Promise.all(stale.map(async month => (await sealedSlices(table, month)).map(slice => ({ month, slice }))))).flat()
+        const reads = chunkByParamBytes([...group]).flatMap(chunk => slices.map(({ month, slice }) => ({ chunk, month, slice })))
+        await mapChunksConcurrently(reads, 1, CHUNK_QUERY_CONCURRENCY, async ([{ chunk, month, slice }]) => {
+          for (const r of await read(chunk, [month], 'sealed', 0, slice)) {
             const months = fresh.get(r.id) ?? fresh.set(r.id, new Map()).get(r.id)!
-            months.set(r.p, { refs: Number(r.refs), change: r.change, fp: r.fp })
+            months.set(r.p, combineSourceMarks(months.get(r.p) ?? null, { refs: Number(r.refs), change: r.change, fp: r.fp }, combine)!)
           }
         })
         for (const id of group) {
@@ -35910,6 +35911,31 @@ async function readPartitionSignatures(table: string): Promise<Map<string, strin
     query_params: { database, name }, format: 'JSONEachRow',
   })
   return new Map((await res.json<{ p: string; sig: string }>()).map(r => [r.p, r.sig]))
+}
+// The block ranges a sealed partition is read in. Together they cover every block, so the
+// marks do not depend on where a year is cut; the cuts only share out its rows. A month's
+// partition is small and read whole.
+interface SealedSlice { from: number; to: number }
+const BLOCKS_END = 4294967295
+const SEALED_ROWS_PER_READ = 30_000_000
+export function sealedSlicesOf(rows: number, first: number, last: number): SealedSlice[] {
+  const count = Math.max(1, Math.ceil(rows / SEALED_ROWS_PER_READ))
+  const cuts = Array.from({ length: count - 1 }, (_, i) => first + Math.round((last + 1 - first) * (i + 1) / count))
+  return [0, ...cuts].map((from, i) => ({ from, to: cuts[i] ?? BLOCKS_END }))
+}
+async function sealedSlices(table: string, partition: string): Promise<SealedSlice[]> {
+  if (!/^\d{4}$/.test(partition)) return sealedSlicesOf(0, 0, 0)
+  return cached(`explorer:source-slices:${table}:${partition}`, 3_600_000, async () => {
+    const [database, name] = table.split('.')
+    const res = await client.query({
+      query: `SELECT min(block_height) AS first, max(block_height) AS last,
+                     (SELECT sum(rows) FROM system.parts WHERE database = {database:String} AND table = {name:String} AND active AND partition_id = {partition:String}) AS rows
+              FROM price_data.blocks WHERE toYear(block_timestamp) = {partition:UInt16}`,
+      query_params: { database, name, partition }, format: 'JSONEachRow',
+    })
+    const [r] = await res.json<{ first: number; last: number; rows: string }>()
+    return sealedSlicesOf(Number(r?.rows ?? 0), Number(r?.first ?? 0), Number(r?.last ?? 0))
+  })
 }
 // The month (YYYYMM) or year (YYYY) partitions that ended before `headMonth`, oldest
 // first. A table partitioned by neither has none.
