@@ -300,6 +300,29 @@ function liveTailStart(client: ClickHouseClient, head: PairVolumeHead): Promise<
     Math.max(await storedThrough(client, head.time), tailReach(head.time)))
 }
 
+// The tail reads few rows through many nested steps, so ClickHouse spends most of its
+// time planning it. These planner rewrites cost about a fifth of the whole statement and
+// save its short read nothing: without them the plan differs, never the result.
+export const TAIL_PLAN_SETTINGS = {
+  optimize_and_compare_chain: 0,
+  optimize_group_by_function_keys: 0,
+  optimize_aggregators_of_group_by_keys: 0,
+} as const
+// Clients whose server refused one of them: the tail is planned with every rule there.
+const plansWithEveryRule = new WeakSet<ClickHouseClient>()
+
+async function queryTail(client: ClickHouseClient, params: { query: string; query_params: Record<string, number>; format: 'JSONEachRow' }) {
+  if (!plansWithEveryRule.has(client)) {
+    try {
+      return await client.query({ ...params, clickhouse_settings: TAIL_PLAN_SETTINGS })
+    } catch (error) {
+      if ((error as { type?: string } | null)?.type !== 'UNKNOWN_SETTING') throw error
+      plansWithEveryRule.add(client)
+    }
+  }
+  return client.query(params)
+}
+
 /**
  * Every pair's volume from `from` (liveTailStart), past the fold's last hour, up to
  * the head block's time — one build per head shared by every pair read at that head
@@ -310,7 +333,7 @@ function liveTailStart(client: ClickHouseClient, head: PairVolumeHead): Promise<
 async function liveTailRows(client: ClickHouseClient, head: PairVolumeHead, from: number): Promise<LiveRow[]> {
   if (from > head.time) return []
   return cached(`pair-volume:tail:${tailKey(head)}:f${from}`, 30_000, async () => {
-    const res = await client.query({
+    const res = await queryTail(client, {
       query: `-- pair-volume:tail
 SELECT asset_lo, asset_hi, toUnixTimestamp(interval_start) AS t, toString(volume_usd) AS v, toString(volume_lo_in_usd) AS v_lo_in,
        toString(amount_lo) AS a_lo, toString(amount_hi) AS a_hi

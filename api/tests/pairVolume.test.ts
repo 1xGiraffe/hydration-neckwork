@@ -10,7 +10,7 @@ import {
   pairVolumeRowsSql,
   queryPairVolume,
   reachesPairVolumeTail,
-  scaledText, settledVolumeHead,
+  scaledText, settledVolumeHead, TAIL_PLAN_SETTINGS,
 } from '../src/services/pairVolume.ts'
 import { routedNettedCteSql } from '../src/services/poolVolumes.ts'
 import { PAIR_VOLUME_5MIN_FOLD, hourlyFoldStaleHoursSql } from '../src/derivations/jobs.ts'
@@ -189,6 +189,30 @@ describe('queryPairVolume', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('plans the tail without the costly rewrite rules, and with every rule where the server no longer knows one', async () => {
+    const head = { block: 99, time: 10 * 3_600 + 600 }
+    const settings: unknown[] = []
+    const failing = (type: string) => {
+      const c = client([], [{ asset_lo: 10, asset_hi: 22, t: 10 * 3_600, v: '1', v_lo_in: '0', a_lo: '1', a_hi: '1' }], 10 * 3_600)
+      const query = c.query.getMockImplementation()!
+      c.query.mockImplementation(async (args: { query: string; clickhouse_settings?: object }) => {
+        if (args.query.includes('-- pair-volume:tail')) {
+          settings.push(args.clickhouse_settings)
+          if (args.clickhouse_settings) throw Object.assign(new Error('refused'), { type })
+        }
+        return query(args)
+      })
+      return c
+    }
+    const read = (c: unknown, block: number) => queryPairVolume(c as never, { baseId: 22, quoteId: 10, interval: '1h', fromSec: 0, toSec: head.time, head: { ...head, block } })
+    const c = failing('UNKNOWN_SETTING')
+    expect((await read(c, 99)).get(10 * 3_600)?.usd).toBe(10n ** 12n)
+    expect((await read(c, 100)).get(10 * 3_600)?.usd).toBe(10n ** 12n)
+    // Asked once: the next tail goes out without them at once.
+    expect(settings).toEqual([TAIL_PLAN_SETTINGS, undefined, undefined])
+    await expect(read(failing('TIMEOUT_EXCEEDED'), 101)).rejects.toThrow('refused')
   })
 
   it('looks for the fold\'s last hour in the last days, and in the whole history only when they hold none', async () => {
