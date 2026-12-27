@@ -18674,16 +18674,19 @@ export function suppressGigaCompanionEvents<T extends RawStakingActivityEvent>(r
 // must be block-granular (a date window or `1`), never a (block, event) cursor: a
 // parent's event index can sit on either side of its companion's, so a cursor
 // between them would hide the parent from this lookup and resurrect the companion.
-export function gigaCompanionExclusionSql(bound: string): string {
+// `accounts` (a quoted SQL list) holds the lookup to the accounts the read is scoped to, in
+// the account-first table: a companion and its parent name the same account.
+export function gigaCompanionExclusionSql(bound: string, accounts?: string | null): string {
+  const table = accounts ? 'price_data.staking_activity_by_account' : 'price_data.staking_activity'
   const quote = (names: string[]) => names.map(n => `'${n}'`).join(',')
-  const keyed = `extrinsic_index IS NOT NULL AND who != ''`
+  const keyed = `${accounts ? `who IN (${accounts}) AND ` : ''}extrinsic_index IS NOT NULL AND who != ''`
   const key = `block_height, assumeNotNull(extrinsic_index), lower(who)`
   const arms = Object.entries(GIGA_COMPANION_PARENTS).map(([companion, parents]) =>
     `(event_name = '${companion}' AND (${key}) IN (
-          SELECT ${key} FROM price_data.staking_activity
+          SELECT ${key} FROM ${table}
           WHERE ${bound} AND ${keyed} AND event_name IN (${quote(parents)})))`)
   return `(block_height, event_index) NOT IN (
-      SELECT block_height, event_index FROM price_data.staking_activity
+      SELECT block_height, event_index FROM ${table}
       WHERE ${bound} AND ${keyed} AND event_name IN (${quote(Object.keys(GIGA_COMPANION_PARENTS))})
         AND (${arms.join('\n          OR ')}))`
 }
@@ -18899,24 +18902,20 @@ async function getRecentStaking(limit: number, from?: string, to?: string, accou
     // The lookup lives in staking_activity itself, so a "GIGAHDX Stake" filter still
     // sees the parents it must not render.
     const companionFilter = selectedNames.some(n => n in GIGA_COMPANION_PARENTS)
-      ? `AND ${gigaCompanionExclusionSql(bound)}`
+      ? `AND ${gigaCompanionExclusionSql(bound, acctList)}`
       : ''
-    // Account-scoped: prune via the activity index; global: recency window.
-    const accountRefsFilter = acctList && !postFilter
-      ? `AND ${accountActivityRefsSql(accounts!, `event_name IN (${names}) ${companionFilter}`, bound, scanOffset + scanLimit)}`
-      : ''
-    const accountFilter = acctList
-      ? `AND who IN (${acctList})`
-      : ''
+    // An account's own rows are read account-first; the global read takes the recency window.
+    const table = acctList ? 'staking_activity_by_account' : 'staking_activity'
+    const accountFilter = acctList ? `AND who IN (${acctList})` : ''
     const gigaAssetId = preferredAssetId === 670 ? 670 : 0
     const stakingAssetExpr = `multiIf(event_name='CollatorRewards.CollatorRewarded', greatest(0, JSONExtractInt(args_json,'currency')), event_name LIKE 'GigaHdx%', ${gigaAssetId}, 0)`
     const stakingValueFilter = eventValueFilterSql(stakingAssetExpr, stakingAmountSql(gigaAssetId), 'block_timestamp', filters, prices, 'staking_price')
     const runStaking = async (b: string, pageLimit: number, pageOffset: number) => {
       const res = await client.query({
         query: `SELECT block_height, toString(block_timestamp) AS ts, event_index, extrinsic_index, event_name, args_json
-                FROM price_data.staking_activity FINAL
+                FROM price_data.${table} FINAL
                 ${stakingValueFilter.joinSql}
-                WHERE ${b} ${accountRefsFilter} AND event_name IN (${names}) ${collatorCurrency} ${companionFilter} ${accountFilter}
+                WHERE ${b} AND event_name IN (${names}) ${collatorCurrency} ${companionFilter} ${accountFilter}
                 ${stakingValueFilter.predicateSql}
                 ORDER BY block_height DESC, event_index DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
         query_params: { limit: pageLimit, offset: pageOffset }, format: 'JSONEachRow',

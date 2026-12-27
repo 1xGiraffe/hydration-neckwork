@@ -107,6 +107,15 @@ describe('gigaCompanionExclusionSql', () => {
     const bounded = gigaCompanionExclusionSql("block_timestamp >= '2026-09-01 00:00:00'")
     expect(bounded.match(/WHERE block_timestamp >= '2026-09-01 00:00:00' AND/g)).toHaveLength(3)
   })
+
+  it('holds every lookup to the caller\'s accounts, in the table keyed by them', () => {
+    const accounts = "'0xaa','0xbb'"
+    const scoped = gigaCompanionExclusionSql('1', accounts)
+    expect(scoped.match(/FROM price_data\.staking_activity_by_account\b/g)).toHaveLength(3)
+    expect(scoped.match(/who IN \('0xaa','0xbb'\) AND extrinsic_index IS NOT NULL/g)).toHaveLength(3)
+    // Nothing but the scope differs from the read over every account.
+    expect(scoped.replaceAll('staking_activity_by_account', 'staking_activity').replaceAll(`who IN (${accounts}) AND `, '')).toBe(sql)
+  })
 })
 
 // The other half of the same collapse: a GIGAHDX stake also supplies the minted
