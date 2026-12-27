@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { Page, Request } from '@playwright/test'
 
 // Chart pages pull several fetches before the series lands; the default 30s is
 // not enough for the dashboard pages on a cold API.
@@ -52,10 +53,23 @@ const CHARTS: { key: string; path: string; note?: string; open?: string }[] = [
 /** The block-time chart plots a live tail, so a persisted window is meaningless. */
 const REMOVED = ['zbt']
 
-async function settle(page: import('@playwright/test').Page, path: string) {
-  await page.goto(path)
-  await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => { /* live feed never idles */ })
-  await page.waitForTimeout(3500)
+// These charts are drawn from real series, so the spec needs a running api behind the
+// dev server's proxy. One check up front says so; without it every chart below would
+// wait out its own timeout.
+test.beforeAll(async ({ request }) => {
+  const answers = await request.get('/api/health', { timeout: 10_000 }).then(r => r.ok(), () => false)
+  expect(answers, 'this spec needs a running api behind /api (see API_PROXY in vite.config.ts)').toBe(true)
+})
+
+/** A zoomed chart reads its own window again at a finer step; this counts those reads. */
+function windowReads(page: Page) {
+  const isRead = (r: Request) => /\/api\/.*[?&]from(?:Ts|Block)=/.test(r.url())
+  const open = new Set<Request>()
+  let started = 0
+  page.on('request', r => { if (isRead(r)) { started++; open.add(r) } })
+  page.on('requestfinished', r => open.delete(r))
+  page.on('requestfailed', r => open.delete(r))
+  return { started: () => started, landedSince: (n: number) => started > n && open.size === 0 }
 }
 
 // What a zoom must satisfy, stated as the user states it: THE WINDOW YOU GET IS
@@ -73,7 +87,8 @@ async function settle(page: import('@playwright/test').Page, path: string) {
 // It also exercises the SECOND zoom level, where that defect actually appeared.
 for (const { key, path, note, open } of CHARTS) {
   test(`${key}${note ? ` (${note})` : ''} commits the window that was dragged`, async ({ page }) => {
-    await settle(page, path)
+    const reads = windowReads(page)
+    await page.goto(path)
     if (open) {
       // A lone card is already open; clicking it would close it.
       const rule = page.locator(open).first()
@@ -81,24 +96,38 @@ for (const { key, path, note, open } of CHARTS) {
     }
     const chart = page.locator(`[data-zoom-key="${key}"]`).first()
     await expect(chart, `${key} should render on ${path}`).toBeVisible({ timeout: 20_000 })
-    await chart.scrollIntoViewIfNeeded()
-    await page.waitForTimeout(1200)
-
-    const box = (await chart.boundingBox())!
-    const y = box.y + box.height / 2
-    const at = (f: number) => box.x + box.width * f
+    // The chart in view, holding still, with nothing on the page left to load: a card
+    // above it that lands later moves it.
+    const settled = async () => {
+      let last = ''
+      await expect.poll(async () => {
+        await chart.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+        const now = JSON.stringify(await chart.boundingBox()), same = now === last
+        last = now
+        return same && !(await page.locator('.chart-sk-plot, .sk-bar').count())
+      }, { message: `${key}: the page should finish loading`, intervals: [150], timeout: 20_000 }).toBe(true)
+      return (await chart.boundingBox())!
+    }
     const windowOf = () => {
       const raw = new URL(page.url()).searchParams.get(key)
       const m = raw && /^(\d+)-(\d+)$/.exec(raw)
       return m ? { from: Number(m[1]), to: Number(m[2]) } : null
     }
     const drag = async (a: number, b: number) => {
+      const box = await settled()
+      const y = box.y + box.height / 2
+      const at = (f: number) => box.x + box.width * f
+      const before = page.url()
+      const readsBefore = reads.started()
       await page.mouse.move(at(a), y)
       await page.mouse.down()
       for (const f of [a + (b - a) * 0.35, a + (b - a) * 0.7, b]) await page.mouse.move(at(f), y, { steps: 4 })
       await page.mouse.move(at(b), y, { steps: 2 })
       await page.mouse.up()
-      await page.waitForTimeout(1400)
+      await expect.poll(() => page.url(), `${key}: a drag must commit a window`).not.toBe(before)
+      // The next drag starts on the finer series, the one a reader zooms further into.
+      await expect.poll(() => reads.landedSince(readsBefore), { message: `${key}: a zoomed chart must read its window again`, timeout: 20_000 }).toBe(true)
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
     }
 
     // Three identical drags. Charts inset their plot by a y-axis gutter, and the
@@ -128,13 +157,13 @@ for (const { key, path, note, open } of CHARTS) {
 
     // Reversible, and the chart still renders dated content inside the window.
     await page.goBack()
-    await page.waitForTimeout(1200)
-    expect(windowOf(), `${key}: Back returns to the previous window`).toEqual(view)
+    await expect.poll(windowOf, `${key}: Back returns to the previous window`).toEqual(view)
   })
 }
 
 test('the block-time chart no longer offers a zoom', async ({ page }) => {
-  await settle(page, '/blocks')
+  await page.goto('/blocks')
+  await expect(page.locator('.pf-card:not(.chart-card-skeleton) .apx-wrap')).toBeVisible()
   for (const key of REMOVED) {
     await expect(page.locator(`[data-zoom-key="${key}"]`)).toHaveCount(0)
   }
