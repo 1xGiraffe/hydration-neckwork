@@ -37027,10 +37027,26 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
       const rankGeneration = sort === 'user-revenue'
         ? accountValueGenerationEpoch * 1e10 + publicationGeneration(await accountFoldCoverage(client))
         : accountValueGenerationEpoch
-      const ranked = await cachedSwr(`accounts-rank:${modelVersion}:${sort}`, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, async () => {
+      const rankKey = `accounts-rank:${modelVersion}:${sort}`
+      const rank = async (): Promise<string[]> => {
         const res = await directoryQuery('rank')
         return (await res.json<{ gkey: string }>()).map(r => r.gkey)
-      }, rankGeneration)
+      }
+      // A build no reader waits on (the prewarm, a revalidation, a deferred build's
+      // follow-up) ranks first and reads its rows' values after: through the stale
+      // window it would put current values in the order of an earlier generation, and
+      // the page would serve that mix until its own next rebuild. A failed ranking
+      // leaves the one held. A cold build and a rank-only read answer someone, so they
+      // take what the window holds.
+      const rankFirst = !rankOnly && !deferRows && (cacheFreshUntil(rankKey, rankGeneration) ?? 0) <= Date.now()
+      const ranked = rankFirst
+        ? await cacheRefresh(rankKey, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, rank, rankGeneration).catch(error => {
+            const held = peekCached<string[]>(rankKey)
+            if (!held) throw error
+            console.warn('[accounts] ranking failed; the page keeps the previous order', error instanceof Error ? error.message : error)
+            return held
+          })
+        : await cachedSwr(rankKey, ACCOUNTS_FRESH_MS, ACCOUNTS_STALE_MS, rank, rankGeneration)
       // The ranking alone (see directoryKnownKeys): no page is read or cached.
       if (rankOnly) return { rows: [], total: ranked.length }
       pageKeys = ranked.slice(offset, offset + limit)
