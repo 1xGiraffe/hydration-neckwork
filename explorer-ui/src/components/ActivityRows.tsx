@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, Fragment } from 'react'
 import { createPortal } from 'react-dom'
 import { useExtrinsic } from '../hooks/useExplorerData'
 import { Link, paths } from '../router'
-import { F, AddrPill, CallPill, StatusBadge, MempoolResultBadge, JsonView, Ago, Waiting, ExpandedRowSkeleton, Dash } from './ui'
+import { F, AddrPill, CallPill, StatusBadge, MempoolResultBadge, JsonView, Ago, Waiting, ExpandedRowSkeleton, Dash, RowEdge } from './ui'
 import { EvmLogView } from './EvmDecoded'
 import { useExpandableRow } from '../hooks/useExpandableRow'
 import { failureReasonText, type ExtrinsicSummary, type ExtrinsicOrigin, type EventRow } from '../types'
@@ -192,7 +192,7 @@ export function ExtRow({ x, now, isNew, noSigner, showOrigin, senderLabel }: { x
         onKeyDown={onKeyDown}
         style={{ cursor: 'pointer' }}
       >
-        <td data-label="Extrinsic" className="mono"><Link to={paths.extrinsic(id)} className="hash" onClick={e => e.stopPropagation()}>{mempool ? F.shortHash(x.hash) : id}</Link></td>
+        <td data-label="Extrinsic" className="mono"><Link to={paths.extrinsic(id)} className="hash" onClick={e => e.stopPropagation()}>{mempool ? F.shortHash(x.hash) : id}</Link>{isNew && <RowEdge />}</td>
         <td data-label="Block" className="mono">{mempool ? <PoolChip /> : <Link to={paths.block(x.blockHeight)} className="hash" onClick={e => e.stopPropagation()}>{F.int(x.blockHeight)}</Link>}</td>
         <td data-label="Call">{showOrigin && x.origin?.callHash
           ? <span className="mono muted" title={`Call hash ${x.origin.callHash}. The call itself was not published on chain.`}>{F.shortHash(x.origin.callHash)}</span>
@@ -233,7 +233,7 @@ export function EvRow({ e, now, isNew }: { e: EventRow; now: number; isNew?: boo
         onKeyDown={onKeyDown}
         style={{ cursor: 'pointer' }}
       >
-        <td data-label="ID" className="mono">{mempool ? <span className="muted">#{e.eventIndex}</span> : <Link to={paths.eventAt(e.blockHeight, e.eventIndex)} className="hash" onClick={ev => ev.stopPropagation()}>{id}</Link>}</td>
+        <td data-label="ID" className="mono">{mempool ? <span className="muted">#{e.eventIndex}</span> : <Link to={paths.eventAt(e.blockHeight, e.eventIndex)} className="hash" onClick={ev => ev.stopPropagation()}>{id}</Link>}{isNew && <RowEdge />}</td>
         <td data-label="Block" className="mono">{mempool ? <PoolChip /> : <Link to={paths.block(e.blockHeight)} className="hash" onClick={ev => ev.stopPropagation()}>{F.int(e.blockHeight)}</Link>}</td>
         <td data-label="Extrinsic" className="mono">{extId ? <Link to={paths.extrinsic(extId)} className="hash" onClick={ev => ev.stopPropagation()}>{mempool ? F.shortHash(extId) : extId}</Link> : <Dash />}</td>
         <td data-label="Event"><CallPill name={e.name} /></td>

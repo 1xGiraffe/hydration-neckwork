@@ -2,7 +2,7 @@
 import { createContext, memo, useContext, useMemo } from 'react'
 import { Link, paths } from '../router'
 import type { ActivitySlug } from '../router'
-import { F, Amt, Usd, AddrPill, AssetChip, AssetAmount, AssetIcon, rowNav, Ago, Waiting, AccountEmoji, ShortAddr, TagIcon, tagMemberSuffix, VoteSideBadge, TableSkeleton, Dash, EmptyRow, ErrorRow, pendingRows, LiveAnchor, ContractGlyph, NATIVE_ASSET } from './ui'
+import { F, Amt, Usd, AddrPill, AssetChip, AssetAmount, AssetIcon, rowNav, Ago, Waiting, AccountEmoji, ShortAddr, TagIcon, tagMemberSuffix, VoteSideBadge, TableSkeleton, Dash, EmptyRow, ErrorRow, pendingRows, LiveAnchor, ContractGlyph, NATIVE_ASSET, RowEdge } from './ui'
 import { useNewRows } from '../hooks/useNewRows'
 import { LIQ_LABELS, MM_LABELS, OTC_LABELS, activityBadge, BOND_LABELS, JUICER_LABELS, BIL_LABELS, intentLabel } from './activityColors'
 import { parseUtcTimestamp } from '../utils/time'
@@ -654,7 +654,7 @@ const TableRow = memo(function TableRow({ r, noActor, fresh, dcaExecutionLinks }
   const showExt = slug !== 'swap' && slug !== 'dca' && r.extrinsicIndex != null && !mempool
   return (
     <tr {...(nav ?? {})} className={className} title={title} {...(aid && !mempool && !inFlight ? { 'data-activity': `${slug}/${aid}` } : {})} {...(showExt ? { 'data-ext': `${r.blockHeight}-${r.extrinsicIndex}` } : {})}>
-      <td data-label="Type"><ActivityBadge r={r} /></td>
+      <td data-label="Type"><ActivityBadge r={r} />{fresh && <RowEdge />}</td>
       {!noActor && <td data-label="Account">{r.who ? <AddrPill account={r.who} noCopy /> : <Dash />}</td>}
       <td data-label="Activity">{r.intentDeadline ? <ClockedDesc r={r} /> : <ActivityDesc r={r} now={0} />}</td>
       {/* A dash is "not booked yet", never "$0": the revenue model trails

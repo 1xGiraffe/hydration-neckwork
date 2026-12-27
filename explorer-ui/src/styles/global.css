@@ -2493,6 +2493,30 @@ h2.sec-title, h3.sec-title { font-weight: 400; }
 .tbl tbody tr.row-new > td { animation: rowEnter 1.25s ease-out; }
 .tbl tbody tr.row-new > td:first-child { box-shadow: inset 2px 0 0 0 var(--sky); animation: rowEnter 1.25s ease-out, edgeFade 1.25s ease-out; }
 @keyframes edgeFade { 0% { box-shadow: inset 2px 0 0 0 var(--sky); } 100% { box-shadow: inset 2px 0 0 0 transparent; } }
+/* On an ordinary row the same tint and edge are layers of their own that only change
+   opacity, which the compositor does alone; animating a cell's background or shadow
+   repaints the page every frame, and on the block list a row arrives before the last
+   one has settled. The tint's 55% stop is 8% out of 14%. A pool row or one in flight
+   has an edge of its own and keeps the rules above. */
+.row-edge { display: none; }
+.tbl tbody tr.row-new:not(.mempool, .in-flight) > td { position: relative; isolation: isolate; animation: none; }
+.tbl tbody tr.row-new:not(.mempool, .in-flight) > td::after {
+  content: ''; position: absolute; inset: 0; z-index: -2; pointer-events: none; opacity: 0;
+  background: color-mix(in srgb, var(--sky) 14%, transparent); animation: rowTint 1.25s ease-out;
+}
+/* In a table each cell owns half of the rule above and below it, and its background
+   covers that half too. A faded row leaves the rules untinted. */
+@media (min-width: 721px) {
+  .tbl tbody tr.row-new:not(.mempool, .in-flight, .unfinalized, .dim) > td::after { inset: -.5px 0; }
+  .tbl tbody tr.row-new:not(.mempool, .in-flight, .unfinalized, .dim):last-child > td::after { bottom: 0; }
+}
+.tbl tbody tr.row-new:not(.mempool, .in-flight) > td:first-child { box-shadow: none; }
+.tbl tbody tr.row-new:not(.mempool, .in-flight) .row-edge {
+  display: block; position: absolute; inset: 0 auto 0 0; width: 2px; z-index: -1; pointer-events: none;
+  background: var(--sky); animation: rowEdge 1.25s ease-out;
+}
+@keyframes rowTint { 0% { opacity: 1; } 55% { opacity: calc(8 / 14); } 100% { opacity: 0; } }
+@keyframes rowEdge { 0% { opacity: 1; } 100% { opacity: 0; } }
 
 /* Asset search result: symbol then a muted descriptive name (e.g. DOT · Polkadot). */
 .sr-desc { color: var(--text-low); margin-left: 6px; font-size: 11.5px; }

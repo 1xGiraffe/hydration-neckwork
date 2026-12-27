@@ -4,7 +4,7 @@ import { useNewRows } from '../hooks/useNewRows'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { PAGE_TITLES } from '../pageTitles'
 import { Link, paths, usePageParam, setPage } from '../router'
-import { Crumbs, F, FinalizedBadge, AddrPill, AreaChart, ChartCardSkeleton, TableSkeleton, EmptyRow, Pager, rowNav, Ago, Dash, pendingRows, LiveAnchor } from '../components/ui'
+import { Crumbs, F, FinalizedBadge, AddrPill, AreaChart, ChartCardSkeleton, TableSkeleton, EmptyRow, Pager, rowNav, Ago, Dash, pendingRows, LiveAnchor, RowEdge } from '../components/ui'
 import { UNFILTERED_COLOR } from '../components/activityColors'
 import { parseUtcTimestamp } from '../utils/time'
 import { blockSeconds } from '../utils/dca'
@@ -118,7 +118,7 @@ export function Blocks() {
           <tbody {...pendingRows(pending)}>
             {isLoading && !data ? <TableSkeleton cols={6} rows={PAGE} /> : !rows.length ? <EmptyRow cols={6}>No blocks</EmptyRow> : rows.map(b => (
               <tr key={b.height} {...rowNav(paths.block(b.height))} title={b.finalized === false ? 'Not final yet, this block can still change' : undefined} className={['clickable', fresh.has(String(b.height)) ? 'row-new' : '', b.finalized === false ? 'unfinalized' : ''].filter(Boolean).join(' ')}>
-                <td data-label="Block" className="mono"><Link to={paths.block(b.height)} className="hash">{F.int(b.height)}</Link></td>
+                <td data-label="Block" className="mono"><Link to={paths.block(b.height)} className="hash">{F.int(b.height)}</Link>{fresh.has(String(b.height)) && <RowEdge />}</td>
                 <td data-label="Status"><FinalizedBadge finalized={b.finalized !== false && b.height <= (stats.data?.finalizedBlock ?? b.height)} /></td>
                 <td data-label="Extrinsics" className="r mono">{b.extrinsicCount}</td>
                 <td data-label="Events" className="r mono">{b.eventCount}</td>

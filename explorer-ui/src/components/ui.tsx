@@ -1930,6 +1930,8 @@ export function SkeletonRows({ rows = 8 }: { rows?: number }) {
     </div>
   )
 }
+// The left edge of a row that just arrived, drawn in its first cell (`.row-edge`).
+export const RowEdge = () => <i className="row-edge" aria-hidden="true" />
 // Props for a table body still showing the PREVIOUS query's rows.
 //
 // The list hooks carry `placeholderData: keepPreviousData`, so a filter, tab or
