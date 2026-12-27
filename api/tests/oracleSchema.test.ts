@@ -75,17 +75,17 @@ describe('oracle_intent_logs_mv', () => {
 describe('ema_oracle_updates_mv', () => {
   const s = mv('ema_oracle_updates_mv')
   const sel = s.slice(s.indexOf(') AS WITH ') + 5)
-  it('reads EmaOracle.OracleUpdated from raw_events into ema_oracle_updates, keyed pair-first over the raw identity', () => {
+  it('reads EmaOracle.OracleUpdated from raw_events_active into ema_oracle_updates, keyed pair-first over the raw identity', () => {
     expect(s).toContain('TO price_data.ema_oracle_updates ')
-    expect(sel).toContain("FROM price_data.raw_events WHERE event_name = 'EmaOracle.OracleUpdated'")
+    expect(sel).toContain("FROM price_data.raw_events_active WHERE event_name = 'EmaOracle.OracleUpdated'")
     expect(table('ema_oracle_updates')).toContain('ORDER BY (source, asset_a, asset_b, block_height, event_index)')
     // The tail and the floor probe are block ranges across every pair: the 4th key column needs a skipping index.
     expect(table('ema_oracle_updates')).toContain('INDEX idx_ema_block block_height TYPE minmax GRANULARITY 1')
     expect(table('ema_oracle_updates')).toContain('ReplacingMergeTree(ingested_at)')
   })
-  it('reads no Nullable column of raw_events', () => {
-    expect(nullableOf(table('raw_events'))).toEqual(expect.arrayContaining(['extrinsic_index', 'call_address']))
-    for (const c of nullableOf(table('raw_events'))) expect(sel, c).not.toMatch(new RegExp(`\\b${c}\\b`))
+  it('reads no Nullable column of its source', () => {
+    expect(nullableOf(table('raw_events_active'))).toEqual(expect.arrayContaining(['extrinsic_index', 'call_address']))
+    for (const c of nullableOf(table('raw_events_active'))) expect(sel, c).not.toMatch(new RegExp(`\\b${c}\\b`))
   })
   it('converts extracted text only through *OrZero, and guards every division', () => {
     expect(sel.match(/toFloat64OrZero\(JSONExtractString\(/g)).toHaveLength(4)

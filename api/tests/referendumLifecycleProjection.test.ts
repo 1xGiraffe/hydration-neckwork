@@ -98,6 +98,6 @@ describe('the referendum lifecycle declaration matches what the readers select',
   // lifecycle table. Both are the readers' own predicates, so the projection holds exactly
   // the rows the scans returned.
   it('keeps the readers own filter, guards and Voted exclusion', () => {
-    expect(views).toContain(`FROM price_data.raw_events WHERE ((event_name LIKE 'Referenda.%') AND JSONHas(args_json, 'index')) OR ((event_name LIKE 'Democracy.%') AND (event_name != 'Democracy.Voted') AND JSONHas(args_json, 'refIndex'));`)
+    expect(views).toContain(`FROM price_data.raw_events_active WHERE ((event_name LIKE 'Referenda.%') AND JSONHas(args_json, 'index')) OR ((event_name LIKE 'Democracy.%') AND (event_name != 'Democracy.Voted') AND JSONHas(args_json, 'refIndex'));`)
   })
 })

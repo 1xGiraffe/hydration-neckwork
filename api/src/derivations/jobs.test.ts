@@ -284,7 +284,7 @@ describe('account_trade_volume_watermarks projection', () => {
   it('watches exactly the raw rows the netting consumes, with the assets they value', () => {
     expect(bare(mv)).toContain(bare(accountTradeVolumeSourceFilterSql()))
     expect(bare(mv)).toContain(bare(`groupUniqArrayArray(${accountTradeVolumeSourceAssetsSql()}) AS assets`))
-    expect(mv).toContain('FROM price_data.raw_events')
+    expect(mv).toContain('FROM price_data.raw_events_active ')
     // Every raw row behind an MV projection the netting reads, not only the swaps.
     for (const name of ['DCA.TradeExecuted', 'OTC.Filled', 'Intent.DcaCompleted', 'Currencies.Transferred']) {
       expect(accountTradeVolumeSourceFilterSql()).toContain(`'${name}'`)
@@ -1123,7 +1123,7 @@ describe('uniswapV3SwapHoursSql / uniswapV3LegInputsFingerprintSql', () => {
     expect(sql).toContain('toString(greatest(s.log_ingest, h.hop_ingest)) AS src_ingest')
     expect(sql).not.toContain('price_data.raw_events')
     const mv = schemaStatement('010_uniswap_v3.sql', 'uniswap_v3_hop_hour_watermarks_mv')
-    expect(mv).toContain("FROM price_data.raw_events WHERE (event_name = 'Broadcast.Swapped3') AND (JSONExtractString(args_json, 'fillerType', '__kind') = 'UniswapV3')")
+    expect(mv).toContain("FROM price_data.raw_events_active WHERE (event_name = 'Broadcast.Swapped3') AND (JSONExtractString(args_json, 'fillerType', '__kind') = 'UniswapV3')")
     expect(mv).toContain('toStartOfHour(block_timestamp) AS hour, max(ingested_at) AS src_ingest')
     // The legs job reads exactly those hops.
     expect(uniswapV3LegsInsertSql('202609', ['2026-09-10 10:00:00'])).toContain("WHERE event_name = 'Broadcast.Swapped3'")

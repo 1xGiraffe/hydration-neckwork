@@ -7,8 +7,9 @@ import { createHash } from 'node:crypto'
 import {
   AGGREGATED_UPGRADE_SETTINGS, DATA_UPGRADES, DATA_UPGRADE_CHECKS_TABLE, DATA_UPGRADE_CHUNK_BLOCKS, HOUR_MARGIN_BLOCKS, RAW_CHANGE_MARGIN_SECONDS, RAW_ROW_KEY,
   applyDataUpgrades, applySchema, dataUpgradeChunks, dataUpgradeFingerprint, dataUpgradeState, declaredObjects, mergeRanges, replayRanges,
-  MV_QUERY_UPGRADES, PROJECTION_UPGRADES, TABLE_CHUNKS_SETTINGS, alterViewQuery, applyProjectionUpgrades, createStatementFor, mvQueryUpgradePlan, selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql, viewQuery,
+  MV_QUERY_UPGRADES, PROJECTION_UPGRADES, TABLE_CHUNKS_SETTINGS, alterViewQuery, applyProjectionUpgrades, createStatementFor, mvQueryUpgradePlan, selectSchemaFiles, splitSqlStatements, swapView, tableChunksSql,
 } from '../src/db/schemaBootstrap.ts'
+import { fromEventSource, viewQuery } from '../src/db/eventViews.ts'
 import { HOUR_CLOSE_SQL } from '../src/services/hourCloses.ts'
 
 const dir = new URL('../../clickhouse/schema/', import.meta.url)
@@ -32,7 +33,7 @@ describe('schema data upgrades', () => {
   it('replays exactly the MV SELECT of each upgraded table', () => {
     for (const u of DATA_UPGRADES) {
       // A table two views feed (juicer_logs) has an entry per view: one of them must be it.
-      const mvs = statements.filter(st => new RegExp(`CREATE MATERIALIZED VIEW IF NOT EXISTS \\S+ TO ${u.table.replace('.', '\\.')} `).test(st))
+      const mvs = statements.filter(st => new RegExp(`CREATE MATERIALIZED VIEW IF NOT EXISTS \\S+ TO ${u.table.replace('.', '\\.')} `).test(st)).map(st => fromEventSource(st, 'raw'))
       expect(mvs.length, u.table).toBeGreaterThan(0)
       const body = `AS SELECT ${u.select} FROM price_data.${u.source} WHERE ${u.mvWhere ?? u.where}`
       // An aggregating view's GROUP BY closes its statement, and the replay groups by it too.
@@ -493,9 +494,9 @@ describe('MV query upgrade in place', () => {
       const create = createStatementFor(statements, name)
       expect(create, name).toBeDefined()
       expect(viewQuery(create!), name).toContain(marker)
-      expect(viewQuery(create!), name).toMatch(/^SELECT /)
+      expect(viewQuery(create!), name).toMatch(/^(SELECT|WITH) /)
       expect(mvQueryUpgradePlan(new Map([[name, create!]]))).toEqual([])
-      expect(mvQueryUpgradePlan(new Map([[name, create!.replace(marker, 'ARRAY JOIN arrayEnumerate(legs) AS')]]))).toEqual([name])
+      expect(mvQueryUpgradePlan(new Map([[name, create!.replace(marker, 'another text')]]))).toEqual([name])
     }
     expect(mvQueryUpgradePlan(new Map())).toEqual([])
   })

@@ -315,7 +315,7 @@ describe('the three XCM materialized views cannot drift apart', () => {
     return out
   }
 
-  const SOURCE = ' FROM price_data.raw_events WHERE '
+  const SOURCE = ' FROM price_data.raw_events_active WHERE '
   function selectAndWhere(name: string): { select: string[]; where: string } {
     const stmt = mvStatement(name)
     const asAt = stmt.indexOf(' AS SELECT ')
@@ -326,7 +326,7 @@ describe('the three XCM materialized views cannot drift apart', () => {
     return { select: projectionExpressions(body.slice(0, fromAt)), where: body.slice(fromAt + SOURCE.length) }
   }
 
-  it('declares each view exactly once, all of them sourced from raw_events', () => {
+  it('declares each view exactly once, all of them sourced from raw_events_active', () => {
     for (const name of ['xcm_event_activity_mv', 'xcm_event_activity_by_account_mv', 'xcm_inbound_walk_events_mv']) {
       expect(occurrences(views, `price_data.${name}`), name).toBe(1)
       expect(mvStatement(name), name).toContain(SOURCE)

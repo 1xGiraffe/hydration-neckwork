@@ -1,4 +1,5 @@
 import type { ClickHouseClient } from './client.ts'
+import { rawEventsReplay } from './eventViews.ts'
 
 // The catch-up of an account_activity_v3_mv swap (schemaBootstrap MV_UPGRADES): raw
 // events inserted while the view was being replaced reached no view, so their blocks
@@ -16,15 +17,6 @@ export const ACCOUNT_ACTIVITY_MV = 'price_data.account_activity_v3_mv'
 const BUCKET_BLOCKS = 100_000
 const MARGIN_SECONDS = 300
 
-/** The SELECT of a `CREATE MATERIALIZED VIEW … TO … (columns) AS <select>` statement. */
-export function viewSelectFromCreate(create: string): string {
-  const at = create.indexOf(') AS ')
-  if (at < 0) throw new Error('no ") AS " in the view definition')
-  const select = create.slice(at + ') AS '.length).trim().replace(/;$/, '')
-  if (!/FROM price_data\.raw_events$/.test(select)) throw new Error('the view SELECT does not end in FROM price_data.raw_events')
-  return select
-}
-
 export async function catchUpAccountActivityWindow(
   c: ClickHouseClient,
   window: { from: string; to: string },
@@ -36,7 +28,7 @@ export async function catchUpAccountActivityWindow(
   })
   const live = (await liveRes.json<{ q: string }>())[0]?.q
   if (!live) throw new Error(`${ACCOUNT_ACTIVITY_MV} is not live; nothing can be replayed through it`)
-  const select = viewSelectFromCreate(live)
+  const { select, where } = rawEventsReplay(live)
   const bucketRes = await c.query({
     query: `SELECT min(block_height) AS lo, max(block_height) AS hi FROM price_data.raw_blocks
             WHERE ingested_at BETWEEN {from:DateTime} - INTERVAL {margin:UInt32} SECOND AND {to:DateTime} + INTERVAL {margin:UInt32} SECOND
@@ -45,12 +37,12 @@ export async function catchUpAccountActivityWindow(
   })
   const buckets = (await bucketRes.json<{ lo: number | string; hi: number | string }>()).map(b => ({ lo: Number(b.lo), hi: Number(b.hi) }))
   for (const { lo, hi } of buckets) {
-    // One PREWHERE on the block range, appended to the view's own FROM — never an
+    // One PREWHERE holding the block range and the view's own condition — never an
     // explicit PREWHERE beside a separate WHERE on the source (CH 26.3 returns a
     // fraction of the rows); the anti-join sits on the outer query.
     await c.command({
       query: `INSERT INTO price_data.account_activity_v3
-              SELECT * FROM (${select} PREWHERE block_height BETWEEN {lo:UInt32} AND {hi:UInt32})
+              SELECT * FROM (${select} PREWHERE block_height BETWEEN {lo:UInt32} AND {hi:UInt32}${where == null ? '' : ` AND (${where})`})
               WHERE (account, block_height, event_index) NOT IN (
                 SELECT account, block_height, event_index FROM price_data.account_activity_v3
                 WHERE block_height BETWEEN {lo:UInt32} AND {hi:UInt32})`,

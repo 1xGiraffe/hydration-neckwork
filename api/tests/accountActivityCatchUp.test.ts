@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
-import { catchUpAccountActivityWindow, viewSelectFromCreate } from '../src/db/accountActivityCatchUp.ts'
+import { catchUpAccountActivityWindow } from '../src/db/accountActivityCatchUp.ts'
 import type { ClickHouseClient } from '../src/db/client.ts'
+import { rawEventsReplay } from '../src/db/eventViews.ts'
 import { MV_UPGRADES, createStatementFor, splitSqlStatements } from '../src/db/schemaBootstrap.ts'
 
 const schema = splitSqlStatements(readFileSync(new URL('../../clickhouse/schema/003_materialized_views.sql', import.meta.url), 'utf8'))
@@ -15,17 +16,13 @@ describe('account_activity_v3_mv upgrade', () => {
   })
 
   // The catch-up replays the view's own SELECT; the CREATE's column list must not
-  // leak into it, and it must end on the source so a PREWHERE can follow.
-  it('takes the SELECT out of the view definition', () => {
-    const select = viewSelectFromCreate(create)
+  // leak into it, and it must end on the stored events so a PREWHERE can follow.
+  it('takes the SELECT and its condition out of the view definition', () => {
+    const { select, where } = rawEventsReplay(create)
     expect(select.startsWith('WITH ')).toBe(true)
     expect(select).not.toContain('CREATE MATERIALIZED VIEW')
-    expect(select.endsWith('FROM price_data.raw_events')).toBe(true)
-  })
-
-  it('refuses a definition it cannot read', () => {
-    expect(() => viewSelectFromCreate('CREATE VIEW x AS SELECT 1')).toThrow()
-    expect(() => viewSelectFromCreate('CREATE MATERIALIZED VIEW x TO y (a String) AS SELECT a FROM t')).toThrow()
+    expect(select.endsWith(' FROM price_data.raw_events')).toBe(true)
+    expect(where).toMatch(/^event_name NOT IN \('/)
   })
 })
 
@@ -58,7 +55,7 @@ describe('catchUpAccountActivityWindow', () => {
     const insert = commands[0].query
     expect(insert).toContain('INSERT INTO price_data.account_activity_v3')
     // The PREWHERE follows the view's own FROM; the anti-join is on the outer query.
-    expect(insert).toContain('FROM price_data.raw_events PREWHERE block_height BETWEEN {lo:UInt32} AND {hi:UInt32})')
+    expect(insert).toMatch(/FROM price_data\.raw_events PREWHERE block_height BETWEEN \{lo:UInt32\} AND \{hi:UInt32\} AND \(event_name NOT IN \('[^)]+\)\)\)/)
     expect(insert).toMatch(/\)\s*WHERE \(account, block_height, event_index\) NOT IN \(/)
     expect(insert).toContain('hash_fields')
   })

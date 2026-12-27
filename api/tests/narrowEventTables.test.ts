@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { fromEventSource } from '../src/db/eventViews.ts'
 import { DATA_UPGRADES } from '../src/db/schemaBootstrap.ts'
 import { TOPIC } from '../src/services/wormholeNtt.ts'
 
@@ -40,6 +41,6 @@ describe('referendum_preimage_events', () => {
     expect(mvWhereList('referendum_preimage_events_mv')).toEqual(
       ['Democracy.PreimageNoted', 'Democracy.PreimageUsed', 'Preimage.Noted', 'Referenda.Submitted'])
     const u = DATA_UPGRADES.find(x => x.table === 'price_data.referendum_preimage_events')!
-    expect(sql).toContain(`FROM price_data.raw_events WHERE ${u.where};`)
+    expect(sql).toContain(fromEventSource(`FROM price_data.raw_events WHERE ${u.where};`, 'active'))
   })
 })

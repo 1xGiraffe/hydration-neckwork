@@ -99,11 +99,11 @@ describe('the projection declarations match what the readers compare', () => {
     expect(occurrences(views, 'price_data.dust_lost_events_mv')).toBe(1)
     expect(views).toContain(`lower(JSONExtractString(args_json, 'who')) AS who`)
     expect(views).toContain(`toUInt32(JSONExtractInt(args_json, 'currencyId')) AS asset_id`)
-    expect(views).toContain(`JSONExtractString(args_json, 'amount') AS amount, block_timestamp, ingested_at FROM price_data.raw_events WHERE event_name = 'Tokens.DustLost'`)
+    expect(views).toContain(`JSONExtractString(args_json, 'amount') AS amount, block_timestamp, ingested_at FROM price_data.raw_events_active WHERE event_name = 'Tokens.DustLost'`)
   })
 
   it('keeps only the extrinsic-bearing liquidations, non-nullable', () => {
     expect(occurrences(views, 'price_data.liquidation_extrinsics_mv')).toBe(1)
-    expect(views).toContain(`SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, block_timestamp, ingested_at FROM price_data.raw_events WHERE (event_name = 'Liquidation.Liquidated') AND (extrinsic_index IS NOT NULL)`)
+    expect(views).toContain(`SELECT block_height, assumeNotNull(extrinsic_index) AS extrinsic_index, block_timestamp, ingested_at FROM price_data.raw_events_active WHERE (event_name = 'Liquidation.Liquidated') AND (extrinsic_index IS NOT NULL)`)
   })
 })

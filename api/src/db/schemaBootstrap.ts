@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createDefaultDatabaseClickHouseClient, type ClickHouseClient } from './client.ts'
 import { ACCOUNT_ACTIVITY_MV, catchUpAccountActivityWindow } from './accountActivityCatchUp.ts'
+import { ACTIVE_EVENTS_MV, eventSourceOf, fromEventSource, rawEventsReplay, viewQuery } from './eventViews.ts'
 import { ATOKEN_PARTY_TRANSFERS_SELECT, ATOKEN_PARTY_TRANSFERS_WHERE, PARTY_TRANSFERS_SELECT, PARTY_TRANSFERS_WHERE, catchUpTransferDeltasWindow } from '../services/erc20WalletService.ts'
 import { BIL_LOGS_SELECT, BIL_LOGS_WHERE } from '../services/bil.ts'
 import { HOLLAR_DEBT_LOGS_SELECT, HOLLAR_DEBT_LOGS_WHERE } from '../services/hollarDiscount.ts'
@@ -46,12 +47,9 @@ export async function catchUpXcmCallDestinationsWindow(c: ClickHouseClient, wind
  * views writing a ReplacingMergeTree, where a replayed row is harmless.
  */
 export function viewReplaySql(create: string, target: string): string {
-  const select = viewQuery(create)
-  const from = ' FROM price_data.raw_events WHERE '
-  const i = select.lastIndexOf(from)
-  if (i < 0) throw new Error('the view SELECT does not read price_data.raw_events with a WHERE')
-  return `INSERT INTO ${target} ${select.slice(0, i)} FROM price_data.raw_events
-          PREWHERE block_height >= {lo:UInt32} AND block_height <= {hi:UInt32} AND (${select.slice(i + from.length)})`
+  const { select, where } = rawEventsReplay(create)
+  return `INSERT INTO ${target} ${select}
+          PREWHERE block_height >= {lo:UInt32} AND block_height <= {hi:UInt32}${where == null ? '' : ` AND (${where})`}`
 }
 function catchUpRawEventsView(view: string, target: string) {
   return async (c: ClickHouseClient, window: { from: string; to: string }, marginSeconds = 300): Promise<string> => {
@@ -245,22 +243,29 @@ export function mvUpgradePlan(live: ReadonlyMap<string, string>): string[] {
  *
  *   the pool_swap_legs views — build a fill's legs once per event in a subquery and
  *   unfold them outside it (006_public.sql).
+ *   raw_events_active_mv — the event names it leaves out are its whole definition.
+ *   account_activity_v3_mv — leaves the same names out itself; they carry no account.
+ *
+ * An insert already running keeps the source it began with, so a view that moved from
+ * raw_events to raw_events_active under it would miss its rows. The ALTER here leaves a view
+ * on the one it reads; moving it needs nothing inserting.
  */
 export const MV_QUERY_UPGRADES: ReadonlyArray<{ name: string; marker: string }> = [
-  'pool_swap_legs_mv', 'pool_swap_legs_omnipool_legacy_mv', 'pool_swap_legs_stableswap_legacy_mv',
-  'pool_swap_legs_xyk_legacy_mv', 'pool_swap_legs_lbp_legacy_mv',
-].map(view => ({ name: `price_data.${view}`, marker: 'ARRAY JOIN legs AS leg,' }))
+  ...[ACTIVE_EVENTS_MV, ACCOUNT_ACTIVITY_MV].map(name => ({ name, marker: "WHERE event_name NOT IN ('System.ExtrinsicSuccess', 'RelayChainInfo.CurrentBlockNumbers', 'Treasury.UpdatedInactive')" })),
+  ...['pool_swap_legs_mv', 'pool_swap_legs_omnipool_legacy_mv', 'pool_swap_legs_stableswap_legacy_mv',
+    'pool_swap_legs_xyk_legacy_mv', 'pool_swap_legs_lbp_legacy_mv',
+  ].map(view => ({ name: `price_data.${view}`, marker: 'ARRAY JOIN legs AS leg,' })),
+]
 
 /** The views to alter in place: listed ones whose live definition lacks the marker. */
 export function mvQueryUpgradePlan(live: ReadonlyMap<string, string>): string[] {
   return MV_QUERY_UPGRADES.filter(u => live.has(u.name) && !live.get(u.name)!.includes(u.marker)).map(u => u.name)
 }
 
-/** A view's SELECT, out of its `CREATE MATERIALIZED VIEW … TO … (columns) AS SELECT …`. */
-export function viewQuery(create: string): string {
-  const at = create.indexOf(') AS ')
-  if (at < 0) throw new Error('no ") AS " in the view definition')
-  return create.slice(at + ') AS '.length).trim().replace(/;$/, '')
+/** The schema's definition of a view, reading whichever of raw_events and raw_events_active the live one reads. */
+export function onLiveEventSource(create: string, live: string): string {
+  const source = eventSourceOf(create) && eventSourceOf(live)
+  return source && !create.includes(` ${ACTIVE_EVENTS_MV} `) ? fromEventSource(create, source) : create
 }
 
 /** The CREATE statement of a view in the schema's statements, by its qualified name. */
@@ -1660,12 +1665,14 @@ export async function applySchema(
   // aliased `qname`, never `name`: ClickHouse substitutes a SELECT alias into WHERE,
   // so `AS name` would turn the filter into concat(database, '.', concat(…)) and
   // match nothing — silently planning no upgrade at all.
-  const res = await client.query({
-    query: `SELECT concat(database, '.', name) AS qname, create_table_query AS q FROM system.tables WHERE concat(database, '.', name) IN {names:Array(String)}`,
-    query_params: { names: [...MV_UPGRADES, ...MV_QUERY_UPGRADES].map(u => u.name) },
-    format: 'JSONEachRow',
-  })
-  const live = new Map((await res.json<{ qname: string; q: string }>()).map(r => [r.qname, r.q]))
+  const definitions = async (names: string[]) => {
+    const res = await client.query({
+      query: `SELECT concat(database, '.', name) AS qname, create_table_query AS q FROM system.tables WHERE concat(database, '.', name) IN {names:Array(String)}`,
+      query_params: { names }, format: 'JSONEachRow',
+    })
+    return new Map((await res.json<{ qname: string; q: string }>()).map(r => [r.qname, r.q]))
+  }
+  const live = await definitions(MV_UPGRADES.map(u => u.name))
   for (const name of mvUpgradePlan(live)) {
     const create = createStatementFor(all, name)
     if (!create) throw new Error(`[schema-bootstrap] no CREATE statement for ${name} in the schema files`)
@@ -1673,11 +1680,13 @@ export async function applySchema(
     console.log(`[schema-bootstrap] upgrading ${name}: live definition predates the schema (its catch-up runs over the swap window)`)
     statements += await swapView(client, name, live.get(name)!, create, upgrade)
   }
-  for (const name of mvQueryUpgradePlan(live)) {
+  // Read after the swaps: a view recreated above is current already.
+  const swapped = await definitions(MV_QUERY_UPGRADES.map(u => u.name))
+  for (const name of mvQueryUpgradePlan(swapped)) {
     const create = createStatementFor(all, name)
     if (!create) throw new Error(`[schema-bootstrap] no CREATE statement for ${name} in the schema files`)
     console.log(`[schema-bootstrap] altering ${name} in place: live definition predates the schema`)
-    statements += await alterViewQuery(client, name, create, MV_QUERY_UPGRADES.find(u => u.name === name)!.marker)
+    statements += await alterViewQuery(client, name, onLiveEventSource(create, swapped.get(name)!), MV_QUERY_UPGRADES.find(u => u.name === name)!.marker)
   }
   statements += await applyProjectionUpgrades(client)
   // Data upgrades (DATA_UPGRADES): after the views exist, so the MV is already

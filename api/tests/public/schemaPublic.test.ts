@@ -464,12 +464,12 @@ describe('006_public.sql', () => {
     expect(mv).not.toContain(noSpace(`JSONExtractString(args_json, 'pool')`))
   })
 
-  it('reads raw_events without FINAL in the MVs', () => {
+  it('reads raw_events_active without FINAL in the MVs', () => {
     // An MV is an insert trigger over the inserted block, so FINAL there is both
     // meaningless and a full-table read; deduplication is the destination table's job.
     for (const name of [...SWAP_LEG_MVS, 'farm_config_events_mv', 'otc_order_events_mv',
                         'gigahdx_reward_allocations_mv', 'gigahdx_stake_events_mv']) {
-      expect(statementFor(name), name).toContain('FROM price_data.raw_events')
+      expect(statementFor(name), name).toContain('FROM price_data.raw_events_active')
       expect(statementFor(name), name).not.toContain('FINAL')
     }
   })
@@ -501,6 +501,6 @@ describe('006_public.sql', () => {
     // Unstaked reduces the lock by its PAYOUT (principal + realized yield), not
     // by the burned share amount; reading `amount` there would be null anyway.
     expect(noSpace(mv)).toContain(noSpace(
-      `if(raw_events.event_name = 'GigaHdx.Unstaked', JSONExtractString(args_json, 'payout'), JSONExtractString(args_json, 'amount')) AS hdx_amount`))
+      `if(raw_events_active.event_name = 'GigaHdx.Unstaked', JSONExtractString(args_json, 'payout'), JSONExtractString(args_json, 'amount')) AS hdx_amount`))
   })
 })
