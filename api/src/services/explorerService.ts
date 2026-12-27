@@ -27031,11 +27031,11 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
                 if(event_name='LiquidationCall', JSONExtractString(decoded_args_json,'liquidatedCollateralAmount'), amount) AS amount_eff
               FROM price_data.raw_money_market_events
               ${mmValueFilter.joinSql}
+              PREWHERE event_name IN ('Supply','Borrow','Repay','Withdraw','LiquidationCall')
+                AND lower(ifNull(asset_address, '')) IN ({reserves:Array(String)})
               WHERE ${rangeBound()}
-                AND event_name IN ('Supply','Borrow','Repay','Withdraw','LiquidationCall')
                 AND user_address NOT LIKE '0x6d6f646c%'
                 AND lower(ifNull(pool_address, '')) IN (${configuredMmPoolsSql()})
-                AND lower(ifNull(asset_address, '')) IN ({reserves:Array(String)})
                 ${mmMarketPoolSql(filters.market)}
                 ${mmStakingPlumbingExclusionSql()} ${mmStrategyPlumbingExclusionSql()}
                 ${mmValueFilter.predicateSql}
