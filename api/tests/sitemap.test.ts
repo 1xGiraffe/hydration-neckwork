@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import Fastify from 'fastify'
 import { __testing, SITEMAP_ACCOUNT_LIMIT, isSomeone, robotsTxt } from '../src/routes/sitemap.ts'
 import { UNBOUNDED_PREFIXES, pageMeta, renderHead, PUBLIC_URL } from '../src/routes/seo.ts'
 
@@ -153,9 +154,8 @@ describe('robots.txt and the sitemap are written from one list', () => {
 
 describe('the account slice is a ranked head, not the directory', () => {
   it('is capped far below the ~116,000 accounts that exist', () => {
-    // Small on purpose twice over: the tail is thin content, and the directory
-    // page this reads enriches every row it returns, so its cost scales with the
-    // page size. The rest of the directory is one link away on /accounts.
+    // Small on purpose: the tail is thin content. The rest of the directory is one
+    // link away on /accounts.
     expect(SITEMAP_ACCOUNT_LIMIT).toBe(500)
     expect(SITEMAP_ACCOUNT_LIMIT).toBeLessThan(MAX_SECTION_URLS)
   })
@@ -186,5 +186,34 @@ describe('what the sitemap advertises', () => {
     expect(isSomeone({ profile: { name: 'bob' } })).toBe(true)
     expect(isSomeone({ contractName: 'Vault' })).toBe(true)
     expect(isSomeone({ tag: null, identity: null, profile: null })).toBe(false)
+  })
+})
+
+describe('a build whose directory cannot be read', () => {
+  afterEach(() => { vi.doUnmock('../src/services/explorerService.ts'); vi.resetModules() })
+
+  it('keeps the sitemap it had, and serves none rather than one without accounts', async () => {
+    let read = async (): Promise<unknown[]> => { throw new Error('ranking unavailable') }
+    vi.resetModules()
+    vi.doMock('../src/services/explorerService.ts', async original => ({ ...await original<object>(), leadingDirectoryAccounts: () => read() }))
+    const { sitemapRoutes, __testing } = await import('../src/routes/sitemap.ts')
+    const app = Fastify()
+    await app.register(sitemapRoutes)
+    const accounts = async () => { const res = await app.inject('/sitemap-accounts.xml'); return [res.statusCode, res.body.match(/\/account\/\w+/g) ?? []] }
+
+    await __testing.rebuild()
+    expect((await accounts())[0]).toBe(503)
+
+    read = async () => [{ address: 'named', identity: { display: 'Alice' } }, { address: 'plain' }]
+    // The request above began a build of its own, which a build asked for meanwhile joins.
+    await vi.waitFor(async () => {
+      await __testing.rebuild()
+      expect(await accounts()).toEqual([200, ['/account/named']])
+    })
+
+    read = async () => { throw new Error('ranking unavailable') }
+    await __testing.rebuild()
+    expect(await accounts()).toEqual([200, ['/account/named']])
+    await app.close()
   })
 })

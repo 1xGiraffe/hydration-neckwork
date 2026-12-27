@@ -36449,6 +36449,20 @@ export function directoryKnowsAccount(accountId: string): boolean | null {
   return set.has(accountId.toLowerCase())
 }
 
+/**
+ * The accounts that are rows of their own among the first `limit` rows of the shared
+ * directory by value, in its order: what those rows name, without building them. Read
+ * through the ranking's stale-while-revalidate cache, so a ranking not held yet is
+ * waited for. No ranking is an error, never an empty answer.
+ */
+export async function leadingDirectoryAccounts(limit: number): Promise<AccountRef[]> {
+  await accountsPage(0, 0, 'value', false, undefined, undefined, { rankOnly: true })
+  const ranked = peekCached<string[]>(accountDirectoryRankKey('value'))
+  if (!ranked?.length) throw new Error('account ranking unavailable')
+  // Any other group key is a system tag's.
+  return ranked.slice(0, limit).filter(key => ACCOUNT_RE.test(key)).map(accountRef)
+}
+
 // How long a directory ask waits for counts still running before answering them as
 // pending. Short: the counts already known answer at once, and the page polls for the
 // rest, so a long wait only holds the known ones back.

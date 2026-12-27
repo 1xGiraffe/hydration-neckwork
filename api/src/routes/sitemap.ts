@@ -7,7 +7,7 @@ import { publicLists, publicListTags } from '../services/userListService.ts'
 import { referendumTitles } from '../services/referendumTitleService.ts'
 import { forumPost, forumReady } from '../services/forumStore.ts'
 import { listDiscussions } from '../services/forumRead.ts'
-import { getAccounts, getAssets, XC_DESTINATIONS } from '../services/explorerService.ts'
+import { getAssets, leadingDirectoryAccounts, XC_DESTINATIONS } from '../services/explorerService.ts'
 import { getReferenda } from '../services/governanceService.ts'
 import { getPoolsIndex } from '../services/poolService.ts'
 import { getOraclesOverview } from '../services/oracleService.ts'
@@ -47,12 +47,7 @@ const DOCUMENT_OVERHEAD = 1024
 // to conclude the site is mostly filler. Only the ranked head is advertised, and
 // of it only the accounts that are someone — a name (identity, profile, contract)
 // or a tag. An anonymous wallet's page is the most expensive page to render and
-// the one nobody searches for by name.
-//
-// Kept small for a second reason: the directory page this reads is the whole
-// bounded ranking plus a per-row sparkline and top-holding enrichment, so its
-// cost scales with the page SIZE, not just with the offset — asking it for ten
-// thousand rows took minutes. The rest of the directory is not lost to a
+// the one nobody searches for by name. The rest of the directory is not lost to a
 // crawler, it is one link away on /accounts.
 export const SITEMAP_ACCOUNT_LIMIT = 500
 
@@ -223,8 +218,9 @@ async function collect(): Promise<Record<Section, SitemapUrl[]>> {
 
   // The named or tagged accounts of the ranked head (see SITEMAP_ACCOUNT_LIMIT).
   // `lastBlock` is a block height, not a time, so no lastmod is claimed for these.
-  const directory = await getAccounts(0, SITEMAP_ACCOUNT_LIMIT, 'value').catch(() => ({ rows: [] }))
-  const accounts = directory.rows.flatMap(row => row.account && isSomeone(row.account) ? [at(`/account/${row.account.address}`)] : [])
+  // A failed read ends the build, so the previous sitemap stands rather than one that
+  // lost its accounts.
+  const accounts = (await leadingDirectoryAccounts(SITEMAP_ACCOUNT_LIMIT)).filter(isSomeone).map(a => at(`/account/${a.address}`))
 
   return { core, assets, pools, tags, governance, accounts }
 }
@@ -238,7 +234,7 @@ let cache: Map<string, string> | null = null
 let building = false
 
 // Built in the background and served from memory, never built by a request. The
-// account section reads the whole ranked directory, which is seconds of work on
+// account section reads the directory's ranking, which is seconds of work on
 // a cold cache; a crawler that asked for the sitemap and waited for that would
 // time out, and a timed-out sitemap is reported to Search Console as a broken
 // one. Until the first build lands the routes answer 503, which is a crawler's
