@@ -115,9 +115,9 @@ describe('user revenue staleness', () => {
     expect(sql).toContain('rebound AS (SELECT arrayJoin({rebound:Array(UInt32)}) AS p)')
     expect(sql).not.toContain('0x45544800')
     // The live month waits an hour whatever moved; a bound H160's month moves to the owner's key.
-    expect(sql).toContain('OR ((NOT src.p = (SELECT p FROM last_month) OR der.der_computed < now() - INTERVAL 3600 SECOND)')
+    expect(sql).toContain('OR ((NOT src.p = src.last_p OR der.der_computed < now() - INTERVAL 3600 SECOND)')
     // …except after a cascade moved its opening anchor: then at once.
-    expect(sql).toContain('OR (src.p = (SELECT p FROM last_month) AND der.opening_fp != a_open.fp)')
+    expect(sql).toContain('OR (src.p = src.last_p AND der.opening_fp != a_open.fp)')
     // The holder set joins per month, narrowed to the month's own accounts: read by account prefix, never the table.
     expect(sql).toContain("FROM price_data.t_daily WHERE account IN {hk:Array(String)} AND stream != '' GROUP BY p, account")
     expect(sql).toContain('LEFT JOIN holders ON holders.p = src.p')
@@ -126,7 +126,7 @@ describe('user revenue staleness', () => {
     // A build that crashed between the daily and the hourly swap leaves an hourly row older than the daily marker.
     expect(sql).toContain('SELECT toYYYYMM(hour) AS p, min(dc) AS h_min FROM (SELECT hour, max(computed_at) AS dc FROM price_data.t_hourly GROUP BY hour) GROUP BY p')
     expect(sql).toContain("(hb.h_min < der.der_computed), 'build-mismatch'")
-    expect(sql).toContain('OR (hb.h_min < der.der_computed) OR (src.p = (SELECT p FROM last_month) AND der.opening_fp != a_open.fp) OR (src.p = (SELECT p FROM last_month) AND hr.r_max > der.der_computed) OR (src.p = (SELECT p FROM last_month) AND src.last_foldable >= der.folded_through AND der.folded_through < toDateTime({hourCut:UInt32})) OR ((NOT')
+    expect(sql).toContain('OR (hb.h_min < der.der_computed) OR (src.p = src.last_p AND der.opening_fp != a_open.fp) OR (src.p = src.last_p AND hr.r_max > der.der_computed) OR (src.p = src.last_p AND src.last_foldable >= der.folded_through AND der.folded_through < toDateTime({hourCut:UInt32})) OR ((NOT')
     // A month that needs a rebuild for another reason too says that one: hour-closed is tried once per hour.
     expect(sql.indexOf("'opening-anchor'")).toBeLessThan(sql.indexOf("'hour-closed'"))
     expect(sql.indexOf("'hours-restated'")).toBeLessThan(sql.indexOf("'hour-closed'"))
@@ -138,7 +138,7 @@ describe('user revenue staleness', () => {
     expect(sql).toContain('max(folded_through) AS folded_through')
     expect(sql).toContain('WHERE h.hour < der.folded_through AND h.dc > der.der_computed')
     expect(sql).not.toContain('toStartOfHour(der.der_computed) - INTERVAL 1 HOUR')
-    expect(sql).toContain("(src.p = (SELECT p FROM last_month) AND hr.r_max > der.der_computed), 'hours-restated'")
+    expect(sql).toContain("(src.p = src.last_p AND hr.r_max > der.der_computed), 'hours-restated'")
     expect(sql).toContain('mapFromArrays({tfk:Array(UInt32)}, {tfv:Array(UInt64)})[toUInt32(src.p)]')
   })
   it('recomputes the rebound months only when the binding set changed, and drops a rebuilt month from the answer', async () => {

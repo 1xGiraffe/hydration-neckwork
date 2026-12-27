@@ -3262,8 +3262,8 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
   const expected = `bitXor(bitXor(if(cur.bucket = 0, toUInt64(${ruleFp}), cur.cur_fp), ${PEG_FP_SQL}[toUInt32(src.p)]), holders.hfp)`
   const sources = `src.src_ingest > der.der_computed - INTERVAL ${INGEST_SETTLE_SECONDS} SECOND`
   const registry = `(der.fp_max != ${expected} OR der.fp_min != ${expected})`
-  const closing = `(src.p < (SELECT p FROM last_month) AND der.closing_fp != a_next.fp)`
-  const isLive = 'src.p = (SELECT p FROM last_month)'
+  const closing = `(src.p < src.last_p AND der.closing_fp != a_next.fp)`
+  const isLive = 'src.p = src.last_p'
   const buildMismatch = '(hb.h_min < der.der_computed)'
   // A cascade that changed the live month's opening anchor (the previous month rebuilt) is not throttled: the live
   // month's facts were built on an anchor that no longer exists.
@@ -3278,7 +3278,10 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
   const liveHourClosed = `(${isLive} AND src.last_foldable >= der.folded_through AND der.folded_through < toDateTime({hourCut:UInt32}))`
   return `
     WITH src AS (
-      SELECT toYYYYMM(hour) AS p, max(src_ingest) AS src_ingest, max(hour) AS last_foldable, min(hour) AS first_hour
+      -- Read ONCE below: a CTE is computed again wherever it is named, and this one is the statement's cost, so each
+      -- month carries the newest one (last_p) instead of a subquery naming src a second time.
+      SELECT toYYYYMM(hour) AS p, max(src_ingest) AS src_ingest, max(hour) AS last_foldable, min(hour) AS first_hour,
+             max(p) OVER () AS last_p
       FROM (${userRevenueSourceHoursSql()}) WHERE foldable GROUP BY p
     ),
     der AS (
@@ -3294,7 +3297,6 @@ export function accountUserRevenueStaleMonthsSql(tables: UserRevenueTables, rule
     ),
     cur AS (${storedBucketFpSql(tables.hourly, 'toYYYYMM(hour)', ruleFp)}),
     holders AS (${userRevenueHolderMonthFpSql(tables.daily)}),
-    last_month AS (SELECT max(p) AS p FROM src),
     -- The month build publishes the daily partition, then the hourly one, both stamped with ONE computed_at (the
     -- build's identity; the hourly fold only ever restates hours with a later one). A month whose hours' newest
     -- computation is older than the daily marker's build is a build that crashed between the two swaps: rebuild
