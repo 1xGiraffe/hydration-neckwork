@@ -26874,51 +26874,55 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   // XCM history. An extrinsic emitting both events joins twice but collapses in
   // the block:ext:amount:sender dedup below.
   const xcmP: Promise<ActivityRow[]> = wantXcm ? (async () => {
-    const cidExpr = 'w.asset_id'
-    const withdrawalAmountExpr = 'w.amount'
-    const xcmValueFilter = eventValueFilterSql('{assetId:UInt32}', withdrawalAmountExpr, 'w.block_timestamp', fixedAssetFilters, prices, 'asset_xcm_price')
+    const xcmValueFilter = eventValueFilterSql('{assetId:UInt32}', 'w.amount', 'w.block_timestamp', fixedAssetFilters, prices, 'asset_xcm_price')
     // A local-reserve asset (HDX) leaves as a transfer into the destination's
     // sovereign account instead (reserveTransferLegs), so its sends are a second
     // candidate set. One UNION ALL under one LIMIT keeps the page's cut, and so its
     // saturation rule, exactly as it was for the withdrawals alone.
     const reserveValueFilter = eventValueFilterSql('{assetId:UInt32}', 't.amount', 't.block_timestamp', fixedAssetFilters, prices, 'asset_xcm_reserve_price')
+    // Each half joins its legs to the messages of their own extrinsics, read by those
+    // extrinsics' keys: the join itself knows nothing of the leg's asset, and would read and
+    // hold the payload of messages that never carried it. The value filter stays on the legs alone; a leg
+    // it drops only leaves its message without a partner. HDX pays the fee of nearly every
+    // signed extrinsic, so its withdrawals outnumber the messages and naming their extrinsics
+    // would cost more than reading every message: that half goes without the keys.
+    const messagesOf = (legs: string | null) => `(
+            SELECT block_height, extrinsic_index, event_index, args_json FROM ${xcmEventActivityTable()}
+            WHERE event_name IN (${XCM_SENT_EVENTS_SQL})${legs ? ` AND (block_height, extrinsic_index) IN (SELECT block_height, extrinsic_index FROM ${legs})` : ''}
+          ) AS x`
     type RawAssetXcmOutRow = { block_height: number; ts: string; extrinsic_index: number | null; event_index: number; x_args: string; amount: string; from_acc: string; to_acc: string }
-    const rows = await newestCandidates(async (rangeBound, limit) => (await client.query({
-      query: `
+    const rows = await newestCandidates(async (rangeBound, limit) => {
+      const withdrawn = `${rangeBound('w')} AND w.event_name = 'Currencies.Withdrawn' AND w.asset_id = {assetId:UInt32}`
+      const reserved = `${rangeBound('t')} AND t.event_name = 'Currencies.Transferred' AND t.asset_id = {assetId:UInt32} AND startsWith(t.to_account, '0x7369626c')`
+      const res = await client.query({
+        query: `
         SELECT * FROM (
           SELECT w.block_height AS block_height, toString(w.block_timestamp) AS ts, w.extrinsic_index AS extrinsic_index,
-            x.event_index AS event_index, x.args_json AS x_args, ${withdrawalAmountExpr} AS amount, '' AS from_acc, '' AS to_acc
+            x.event_index AS event_index, x.args_json AS x_args, w.amount AS amount, '' AS from_acc, '' AS to_acc
           FROM ${xcmEventActivityTable('w')}
-          INNER JOIN ${xcmEventActivityTable('x')}
-            ON x.block_height = w.block_height
-           AND x.extrinsic_index = w.extrinsic_index
-           AND x.event_name IN (${XCM_SENT_EVENTS_SQL})
+          INNER JOIN ${messagesOf(assetId === HDX_ASSET_ID ? null : `${xcmEventActivityTable('w')} WHERE ${withdrawn}`)}
+            ON x.block_height = w.block_height AND x.extrinsic_index = w.extrinsic_index
           ${xcmValueFilter.joinSql}
-          WHERE ${rangeBound('w')}
-            AND w.event_name = 'Currencies.Withdrawn'
-            AND ${cidExpr} = {assetId:UInt32}
-            AND position(x.args_json, concat('"value":"', ${withdrawalAmountExpr}, '"')) > 0
+          WHERE ${withdrawn}
+            AND position(x.args_json, concat('"value":"', w.amount, '"')) > 0
             ${xcmValueFilter.predicateSql}
           UNION ALL
           SELECT t.block_height AS block_height, toString(t.block_timestamp) AS ts, t.extrinsic_index AS extrinsic_index,
             x.event_index AS event_index, x.args_json AS x_args, t.amount AS amount, t.from_account AS from_acc, t.to_account AS to_acc
           FROM price_data.transfer_activity AS t
-          INNER JOIN ${xcmEventActivityTable('x')}
-            ON x.block_height = t.block_height
-           AND x.extrinsic_index = t.extrinsic_index
-           AND x.event_name IN (${XCM_SENT_EVENTS_SQL})
+          INNER JOIN ${messagesOf(`price_data.transfer_activity AS t WHERE ${reserved}`)}
+            ON x.block_height = t.block_height AND x.extrinsic_index = t.extrinsic_index
           ${reserveValueFilter.joinSql}
-          WHERE ${rangeBound('t')}
-            AND t.event_name = 'Currencies.Transferred'
-            AND t.asset_id = {assetId:UInt32}
-            AND startsWith(t.to_account, '0x7369626c')
+          WHERE ${reserved}
             AND position(x.args_json, concat('"value":"', t.amount, '"')) > 0
             ${reserveValueFilter.predicateSql}
         )
         ORDER BY block_height DESC, event_index DESC
         LIMIT {n:UInt32}`,
-      query_params: { n: limit, assetId }, format: 'JSONEachRow',
-    })).json<RawAssetXcmOutRow>())
+        query_params: { n: limit, assetId }, format: 'JSONEachRow',
+      })
+      return res.json<RawAssetXcmOutRow>()
+    })
     const a = asset(assetId)
     const seen = new Set<string>()
     const out: ActivityRow[] = []
