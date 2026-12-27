@@ -147,7 +147,8 @@ CREATE TABLE IF NOT EXISTS price_data.atoken_scaled_anchor (`contract_address` S
 -- scatter over at least one granule each. The contract-first table is mostly read whole, under
 -- FINAL, and by its newest blocks. Partitioned by a million blocks, a finished partition is one
 -- part, whose rows FINAL need not merge, and a read above a block opens the last ones alone.
--- The revenue watermark MV (008) still groups what it reads by hour itself.
+-- The revenue watermark MV (008) still groups what it reads by hour itself. An existing
+-- database changes a layout with ops/move-table-layout.sh.
 CREATE TABLE IF NOT EXISTS price_data.atoken_scaled_deltas (`contract_address` String, `holder` String, `block_height` UInt32, `event_index` UInt32, `block_timestamp` DateTime, `event_name` LowCardinality(String), `leg_index` UInt8, `scaled_delta` Int256, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY tuple() ORDER BY (holder, contract_address, block_height, event_index, leg_index) SETTINGS index_granularity = 1024;
 CREATE TABLE IF NOT EXISTS price_data.atoken_scaled_deltas_by_contract (`contract_address` String, `holder` String, `block_height` UInt32, `event_index` UInt32, `block_timestamp` DateTime, `event_name` LowCardinality(String), `leg_index` UInt8, `scaled_delta` Int256, `ingested_at` DateTime) ENGINE = ReplacingMergeTree(ingested_at) PARTITION BY intDiv(block_height, 1000000) ORDER BY (contract_address, holder, block_height, event_index, leg_index) SETTINGS index_granularity = 1024;
 CREATE TABLE IF NOT EXISTS price_data.blocks (`block_height` UInt32, `block_timestamp` DateTime, `spec_version` UInt32) ENGINE = MergeTree PARTITION BY toYYYYMM(block_timestamp) ORDER BY block_height SETTINGS index_granularity = 8192;
