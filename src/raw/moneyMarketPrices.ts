@@ -249,7 +249,16 @@ export interface PriceObservation {
   previous: Map<string, Map<string, bigint>>
   /** Pools (re-)resolved at this block: their first block, or a configuration change. */
   resolved: Set<string>
-  /** eth_calls this observation made. */
+  /** eth_calls this observation took, the ones made ahead of it included. */
+  calls: number
+}
+
+/** A block's logs, of which only the emitting contracts matter here. */
+type BlockLogs = Iterable<{ contract_address: string }>
+
+/** An EthCallBatch that counts what goes through it. */
+interface CountedCall {
+  call: EthCallBatch
   calls: number
 }
 
@@ -258,22 +267,28 @@ export interface PriceObservation {
  * per block, in order: re-resolves a market on its configuration logs, reads the
  * block's prices, reads b − 1's when the previous observation was not b − 1 (a
  * worker's first block, a gap, a re-resolved reserve list) and returns the steps.
+ * readAhead() may start the price reads of the blocks that follow.
  */
 export class MoneyMarketPriceTracker {
   private configs = new Map<string, MarketOracleConfig>()
   private last: { height: number; prices: Map<string, Map<string, bigint>> } | null = null
-  private calls = 0
-  private readonly counted: EthCallBatch
+  private ahead = new Map<number, { counted: CountedCall; read: ReturnType<typeof readMarketPrices> }>()
 
   constructor(
     private readonly markets: ReadonlyArray<{ key: string; pool: string }>,
-    call: EthCallBatch,
+    private readonly ethCall: EthCallBatch,
     private readonly thresholdBp100: bigint,
-  ) {
-    this.counted = async (batch, height) => {
-      this.calls += batch.length
-      return call(batch, height)
+  ) {}
+
+  private counting(): CountedCall {
+    const counted: CountedCall = {
+      calls: 0,
+      call: (batch, height) => {
+        counted.calls += batch.length
+        return this.ethCall(batch, height)
+      },
     }
+    return counted
   }
 
   configsResolved(): MarketOracleConfig[] {
@@ -281,7 +296,7 @@ export class MoneyMarketPriceTracker {
   }
 
   /** Resolve every market not resolved yet (and every market named) at `blockHeight`. */
-  async resolve(blockHeight: number, pools: Iterable<string> = []): Promise<{ resolved: string[]; failed: Map<string, string> }> {
+  private async resolve(blockHeight: number, pools: Iterable<string>, call: EthCallBatch): Promise<{ resolved: string[]; failed: Map<string, string> }> {
     const want = new Set([...pools].map(p => p.toLowerCase()))
     const resolved: string[] = []
     const failed = new Map<string, string>()
@@ -289,7 +304,7 @@ export class MoneyMarketPriceTracker {
       const pool = market.pool.toLowerCase()
       if (this.configs.has(pool) && !want.has(pool)) continue
       try {
-        this.configs.set(pool, await resolveMarketOracleConfig(market, blockHeight, this.counted))
+        this.configs.set(pool, await resolveMarketOracleConfig(market, blockHeight, call))
         resolved.push(pool)
       } catch (error) {
         failed.set(pool, error instanceof Error ? error.message : String(error))
@@ -299,7 +314,7 @@ export class MoneyMarketPriceTracker {
   }
 
   /** The pools whose configuration contracts emitted any of these logs. */
-  configLogPools(logs: Iterable<{ contract_address: string }>): Set<string> {
+  private configLogPools(logs: BlockLogs): Set<string> {
     const byContract = new Map<string, string>()
     for (const config of this.configs.values()) for (const c of configContracts(config)) byContract.set(c, config.pool)
     const out = new Set<string>()
@@ -310,19 +325,42 @@ export class MoneyMarketPriceTracker {
     return out
   }
 
-  async observe(blockHeight: number, logs: Iterable<{ contract_address: string }>): Promise<PriceObservation> {
-    const before = this.calls
-    const configChanged = this.configLogPools(logs)
-    const { resolved, failed: resolveFailed } = await this.resolve(blockHeight, configChanged)
+  /**
+   * Start the price reads observe() will want for these blocks, given in the order it
+   * will be asked. A finalized block's prices depend on nothing but the block and the
+   * markets' configuration, so the reads stop where observe() would (re-)resolve a
+   * market: it makes them itself from there on. Each read belongs to its block, a
+   * failed one included, and none is made twice.
+   */
+  readAhead(blocks: Iterable<{ height: number; logs: BlockLogs }>): void {
+    this.ahead.clear()
+    if (this.markets.some(market => !this.configs.has(market.pool.toLowerCase()))) return
     const configs = [...this.configs.values()]
-    const current = await readMarketPrices(configs, blockHeight, this.counted)
+    for (const { height, logs } of blocks) {
+      if (this.configLogPools(logs).size > 0) return
+      const counted = this.counting()
+      const read = readMarketPrices(configs, height, counted.call)
+      // observe() meets the failure when it gets to the block.
+      read.catch(() => {})
+      this.ahead.set(height, { counted, read })
+    }
+  }
+
+  async observe(blockHeight: number, logs: BlockLogs): Promise<PriceObservation> {
+    const ahead = this.ahead.get(blockHeight)
+    this.ahead.delete(blockHeight)
+    const counted = ahead?.counted ?? this.counting()
+    const configChanged = this.configLogPools(logs)
+    const { resolved, failed: resolveFailed } = await this.resolve(blockHeight, configChanged, counted.call)
+    const configs = [...this.configs.values()]
+    const current = await (ahead?.read ?? readMarketPrices(configs, blockHeight, counted.call))
     let previous = this.last?.height === blockHeight - 1 ? this.last.prices : null
     const resolvedNow = new Set(resolved)
     // b − 1 is read when it is not held (a first block, a gap) or a market was just
     // re-resolved (its reserve list may have grown): only the markets lacking it.
     const needPrevious = configs.filter(c => previous?.get(c.pool) == null || resolvedNow.has(c.pool))
     if (needPrevious.length > 0 && blockHeight > 0) {
-      const read = await readMarketPrices(needPrevious, blockHeight - 1, this.counted)
+      const read = await readMarketPrices(needPrevious, blockHeight - 1, counted.call)
       const merged = new Map(previous ?? [])
       for (const [pool, prices] of read) if (!(prices instanceof Error)) merged.set(pool, prices)
       previous = merged
@@ -349,7 +387,7 @@ export class MoneyMarketPriceTracker {
       prices,
       previous: new Map(previous ?? []),
       resolved: resolvedNow,
-      calls: this.calls - before,
+      calls: counted.calls,
     }
   }
 }

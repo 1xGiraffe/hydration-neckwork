@@ -204,6 +204,11 @@ export class MoneyMarketTriggerPhase {
     this.keyByPool = new Map(options.markets.map(m => [m.pool.toLowerCase(), m.key]))
   }
 
+  /** Start the price reads of the blocks observe() is asked for next, in that order. */
+  readAhead(blocks: Iterable<{ height: number; logs: readonly RawEvmLogRow[] }>): void {
+    this.tracker.readAhead(blocks)
+  }
+
   /**
    * The block's prices against b − 1 (and any re-resolve its configuration logs
    * ask for). Never throws: a failed read is a warning and no step.

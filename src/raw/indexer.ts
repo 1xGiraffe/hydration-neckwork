@@ -53,6 +53,7 @@ import type {
   RawBlockSnapshotRow,
   RawCallRow,
   RawEventRow,
+  RawEvmLogRow,
   RawExtrinsicRow,
   SnapshotState,
 } from './types.js'
@@ -548,6 +549,17 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
     const ingestSource = ctx.isHead ? 'rpc' : 'sqd'
     const logInterval = ctx.isHead ? 1 : 100
 
+    // The follower asks for the money-market prices of all the batch's blocks at once: even
+    // a quiet block waits for its own. Backfill workers, which have no shared queue to bound
+    // such reads, make them block by block.
+    const evmLogsByHeight = new Map<number, RawEvmLogRow[]>()
+    if (mmTriggers != null && boundedRange == null && ctx.isHead) {
+      for (const { header, events } of ctx.blocks) {
+        evmLogsByHeight.set(header.height, extractEvmLogs(events, toClickHouseDateTime(header.timestamp, header.height), ingestSource))
+      }
+      mmTriggers.readAhead([...evmLogsByHeight].map(([height, logs]) => ({ height, logs })))
+    }
+
     for (const block of ctx.blocks) {
       const blockHeight = block.header.height
       const blockTimestamp = toClickHouseDateTime(block.header.timestamp, blockHeight)
@@ -651,7 +663,7 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
       // logs it, the explicit binding is the row `dedupeAliasRows` keeps for the
       // key the two share.
       const candidateAliasRows = block.events.flatMap(event => aliasRowsForBoundEvent(event, blockTimestamp, ingestSource))
-      const evmLogRows = extractEvmLogs(block.events, blockTimestamp, ingestSource)
+      const evmLogRows = evmLogsByHeight.get(blockHeight) ?? extractEvmLogs(block.events, blockTimestamp, ingestSource)
       for (const evmLog of evmLogRows) {
         candidateAliasRows.push(...aliasRowsForEvmParticipants(
           evmLog.participants,

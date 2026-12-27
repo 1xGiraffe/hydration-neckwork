@@ -347,6 +347,11 @@ describe('the raw indexer wiring', () => {
     expect(indexer).not.toContain('RAW_MM_PERIODIC_SNAPSHOT_ENABLED')
   })
 
+  it('reads the prices of a batch ahead on the follower only', () => {
+    const ahead = indexer.slice(indexer.indexOf('const evmLogsByHeight'), indexer.indexOf('mmTriggers.readAhead('))
+    expect(ahead).toContain('boundedRange == null && ctx.isHead')
+  })
+
   it('reads an exact index on raw-live and the superset on a bounded range worker', () => {
     expect(indexer).toContain('createMoneyMarketTriggerPhase(startBlock, boundedRange != null)')
   })

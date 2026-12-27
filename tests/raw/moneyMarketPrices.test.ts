@@ -178,6 +178,75 @@ describe('MoneyMarketPriceTracker', () => {
     expect((await tracker.observe(102, [{ contract_address: '0x1111111111111111111111111111111111111111' }])).configChanged.size).toBe(0)
   })
 
+  describe('reading ahead', () => {
+    const quiet = (...heights: number[]) => heights.map(height => ({ height, logs: [] }))
+    const priceBlocks = (chain: ReturnType<typeof fakeChain>) => chain.calls.map(c => c.block)
+
+    it('asks for the prices of all the blocks at once and observes them without another read', async () => {
+      const ahead = fakeChain(dotAt)
+      const inLine = fakeChain(dotAt)
+      const a = new MoneyMarketPriceTracker([{ key: 'core', pool: POOL }], ahead.ethCall, 100n)
+      const b = new MoneyMarketPriceTracker([{ key: 'core', pool: POOL }], inLine.ethCall, 100n)
+      await a.observe(100, [])
+      await b.observe(100, [])
+      ahead.calls.length = 0
+      inLine.calls.length = 0
+      a.readAhead(quiet(101, 102, 103))
+      expect(priceBlocks(ahead)).toEqual([101, 102, 103])
+      for (const height of [101, 102, 103]) expect(await a.observe(height, [])).toEqual(await b.observe(height, []))
+      expect(ahead.calls).toEqual(inLine.calls)
+    })
+
+    it('asks for nothing before every market is resolved, nor from a configuration log on', async () => {
+      const chain = fakeChain(dotAt)
+      const tracker = new MoneyMarketPriceTracker([{ key: 'core', pool: POOL }], chain.ethCall, 100n)
+      tracker.readAhead(quiet(100, 101))
+      expect(chain.calls).toEqual([])
+      await tracker.observe(100, [])
+      chain.calls.length = 0
+      const logs = [{ contract_address: CONFIGURATOR }]
+      tracker.readAhead([{ height: 101, logs: [] }, { height: 102, logs }, { height: 103, logs: [] }])
+      expect(priceBlocks(chain)).toEqual([101])
+      await tracker.observe(101, [])
+      const obs = await tracker.observe(102, logs)
+      expect(obs.configChanged).toEqual(new Set([POOL]))
+      expect(obs.steps).toEqual(new Map([[POOL, [DOT]]]))
+    })
+
+    it('fails the block whose read failed, once, and re-reads it as b − 1 of the next', async () => {
+      const run = async (readsAhead: boolean) => {
+        const chain = fakeChain(dotAt)
+        const reads: number[] = []
+        const tracker = new MoneyMarketPriceTracker([{ key: 'core', pool: POOL }], async (batch, block) => {
+          reads.push(block)
+          if (block === 102 && reads.filter(b => b === 102).length === 1) throw new Error('node down')
+          return chain.ethCall(batch, block)
+        }, 100n)
+        await tracker.observe(100, [])
+        reads.length = 0
+        if (readsAhead) tracker.readAhead(quiet(101, 102, 103))
+        await tracker.observe(101, [])
+        await expect(tracker.observe(102, [])).rejects.toThrow('node down')
+        return { next: await tracker.observe(103, []), reads: reads.sort() }
+      }
+      const ahead = await run(true)
+      expect(ahead).toEqual(await run(false))
+      expect(ahead.reads).toEqual([101, 102, 102, 103])
+    })
+
+    it('forgets what was read for a batch that is delivered again', async () => {
+      const chain = fakeChain(dotAt)
+      const tracker = new MoneyMarketPriceTracker([{ key: 'core', pool: POOL }], chain.ethCall, 100n)
+      await tracker.observe(100, [])
+      chain.calls.length = 0
+      tracker.readAhead(quiet(101, 102))
+      tracker.readAhead(quiet(101))
+      await tracker.observe(101, [])
+      await tracker.observe(102, [])
+      expect(priceBlocks(chain)).toEqual([101, 102, 101, 102])
+    })
+  })
+
   it('reports a market whose oracle answered nothing as failed, with no step', async () => {
     const chain = fakeChain(() => ({}))
     const tracker = new MoneyMarketPriceTracker([{ key: 'core', pool: POOL }], chain.ethCall, 100n)
