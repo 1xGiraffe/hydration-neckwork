@@ -45,7 +45,8 @@ const client = {
       if (!table) return []
       if (query.startsWith('SELECT max(block_height) AS w')) return [{ w: Math.max(0, ...rows[table].map(r => r.block)) }]
       const ids = query_params.ids as string[]
-      return rows[table].filter(r => ids?.includes(r.id) && r.block > Number(query_params.floor)).map(r => ({ id: r.id }))
+      // The schedule owners are read for everyone at once, the other arms by id.
+      return rows[table].filter(r => (table === 'dca_events' || ids?.includes(r.id)) && r.block > Number(query_params.floor)).map(r => ({ id: r.id }))
     },
   }),
 } as unknown as ClickHouseClient
@@ -58,7 +59,7 @@ beforeEach(() => {
   traps = [{ blockHeight: 10, beneficiary: null }]
   aliases = []
   failing = null
-  rows = { dca_events_by_account: [], juicer_logs: [], bil_logs: [] }
+  rows = { dca_events: [], juicer_logs: [], bil_logs: [] }
   blocks = []
   signed = []
   initExplorerService(client)
@@ -92,7 +93,7 @@ describe('which scopes may hold an activity row above a block', () => {
 
   it('names a scope for a row attributed from outside its block, and only that scope', async () => {
     const who = account('22')
-    const arms: [string, string][] = [['dca_events_by_account', who], ['juicer_logs', h160(who)], ['bil_logs', h160(who)]]
+    const arms: [string, string][] = [['dca_events', who], ['juicer_logs', h160(who)], ['bil_logs', h160(who)]]
     for (const [table, id] of arms) {
       rows[table] = [{ id, block: FLOOR + 1 }]
       expect(await above({ who: of(who), tag: of(quiet, who), quiet: of(quiet) }), table).toEqual(new Set(['who', 'tag']))

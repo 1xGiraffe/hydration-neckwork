@@ -70,7 +70,7 @@ describe('every source of a scoped page moves its watermark', () => {
   // which every arm but these answers: rows attributed from outside their block.
   it('reads the blocks and every indirect arm in the batched check', () => {
     const check = body('export async function activityScopesAbove')
-    for (const table of ['raw_events', 'raw_extrinsics', 'dca_events_by_account']) expect(check, table).toContain(`price_data.${table}`)
+    for (const table of ['raw_events', 'raw_extrinsics', 'dca_events']) expect(check, table).toContain(`price_data.${table}`)
     expect(check).toContain('STRATEGY_FAMILIES.map')
     expect(check).toContain('trappedArrivalMark(traps, accounts)')
   })

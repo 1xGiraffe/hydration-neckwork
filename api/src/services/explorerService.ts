@@ -31903,10 +31903,18 @@ export async function activityScopesAbove<K>(scopes: ReadonlyMap<K, ActivityScop
     const named = (await res.json<{ hex: string }>()).map(r => r.hex).join(' ')
     for (const [prefix, keys] of byPrefix) if (named.includes(prefix)) for (const key of keys) above.add(key)
   }
+  // Every schedule owner of these blocks: a few rows at the end of the table, where asking
+  // the account-keyed one costs a lookup per account.
+  const readScheduled = async (): Promise<void> => {
+    const res = await client.query({
+      query: `SELECT DISTINCT who AS id FROM price_data.dca_events WHERE block_height > {floor:UInt32}`,
+      query_params: { floor }, format: 'JSONEachRow',
+    })
+    for (const { id } of await res.json<{ id: string }>()) for (const key of byAccount.get(id) ?? []) above.add(key)
+  }
   await Promise.all([
     readNamed(),
-    readIds(byAccount, `SELECT DISTINCT who AS id FROM price_data.dca_events_by_account
-              WHERE who IN {ids:Array(String)} AND block_height > {floor:UInt32}`),
+    readScheduled(),
     // A strategy row's party is its request's owner where the log names none, which only
     // the family's own attribution resolves; its logs are few, so they are asked first
     // whether any is above the floor at all.
