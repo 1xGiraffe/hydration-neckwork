@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { ClickHouseError } from '@clickhouse/client'
 import type { ClickHouseClient } from '../src/db/client.ts'
 import { createHash } from 'node:crypto'
 import {
@@ -883,6 +884,46 @@ describe('MV upgrade swap', () => {
     await expect(applySchema(client, { schemaDir: dir })).rejects.toThrow(/old definition was restored/)
     expect(db.state.commands.slice(1)).toEqual([`DROP VIEW IF EXISTS ${name}`, newCreate, oldCreate])
     expect(db.state.live).toBe(oldCreate)
+  })
+})
+
+describe('workload statements', () => {
+  const refusing = (pattern: RegExp, error: Error) => {
+    const commands: string[] = []
+    const client = {
+      command: async ({ query }: { query: string }) => {
+        commands.push(query.trim().split('\n').at(-1)!)
+        if (pattern.test(query)) throw error
+      },
+      query: async () => ({ json: async () => [] }),
+    } as unknown as ClickHouseClient
+    return { client, commands }
+  }
+  const files = () => {
+    const schemaDir = mkdtempSync(join(tmpdir(), 'schema-workloads-'))
+    writeFileSync(join(schemaDir, '001_w.sql'), readFileSync(new URL('032_workloads.sql', dir)))
+    writeFileSync(join(schemaDir, '002_t.sql'), 'CREATE TABLE IF NOT EXISTS price_data.t (`a` UInt32) ENGINE = MergeTree ORDER BY a;')
+    return schemaDir
+  }
+  const refusal = new ClickHouseError({ message: 'Syntax error', code: '62', type: 'SYNTAX_ERROR' })
+
+  it('are applied, and a server that refuses them still gets the rest of the schema', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { client, commands } = refusing(/^CREATE (OR REPLACE )?(RESOURCE|WORKLOAD)/m, refusal)
+    // The upgrades that follow the files need tables this server does not have.
+    await applySchema(client, { schemaDir: files() }).catch(() => {})
+    expect(commands.slice(0, 5).map(c => c.split(' ').slice(0, 6).join(' '))).toEqual([
+      'CREATE RESOURCE IF NOT EXISTS cpu', 'CREATE WORKLOAD IF NOT EXISTS all', 'CREATE OR REPLACE WORKLOAD live IN', 'CREATE OR REPLACE WORKLOAD default IN', 'CREATE TABLE IF NOT EXISTS price_data.t',
+    ])
+    expect(warn).toHaveBeenCalledTimes(4)
+    warn.mockRestore()
+  })
+
+  it('do not hide a lost connection, nor does any other statement get away with a refusal', async () => {
+    await expect(applySchema(refusing(/WORKLOAD/, new Error('ECONNREFUSED')).client, { schemaDir: files() })).rejects.toThrow('ECONNREFUSED')
+    const { client, commands } = refusing(/CREATE TABLE/, refusal)
+    await expect(applySchema(client, { schemaDir: files() })).rejects.toThrow('Syntax error')
+    expect(commands.at(-1)).toContain('CREATE TABLE')
   })
 })
 

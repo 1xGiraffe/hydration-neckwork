@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { ClickHouseError } from '@clickhouse/client'
 import { createDefaultDatabaseClickHouseClient, type ClickHouseClient } from './client.ts'
 import { ACCOUNT_ACTIVITY_MV, catchUpAccountActivityWindow } from './accountActivityCatchUp.ts'
 import { ACTIVE_EVENTS_MV, eventSourceOf, fromEventSource, rawEventsReplay, viewQuery } from './eventViews.ts'
@@ -1645,6 +1646,9 @@ interface ApplySchemaOptions {
   onFile?: (fileName: string) => void
 }
 
+// The workloads (032_workloads.sql) decide who gets the CPU first, never what a table holds.
+const isWorkloadStatement = (statement: string): boolean => /^CREATE (?:OR REPLACE )?(?:RESOURCE|WORKLOAD)\b/.test(stripLineComments(statement).trim())
+
 export async function applySchema(
   client: ClickHouseClient,
   options: ApplySchemaOptions = {},
@@ -1657,7 +1661,14 @@ export async function applySchema(
     onFile?.(fileName)
     const sql = await readFile(join(schemaDir, fileName), 'utf8')
     for (const query of splitSqlStatements(sql)) {
-      await client.command({ query })
+      try {
+        await client.command({ query })
+      } catch (error) {
+        // Ingestion is correct without workloads, so a server that refuses one keeps its schema.
+        if (!isWorkloadStatement(query) || !(error instanceof ClickHouseError)) throw error
+        console.warn(`[schema-bootstrap] ${fileName}: the server refused a workload statement and runs without it: ${error.message}`)
+        continue
+      }
       all.push(query)
       statements++
     }
