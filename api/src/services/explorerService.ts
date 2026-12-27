@@ -13409,6 +13409,7 @@ export interface OnwardLeg {
   status?: XcswapStatus | null
 }
 
+const WORMHOLE_CHAIN: unique symbol = Symbol('wormhole chain')
 // unified activity
 export interface ActivityRow {
   type: 'transfer' | 'trade' | 'xcm' | 'liquidity' | 'mm' | 'dca' | 'staking' | 'vote' | 'otc' | 'bond' | 'intent' | 'xcswap' | 'juicer' | 'bil'
@@ -13607,6 +13608,9 @@ export interface ActivityRow {
   // Chain's WETH is not Ethereum's). Read from the backing monitor's peer map
   // (wormholeRemoteTokens.ts); absent when the chain is not a known peer.
   remoteToken?: WormholeRemoteToken | null
+  // The Wormhole chain id at that far end, for a serve to look the token up by when the
+  // build found none (nameRemoteToken). A symbol: copies of the row keep it, JSON does not.
+  [WORMHOLE_CHAIN]?: number
   // Source account of an inbound transfer, resolved by its message id
   // (xcmJourneyService; absent when no journey is known). Same shape/semantics as
   // destAccount.
@@ -17703,6 +17707,21 @@ export interface NttLeg {
   manager: string
 }
 
+// The token at the far end of a Wormhole row, from the peers the backing monitor last read.
+// They are known a little after start, and a new peer's token after the peer itself, so a
+// row built without one is asked again whenever it is served (withRemoteTokens).
+function nameRemoteToken(row: ActivityRow): void {
+  const chain = row[WORMHOLE_CHAIN]
+  if (chain == null || row.remoteToken || !row.asset) return
+  const remote = wormholeRemoteToken(row.asset.assetId, chain)
+  if (remote) row.remoteToken = remote
+}
+/** Names the far token of every Wormhole row built before it was known, in place; the rows are returned. */
+function withRemoteTokens<T extends ActivityRow>(rows: T[]): T[] {
+  for (const r of rows) nameRemoteToken(r)
+  return rows
+}
+
 // A send as its cross-chain row. The far end comes from the manager's TransferSent log,
 // matched per extrinsic by (manager, amount) with claim-once semantics for batched
 // sends; a send whose log is missing or ambiguous keeps an unresolved destination
@@ -17734,8 +17753,8 @@ export function nttSendRow(
       row.destParachainId = ref.paraId
       row.destAccount = ref.account
     }
-    const remote = wormholeRemoteToken(leg.asset_id, match.sent.recipientChain)
-    if (remote) row.remoteToken = remote
+    row[WORMHOLE_CHAIN] = match.sent.recipientChain
+    nameRemoteToken(row)
     applyNearDestination(row, match.sent)
   }
   // The Executor payment is claimed once per extrinsic, by the first send built
@@ -17811,15 +17830,15 @@ export function nttArrivalRow(leg: NttLeg, entry: NttExtrinsicLogs | undefined, 
   // NTT arrival carries no XCM message id. A redeem batch naming several messages names
   // no single journey, exactly as for the chain.
   const journeys = [...new Set(entry?.journeyIds ?? [])]
-  const remote = chains.length === 1 ? wormholeRemoteToken(leg.asset_id, chains[0]) : null
   const row: ActivityRow = {
     type: 'xcm', blockHeight: leg.block_height, timestamp: leg.ts, eventIndex: leg.event_index, extrinsicIndex: leg.extrinsic_index,
     who: leg.who ? accountRef(leg.who) : null, to: null, asset: a, assetIn: null, assetOut: null,
     amount: leg.amount, amountIn: null, amountOut: null, valueUsd: usdValue(prices, a.assetId, leg.amount, a.decimals),
     xcmDir: 'in', bridge: 'Wormhole', ...(origin ?? {}), linkBlock: leg.block_height, linkIndex: leg.extrinsic_index,
     ...(journeys.length === 1 ? { messageId: journeys[0] } : {}),
-    ...(remote ? { remoteToken: remote } : {}),
+    ...(chains.length === 1 ? { [WORMHOLE_CHAIN]: chains[0] } : {}),
   }
+  nameRemoteToken(row)
   applyNearOrigin(row)
   return row
 }
@@ -19088,7 +19107,8 @@ export async function withLiquidationDetails<T extends ActivityRow>(rows: T[]): 
 }
 
 // The activity surfaces, each marking on the way out the trades that were a bond's LBP
-// purchase or sell back (withBondSaleTrades) and completing every money-market
+// purchase or sell back (withBondSaleTrades), naming the far token of a bridge row that
+// was built without one (withRemoteTokens) and completing every money-market
 // liquidation and its funding borrow (withLiquidationDetails) — one place, so the
 // global, block, extrinsic, pool, asset, account and tag feeds and every consumer of
 // them (the activity detail page, the MCP, notifications) name the same row the same
@@ -19096,35 +19116,35 @@ export async function withLiquidationDetails<T extends ActivityRow>(rows: T[]): 
 // (bondSaleTradeRows), which marks them with the same rule.
 export async function getRecentActivity(...args: Parameters<typeof getRecentActivityUnmarked>): Promise<Awaited<ReturnType<typeof getRecentActivityUnmarked>>> {
   const rows = await getRecentActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
 }
 export async function getExtrinsicActivity(...args: Parameters<typeof getExtrinsicActivityUnmarked>): Promise<Awaited<ReturnType<typeof getExtrinsicActivityUnmarked>>> {
   const rows = await getExtrinsicActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
 }
 export async function getBlockActivity(...args: Parameters<typeof getBlockActivityUnmarked>): Promise<Awaited<ReturnType<typeof getBlockActivityUnmarked>>> {
   const rows = await getBlockActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
 }
 export async function getPoolSwaps(...args: Parameters<typeof getPoolSwapsUnmarked>): Promise<Awaited<ReturnType<typeof getPoolSwapsUnmarked>>> {
   const rows = await getPoolSwapsUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
 }
 export async function getAssetActivity(...args: Parameters<typeof getAssetActivityUnmarked>): Promise<Awaited<ReturnType<typeof getAssetActivityUnmarked>>> {
   const rows = await getAssetActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
 }
 export async function getAddressActivity(...args: Parameters<typeof getAddressActivityUnmarked>): Promise<Awaited<ReturnType<typeof getAddressActivityUnmarked>>> {
   const rows = await getAddressActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
 }
 export async function getTagActivity(...args: Parameters<typeof getTagActivityUnmarked>): Promise<Awaited<ReturnType<typeof getTagActivityUnmarked>>> {
   const rows = await getTagActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
 }
 export async function getListTagActivity(...args: Parameters<typeof getListTagActivityUnmarked>): Promise<Awaited<ReturnType<typeof getListTagActivityUnmarked>>> {
   const rows = await getListTagActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(rows)) : rows
+  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
 }
 /** An account set's LBP purchases and sells back in a window, as the `bond` feed lists them, inside `blocks` when given. */
 async function accountBondSaleTradeRows(accounts: string[], from: string | undefined, to: string | undefined, action: string | undefined, filters: ValueListFilters, blocks?: number[]): Promise<ActivityRow[]> {

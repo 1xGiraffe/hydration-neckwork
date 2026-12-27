@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { resetCacheForTests } from '../src/services/cache.ts'
 import { swapSend } from '../src/services/contractSends.ts'
 import { flightRow } from '../src/services/crosschainFlights.ts'
@@ -9,6 +9,7 @@ import {
 } from '../src/services/explorerService.ts'
 import { initTagService } from '../src/services/tagService.ts'
 import { applyBridgeRow } from '../src/services/valueEventBridges.ts'
+import { setWormholeBridges } from '../src/services/wormholeRemoteTokens.ts'
 import { ZEC_GATEWAY, ZEC_WITHDRAW_TOPIC, ZecGatewayStore, decodeZecWithdrawal, type ZecGatewaySend } from '../src/services/zecGateway.ts'
 import { activityDetail, activityLine } from '../src/mcp/format/activity.ts'
 
@@ -153,6 +154,37 @@ describe('the pages of its two parties', () => {
   it('is the caller\'s on the general feed too', async () => {
     const rows = await getRecentActivity(10, undefined, undefined, 0, 'xcm')
     expect(rows.map(r => [r.type, r.who?.accountId])).toEqual([['xcm', PERSON_ACCOUNT]])
+  })
+})
+
+// The bridge's peers are read a little after start; a page built before then is held longer.
+describe('the far token of a row built before the bridge\'s peers were read', () => {
+  const peer = { chainId: 15, chainName: 'NEAR', address: 'zec.example', name: 'Zcash', symbol: 'ZEC', decimals: 8, role: 'lockbox' as const, explorerUrl: null, layer: 'l1' as const, riskNote: null, primary: true }
+  const bridge = (address: string | null) => ({ assetId: leg.asset_id, hydrationRole: 'spoke' as const, primaryChainId: 15, primaryChainName: 'NEAR', manager: MANAGER, peers: [{ ...peer, address }] })
+  beforeEach(mockClickHouse)
+  afterEach(() => setWormholeBridges([]))
+
+  it.each([
+    ['the feed', () => getRecentActivity(10, undefined, undefined, 0, 'xcm')],
+    ['the caller\'s page', () => getAddressActivity(PERSON_ACCOUNT, 'xcm', 10, 0)],
+  ])('is filled in when %s is next served', async (_, serve) => {
+    const before = JSON.parse(JSON.stringify(await serve())) as ActivityRow[]
+    expect(before.map(r => r.remoteToken)).toEqual([undefined])
+    // A peer whose token is not read yet names nothing.
+    setWormholeBridges([bridge(null)])
+    expect((await serve())!.map(r => r.remoteToken)).toEqual([undefined])
+    setWormholeBridges([bridge('zec.example')])
+    const reads = statements.length
+    const after = (await serve())!
+    expect(after.map(r => r.remoteToken)).toEqual([peer])
+    expect(statements.slice(reads).filter(q => q.includes('raw_evm_logs'))).toEqual([]) // the held rows, not a rebuild
+    // Only the token is new on the wire.
+    expect(JSON.parse(JSON.stringify(after))).toEqual([{ ...before[0], remoteToken: peer }])
+  })
+
+  it('is on the row from the start once they are known', () => {
+    setWormholeBridges([bridge('zec.example')])
+    expect(nttSendRow(leg, decodeNttExtrinsicLogs(LOGS), new Map()).remoteToken).toEqual(peer)
   })
 })
 

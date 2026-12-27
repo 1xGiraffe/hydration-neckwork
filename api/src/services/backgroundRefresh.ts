@@ -244,10 +244,16 @@ function runGuardedBatch(tasks: RefreshTask[]): Promise<void> {
   })().finally(() => { tickInFlight = false })
 }
 
+// The initial pass's order. The Wormhole peers go first: the activity feeds name the far
+// token of a bridge row from them and have no older copy to show meanwhile.
+export function initialPass(tasks: RefreshTask[] = TASKS): RefreshTask[] {
+  return [...tasks.filter(t => t.name === 'wormhole-backing'), ...tasks.filter(t => t.name !== 'wormhole-backing')]
+}
+
 export function startBackgroundRefresh(): void {
   if (timer) return
   // Initial pass: every task once at startup, sequentially, off the boot path.
-  void runGuardedBatch(TASKS)
+  void runGuardedBatch(initialPass())
   timer = setInterval(() => {
     // Skip this tick entirely if a batch is still running (a stalled RPC must
     // not let ticks pile up); the counter only advances when a batch starts, so

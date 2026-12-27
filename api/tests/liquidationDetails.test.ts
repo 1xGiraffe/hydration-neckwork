@@ -188,7 +188,7 @@ describe('every activity surface completes its liquidations', () => {
     for (const name of surfaces) {
       const body = explorerService.match(new RegExp(`export async function ${name}\\([^]*?\\n}`))?.[0] ?? ''
       expect(body, name).toContain(`${name}Unmarked(`)
-      expect(body, name).toContain('withLiquidationDetails(withBondSaleTrades(rows))')
+      expect(body, name).toContain('withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows)))')
     }
   })
 })

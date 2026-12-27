@@ -18,7 +18,7 @@ vi.mock('../src/services/lmRewardService.ts', () => ({ refreshLmRewards: () => l
 const mmIncentives = vi.fn(async () => {})
 vi.mock('../src/services/mmIncentiveService.ts', () => ({ refreshMmIncentives: () => mmIncentives() }))
 
-const { startBackgroundRefresh, stopBackgroundRefresh, dueTasks } = await import('../src/services/backgroundRefresh.ts')
+const { startBackgroundRefresh, stopBackgroundRefresh, dueTasks, initialPass } = await import('../src/services/backgroundRefresh.ts')
 
 describe('dueTasks cadence', () => {
   const tasks = [
@@ -106,6 +106,21 @@ describe('startBackgroundRefresh scheduling', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(hdx).toHaveBeenCalledTimes(2)
     expect(proxy).toHaveBeenCalledTimes(6)
+  })
+
+  // A bridge row names its far token from the peers this task reads.
+  it('reads the Wormhole peers first at startup, then every other task in its order', async () => {
+    const first = initialPass().map(t => t.name)
+    expect(first[0]).toBe('wormhole-backing')
+    expect(first.slice(1)).toEqual(dueTasks(0).map(t => t.name).filter(name => name !== 'wormhole-backing'))
+    let release: () => void = () => {}
+    wormhole.mockImplementationOnce(() => new Promise<void>(r => { release = r }))
+    startBackgroundRefresh() // returns at once: nothing waits for the pass
+    await vi.advanceTimersByTimeAsync(0)
+    expect([wormhole.mock.calls.length, hdx.mock.calls.length]).toEqual([1, 0])
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hdx).toHaveBeenCalledTimes(1)
   })
 
   it('serializes the batch and skips a tick while it is still running (no pile-up)', async () => {
