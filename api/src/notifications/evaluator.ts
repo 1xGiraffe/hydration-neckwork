@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { onSwapsFiled, swapsFiledHead } from '../db/accountSwapQueue.ts'
 import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { normalizeAddress } from '../services/addressIdentity.ts'
 import { assetDescriptor, displayDescriptor, idsDisplayedAs } from '../services/explorerAssets.ts'
@@ -6,7 +7,7 @@ import { avgBlockMsSql, clampBlockMs, NOMINAL_PARA_BLOCK_MS } from '../services/
 import {
   accountRef, activityRowMatchesAction, activityTypeMatchesFamily, assetIdFromMmAddress, blockFloorBound, ensurePrices,
   activityScopesAbove, getAddressActivity, getListTagActivity, getMarketHealthFactor, getRecentActivity, getTagActivity, isIntentFillAction,
-  mmMarketByKey, mmReserveIdsForAsset,
+  mmMarketByKey, mmReserveIdsForAsset, publishIndexedRawHead,
   type AccountRef, type ActivityPageOptions, type ActivityRow,
   type ActivityScope,
 } from '../services/explorerService.ts'
@@ -63,6 +64,9 @@ import {
 //     They are edge-triggered with a persisted armed flag, so a value parked
 //     just past its threshold produces one notification, not one every 30
 //     seconds.
+//
+// Between ticks a short HEAD PASS matches the watched accounts against each final block as
+// soon as its rows are readable (runHeadPass), so their alerts do not wait for the tick.
 //
 // All I/O lives in the loop below; every matching decision is a pure function
 // over already-fetched rows, which is what the tests exercise.
@@ -1658,6 +1662,15 @@ function observeLaneHealth(allFailed: boolean, nowMs: number): void {
 let client: ClickHouseClient | null = null
 let timer: ReturnType<typeof setInterval> | null = null
 let inFlight = false
+// The head pass that is running (see runHeadPass), whether another was asked for while it
+// or a tick ran, and the newest block one has read.
+let headPass: Promise<void> | null = null
+let headPassWanted = false
+let headPassedTo = 0
+// Whether a tick has run to its end: until one has, the blocks since the last run are the
+// ticks' to catch up on, and no pass runs.
+let caughtUp = false
+let stopHeadWatch: (() => void) | null = null
 let tick = 0
 // The Wormhole snapshot generation the security half of the snapshot lane last
 // ran against. -1 so the first tick always runs it, whatever the monitor has
@@ -1858,6 +1871,7 @@ export function startNotificationEvaluator(intervalMs = evaluatorIntervalMs()): 
   // Never a reason to hold the process open: the loop is a follower, not work
   // anybody is waiting on.
   timer.unref?.()
+  stopHeadWatch = onSwapsFiled(wantHeadPass)
 }
 
 // Resolves once the cursors the throttle was still holding have been written —
@@ -1866,6 +1880,9 @@ export function startNotificationEvaluator(intervalMs = evaluatorIntervalMs()): 
 export function stopNotificationEvaluator(): Promise<void> {
   if (timer) clearInterval(timer)
   timer = null
+  stopHeadWatch?.()
+  stopHeadWatch = null
+  headPassWanted = false
   return Promise.all([flushCursors(true), persistForumLane(true)]).then(() => {}, () => {})
 }
 
@@ -1873,6 +1890,9 @@ export function resetEvaluatorForTests(): void {
   void stopNotificationEvaluator()
   client = null
   inFlight = false
+  headPass = null
+  headPassedTo = 0
+  caughtUp = false
   unfinishedTicks.clear()
   tick = 0
   lastSecurityGeneration = -1
@@ -1918,6 +1938,8 @@ async function queryLiveHead(): Promise<number | null> {
 export async function runEvaluatorTick(): Promise<void> {
   if (inFlight) return
   inFlight = true
+  // One at a time: a head pass that is running is short and starts no other meanwhile.
+  if (headPass) await headPass
   // False until the lanes' outcome is settled (cursors advanced, or held because
   // the inbox write failed). A tick that leaves before that — unreadable head, a
   // throw — never let any lane advance, so every active lane counts as failed.
@@ -1988,6 +2010,7 @@ export async function runEvaluatorTick(): Promise<void> {
       for (const lane of lanes) markLaneFailed(lane.kind)
     }
     lanesSettled = true
+    caughtUp = true
     await flushCursors(matches.length > 0)
     await persistForumLane(matches.length > 0)
   } catch (err) {
@@ -1996,6 +2019,60 @@ export async function runEvaluatorTick(): Promise<void> {
   } finally {
     try { observeLaneHealth(!lanesSettled, Date.now()) } catch { /* observation never breaks the loop */ }
     inFlight = false
+    if (headPassWanted) wantHeadPass()
+  }
+}
+
+// The watched accounts' alerts, as soon as a final block's rows are all readable: a pass
+// over the blocks no pass or tick has matched yet, each time the filed head moves.
+//
+// It only ever brings an alert forward. It moves no cursor, no rotation and no lane health:
+// the next tick matches the same blocks again, with the ones before them, and what was
+// delivered here is dropped there by the notification's id, as every row the ticks'
+// overlapping windows match twice is. So whatever a pass does not reach (more accounts than
+// one budget, a failed read, a block a page is not whole for, a row that lands late) is
+// delivered by the tick.
+//
+// It never runs beside a tick or another pass, nor before the first tick has run: asked for
+// meanwhile, it runs once after.
+function wantHeadPass(): void {
+  headPassWanted = true
+  if (!caughtUp || inFlight || headPass) return
+  headPassWanted = false
+  headPass = withQueryLogComment('notifications:head', runHeadPass).finally(() => {
+    headPass = null
+    if (headPassWanted) wantHeadPass()
+  })
+}
+
+async function runHeadPass(): Promise<void> {
+  try {
+    const rules = activeRulesByKind('account-activity')
+    const cursor = cursorFor('account-activity')
+    // Without a cursor there is no news yet: the first tick seeds it.
+    if (!rules.length || cursor == null) return
+    const { window } = resolveWindow(Math.max(cursor, headPassedTo), swapsFiledHead())
+    if (window.to <= window.from) return
+    // The pages are keyed by the head they know; this one is under the checkpoint.
+    publishIndexedRawHead(window.to)
+    const groups = accountActivityGroups(rules)
+    const above = await activityScopesAbove(activityGroupScopes(groups), window.from)
+    const due = [...groups.keys()].filter(key => above.has(key)).sort().slice(0, SOURCE_FETCH_CAP)
+    const bounds = due.length ? await windowDayBounds(window) : null
+    const matches: RuleMatch[] = []
+    for (const key of due) {
+      counters.sourceFetches++
+      try {
+        matches.push(...(await accountGroupMatches(groups.get(key)!, window, bounds)).matches)
+      } catch (err) {
+        counters.errors++
+        console.error(`[notifications] head pass: a source group failed and is left to the tick (group #${groupDigest('account-activity', key)}): ${describeError(err)}`)
+      }
+    }
+    if (await dispatch(matches)) headPassedTo = window.to
+  } catch (err) {
+    counters.errors++
+    console.error(`[notifications] head pass failed: ${describeError(err)}`)
   }
 }
 
@@ -2346,8 +2423,8 @@ const unfinishedTicks = new Map<string, number>()
  * In a block the page is not whole for (ActivityPageOptions.settle) a row can still change
  * its kind, and with it its identity: a swap reads as the transfers it made until it is
  * filed, and would be told twice. So those blocks are left out, unless `wait` is off, and
- * reported: the target is kept unvisited, which holds its cursor, and the next tick
- * matches them.
+ * reported: the tick keeps the target unvisited, which holds its cursor, and the pass
+ * that follows the filing or the next tick matches them.
  */
 async function accountGroupMatches(
   group: NotificationRule[], window: BlockWindow, bounds: { from: string } | null, wait = true,
