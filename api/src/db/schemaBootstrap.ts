@@ -71,7 +71,7 @@ function catchUpRawEventsView(view: string, target: string) {
   }
 }
 
-const DEFAULT_SCHEMA_DIRECTORY = fileURLToPath(new URL('../../../clickhouse/schema/', import.meta.url))
+export const DEFAULT_SCHEMA_DIRECTORY = fileURLToPath(new URL('../../../clickhouse/schema/', import.meta.url))
 
 function containsSql(statement: string): boolean {
   return statement
@@ -248,7 +248,7 @@ export function mvUpgradePlan(live: ReadonlyMap<string, string>): string[] {
  *
  * An insert already running keeps the source it began with, so a view that moved from
  * raw_events to raw_events_active under it would miss its rows. The ALTER here leaves a view
- * on the one it reads; moving it needs nothing inserting.
+ * on the one it reads; moving it is db/eventViewSwitch.ts, with nothing inserting.
  */
 export const MV_QUERY_UPGRADES: ReadonlyArray<{ name: string; marker: string }> = [
   ...[ACTIVE_EVENTS_MV, ACCOUNT_ACTIVITY_MV].map(name => ({ name, marker: "WHERE event_name NOT IN ('System.ExtrinsicSuccess', 'RelayChainInfo.CurrentBlockNumbers', 'Treasury.UpdatedInactive')" })),
@@ -1172,7 +1172,7 @@ async function withRetries<T>(what: string, attempts: number, delayMs: number, s
  * Whether the statements have left system.processes (true), or were still running
  * (or could not be checked) after `settleAttempts` polls `delayMs` apart (false).
  */
-async function statementsSettled(client: ClickHouseClient, queryIds: string[], settleAttempts: number, delayMs: number, sleep: (ms: number) => Promise<void>): Promise<boolean> {
+export async function statementsSettled(client: ClickHouseClient, queryIds: string[], settleAttempts: number, delayMs: number, sleep: (ms: number) => Promise<void>): Promise<boolean> {
   for (let attempt = 1; attempt <= settleAttempts; attempt++) {
     try {
       const res = await client.query({
@@ -1631,6 +1631,8 @@ export async function validateSchema(client: ClickHouseClient, schemaDir = DEFAU
     (liveColumns.get(r.qname) ?? liveColumns.set(r.qname, new Map()).get(r.qname)!).set(r.column, r.type)
   }
   problems.push(...columnProblems(columns, liveColumns))
+  const onRaw = declared.filter(name => live.has(name) && eventSourceOf(live.get(name)!) === 'raw' && eventSourceOf(createStatementFor(statements, name) ?? '') === 'active')
+  if (onRaw.length) console.log(`[schema-bootstrap] ${onRaw.length} view(s) read raw_events rather than raw_events_active: the same rows for more work per insert; ops/move-event-views.sh moves them`)
   for (const name of [...mvUpgradePlan(live), ...mvQueryUpgradePlan(live)]) problems.push(`stale definition (upgrade marker absent): ${name}`)
   for (const { table, missing } of await dataUpgradeState(client, options)) {
     if (missing.length) problems.push(`data upgrade incomplete: ${table} lacks raw rows in blocks ${missing.map(r => `${r.from}..${r.to - 1}`).join(', ')}`)
