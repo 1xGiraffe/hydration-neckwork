@@ -1727,7 +1727,7 @@ export function eventValueFilterSql(
 // unpriced under both. An asset whose amount depends on more than the close (a bond, by its
 // time to maturity) or is not counted out in raw units passes, for the exact one to judge.
 // `withSql` works the amounts out once per asset; both legs look theirs up.
-export function eventValueCeilingSql(legs: { assetExpr: string; rawAmountExpr: string }[], min: number, options: { since?: string; until?: string }): { withSql: string; predicateSql: string } {
+export function eventValueCeilingSql(legs: { assetExpr: string; rawAmountExpr: string }[], min: number, options: { since?: string; until?: string; narrowTo?: string }): { withSql: string; predicateSql: string } {
   const { thresholds, denominator } = historicalValueThresholds(min)
   const counted = thresholds.filter(t => BigInt(denominator) <= BigInt(t.numerator) && !BOND_TERMS.has(t.assetId))
   const uncounted = thresholds.filter(t => !counted.includes(t))
@@ -4214,19 +4214,27 @@ async function erc20PartyNamer(logs: { block_height: number; extrinsic_index: nu
   }
 }
 
-async function getRecentTransfers(limit: number, from?: string, to?: string, offset = 0, nonPlumbing = false, filters: ValueListFilters = {}): Promise<TransferRow[]> {
+// `assetId` holds the read to that one asset; `filters.token` names every asset shown as it.
+async function getRecentTransfers(limit: number, from?: string, to?: string, offset = 0, nonPlumbing = false, filters: ValueListFilters = {}, assetId?: number): Promise<TransferRow[]> {
   const tw = timeWindow(from, to)
-  return cached(`explorer:transfers:${await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${nonPlumbing}:${filterKey(filters)}`, tw ? 30000 : LIVE_CACHE_MS, async () => {
+  return cached(`explorer:transfers:${await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${nonPlumbing}:${filterKey(filters)}:${assetId ?? ''}`, tw ? 30000 : LIVE_CACHE_MS, async () => {
     const prices = await ensurePrices()
-    const tokenIds = assetIdsForToken(filters.token)
+    const tokenIds = assetId != null ? [assetId] : assetIdsForToken(filters.token)
     // Two decoded read models over the same events, each leading its ORDER BY with the
     // request's selective dimension: asset-first when a token is selected, time-first
     // otherwise. Both expose the decoded columns, so no arm reparses args_json.
     const transferTable = tokenIds != null ? 'transfer_activity' : 'transfer_activity_by_time'
     const tokenFilter = assetIdFilterSql('asset_id', tokenIds)
     const postUsdFilter = filters.min != null && filters.unit !== 'token'
+    // One asset's floor is asked in SQL, over that asset's own closes: a high one leaves a
+    // busy asset a page of rows in its whole history. A leg is joined to its close only if
+    // it could clear the floor at all (eventValueCeilingSql) — or is less than a day old,
+    // while the closes around it are still being written.
+    const flooredInSql = postUsdFilter && assetId != null
+    const narrowTo = flooredInSql ? closesNarrowedTo([assetId]) : undefined
     const amountFilter = eventValueFilterSql('asset_id', 'amount', 'block_timestamp',
-      postUsdFilter ? { ...filters, min: undefined, unit: undefined } : filters, prices, 'transfer_price')
+      postUsdFilter && !flooredInSql ? { ...filters, min: undefined, unit: undefined } : filters, prices, 'transfer_price', { narrowTo })
+    const ceiling = flooredInSql ? eventValueCeilingSql([{ assetExpr: 'asset_id', rawAmountExpr: 'amount' }], filters.min!, { narrowTo }) : null
     // A transfer of an NTT asset to its manager is that asset's outbound Wormhole send,
     // and one from a locking manager its inbound release — cross-chain rows, not
     // transfers (see getRecentNttOut/getRecentNttIn, which render exactly the rows this
@@ -4304,7 +4312,7 @@ async function getRecentTransfers(limit: number, from?: string, to?: string, off
       if (!erc20Scope || (tokenIds && !tokenIds.some(id => erc20GlobalScopeHasAsset(erc20Scope, id)))) return []
       const query = `SELECT block_height, toString(block_timestamp) AS ts, event_index, extrinsic_index, 'EVM.Log' AS event_name,
                   from_account AS from_acc, to_account AS to_acc, amount, asset_id
-                FROM (${erc20GlobalCandidateSql(erc20Scope, rawBound, tokenIds)})
+                FROM (${erc20GlobalCandidateSql(erc20Scope, rawBound, tokenIds)}) AS sends
                 ${amountFilter.joinSql}
                 WHERE 1 ${nttExclusion} ${tokenFilter} ${amountFilter.predicateSql}
                 ORDER BY block_height DESC, event_index DESC
@@ -4329,9 +4337,12 @@ async function getRecentTransfers(limit: number, from?: string, to?: string, off
     }
     const runPallet = async (rawBound: string, rawLimit: number): Promise<RawTransferEventRow[]> => {
       const res = await client.query({
-        query: `SELECT block_height, toString(block_timestamp) AS ts, event_index, extrinsic_index, event_name,
+        query: `${ceiling ? `WITH ${ceiling.withSql}` : ''}
+                SELECT block_height, toString(block_timestamp) AS ts, event_index, extrinsic_index, event_name,
                   from_account AS from_acc, to_account AS to_acc, amount, asset_id
-                FROM price_data.${transferTable}
+                FROM ${ceiling ? `(SELECT block_height, block_timestamp, event_index, extrinsic_index, event_name, from_account, to_account, amount, asset_id
+                  FROM price_data.${transferTable}
+                  WHERE ${rawBound} ${tokenFilter} AND (block_timestamp >= now() - INTERVAL 1 DAY OR ${ceiling.predicateSql})) AS legs` : `price_data.${transferTable}`}
                 ${amountFilter.joinSql}
                 WHERE ${rawBound}
                   ${userFilter} ${nttExclusion} ${tokenFilter} ${amountFilter.predicateSql}
@@ -23307,6 +23318,15 @@ export function activityExactValueFiltered(type: string, filters: ValueListFilte
     && (filters.min >= 1_000 || (normalizeActivityTypeKey(type) === 'all' && filters.token != null))
 }
 
+/** A transfer-feed row (getRecentTransfers) as the activity row every feed renders. */
+function transferActivityRow(t: TransferRow): ActivityRow {
+  return {
+    type: 'transfer', blockHeight: t.blockHeight, timestamp: t.timestamp, eventIndex: t.eventIndex, extrinsicIndex: t.extrinsicIndex,
+    who: t.from, to: t.to, asset: t.asset, assetIn: null, assetOut: null, amount: t.amount, amountIn: null, amountOut: null, valueUsd: t.valueUsd,
+    ...(t.erc20Log ? { erc20Log: true as const } : {}), ...(t.erc20Send ? { erc20Send: true as const } : {}),
+  }
+}
+
 /** A trade-feed row (getRecentTrades) as the activity row every feed renders. */
 function tradeActivityRow(t: TradeRow): ActivityRow {
   return {
@@ -23315,6 +23335,45 @@ function tradeActivityRow(t: TradeRow): ActivityRow {
     // The schedule rides along so a DCA row here links to its schedule, as the
     // account, block and asset feeds' rows do.
     dca: t.dca, dcaScheduleId: t.dcaScheduleId, linkBlock: t.linkBlock, linkIndex: t.linkIndex,
+  }
+}
+// The transfer feed's newest rows, at least `want` of them when it holds that many; with
+// `assetId`, that one asset's. Pull only transfer candidates, then resolve semantic
+// ownership by their exact identities: read from the other sources' own newest rows
+// instead, ownership ends where the shortest of them does, and a leg older than that
+// reads as a transfer. Widening those sources alongside a sparse transfer filter made a
+// 25-row page enumerate >100k unrelated rows and could never complete under the
+// ClickHouse result guard.
+async function transferFeedRows(want: number, from: string | undefined, to: string | undefined, filters: ValueListFilters, action?: string, assetId?: number): Promise<ActivityRow[]> {
+  const deferredValueFilter = (filters.min != null && filters.unit !== 'token') || filters.minRevenue != null
+  // One asset's read takes the floor itself: whether a leg is a transfer is decided from
+  // its own extrinsic or block, never from the legs the floor leaves out.
+  const sourceFilters = deferredValueFilter && assetId == null ? { ...filters, min: undefined, unit: undefined } : filters
+  for (let fetchN = Math.max(want * 5, want + 50); ; fetchN = Math.min(fetchN * 4, MAX_ACTIVITY_SOURCE_ROWS)) {
+    const transfers = await getRecentTransfers(fetchN, from, to, 0, true, sourceFilters, assetId)
+    let rows = await suppressDustTransferRows((await suppressTransferCandidates(transfers)).map(transferActivityRow))
+    if (deferredValueFilter && filters.unit !== 'token') await applyHistoricalUsd(rows, activityHistPick)
+    // The dense route reaches here with a narrow date range; no source can express a
+    // revenue floor in SQL, so it is decided on built rows once they carry the figure.
+    if (filters.minRevenue != null) {
+      await applyActivityRevenue(rows)
+      rows = rows.filter(r => revenueFloorPasses(r, filters.minRevenue))
+    }
+    const visibleRows = rows
+      .filter(row => activityRowMatchesFilters(row, filters) && activityRowMatchesAction(row, action))
+      .sort((left, right) => right.blockHeight - left.blockHeight || (right.eventIndex ?? -1) - (left.eventIndex ?? -1))
+    const cutoff = completeActivityPageCutoff(visibleRows, want)
+    const oldest = transfers.reduce<{ blockHeight: number; eventIndex: number } | null>((current, row) => {
+      const candidate = { blockHeight: row.blockHeight, eventIndex: row.eventIndex }
+      return current == null || candidate.blockHeight < current.blockHeight ||
+        (candidate.blockHeight === current.blockHeight && candidate.eventIndex < current.eventIndex)
+        ? candidate : current
+    }, null)
+    const complete = cutoff
+      ? activitySourceCoversCutoff(transfers.length, fetchN, oldest, cutoff)
+      : transfers.length < fetchN
+    if (complete) return visibleRows
+    if (fetchN >= MAX_ACTIVITY_SOURCE_ROWS) throw activityQueryTooBroad()
   }
 }
 async function buildActivityWindow(limit: number, from: string | undefined, to: string | undefined, offset: number, type: string, filters: ValueListFilters, action?: string): Promise<ActivityWindow> {
@@ -23334,11 +23393,6 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
   // it. The merged branch needs no such hand-off: its xcswap source is read whole
   // and the merge's own saturation rule widens it until it covers the page.
   const destinationToken = xcDestinationForToken(filters.token)?.oneClickId
-  const toTransferRow = (t: TransferRow): ActivityRow => ({
-    type: 'transfer', blockHeight: t.blockHeight, timestamp: t.timestamp, eventIndex: t.eventIndex, extrinsicIndex: t.extrinsicIndex,
-    who: t.from, to: t.to, asset: t.asset, assetIn: null, assetOut: null, amount: t.amount, amountIn: null, amountOut: null, valueUsd: t.valueUsd,
-    ...(t.erc20Log ? { erc20Log: true as const } : {}), ...(t.erc20Send ? { erc20Send: true as const } : {}),
-  })
   const toTradeRow = tradeActivityRow
   // Whether the collective (Council / Technical Committee) votes join this
   // window's vote source. Decided on the caller's OWN filters, not on the
@@ -23377,42 +23431,8 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
     // the action pushed into the event names.
     rows = await getRecentIntents(limit, from, to, undefined, offset, filters, undefined, action)
   } else if (type === 'transfer') {
-    // Pull only transfer candidates, then resolve semantic ownership by their
-    // exact identities. Widening the swap/liquidity/XCM/etc. feeds alongside
-    // a sparse transfer filter made a 25-row page enumerate >100k unrelated
-    // rows and could never complete under the ClickHouse result guard.
-    const deferredValueFilter = (filters.min != null && filters.unit !== 'token') || filters.minRevenue != null
-    const sourceFilters = deferredValueFilter ? { ...filters, min: undefined, unit: undefined } : filters
-    for (;;) {
-      const transfers = await getRecentTransfers(fetchN, from, to, 0, true, sourceFilters)
-      const classifiedTransfers = await suppressTransferCandidates(transfers)
-      rows = await suppressDustTransferRows(classifiedTransfers.map(toTransferRow))
-      plumbingApplied = true
-      sourceSaturated = transfers.length >= fetchN
-      if (deferredValueFilter && filters.unit !== 'token') await applyHistoricalUsd(rows, activityHistPick)
-      // The dense route reaches here with a narrow date range; no source can express a
-      // revenue floor in SQL, so it is decided on built rows once they carry the figure.
-      if (filters.minRevenue != null) {
-        await applyActivityRevenue(rows)
-        rows = rows.filter(r => revenueFloorPasses(r, filters.minRevenue))
-      }
-      const visibleRows = rows
-        .filter(row => activityRowMatchesFilters(row, filters) && activityRowMatchesAction(row, action))
-        .sort((left, right) => right.blockHeight - left.blockHeight || (right.eventIndex ?? -1) - (left.eventIndex ?? -1))
-      const cutoff = completeActivityPageCutoff(visibleRows, want)
-      const oldest = transfers.reduce<{ blockHeight: number; eventIndex: number } | null>((current, row) => {
-        const candidate = { blockHeight: row.blockHeight, eventIndex: row.eventIndex }
-        return current == null || candidate.blockHeight < current.blockHeight ||
-          (candidate.blockHeight === current.blockHeight && candidate.eventIndex < current.eventIndex)
-          ? candidate : current
-      }, null)
-      const complete = cutoff
-        ? activitySourceCoversCutoff(transfers.length, fetchN, oldest, cutoff)
-        : transfers.length < fetchN
-      if (complete) break
-      if (fetchN >= MAX_ACTIVITY_SOURCE_ROWS) throw activityQueryTooBroad()
-      fetchN = Math.min(fetchN * 4, MAX_ACTIVITY_SOURCE_ROWS)
-    }
+    rows = await transferFeedRows(want, from, to, filters, action)
+    plumbingApplied = true
   } else if (classified) {
     // Transfers, trades and the merged feed share ONE classification pass so a
     // row never appears in a category the merged feed assigned elsewhere.
@@ -23588,7 +23608,7 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
       }
       const sourceFetchSize = (key: ClassifiedSourceKey): number => sourceValueFiltered ? exactSourceLimits[key] : fetchN
       const allSources: SourcePage[] = [
-        { key: 'transfer', fetchSize: sourceFetchSize('transfer'), rawSize: transfers.length, rows: userTransfers.map(toTransferRow), oldest: oldestOf(transfers) },
+        { key: 'transfer', fetchSize: sourceFetchSize('transfer'), rawSize: transfers.length, rows: userTransfers.map(transferActivityRow), oldest: oldestOf(transfers) },
         { key: 'trade', fetchSize: sourceFetchSize('trade'), rawSize: trades.length, rows: userTrades.map(toTradeRow), oldest: oldestOf(trades) },
         // Failed DCA rows have no executed value and can never pass a minimum.
         { key: 'dca', fetchSize: sourceFetchSize('dca'), rawSize: dcaFailures.length, rows: dcaFailures, oldest: oldestOf(dcaFailures), valueIrrelevant: true },
@@ -25565,7 +25585,7 @@ async function getBlockHookActivity(height: number): Promise<ActivityRow[]> {
     rows.push(built.row)
   }
 
-  // Extrinsic-less transfers — same shape as toTransferRow in getRecentActivity,
+  // Extrinsic-less transfers — same shape as transferActivityRow in getRecentActivity,
   // collapsed across event names by the shared dedupeTransferEvents helper (the
   // same one getExtrinsicActivity uses for its per-extrinsic transfer legs).
   const transferEvents = dedupeTransferEvents(
@@ -26124,10 +26144,17 @@ async function getAssetActivityUnmarked(assetId: number, type = 'all', limit = 4
 
 async function assetActivityPage(assetId: number, type = 'all', limit = 40, offset = 0, action?: string, filters: ValueListFilters = {}, from?: string, to?: string): Promise<ActivityRow[]> {
   const tw = timeWindow(from, to)
+  const buildRows = (want: number, above?: AssetPageAbove): Promise<ActivityRow[]> => type === 'transfer'
+    ? assetTransferRows(assetId, want, action, filters, from, to, above)
+    : assetActivityRows(assetId, type, want, action, filters, from, to, above)
   const key = `explorer:asset-activity:${assetId}:${type}:${limit}:${offset}:${action ?? ''}:${filterKey(filters)}:${from ?? ''}:${to ?? ''}`
   if (!tw && assetPageHoldable(filters)) {
     const swapFloor = assetPageSwapFloorApplies(type, action, filters) ? (want: number) => assetSwapLegFloor(assetId, want) : undefined
-    if (offset === 0) return heldAssetFirstPage(key, limit, above => assetActivityRows(assetId, type, limit, action, filters, from, to, above), swapFloor)
+    // The transfer read steps back range by range itself (getRecentTransfers), so its whole
+    // build is one read; every other tab's looks for the narrowest window first.
+    const whole = (want: number, head: number) => type === 'transfer' ? buildRows(want)
+      : recentWindowFirst(head, want, above => buildRows(want, above), swapFloor)
+    if (offset === 0) return heldAssetFirstPage(key, limit, above => buildRows(limit, above), head => whole(limit, head))
     // A later page is built whole at the current head, and that build's own first rows
     // become the held first page of the same size — so the page a reader steps from and
     // the page it steps to come from one build and meet without overlap or gap, whatever
@@ -26135,17 +26162,26 @@ async function assetActivityPage(assetId: number, type = 'all', limit = 40, offs
     const head = await indexedRawHead()
     const firstKey = `explorer:asset-activity:${assetId}:${type}:${limit}:0:${action ?? ''}:${filterKey(filters)}:${from ?? ''}:${to ?? ''}`
     return cached(`${key}:h${head}`, 8000, async () => {
-      const rows = await recentWindowFirst(head, offset + limit, above => assetActivityRows(assetId, type, offset + limit, action, filters, from, to, above), swapFloor)
+      const rows = await whole(offset + limit, head)
       holdAssetFirstPage(firstKey, { head, fullAt: Date.now(), rows: rows.slice(0, limit), short: rows.length < limit })
       return enrichAssetActivityPage(rows.slice(offset, offset + limit))
     })
   }
   return cached(key, tw ? 30000 : 8000, async () => {
-    const build = (above?: AssetPageAbove) => assetActivityRows(assetId, type, offset + limit, action, filters, from, to, above)
+    const build = (above?: AssetPageAbove) => buildRows(offset + limit, above)
     const rows = assetTradeFloorApplies(type, action, filters) ? await flooredAssetTradeRows(assetId, type, offset + limit, action, filters, from, to)
-      : tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)
+      : tw || type === 'transfer' ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)
     return enrichAssetActivityPage(rows.slice(offset, offset + limit))
   })
+}
+
+// The asset's transfers, by the transfer feed's own rule and read (transferFeedRows).
+// The page's asset is fixed, so its token filter means nothing here; nor is a revenue
+// floor asked of an asset page's rows.
+async function assetTransferRows(assetId: number, want: number, action: string | undefined, filters: ValueListFilters, from?: string, to?: string, above?: AssetPageAbove): Promise<ActivityRow[]> {
+  const rows = await transferFeedRows(want, above ? `${above.day} 00:00:00#${above.block + 1}` : from, above ? undefined : to,
+    { ...filters, token: undefined, minRevenue: undefined }, action, assetId)
+  return rows.map(row => ({ ...row, linkBlock: row.blockHeight, linkIndex: row.extrinsicIndex }))
 }
 
 // A read above a block, stated as the block and the day it was produced in. No row above
@@ -26333,29 +26369,28 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   // and a busy asset's swaps filling their window read as this page being too broad.
   const intentOnly = isIntentOnlyTradeRequest(type, action)
   const xcswapOnly = isXcswapOnlyTradeRequest(type, action)
-  const wantTransfers = type === 'all' || type === 'transfer'
-  // Classification context: the Transfers view must exclude trade/staking/MM
-  // legs, and Trades must yield share-routed legs to Liquidity — so those
-  // categories are fetched whenever their exclusion sets are needed.
-  const wantTrades = !intentOnly && !xcswapOnly && (type === 'all' || type === 'trade' || wantTransfers)
+  // Classification context: Trades must yield share-routed legs to Liquidity, so that
+  // category is fetched whenever its exclusion set is needed. The Transfers tab is
+  // assetTransferRows'.
+  const wantTrades = !intentOnly && !xcswapOnly && (type === 'all' || type === 'trade')
   const wantLiquidity = type === 'all' || type === 'liquidity' || wantTrades
-  const wantXcm = type === 'all' || type === 'xcm' || wantTransfers
-  const wantMm = type === 'all' || type === 'mm' || wantTransfers
-  // otc folds under the trade chip/type — fetch it whenever trade is (wantTrades
-  // already implies wantTransfers), plus its own `type=otc` request.
+  const wantXcm = type === 'all' || type === 'xcm'
+  const wantMm = type === 'all' || type === 'mm'
+  // otc folds under the trade chip/type — fetch it whenever trade is, plus its own
+  // `type=otc` request.
   const wantOtc = type === 'all' || type === 'otc' || wantTrades
-  const wantStaking = type === 'all' || type === 'staking' || wantTransfers
-  const wantBonds = type === 'all' || type === 'bond' || wantTransfers
-  const wantStrategies = strategyTypesFor(wantTransfers ? 'all' : type)
+  const wantStaking = type === 'all' || type === 'staking'
+  const wantBonds = type === 'all' || type === 'bond'
+  const wantStrategies = strategyTypesFor(type)
   // intent folds under the trade chip/type like otc — fetched whenever trade is,
   // plus its own `type=intent` request and the Trade tab's intent actions.
   const wantIntents = !xcswapOnly && (type === 'all' || type === 'intent' || wantTrades || intentOnly)
   // A cross-chain swap is a swap, so it joins the trade family like intents do —
   // and it leaves the chain, so it is a Cross-chain row too.
   const wantXcswaps = xcswapOnly || type === 'all' || type === 'xcswap' || type === 'xcm' || wantTrades
-  const wantVotes = (type === 'all' || type === 'vote' || wantTransfers) && assetId === 0
+  const wantVotes = (type === 'all' || type === 'vote') && assetId === 0
 
-  const transfersP: Promise<ActivityRow[]> = wantTransfers ? (async () => {
+  const transfersP: Promise<ActivityRow[]> = type === 'all' ? (async () => {
     const transferValueFilter = eventValueFilterSql('{assetId:UInt32}', 'amount', 'block_timestamp', queryFilters, prices, 'asset_transfer_price')
     // The asset's Wormhole sends and locking releases are its cross-chain rows
     // (nttInP/nttOutP), not its transfers — same predicate both sides, so a leg is
@@ -26840,7 +26875,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   // Direct HSM trades with the asset on either side.
   const hsmTradesP: Promise<ActivityRow[]> = wantTrades ? getRecentHsmTrades(fetchN, sourceFrom, sourceTo, 0, queryFilters, { assetId }).then(aboveRows) : Promise.resolve([])
   const v3LiquidityP: Promise<ActivityRow[]> = wantLiquidity ? getRecentV3Rows('liquidity', fetchN, sourceFrom, sourceTo, 0, queryFilters, { assetId, action: type === 'liquidity' ? action : undefined }).then(aboveRows) : Promise.resolve([])
-  const rewardsP: Promise<ActivityRow[]> = (type === 'all' || type === 'transfer' || type === 'liquidity' || type === 'mm')
+  const rewardsP: Promise<ActivityRow[]> = (type === 'all' || type === 'liquidity' || type === 'mm')
     ? getRecentRewardClaims(fetchN, sourceFrom, sourceTo, undefined, [assetId], undefined, undefined, fixedAssetFilters).then(aboveRows)
     : Promise.resolve([])
   // Votes reach an asset feed only for HDX (`wantVotes` requires assetId 0),
@@ -26887,8 +26922,7 @@ async function assetActivityRows(assetId: number, type: string, want: number, ac
   rows = rows.filter(r => activityRowMatchesFilters(r, { ...filters, token: undefined }))
   rows.sort(compareActivityRowsNewestFirst)
   const saturationSources = type === 'all' ? [transfers, trades, dcaFailures, rewards, liquidity, staking, bonds, strategies, intents, xcswaps, votes, xcm, xcmIn, xcmOutRemote, xcmExecuted, nttOut, nttIn, mm, otc, v3Trades, v3Liquidity, hsmTrades]
-    : type === 'transfer' ? [transfers]
-      : type === 'trade' ? [trades, dcaFailures, otc, intents, v3Trades, hsmTrades]
+    : type === 'trade' ? [trades, dcaFailures, otc, intents, v3Trades, hsmTrades]
         : type === 'liquidity' ? [liquidity, rewards, v3Liquidity]
           : type === 'mm' ? [mm, rewards]
             : type === 'otc' ? [otc]
@@ -26964,18 +26998,18 @@ export function assetPageHoldable(filters: ValueListFilters): boolean {
   return filters.min == null && filters.minRevenue == null && filters.identity == null && !filters.viewerTagged?.size
 }
 
-async function heldAssetFirstPage(key: string, limit: number, build: (above?: AssetPageAbove) => Promise<ActivityRow[]>, swapFloor?: AssetPageFloor): Promise<ActivityRow[]> {
+async function heldAssetFirstPage(key: string, limit: number, build: (above: AssetPageAbove) => Promise<ActivityRow[]>, whole: (head: number) => Promise<ActivityRow[]>): Promise<ActivityRow[]> {
   const head = await indexedRawHead()
   const flightKey = `${key}:${head}`
   let flight = heldAssetPageFlights.get(flightKey)
   if (!flight) {
-    flight = heldAssetPageRows(key, limit, head, build, swapFloor).finally(() => heldAssetPageFlights.delete(flightKey))
+    flight = heldAssetPageRows(key, limit, head, build, whole).finally(() => heldAssetPageFlights.delete(flightKey))
     heldAssetPageFlights.set(flightKey, flight)
   }
   return enrichAssetActivityPage((await flight).slice(0, limit))
 }
 
-async function heldAssetPageRows(key: string, limit: number, head: number, build: (above?: AssetPageAbove) => Promise<ActivityRow[]>, swapFloor?: AssetPageFloor): Promise<ActivityRow[]> {
+async function heldAssetPageRows(key: string, limit: number, head: number, build: (above: AssetPageAbove) => Promise<ActivityRow[]>, whole: (head: number) => Promise<ActivityRow[]>): Promise<ActivityRow[]> {
   const held = heldAssetPages.get(key)
   // A head no newer than the held page's (a request that read the head just before
   // a build for a later one landed) is answered by the held page.
@@ -27004,7 +27038,7 @@ async function heldAssetPageRows(key: string, limit: number, head: number, build
     }
   }
   if (!next) {
-    const rows = (await recentWindowFirst(head, limit, build, swapFloor)).slice(0, limit)
+    const rows = (await whole(head)).slice(0, limit)
     next = { head, fullAt: now, rows, short: rows.length < limit }
   }
   holdAssetFirstPage(key, next)

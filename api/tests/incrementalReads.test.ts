@@ -280,10 +280,11 @@ describe('asset feed recent window first', () => {
   })
 
   it('serves the first page, later pages and undated filtered pages, never a dated window', () => {
-    expect(body(explorerService, 'async function heldAssetPageRows(')).toContain('await recentWindowFirst(head, limit, build, swapFloor)')
+    expect(body(explorerService, 'async function heldAssetPageRows(')).toContain('const rows = (await whole(head)).slice(0, limit)')
     const page = body(explorerService, 'async function assetActivityPage(')
-    expect(page).toContain('await recentWindowFirst(head, offset + limit, above => assetActivityRows(')
-    expect(page).toContain(': tw ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)')
+    expect(page).toContain('recentWindowFirst(head, want, above => buildRows(want, above), swapFloor)')
+    expect(page).toContain('const rows = await whole(offset + limit, head)')
+    expect(page).toContain(": tw || type === 'transfer' ? await build() : await recentWindowFirst(await indexedRawHead(), offset + limit, build)")
   })
 })
 
