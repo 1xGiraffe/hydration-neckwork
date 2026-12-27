@@ -135,7 +135,15 @@ describe('money-market current-state readers', () => {
   // the account-first twin like the history buckets do.
   it('leaves only the read a per-key projection cannot serve', () => {
     expect(explorerService.match(/FROM price_data\.raw_money_market_positions/g)).toHaveLength(1)
-    expect(explorerService.match(/\$\{moneyMarketPositionOrderSql\(\)\}/g)).toHaveLength(11)
+    // The fallback's seven columns, and the one argMax both history reads take their amounts from.
+    expect(explorerService.match(/\$\{moneyMarketPositionOrderSql\(\)\}/g)).toHaveLength(8)
+    expect(explorerService).toContain('const newestAmounts = `argMax((total_collateral_base, total_debt_base), ${moneyMarketPositionOrderSql()})`\n')
+    // Which amount is which, and the scale of each, is stated nowhere else.
+    expect(explorerService).toContain([
+      'const newestPosition = `toFloat64(tupleElement(${newestAmounts}, 1)) / 1e8 AS collat,',
+      '              toFloat64(tupleElement(${newestAmounts}, 2)) / 1e8 AS debt`\n',
+    ].join('\n'))
+    expect(explorerService.match(/^ +\$\{newestPosition\}$/gm)).toHaveLength(2)
   })
 
   // Fields come out of the state by name, so no reader can pair one

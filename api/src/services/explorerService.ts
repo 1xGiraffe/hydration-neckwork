@@ -27682,12 +27682,15 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // account_money_market_position_history, raw_money_market_positions reordered
   // account-first: the raw table is ordered by block, so an account's predicate there
   // reads every account's rows. Its pool_address is stored lowercased and compared bare,
-  // which keeps the second key column usable.
+  // which keeps the second key column usable. Both amounts ride in one argMax, so its
+  // order key is built once per row.
+  const newestAmounts = `argMax((total_collateral_base, total_debt_base), ${moneyMarketPositionOrderSql()})`
+  const newestPosition = `toFloat64(tupleElement(${newestAmounts}, 1)) / 1e8 AS collat,
+              toFloat64(tupleElement(${newestAmounts}, 2)) / 1e8 AS debt`
   const positionReads = ahead(client.query({
     query: `SELECT account_id, pool_address AS pool,
               ${bk.ofHeight('block_height')} AS b,
-              argMax(toFloat64(total_collateral_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS collat,
-              argMax(toFloat64(total_debt_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS debt
+              ${newestPosition}
             FROM price_data.account_money_market_position_history
             WHERE account_id IN (${list}) AND block_height >= ${rng.minb} AND block_height <= ${rng.maxb}
               AND pool_address IN (${configuredMmPoolsSql()})
@@ -27696,8 +27699,7 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   }))
   const carryReads = ahead(client.query({
     query: `SELECT account_id, pool_address AS pool,
-              argMax(toFloat64(total_collateral_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS collat,
-              argMax(toFloat64(total_debt_base), ${moneyMarketPositionOrderSql()}) / 1e8 AS debt
+              ${newestPosition}
             FROM price_data.account_money_market_position_history
             WHERE account_id IN (${list}) AND block_height < ${rng.minb}
               AND pool_address IN (${configuredMmPoolsSql()})
