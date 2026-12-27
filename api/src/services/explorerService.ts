@@ -11495,10 +11495,24 @@ function liquidationVolumeCtes(accountFilter = ''): string {
             ),
             ${historicalVolumeSql('liquidation_legs', 'liquidation_volume_raw')}`
 }
+// Whether any of `list` was ever liquidated: a key-prefix read of the table every leg of
+// liquidationVolumeCtes comes from.
+async function scopeHasLiquidations(list: string): Promise<boolean> {
+  const res = await client.query({
+    query: `SELECT 1 AS found FROM price_data.money_market_liquidation_calls
+            WHERE account_id IN (${list})
+            LIMIT 1`,
+    format: 'JSONEachRow',
+  })
+  return (await res.json<{ found: number }>()).length > 0
+}
 async function liquidationVolumeByAccount(accounts: string[]): Promise<Map<string, number>> {
   const safe = [...new Set(accounts.map(a => a.toLowerCase()).filter(a => ACCOUNT_RE.test(a)))]
   if (!safe.length) return new Map()
   const list = sqlAccountList(safe)
+  // Most accounts have no liquidation, and without a leg the sum below has no row: the
+  // closes it would fold to value none are not read.
+  if (!await scopeHasLiquidations(list)) return new Map()
   const res = await client.query({
     query: `
       WITH

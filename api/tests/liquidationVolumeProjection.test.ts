@@ -29,10 +29,11 @@ function functionBody(name: string): string {
 // it, which is how two earlier guards in this repo degraded to asserting nothing.
 describe('liquidation volume reads the LiquidationCall projection', () => {
   it('builds its legs from the projection, at the one site that has legs', () => {
-    // Two readers of the projection: the account/tag volume builder below, and the
+    // Two readers of the projection's legs: the account/tag volume builder below, and the
     // asset detail page's daily seizure history (its own describe block). No third
-    // reader may appear without deciding which of them it belongs with.
-    expect(occurrences(explorerService, 'FROM price_data.money_market_liquidation_calls')).toBe(2)
+    // reader may appear without deciding which of them it belongs with. The remaining
+    // site only asks whether an account set has a leg at all (scopeHasLiquidations).
+    expect(occurrences(explorerService, 'FROM price_data.money_market_liquidation_calls')).toBe(3)
     expect(functionBody('liquidationVolumeCtes')).toContain('FROM price_data.money_market_liquidation_calls FINAL')
     // The definition plus the two callers: the account/tag volume query and the
     // accounts-directory `sort=liquidation` CTE. One builder, so the account page, both
@@ -41,6 +42,18 @@ describe('liquidation volume reads the LiquidationCall projection', () => {
     // cites this builder's rationale) can't pass for a fourth call site.
     expect(occurrences(explorerService, 'liquidationVolumeCtes(')).toBe(3)
     expect(functionBody('liquidationVolumeByAccount')).toContain('${liquidationVolumeCtes(list)}')
+  })
+
+  // Valuing legs folds the closes of every asset, which an account set without a leg has
+  // no use for: its sum has no row. The question is asked of the same accounts on the
+  // same column, and unfiltered otherwise, so it can only ever be true too often.
+  it('asks first whether the accounts have a leg, by the legs\' own account filter', () => {
+    const probe = functionBody('scopeHasLiquidations')
+    expect(probe).toContain('WHERE account_id IN (${list})\n            LIMIT 1`')
+    const body = functionBody('liquidationVolumeByAccount')
+    const skip = body.indexOf('if (!await scopeHasLiquidations(list)) return new Map()')
+    expect(skip).toBeGreaterThan(-1)
+    expect(skip).toBeLessThan(body.indexOf('${liquidationVolumeCtes(list)}'))
   })
 
   // Unlike the set-semantic dust/liquidation-extrinsic projections, this one is summed,
