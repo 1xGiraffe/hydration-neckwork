@@ -44,6 +44,7 @@ import { captureLmFarmEntries, entryEventsFromRawEvents } from './lmFarmEntries.
 import { accountStateBalanceCandidates, accountStateTargets, captureAccountState, type AccountStateRuntime } from './accountState.js'
 import { synthesizeNestedCallRows, type EvmExecution, type RuntimeCallDecoder } from './nestedCalls.js'
 import { createClickHouseClient } from '../db/client.js'
+import { sideBySide } from '../util/collections.js'
 import { minutesFromEnvironment } from '../util/env.js'
 import { isMvSnapshotGridHeight, retainsSnapshotAtHeight, snapshotEveryNBlocksFromEnvironment } from './snapshotCadence.js'
 import { takeHeadPollCounts } from '../rpc/finalityBeat.js'
@@ -764,7 +765,8 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
       // health factor moved with no event of their own — getUserAccountData AS
       // OBSERVED at this block, one read per (pool, user), never a computed value —
       // and the collateral bitmap of every user whose bit the block can have moved.
-      if (mmTriggers != null && mmObservation != null) {
+      const runMoneyMarketTriggers = async (): Promise<void> => {
+        if (mmTriggers == null || mmObservation == null) return
         const phase = mmTriggers
         trackOpenPositions(openPositions, moneyMarket.positions)
         const observation = await mmObservation
@@ -786,152 +788,164 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
         }
       }
 
-      // Force the scan when this block carries an asset-registry event: the raw
-      // pipeline sees every event, and the snapshot payload written for this and
-      // every following block must carry the post-change registry (a rename that
-      // waits for the periodic scan bakes the OLD name into ~100 minutes of
-      // snapshot payloads, which replay/backfill then treats as era truth).
-      const changedAssets = await tracePhase(blockHeight, 'asset_registry', () => registry.maybeSnapshot(blockHeight, block.header, { force: hasAssetRegistryMetadataEvent(block.events) }))
-      if (changedAssets.length > 0) await atokenReserves.refresh()
-      const atokenEquivalences = registry.getAtokenEquivalences(atokenReserves.underlyings)
-      const lpEquivalences = registry.getLpAliases(atokenReserves.underlyings)
-      updateErc20Registry(registry.getErc20Contracts(), registry.getReserveAtokenIds(atokenReserves.underlyings), atokenReserves.reserves)
+      const capturePools = async (): Promise<void> => {
+        // Force the scan when this block carries an asset-registry event: the raw
+        // pipeline sees every event, and the snapshot payload written for this and
+        // every following block must carry the post-change registry (a rename that
+        // waits for the periodic scan bakes the OLD name into ~100 minutes of
+        // snapshot payloads, which replay/backfill then treats as era truth).
+        const changedAssets = await tracePhase(blockHeight, 'asset_registry', () => registry.maybeSnapshot(blockHeight, block.header, { force: hasAssetRegistryMetadataEvent(block.events) }))
+        if (changedAssets.length > 0) await atokenReserves.refresh()
+        const atokenEquivalences = registry.getAtokenEquivalences(atokenReserves.underlyings)
+        const lpEquivalences = registry.getLpAliases(atokenReserves.underlyings)
+        updateErc20Registry(registry.getErc20Contracts(), registry.getReserveAtokenIds(atokenReserves.underlyings), atokenReserves.reserves)
 
-      const compositionChanges = compositionCache.processEvents(block.events)
-      const refreshFamilies = new Set<PoolFamily>()
-      if (compositionChanges.omnipoolChanged) refreshFamilies.add('omnipool')
-      if (compositionChanges.xykChanged) refreshFamilies.add('xyk')
-      if (compositionChanges.stableswapChanged) refreshFamilies.add('stableswap')
-      // A pool-history grid height is always read whole: the reused state carries
-      // what the last refresh saw, and some fields move every block with no event —
-      // an aToken leg accrues its reserve's interest, a stableswap ramp steps its
-      // amplification — so a reused grid row would sample the refresh block's values
-      // into the history tables, not this block's. One full read per grid step.
-      let forceAllPoolFamilies = currentState == null || specChanged || upgradeMigrationPending || isMvSnapshotGridHeight(blockHeight)
-      upgradeMigrationPending = specChanged
+        const compositionChanges = compositionCache.processEvents(block.events)
+        const refreshFamilies = new Set<PoolFamily>()
+        if (compositionChanges.omnipoolChanged) refreshFamilies.add('omnipool')
+        if (compositionChanges.xykChanged) refreshFamilies.add('xyk')
+        if (compositionChanges.stableswapChanged) refreshFamilies.add('stableswap')
+        // A pool-history grid height is always read whole: the reused state carries
+        // what the last refresh saw, and some fields move every block with no event —
+        // an aToken leg accrues its reserve's interest, a stableswap ramp steps its
+        // amplification — so a reused grid row would sample the refresh block's values
+        // into the history tables, not this block's. One full read per grid step.
+        let forceAllPoolFamilies = currentState == null || specChanged || upgradeMigrationPending || isMvSnapshotGridHeight(blockHeight)
+        upgradeMigrationPending = specChanged
 
-      const hasSetStorageAffectingPools = detectPoolAffectingSetStorage(block.calls)
-      if (hasSetStorageAffectingPools) {
-        console.warn(`[Raw][SetStorage] Pool-affecting System.set_storage detected at block ${blockHeight}`)
-        compositionCache.invalidateAll()
-        forceAllPoolFamilies = true
-      }
-
-      const [omnipoolAssetIds, xykPoolEntries, stableswapPoolEntries] = await tracePhase(
-        blockHeight,
-        'pool_composition',
-        () => Promise.all([
-          compositionCache.getOmnipoolAssets(block.header),
-          compositionCache.getXYKPools(block.header),
-          compositionCache.getStableswapPools(block.header),
-        ]),
-      )
-
-      const omnipoolPoolAccount = getOmnipoolAccount()
-      const xykPoolAccounts = new Set<string>()
-      const stableswapPoolAccounts = new Set<string>()
-      const stableswapShareIds = new Set<number>()
-      const poolAccounts = new Set<string>([omnipoolPoolAccount])
-      if (xykPoolEntries != null) {
-        for (const pool of xykPoolEntries) {
-          xykPoolAccounts.add(pool.poolAccount)
-          poolAccounts.add(pool.poolAccount)
+        const hasSetStorageAffectingPools = detectPoolAffectingSetStorage(block.calls)
+        if (hasSetStorageAffectingPools) {
+          console.warn(`[Raw][SetStorage] Pool-affecting System.set_storage detected at block ${blockHeight}`)
+          compositionCache.invalidateAll()
+          forceAllPoolFamilies = true
         }
-      }
-      if (stableswapPoolEntries != null) {
-        for (const pool of stableswapPoolEntries) {
-          const account = getStableswapPoolAccount(pool.poolId)
-          stableswapPoolAccounts.add(account)
-          stableswapShareIds.add(pool.poolId)
-          poolAccounts.add(account)
-        }
-      }
 
-      for (const event of block.events) {
-        for (const account of eventAccounts(event)) {
-          if (account === omnipoolPoolAccount) {
-            refreshFamilies.add('omnipool')
-          } else if (xykPoolAccounts.has(account)) {
-            refreshFamilies.add('xyk')
-          } else if (stableswapPoolAccounts.has(account)) {
-            refreshFamilies.add('stableswap')
-          } else if (poolAccounts.has(account)) {
-            forceAllPoolFamilies = true
+        const [omnipoolAssetIds, xykPoolEntries, stableswapPoolEntries] = await tracePhase(
+          blockHeight,
+          'pool_composition',
+          () => Promise.all([
+            compositionCache.getOmnipoolAssets(block.header),
+            compositionCache.getXYKPools(block.header),
+            compositionCache.getStableswapPools(block.header),
+          ]),
+        )
+
+        const omnipoolPoolAccount = getOmnipoolAccount()
+        const xykPoolAccounts = new Set<string>()
+        const stableswapPoolAccounts = new Set<string>()
+        const stableswapShareIds = new Set<number>()
+        const poolAccounts = new Set<string>([omnipoolPoolAccount])
+        if (xykPoolEntries != null) {
+          for (const pool of xykPoolEntries) {
+            xykPoolAccounts.add(pool.poolAccount)
+            poolAccounts.add(pool.poolAccount)
           }
         }
-        const currencyId = eventCurrencyId(event)
-        if (currencyId != null && stableswapShareIds.has(currencyId)) refreshFamilies.add('stableswap')
-        const palletFamily = poolPalletEventFamily(event)
-        if (palletFamily != null) refreshFamilies.add(palletFamily)
-        addSwapFamilies(event, specVersion, refreshFamilies, () => {
-          forceAllPoolFamilies = true
-        })
+        if (stableswapPoolEntries != null) {
+          for (const pool of stableswapPoolEntries) {
+            const account = getStableswapPoolAccount(pool.poolId)
+            stableswapPoolAccounts.add(account)
+            stableswapShareIds.add(pool.poolId)
+            poolAccounts.add(account)
+          }
+        }
+
+        for (const event of block.events) {
+          for (const account of eventAccounts(event)) {
+            if (account === omnipoolPoolAccount) {
+              refreshFamilies.add('omnipool')
+            } else if (xykPoolAccounts.has(account)) {
+              refreshFamilies.add('xyk')
+            } else if (stableswapPoolAccounts.has(account)) {
+              refreshFamilies.add('stableswap')
+            } else if (poolAccounts.has(account)) {
+              forceAllPoolFamilies = true
+            }
+          }
+          const currencyId = eventCurrencyId(event)
+          if (currencyId != null && stableswapShareIds.has(currencyId)) refreshFamilies.add('stableswap')
+          const palletFamily = poolPalletEventFamily(event)
+          if (palletFamily != null) refreshFamilies.add(palletFamily)
+          addSwapFamilies(event, specVersion, refreshFamilies, () => {
+            forceAllPoolFamilies = true
+          })
+        }
+
+        const refreshOmnipool = forceAllPoolFamilies || refreshFamilies.has('omnipool')
+        const refreshXyk = forceAllPoolFamilies || refreshFamilies.has('xyk')
+        const refreshStableswap = forceAllPoolFamilies || refreshFamilies.has('stableswap')
+        const poolsNeedRefresh = refreshOmnipool || refreshXyk || refreshStableswap
+
+        if (poolsNeedRefresh) {
+          const [omnipoolAssets, xykPools, stableswapPools] = await Promise.all([
+            refreshOmnipool && omnipoolAssetIds != null
+              ? traceSnapshotRead(blockHeight, `omnipool assets=${omnipoolAssetIds.length}`, () => readOmnipoolState(block.header, omnipoolAssetIds))
+              : Promise.resolve(currentState?.omnipool_assets ?? []),
+            refreshXyk && xykPoolEntries != null
+              ? traceSnapshotRead(blockHeight, `xyk pools=${xykPoolEntries.length}`, () => readXYKState(block.header, xykPoolEntries))
+              : Promise.resolve(currentState?.xyk_pools ?? []),
+            refreshStableswap && stableswapPoolEntries != null
+              ? traceSnapshotRead(blockHeight, `stableswap pools=${stableswapPoolEntries.length}`, () => readStableswapState(block.header, stableswapPoolEntries))
+              : Promise.resolve(currentState?.stableswap_pools ?? []),
+          ])
+
+          currentState = buildSnapshotState({
+            assets: registry.getAssetsMetadata(),
+            atokenEquivalences,
+            lpEquivalences,
+            omnipoolAssets,
+            xykPools,
+            stableswapPools,
+          })
+          snapshotsRefreshed++
+        } else if (changedAssets.length > 0 && currentState != null) {
+          currentState = {
+            ...currentState,
+            assets: registry.getAssetsMetadata(),
+            atoken_equivalences: [...atokenEquivalences].sort((a, b) => a[0] - b[0] || a[1] - b[1]),
+            lp_equivalences: [...lpEquivalences].sort((a, b) => a[0] - b[0] || a[1] - b[1]),
+          }
+        } else {
+          snapshotsReused++
+        }
+
+        if (currentState == null) {
+          throw new Error(`Snapshot state not initialized at block ${blockHeight}`)
+        }
+
+        // A reused family still moves every block where its value is a function of
+        // time: Erc20 (aToken) legs accrue interest, a stableswap ramp steps its
+        // amplification. Restate those fields for this block (one batched EVM read).
+        const reusedFamilies = { omnipool: !refreshOmnipool, xyk: !refreshXyk, stableswap: !refreshStableswap }
+        if (reusedFamilies.omnipool || reusedFamilies.xyk || reusedFamilies.stableswap) {
+          const state = currentState
+          const accrued = await tracePhase(blockHeight, 'pool_accrual', () => refreshAccruingPoolFields(block.header, state, reusedFamilies))
+          if (accrued.omnipool_assets !== state.omnipool_assets || accrued.xyk_pools !== state.xyk_pools || accrued.stableswap_pools !== state.stableswap_pools) {
+            currentState = { ...state, ...accrued }
+          }
+        }
+
+        // The ~273 KB payload is built and stored per block by default. Under a
+        // thinned cadence the serialization is skipped too, not just the row — the
+        // JSON is the cost, and `currentState` (which the next block reuses) is
+        // maintained above regardless of whether this height is written out.
+        if (retainsSnapshotAtHeight(blockHeight, snapshotEveryNBlocks)) {
+          const payload = buildSnapshotPayload(block.header, currentState)
+          const payloadJson = toJsonString(payload)
+          ctx.store.addSnapshots([
+            serializeSnapshot(payloadJson, block.header, ingestSource),
+          ])
+        }
       }
 
-      const refreshOmnipool = forceAllPoolFamilies || refreshFamilies.has('omnipool')
-      const refreshXyk = forceAllPoolFamilies || refreshFamilies.has('xyk')
-      const refreshStableswap = forceAllPoolFamilies || refreshFamilies.has('stableswap')
-      const poolsNeedRefresh = refreshOmnipool || refreshXyk || refreshStableswap
-
-      if (poolsNeedRefresh) {
-        const [omnipoolAssets, xykPools, stableswapPools] = await Promise.all([
-          refreshOmnipool && omnipoolAssetIds != null
-            ? traceSnapshotRead(blockHeight, `omnipool assets=${omnipoolAssetIds.length}`, () => readOmnipoolState(block.header, omnipoolAssetIds))
-            : Promise.resolve(currentState?.omnipool_assets ?? []),
-          refreshXyk && xykPoolEntries != null
-            ? traceSnapshotRead(blockHeight, `xyk pools=${xykPoolEntries.length}`, () => readXYKState(block.header, xykPoolEntries))
-            : Promise.resolve(currentState?.xyk_pools ?? []),
-          refreshStableswap && stableswapPoolEntries != null
-            ? traceSnapshotRead(blockHeight, `stableswap pools=${stableswapPoolEntries.length}`, () => readStableswapState(block.header, stableswapPoolEntries))
-            : Promise.resolve(currentState?.stableswap_pools ?? []),
-        ])
-
-        currentState = buildSnapshotState({
-          assets: registry.getAssetsMetadata(),
-          atokenEquivalences,
-          lpEquivalences,
-          omnipoolAssets,
-          xykPools,
-          stableswapPools,
-        })
-        snapshotsRefreshed++
-      } else if (changedAssets.length > 0 && currentState != null) {
-        currentState = {
-          ...currentState,
-          assets: registry.getAssetsMetadata(),
-          atoken_equivalences: [...atokenEquivalences].sort((a, b) => a[0] - b[0] || a[1] - b[1]),
-          lp_equivalences: [...lpEquivalences].sort((a, b) => a[0] - b[0] || a[1] - b[1]),
-        }
+      // Neither needs anything of the other: the triggers read contracts through eth_call and
+      // keep the open positions; the pools keep the registry, the composition cache and the
+      // snapshot state. The follower's shared queue bounds the requests of both together.
+      if (boundedRange == null) {
+        await sideBySide(runMoneyMarketTriggers, capturePools)
       } else {
-        snapshotsReused++
-      }
-
-      if (currentState == null) {
-        throw new Error(`Snapshot state not initialized at block ${blockHeight}`)
-      }
-
-      // A reused family still moves every block where its value is a function of
-      // time: Erc20 (aToken) legs accrue interest, a stableswap ramp steps its
-      // amplification. Restate those fields for this block (one batched EVM read).
-      const reusedFamilies = { omnipool: !refreshOmnipool, xyk: !refreshXyk, stableswap: !refreshStableswap }
-      if (reusedFamilies.omnipool || reusedFamilies.xyk || reusedFamilies.stableswap) {
-        const state = currentState
-        const accrued = await tracePhase(blockHeight, 'pool_accrual', () => refreshAccruingPoolFields(block.header, state, reusedFamilies))
-        if (accrued.omnipool_assets !== state.omnipool_assets || accrued.xyk_pools !== state.xyk_pools || accrued.stableswap_pools !== state.stableswap_pools) {
-          currentState = { ...state, ...accrued }
-        }
-      }
-
-      // The ~273 KB payload is built and stored per block by default. Under a
-      // thinned cadence the serialization is skipped too, not just the row — the
-      // JSON is the cost, and `currentState` (which the next block reuses) is
-      // maintained above regardless of whether this height is written out.
-      if (retainsSnapshotAtHeight(blockHeight, snapshotEveryNBlocks)) {
-        const payload = buildSnapshotPayload(block.header, currentState)
-        const payloadJson = toJsonString(payload)
-        ctx.store.addSnapshots([
-          serializeSnapshot(payloadJson, block.header, ingestSource),
-        ])
+        await runMoneyMarketTriggers()
+        await capturePools()
       }
 
       blocksProcessed++

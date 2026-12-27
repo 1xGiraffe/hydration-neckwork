@@ -352,6 +352,12 @@ describe('the raw indexer wiring', () => {
     expect(ahead).toContain('boundedRange == null && ctx.isHead')
   })
 
+  it('reads the pools beside the trigger phase on the follower, after it on a range worker', () => {
+    const lanes = indexer.indexOf('await sideBySide(runMoneyMarketTriggers, capturePools)')
+    expect(indexer.slice(0, lanes).trimEnd().endsWith('if (boundedRange == null) {')).toBe(true)
+    expect(indexer.slice(lanes)).toMatch(/^[^}]*} else {\s*await runMoneyMarketTriggers\(\)\s*await capturePools\(\)/)
+  })
+
   it('reads an exact index on raw-live and the superset on a bounded range worker', () => {
     expect(indexer).toContain('createMoneyMarketTriggerPhase(startBlock, boundedRange != null)')
   })
