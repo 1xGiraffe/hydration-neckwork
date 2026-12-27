@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import rateLimit from '@fastify/rate-limit'
 import { z } from 'zod'
@@ -39,7 +40,8 @@ import { listTagReadRoutes } from './listTagRoutes.ts'
 // Authenticated, per-user endpoints. Everything here is invisible to the shared
 // caches by construction: `no-store` is stamped on every reply (the server-wide
 // onSend hook skips replies that already carry cache-control), and nginx serves
-// /api/user/ from an uncached location. Auth is a bearer token — no cookies, so
+// /api/user/ from an uncached location. The tag map alone answers `private,
+// no-cache` instead, so that its reader may keep a copy to be confirmed. Auth is a bearer token — no cookies, so
 // the API keeps CORS `origin: '*'` without ever carrying credentials in a
 // cacheable request.
 function noStore(reply: FastifyReply): void { reply.header('cache-control', 'no-store') }
@@ -60,6 +62,12 @@ export function privateUserHooks(fastify: FastifyInstance, anonymous: readonly s
     if (open.has(req.routeOptions.url ?? '')) return
     if (!requireUser(req, reply)) return reply
   })
+}
+
+// Whether an If-None-Match header names this tag; weak comparison, as HTTP asks.
+function namesEtag(header: string | undefined, etag: string): boolean {
+  const opaque = (tag: string) => tag.trim().replace(/^W\//, '')
+  return !!header && header.split(',').some(tag => opaque(tag) === opaque(etag))
 }
 
 // UserDataError carries its own HTTP status (422 caps, 403 ownership, 404 unknown ids).
@@ -327,9 +335,19 @@ export async function userRoutes(fastify: FastifyInstance) {
     return clearProfileAvatar(accountId)
   })
 
-  fastify.get('/user/tag-map', async (req) => {
+  // Hundreds of kilobytes for a viewer of a large list, read on every page load and
+  // rarely changed, so a client that names the answer it holds gets a 304. The tag is
+  // a hash of the viewer and of the whole answer: it moves with anything the answer
+  // shows, a member's profile picture included, and never matches across accounts.
+  // `private, no-cache` keeps the answer out of shared caches and has every use of a
+  // stored copy confirmed here first.
+  fastify.get('/user/tag-map', async (req, reply) => {
     const accountId = sessionUser(req)
-    return { lists: tagMapFor(accountId) }
+    const body = JSON.stringify({ lists: tagMapFor(accountId) })
+    const etag = `W/"${createHash('sha256').update(accountId).update('\n').update(body).digest('base64url')}"`
+    reply.header('cache-control', 'private, no-cache').header('vary', 'authorization').header('etag', etag)
+    if (namesEtag(req.headers['if-none-match'], etag)) return reply.status(304).send()
+    return reply.type('application/json; charset=utf-8').send(body)
   })
 
   // The accounts directory, folded under THIS viewer's own tags too — same
