@@ -13,6 +13,8 @@ interface Scenario {
   /** services whose container exists but is stopped */
   stopped?: string[]
   rangePolls?: number
+  /** seconds the script waits for range workers; wide, so a slow host does not decide a scenario */
+  rangeWaitS?: number
   /** views on raw_events before the move */
   onRaw: number
   /** what the switch does: moves all, moves none and fails, or leaves the views broken */
@@ -64,7 +66,7 @@ esac
 `, { mode: 0o755 })
   const res = spawnSync('bash', [script, ...s.to ? [s.to] : []], {
     encoding: 'utf8', timeout: 30_000,
-    env: { PATH: `${bin}:${process.env.PATH}`, DEPLOY_LOCK: join(dir, 'lock'), POLL_S: '0.01', RANGE_WAIT_S: '1' },
+    env: { PATH: `${bin}:${process.env.PATH}`, DEPLOY_LOCK: join(dir, 'lock'), POLL_S: '0.01', RANGE_WAIT_S: String(s.rangeWaitS ?? 20) },
   })
   const steps = existsSync(join(dir, 'log')) ? readFileSync(join(dir, 'log'), 'utf8').trim().split('\n') : []
   return { status: res.status, steps, output: res.stdout + res.stderr }
@@ -99,7 +101,7 @@ describe('ops/move-event-views.sh', () => {
   })
 
   it('gives up on a range worker that does not finish, with raw-live never stopped', () => {
-    const r = run({ running: [...ALL, 'raw-indexer'], rangePolls: 1e6, onRaw: 60 })
+    const r = run({ running: [...ALL, 'raw-indexer'], rangePolls: 1e6, rangeWaitS: 1, onRaw: 60 })
     expect(r.status).toBe(1)
     expect(r.steps, r.output).toEqual(['stop ingestion-supervisor', ...STARTS])
   })
