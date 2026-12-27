@@ -108,7 +108,7 @@ describe('the chain-wide transfer reads apply the block page\'s non-plumbing rul
     expect(explorerService).toContain('rows.push(...await dropTreasuryFeeLegs(hookTransfers))')
   })
 
-  it('keeps a donation and drops the fee legs, asking the call table for the pot legs alone', async () => {
+  it('keeps a donation and drops the fee legs, asking the stored receivers for the pot legs alone', async () => {
     const queries: string[] = []
     const query = vi.fn(async ({ query: sql }: { query: string }) => {
       queries.push(sql)
@@ -131,9 +131,9 @@ describe('the chain-wide transfer reads apply the block page\'s non-plumbing rul
     ]
     const kept = await dropTreasuryFeeLegs(rows)
     expect(kept.map(r => `${r.blockHeight}:${r.eventIndex}`)).toEqual(['15072883:6', '15072883:8', '15072686:7', '15072700:4'])
-    // One primary-key read of the call table, for the signed pot legs only.
+    // One primary-key read of the stored receivers, for the signed pot legs only.
     expect(queries).toHaveLength(1)
-    expect(queries[0]).toContain('FROM price_data.raw_calls')
+    expect(queries[0]).toContain('FROM price_data.transfer_call_dests')
     expect(queries[0]).toContain('(15072883,2)')
     expect(queries[0]).toContain('(15068556,2)')
     expect(queries[0]).not.toContain('15068600')

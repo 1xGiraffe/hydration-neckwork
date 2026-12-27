@@ -1139,21 +1139,18 @@ const noisyPotList = () => NOISY_TRANSFER_POTS.map(a => `'${a}'`).join(',')
 // DISPATCHES a token-transfer call NAMING the pot (a genuine donation); payouts
 // *from* the treasury stay visible on the account feed.
 //
-// Local transfer calls only. A cross-chain send (XTokens) names a MultiLocation,
-// never the local pot, so it can be no donation.
-const TRANSFER_CALL_NAMES = new Set([
-  'Balances.transfer', 'Balances.transfer_keep_alive', 'Balances.transfer_all', 'Balances.transfer_allow_death',
-  'Tokens.transfer', 'Tokens.transfer_all', 'Tokens.transfer_keep_alive',
-  'Currencies.transfer', 'Currencies.transfer_native_currency',
-])
+// Local transfer calls only (transfer_call_dests' list, 031_transfer_call_dests.sql). A
+// cross-chain send (XTokens) names a MultiLocation, never the local pot, so it can be no
+// donation.
 
 // The (block, extrinsic) pairs under `bound` that dispatch a token-transfer call TO
-// THE TREASURY POT anywhere in their call tree. Read from raw_calls — the decomposed
-// tree (`root`, a batch's `0`/`1`, a proxied batch's `0.1`, the Dispatcher's
-// `root.inner`) — rather than raw_extrinsics' outer `call_name`, which names only
-// the wrapper: a `Utility.batch_all` of six `Tokens.transfer_all` to the treasury is
-// six donations, and the outer-call test read it as a batch fee and dropped every
-// one (block 15,072,883). The same applies to a donation behind `Proxy.proxy`,
+// THE TREASURY POT anywhere in their call tree. Read from transfer_call_dests, the
+// receivers of the decomposed tree's transfer calls (raw_calls: `root`, a batch's
+// `0`/`1`, a proxied batch's `0.1`, the Dispatcher's `root.inner`), rather than from
+// raw_extrinsics' outer `call_name`, which names only the wrapper: a
+// `Utility.batch_all` of six `Tokens.transfer_all` to the treasury is six donations,
+// and the outer-call test read it as a batch fee and dropped every one (block
+// 15,072,883). The same applies to a donation behind `Proxy.proxy`,
 // `Multisig.as_multi` or `Dispatcher.dispatch_with_extra_gas`.
 //
 // The call must NAME the pot (`dest`): the call's presence alone is not enough. The
@@ -1166,18 +1163,16 @@ const TRANSFER_CALL_NAMES = new Set([
 // plain AccountId hex, in every runtime era (sampled at blocks 1.5M, 4M, 7M, 10M,
 // 13M and the head).
 //
-// The bound is spelled on the table's own sort key `(block_height,
-// ifNull(extrinsic_index, 4294967295), call_address)`, so a tuple or block bound is a
-// primary-key read; `dest` is read only for the rows the call name admits. DISTINCT
-// because a batch holds the call once per leg. ONE rule for every surface's page read
+// The table is keyed (dest, block_height, xi), so the pot's calls are one short range and
+// `bound` narrows it on those columns. DISTINCT because a replaced key can stand twice
+// until its parts merge. ONE rule for every surface's page read
 // (transferCallExtrinsics — behind dropTreasuryFeeLegs on the global, asset, block and
 // extrinsic feeds, and the account feed's own read) and the account count arm
 // (accountTransferArm): two spellings of it is how a total and its page drift apart.
 export function transferCallDispatchSql(bound: string): string {
-  return `SELECT DISTINCT block_height, ifNull(extrinsic_index, 4294967295) AS xi
-    FROM price_data.raw_calls
-    WHERE ${bound} AND call_name IN (${sqlEventNameList([...TRANSFER_CALL_NAMES])})
-      AND JSONExtractString(args_json, 'dest') = '${TREASURY_POT}'`
+  return `SELECT DISTINCT block_height, xi
+    FROM price_data.transfer_call_dests
+    WHERE dest = '${TREASURY_POT}' AND ${bound}`
 }
 
 // Liquidity actors that are module (modl) accounts stay hidden as plumbing —
@@ -13321,7 +13316,7 @@ export async function transferCallExtrinsics(pairs: [number, number | null][]): 
   if (!keys.length) return out
   const chunks = await mapChunksConcurrently(keys, 5_000, CHUNK_QUERY_CONCURRENCY, async chunk => {
     const res = await client.query({
-      query: transferCallDispatchSql(`(block_height, ifNull(extrinsic_index, 4294967295)) IN (${blockExtrinsicTupleList(chunk)})`),
+      query: transferCallDispatchSql(`(block_height, xi) IN (${blockExtrinsicTupleList(chunk)})`),
       format: 'JSONEachRow',
     })
     return res.json<{ block_height: number; xi: number }>()
@@ -13343,11 +13338,10 @@ export async function transferCallExtrinsics(pairs: [number, number | null][]): 
 // own read, so a fee leg is a transfer nowhere and a donation is one everywhere.
 // Resolved on the bounded candidates by their exact (block, extrinsic), like every
 // other ownership decision the feeds make after SQL: the SQL admission
-// (nonPlumbingTransferLegSql) is deliberately wider than the rule so the call table
-// is read by primary key for the few pot legs, rather than joined under the whole
-// feed window — which for a whole-history read is the whole call table. Callers
-// judge saturation on the candidates BEFORE this runs, as they do for every other
-// dropped leg, so a short result here never reads as the end of history.
+// (nonPlumbingTransferLegSql) is deliberately wider than the rule, which is asked of
+// the few pot legs by primary key. Callers judge saturation on the candidates BEFORE
+// this runs, as they do for every other dropped leg, so a short result here never reads
+// as the end of history.
 export async function dropTreasuryFeeLegs<T extends { blockHeight: number; extrinsicIndex: number | null; to: AccountRef | null }>(rows: T[]): Promise<T[]> {
   const potLegs = rows.filter(r => isTreasuryPot(r.to))
   if (!potLegs.length) return rows
@@ -29625,9 +29619,8 @@ function accountTransferArm(args: {
   const { accounts, accList, list, evmList, bound, potFilters, tokenFilter, viewingTreasury } = args
   // A transfer INTO the treasury pot is a fee or a deposit unless the extrinsic that
   // emitted it dispatches a token-transfer call — only then is it a donation the
-  // account made (transferCallDispatchSql, the page read's rule). Bounded to the
-  // candidates' own blocks so the call table is read by primary key rather than
-  // scanned for a call name.
+  // account made (transferCallDispatchSql, the page read's rule), asked of the
+  // candidates' own blocks.
   const treasuryFilter = viewingTreasury ? '' : `
     AND NOT (to_account = '${TREASURY_POT}' AND (block_height, xi) NOT IN (
       ${transferCallDispatchSql(`block_height IN (SELECT block_height FROM cand WHERE to_account = '${TREASURY_POT}')`)}))`

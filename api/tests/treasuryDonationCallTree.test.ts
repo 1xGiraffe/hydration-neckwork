@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { DATA_UPGRADES } from '../src/db/schemaBootstrap.ts'
 import { initExplorerService, transferCallDispatchSql, transferCallExtrinsics } from '../src/services/explorerService.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
+const schema = readFileSync(new URL('../../clickhouse/schema/031_transfer_call_dests.sql', import.meta.url), 'utf8')
+const TREASURY = '0x6d6f646c70792f74727372790000000000000000000000000000000000000000'
 
 // A transfer INTO the treasury pot is a fee or a deposit unless the extrinsic that
 // emitted it dispatches a token-transfer call — a donation. The rule must look at the
@@ -11,21 +14,33 @@ const explorerService = readFileSync(new URL('../src/services/explorerService.ts
 // (`raw_extrinsics.call_name`) read the batch as a fee and dropped all six from the
 // account feed and its count while the block and extrinsic pages showed them.
 describe('treasury donations are recognised through the call tree', () => {
-  it('reads the decomposed call tree on its own sort key, never the outer call name', () => {
-    const sql = transferCallDispatchSql('block_height IN (15072883)')
-    expect(sql).toContain('FROM price_data.raw_calls')
-    expect(sql).not.toContain('raw_extrinsics')
-    // The sort key spelling, so the bound is a primary-key read and the pair it returns
-    // is comparable with the transfer candidates' own `xi`.
-    expect(sql).toContain('ifNull(extrinsic_index, 4294967295) AS xi')
-    // A batch holds the call once per leg; the pair is reported once.
-    expect(sql).toContain('SELECT DISTINCT block_height')
+  it('reads the receivers of the decomposed call tree, never the outer call name', () => {
+    const upgrade = DATA_UPGRADES.find(u => u.table === 'price_data.transfer_call_dests')!
+    // The first transfer call of the chain: a later start would leave donations unfilled.
+    expect(upgrade.fromBlock).toBeLessThanOrEqual(92_551)
+    // The view and the fill of an upgraded database are one statement over the tree.
+    expect(upgrade.source).toBe('raw_calls')
+    expect(schema).toContain(`AS SELECT ${upgrade.select} FROM price_data.raw_calls WHERE ${upgrade.where};`)
+    // Neither the call's address (a batched call counts like an outer one) nor its
+    // outcome is asked: naming the pot is the whole rule.
+    expect(upgrade.where).toMatch(/^raw_calls\.call_name IN \([^)]*\)$/)
+    // The pair is comparable with the transfer candidates' own `xi`, a call outside any
+    // extrinsic included.
+    expect(upgrade.select).toContain('ifNull(extrinsic_index, 4294967295) AS xi')
     // Every local token-transfer call, batched or not, can carry a donation.
-    for (const call of ['Tokens.transfer_all', 'Tokens.transfer', 'Currencies.transfer', 'Balances.transfer_keep_alive']) {
-      expect(sql).toContain(`'${call}'`)
-    }
+    expect(upgrade.where.match(/'[^']+'/g)!.sort()).toEqual([
+      "'Balances.transfer'", "'Balances.transfer_all'", "'Balances.transfer_allow_death'", "'Balances.transfer_keep_alive'",
+      "'Currencies.transfer'", "'Currencies.transfer_native_currency'",
+      "'Tokens.transfer'", "'Tokens.transfer_all'", "'Tokens.transfer_keep_alive'",
+    ])
     // A cross-chain send names a MultiLocation, never the local pot.
-    expect(sql).not.toContain('XTokens')
+    expect(upgrade.where).not.toContain('XTokens')
+
+    const sql = transferCallDispatchSql('block_height IN (15072883)')
+    expect(sql).toContain('FROM price_data.transfer_call_dests')
+    expect(sql).toContain('block_height IN (15072883)')
+    // A replaced key can stand twice until its parts merge; the pair is reported once.
+    expect(sql).toContain('SELECT DISTINCT block_height, xi')
   })
 
   it('requires the transfer call to NAME the pot, not merely to be present', () => {
@@ -36,16 +51,16 @@ describe('treasury donations are recognised through the call tree', () => {
     // the leg first kept it hidden, and a plain non-native-fee transfer batch has no
     // swap to do that. So the rule matches the call's `dest` against the pot, which
     // every local transfer call spells as the plain AccountId hex.
-    const sql = transferCallDispatchSql('block_height IN (15068556)')
-    expect(sql).toContain("JSONExtractString(args_json, 'dest') = '0x6d6f646c70792f74727372790000000000000000000000000000000000000000'")
+    expect(transferCallDispatchSql('block_height IN (15068556)')).toContain(`WHERE dest = '${TREASURY}' AND `)
+    expect(schema).toContain("JSONExtractString(args_json, 'dest') AS dest")
   })
 
   it('admits a batched transfer call by its extrinsic and skips hook-phase candidates', async () => {
     const queries: string[] = []
     const query = vi.fn(async ({ query: sql }: { query: string }) => {
       queries.push(sql)
-      // raw_calls holds the batch's `Tokens.transfer_all` children under addresses
-      // `0`..`5`; only that extrinsic dispatches a transfer call.
+      // The batch's six `Tokens.transfer_all` children are one row; only that extrinsic
+      // dispatches a transfer call to the pot.
       return { json: async () => [{ block_height: 15072883, xi: 2 }] }
     })
     initExplorerService({ query } as never)
@@ -58,11 +73,11 @@ describe('treasury donations are recognised through the call tree', () => {
 
     expect(admitted).toEqual(new Set(['15072883:2']))
     expect(queries).toHaveLength(1)
-    expect(queries[0]).toContain('FROM price_data.raw_calls')
+    expect(queries[0]).toContain('FROM price_data.transfer_call_dests')
     expect(queries[0]).toContain('(15072883,2)')
     expect(queries[0]).toContain('(15072900,4)')
     expect(queries[0]).not.toContain('15072950')
-    expect(queries[0]).toContain('(block_height, ifNull(extrinsic_index, 4294967295)) IN (')
+    expect(queries[0]).toContain('(block_height, xi) IN (')
   })
 
   it('is asked of nothing when no candidate carries an extrinsic', async () => {
@@ -73,12 +88,12 @@ describe('treasury donations are recognised through the call tree', () => {
   })
 
   it('is the one rule for the page read and the count arm', () => {
-    // The set of transfer calls is spelled into SQL exactly once — inside the helper —
-    // so the count arm cannot carry a second list that drifts from the page's.
-    expect(explorerService.match(/\[\.\.\.TRANSFER_CALL_NAMES\]/g)).toHaveLength(1)
+    // The table is read in exactly one place — inside the helper — so the count arm
+    // cannot carry a second rule that drifts from the page's.
+    expect(explorerService.match(/FROM price_data\.transfer_call_dests/g)).toHaveLength(1)
     // Both readers call it: the account page read (transferCallExtrinsics, by tuple)
     // and accountTransferArm's treasury filter (by the candidates' blocks).
-    expect(explorerService).toContain("transferCallDispatchSql(`(block_height, ifNull(extrinsic_index, 4294967295)) IN (${blockExtrinsicTupleList(chunk)})`)")
+    expect(explorerService).toContain("transferCallDispatchSql(`(block_height, xi) IN (${blockExtrinsicTupleList(chunk)})`)")
     expect(explorerService).toContain("transferCallDispatchSql(`block_height IN (SELECT block_height FROM cand WHERE to_account = '${TREASURY_POT}')`)")
   })
 })
