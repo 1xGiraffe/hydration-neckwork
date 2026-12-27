@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { RARE_EVENT_REORG_MARGIN_BLOCKS, RareEventLedger, mergeRareEventWindow, rareEventKey } from '../src/services/rareEventLedger.ts'
+import { PartitionedRareEvents, RARE_EVENT_REORG_MARGIN_BLOCKS, RareEventLedger, mergeRareEventWindow, rareEventKey } from '../src/services/rareEventLedger.ts'
 
 // A ledger answers "every row of this family" from memory plus a tail read above
 // a settled floor. What must hold for that to stay exact: the floor trails the
@@ -74,5 +74,72 @@ describe('RareEventLedger', () => {
     const [a, b] = await Promise.all([instance.rows(), instance.rows()])
     expect(a).toEqual(b)
     expect(query).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The family's rows by partition, kept while the partition's parts stand. It must answer
+// what a read of the whole family would at any moment: an old month written to again is
+// read again, and nothing is kept that a read no longer returns.
+describe('PartitionedRareEvents', () => {
+  const setup = (table: Record<string, { sig: string; rows: Row[] }>) => {
+    const read: string[][] = []
+    const chain = { fails: false, between: () => {} }
+    const client = {
+      query: async ({ query, query_params }: { query: string; query_params: { partitions: string[] } }) => ({
+        json: async () => {
+          if (query.includes('system.parts')) {
+            const signatures = Object.entries(table).map(([p, { sig }]) => ({ p, sig }))
+            chain.between()
+            return signatures
+          }
+          read.push(query_params.partitions)
+          if (chain.fails) throw new Error('unavailable')
+          expect(query).toContain("WHERE event_name IN ('Council.Voted') AND _partition_id IN {partitions:Array(String)}")
+          return query_params.partitions.flatMap(p => (table[p]?.rows ?? []).map(r => ({ p, ...r })))
+        },
+      }),
+    } as never
+    const events = new PartitionedRareEvents<Row>({ eventNames: ['Council.Voted'], columnsSql: 'block_height, event_index, v' })
+    return { chain, read, rows: () => events.rows(client) }
+  }
+
+  it('reads the family once, then only the partitions whose parts changed', async () => {
+    const table = { 202610: { sig: 'a', rows: [row(5)] }, 202611: { sig: 'b', rows: [] as Row[] }, 202612: { sig: 'c', rows: [row(20)] } }
+    const { read, rows } = setup(table)
+    expect(await rows()).toEqual([row(5), row(20)])
+    table[202612] = { sig: 'd', rows: [row(20), row(21)] }
+    expect(await rows()).toEqual([row(5), row(20), row(21)])
+    expect(await rows()).toEqual([row(5), row(20), row(21)])
+    expect(read).toEqual([['202610', '202611', '202612'], ['202612']])
+  })
+
+  it('takes a late row, a corrected one and a removed one of an old partition', async () => {
+    const table = { 202610: { sig: 'a', rows: [row(5, 0, 'old'), row(6)] }, 202612: { sig: 'c', rows: [row(20)] } }
+    const { read, rows } = setup(table)
+    await rows()
+    // A replayed copy stands beside the row it replaces until they merge, the newest last.
+    table[202610] = { sig: 'b', rows: [row(4), row(5, 0, 'old'), row(5, 0, 'new')] }
+    expect(await rows()).toEqual([row(4), row(5, 0, 'new'), row(20)])
+    expect(read[1]).toEqual(['202610'])
+    delete (table as Record<string, unknown>)[202610]
+    expect(await rows()).toEqual([row(20)])
+  })
+
+  it('reads a partition again when a part landed between its signature and its rows', async () => {
+    const table = { 202612: { sig: 'a', rows: [row(20)] } }
+    const { chain, read, rows } = setup(table)
+    chain.between = () => { table[202612] = { sig: 'b', rows: [row(20), row(21)] }; chain.between = () => {} }
+    expect(await rows()).toEqual([row(20), row(21)])
+    expect(await rows()).toEqual([row(20), row(21)])
+    expect(read).toHaveLength(2)
+  })
+
+  it('keeps nothing from a failed read', async () => {
+    const table = { 202612: { sig: 'a', rows: [row(20)] } }
+    const { chain, rows } = setup(table)
+    chain.fails = true
+    await expect(rows()).rejects.toThrow('unavailable')
+    chain.fails = false
+    expect(await rows()).toEqual([row(20)])
   })
 })

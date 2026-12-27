@@ -30,7 +30,7 @@ import { DCA_PALLET_RUNNING_SQL, DCA_RETIREMENT_REFUND_REASON, dcaRetirement } f
 import { hourlyLegsFrom, loadAchievedUsd, type AchievedUsd } from './achievedUsdPrice.ts'
 import { loadHourlyFlowPricer, unitUsdFromExact } from './eventTimeCloses.ts'
 import { NOMINAL_BLOCKS_PER_HOUR, blocksPerHour, measuredParaBlockMs, newestBlockTimestampsSql, paraBlockMs } from './blockTime.ts'
-import { RareEventLedger } from './rareEventLedger.ts'
+import { PartitionedRareEvents, RareEventLedger, partitionSignatures } from './rareEventLedger.ts'
 import { referendumTitleFor, referendumTitleKey } from './referendumTitleService.ts'
 // Type-only: governanceService imports value exports back from this file (accountRef,
 // ensurePrices, …), so a runtime import here would cycle. search() reaches getReferenda
@@ -17519,22 +17519,20 @@ export { nttLegExclusionSql }
 // assetId → the account its NTT minter burns from. Eleven rows today and one per asset
 // ever listed, so it is cached rather than joined into every read; the latest
 // registration for an asset wins, since a manager can be replaced.
+const nttMinterEvents = new PartitionedRareEvents<{ block_height: number; event_index: number; asset_id: number; minter: string }>({
+  eventNames: ['EVMAccounts.NttMinterSet'],
+  columnsSql: `block_height, event_index, toUInt32(JSONExtractInt(args_json,'assetId')) AS asset_id, lower(JSONExtractString(args_json,'minter')) AS minter`,
+})
 let nttMinterCache: { at: number; byAsset: Map<number, string> } | null = null
 export async function nttMinterAccounts(): Promise<Map<number, string>> {
   if (nttMinterCache && Date.now() - nttMinterCache.at < 300_000) return nttMinterCache.byAsset
   const byAsset = new Map<number, string>()
   try {
-    const res = await client.query({
-      query: `SELECT toUInt32(JSONExtractInt(args_json,'assetId')) AS asset_id,
-                     argMax(lower(JSONExtractString(args_json,'minter')), block_height) AS minter
-              FROM price_data.raw_events WHERE event_name = 'EVMAccounts.NttMinterSet'
-              GROUP BY asset_id`,
-      format: 'JSONEachRow',
-    })
-    for (const r of await res.json<{ asset_id: number; minter: string }>()) {
+    const latest = new Map((await nttMinterEvents.rows(client)).map(r => [Number(r.asset_id), r.minter]))
+    for (const [assetId, minter] of latest) {
       // The minter is an H160, so it takes h160AccountId — evmAccountForm widens a
       // 32-byte account id and returns null for a 20-byte address.
-      if (/^0x[0-9a-f]{40}$/.test(r.minter)) byAsset.set(Number(r.asset_id), h160AccountId(r.minter).toLowerCase())
+      if (/^0x[0-9a-f]{40}$/.test(minter)) byAsset.set(assetId, h160AccountId(minter).toLowerCase())
     }
     nttMinterCache = { at: Date.now(), byAsset }
   } catch (err) {
@@ -29441,16 +29439,15 @@ const ERC20_NON_HOLDERS = [
   '0x000000000000000000000000000000000000090a',
 ]
 
-// The flash minters HSM.FlashMinterSet has registered (one so far). A rare event, read by
-// the event-name skip index and held for ten minutes.
+// The flash minters HSM.FlashMinterSet has registered (one so far), held for ten minutes.
+const hsmFlashMinterEvents = new PartitionedRareEvents<{ block_height: number; event_index: number; minter: string }>({
+  eventNames: ['HSM.FlashMinterSet'],
+  columnsSql: `block_height, event_index, lower(JSONExtractString(args_json, 'flashMinter')) AS minter`,
+})
 async function hsmFlashMinters(): Promise<string[]> {
   return cached('explorer:hsm-flash-minters', 600_000, async () => {
-    const res = await client.query({
-      query: `SELECT DISTINCT lower(JSONExtractString(args_json, 'flashMinter')) AS minter
-              FROM price_data.raw_events WHERE event_name = 'HSM.FlashMinterSet'`,
-      format: 'JSONEachRow',
-    })
-    return (await res.json<{ minter: string }>()).map(r => r.minter).filter(m => /^0x[0-9a-f]{40}$/.test(m))
+    const minters = (await hsmFlashMinterEvents.rows(client)).map(r => r.minter)
+    return [...new Set(minters)].filter(m => /^0x[0-9a-f]{40}$/.test(m))
   })
 }
 
@@ -35901,16 +35898,7 @@ async function blockMonths(heights: number[]): Promise<Map<number, number>> {
 // Held a few seconds: one cycle's or one burst's mark reads share it, and a part set
 // read a few seconds early only names a superseded fold, never a wrong one.
 async function sealedPartitionSignatures(table: string): Promise<Map<string, string>> {
-  return cached(`explorer:source-partitions:${table}`, 5_000, () => readPartitionSignatures(table))
-}
-async function readPartitionSignatures(table: string): Promise<Map<string, string>> {
-  const [database, name] = table.split('.')
-  const res = await client.query({
-    query: `SELECT partition_id AS p, toString(cityHash64(arraySort(groupArray(name)))) AS sig FROM system.parts
-            WHERE database = {database:String} AND table = {name:String} AND active GROUP BY partition_id`,
-    query_params: { database, name }, format: 'JSONEachRow',
-  })
-  return new Map((await res.json<{ p: string; sig: string }>()).map(r => [r.p, r.sig]))
+  return cached(`explorer:source-partitions:${table}`, 5_000, () => partitionSignatures(client, table))
 }
 // The block ranges a sealed partition is read in. Together they cover every block, so the
 // marks do not depend on where a year is cut; the cuts only share out its rows. A month's

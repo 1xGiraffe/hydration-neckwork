@@ -291,37 +291,6 @@ export function v3RouteChanges(rows: readonly V3EventRow[], b0: number): StateCh
   return [...out.values()].sort((x, y) => x.b - y.b)
 }
 
-/**
- * Every Omnipool.SlipFeeSet up to the range's last block (its maximum slip fee in
- * permill; an unset fee reads 0), oldest first — few rows, found through
- * raw_events' event_name set index.
- */
-export function pairRouteSlipFeeSql(): string {
-  return `-- pair-route:slip-fee
-    SELECT block_height AS b, event_index AS ei, toUInt32(JSONExtractUInt(argMax(args_json, ingested_at), 'slipFee', 'maxSlipFee')) AS permill
-    FROM price_data.raw_events
-    WHERE event_name = 'Omnipool.SlipFeeSet' AND block_height <= {b1:UInt32}
-    GROUP BY block_height, event_index
-    ORDER BY block_height, event_index`
-}
-
-/**
- * Every Omnipool.AssetSlipFeeLevelSet (runtime 459+) up to the range's last block:
- * the asset and its slip fee level in percent (100 = the full fee, the default the
- * pallet stores by removing the entry), oldest first.
- */
-export function pairRouteSlipLevelSql(): string {
-  return `-- pair-route:slip-level
-    SELECT block_height AS b, event_index AS ei, toUInt32(JSONExtractUInt(a, 'assetId')) AS asset, toUInt32(JSONExtractUInt(a, 'level')) AS level
-    FROM (
-      SELECT block_height, event_index, argMax(args_json, ingested_at) AS a
-      FROM price_data.raw_events
-      WHERE event_name = 'Omnipool.AssetSlipFeeLevelSet' AND block_height <= {b1:UInt32}
-      GROUP BY block_height, event_index
-    )
-    ORDER BY block_height, event_index`
-}
-
 /** Each asset's slip fee level as state changes: its level at the range's first block, then each change inside it. */
 export function slipLevelChanges(rows: ReadonlyArray<{ b: number; ei: number; asset: number; level: number }>, b0: number): StateChange[] {
   const out = new Map<string, StateChange>()
@@ -929,26 +898,27 @@ export function foldHour(inp: FoldHourInputs, resume?: FoldResume): FoldHourResu
   return { rows, bucketsWithBlocks, pairsSearched, lastBlock: last?.b ?? 0, lastTs: last?.t ?? 0 }
 }
 
-/** Everything one hour's fold reads, from ClickHouse. */
 /**
- * Where loadFoldHourInputs reads the histories up to the range's last block (the v3
- * logs, the slip fee and the slip fee levels). Each must answer exactly what its
- * statement would; omitted, the statement runs. The live tail, which asks at every
- * new head, holds them in process (V3EventLog, the rare-event ledger).
+ * Where loadFoldHourInputs reads the histories up to the range's last block, which its
+ * callers hold in process: the v3 logs (V3EventLog; omitted, their statement runs), every
+ * Omnipool.SlipFeeSet and every Omnipool.AssetSlipFeeLevelSet (rareEventLedger.ts).
  */
 export interface FoldHistorySources {
   v3?: (b1: number) => Promise<V3EventRow[]>
-  slipFee?: (b1: number) => Promise<SlipFeeRow[]>
-  slipLevel?: (b1: number) => Promise<SlipLevelRow[]>
+  slipFee: (b1: number) => Promise<SlipFeeRow[]>
+  slipLevel: (b1: number) => Promise<SlipLevelRow[]>
 }
+/** A set of the Omnipool's slip fee: its maximum in permill, 0 when unset. */
 export interface SlipFeeRow { b: number; ei: number; permill: number }
+/** A set of an asset's slip fee level in percent (100 = the full fee, the default the pallet stores by removing the entry). */
 export interface SlipLevelRow { b: number; ei: number; asset: number; level: number }
 
+/** Everything one hour's fold reads, from ClickHouse and the sources. */
 export async function loadFoldHourInputs(
   client: ClickHouseClient,
   hour: { hour: number; minb: number; maxb: number },
   shared: { priced: readonly number[]; usd: ReadonlyMap<number, number>; decimals: Decimals; reservePairs: ReadonlySet<string>; computedAt: string; v3: boolean },
-  sources: FoldHistorySources = {},
+  sources: FoldHistorySources,
 ): Promise<FoldHourInputs> {
   const ids = shared.priced.map(Number)
   const params = { b0: hour.minb, b1: hour.maxb, ids }
@@ -964,10 +934,8 @@ export async function loadFoldHourInputs(
       query_params: { from: chTime(hour.hour - 24 * 3600), to: chTime(hour.hour) },
       format: 'JSONEachRow',
     }),
-    sources.slipFee ? sources.slipFee(hour.maxb)
-      : rows<SlipFeeRow>(client.query({ query: pairRouteSlipFeeSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' })),
-    sources.slipLevel ? sources.slipLevel(hour.maxb)
-      : rows<SlipLevelRow>(client.query({ query: pairRouteSlipLevelSql(), query_params: { b1: hour.maxb }, format: 'JSONEachRow' })),
+    sources.slipFee(hour.maxb),
+    sources.slipLevel(hour.maxb),
   ])
   const blocks = (await blocksRes.json<{ b: number; t: number }>()).map(r => ({ b: Number(r.b), t: Number(r.t) }))
   const changes = await stateRes.json<StateChange>()

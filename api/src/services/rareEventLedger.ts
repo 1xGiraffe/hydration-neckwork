@@ -106,3 +106,57 @@ export class RareEventLedger<T extends RareEventRow> {
     return res.json<T>()
   }
 }
+
+/**
+ * Every partition of a table with the signature of its active parts. An insert, a merge
+ * or a mutation leaves a part under a new name and a name is never reused, so an equal
+ * signature means equal rows.
+ */
+export async function partitionSignatures(client: ClickHouseClient, table: string): Promise<Map<string, string>> {
+  const [database, name] = table.split('.')
+  const res = await client.query({
+    query: `SELECT partition_id AS p, toString(cityHash64(arraySort(groupArray(name)))) AS sig FROM system.parts
+            WHERE database = {database:String} AND table = {name:String} AND active GROUP BY partition_id`,
+    query_params: { database, name }, format: 'JSONEachRow',
+  })
+  return new Map((await res.json<{ p: string; sig: string }>()).map(r => [r.p, r.sig]))
+}
+
+// A family of a handful of rows for a reader that must also see one that lands, or is
+// corrected, in an old block: a derivation whose stored hours depend on it, a registry
+// re-read on a timer. It keeps the rows of each partition (month) of raw_events under the
+// partition's part signature and reads again only the partitions whose parts changed: the
+// month being written on every call, and an old month as soon as anything is written to it.
+// So each call answers what a read of the whole family would at that moment. The signature
+// is read BEFORE the rows: a part landing in between is then in the rows but not under
+// their signature, and the next call reads that partition once more.
+export class PartitionedRareEvents<T extends RareEventRow> {
+  private held = new Map<string, { sig: string; rows: T[] }>()
+
+  constructor(private readonly opts: Pick<RareEventLedgerOptions, 'eventNames' | 'columnsSql'>) {}
+
+  // Every row of the family, oldest first.
+  async rows(client: ClickHouseClient): Promise<T[]> {
+    const held = this.held
+    const signatures = await partitionSignatures(client, 'price_data.raw_events')
+    const partitions = [...signatures].filter(([p, sig]) => held.get(p)?.sig !== sig).map(([p]) => p)
+    const fresh = new Map<string, Map<string, T>>()
+    if (partitions.length) {
+      const res = await client.query({
+        // The newest copy of a replayed row comes last, and replaces the earlier ones.
+        query: `SELECT _partition_id AS p, ${this.opts.columnsSql}
+                FROM price_data.raw_events
+                WHERE event_name IN (${this.opts.eventNames.map(n => `'${n}'`).join(',')}) AND _partition_id IN {partitions:Array(String)}
+                ORDER BY block_height, event_index, ingested_at`,
+        query_params: { partitions }, format: 'JSONEachRow',
+      })
+      for (const { p, ...row } of await res.json<T & { p: string }>()) {
+        const rows = fresh.get(p) ?? fresh.set(p, new Map()).get(p)!
+        rows.set(rareEventKey(row as unknown as T), row as unknown as T)
+      }
+    }
+    this.held = new Map([...signatures].map(([p, sig]) => [p, partitions.includes(p) ? { sig, rows: [...(fresh.get(p)?.values() ?? [])] } : held.get(p)!]))
+    return [...this.held.values()].flatMap(partition => partition.rows)
+      .sort((a, b) => a.block_height - b.block_height || a.event_index - b.event_index)
+  }
+}

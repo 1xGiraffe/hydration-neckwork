@@ -319,7 +319,8 @@ describe('a relayed transfer in the feeds', () => {
   beforeEach(() => {
     const answer = (q: string): unknown[] => {
       if (q.includes('raw_ingestion_state')) return [{ head: 15_000_000 }]
-      if (q.includes('EVMAccounts.NttMinterSet')) return [{ asset_id: 21, minter: MANAGER }]
+      if (q.includes('system.parts')) return [{ p: '202612', sig: '1' }]
+      if (q.includes('EVMAccounts.NttMinterSet')) return [{ p: '202612', block_height: 1, event_index: 0, asset_id: 21, minter: MANAGER }]
       if (q.includes('AS contract\n') && q.includes('raw_evm_logs')) return [{ block_height: 14_980_518, event_index: 9, contract: '0x' + POOL.slice(10, 50) }]
       if (q.includes('(block_height, from_account) IN')) return [DELIVERY]
       if (q.includes("event_name = 'Currencies.Deposited'") && q.includes('extrinsic_index IS NOT NULL') && (q.includes(`'${POOL}'`) || !q.includes('who IN'))) return [SETTLEMENT]

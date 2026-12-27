@@ -661,10 +661,12 @@ describe('the Omnipool slip fee', () => {
 })
 
 describe('the fold\'s staleness', () => {
-  const sql = pairRouteStaleHoursSql()
+  const sql = pairRouteStaleHoursSql({ fees: [{ b: 11, ei: 4, permill: 50_000 }], levels: [{ b: 18, ei: 7, asset: 5, level: 80 }] })
   it('fingerprints per-asset slip fee levels with the slip fee, so a level set re-marks the hours after it', () => {
-    expect(sql).toMatch(/WHERE event_name = 'Omnipool.AssetSlipFeeLevelSet'/)
-    expect(sql).toMatch(/UNION ALL/)
+    expect(sql).toMatch(/cityHash64\(b, [^\n]*\n\s*FROM \(SELECT arrayJoin\(CAST\(\[\(11,4,50000\)\], 'Array\(Tuple\(UInt32, UInt32, UInt64\)\)'\)\) AS e\)\s*UNION ALL/)
+    expect(sql).toMatch(/cityHash64\('level', b, [^\n]*\n\s*FROM \(SELECT arrayJoin\(CAST\(\[\(18,7,5,80\)\], 'Array\(Tuple\(UInt32, UInt32, UInt64, UInt64\)\)'\)\) AS e\)/)
+    // The events come from what the process holds: no scan of raw_events per cycle.
+    expect(sql).not.toContain('price_data.raw_events')
   })
   it('re-marks every hour after a v3 log, not only its own (a pool\'s state replays all its logs)', () => {
     expect(sql).toMatch(/max\(max\(v3_ingest\)\) OVER \(ORDER BY hour ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\)/)

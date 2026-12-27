@@ -77,8 +77,11 @@ import {
   pairRouteLatestSql,
   pairRoutePricedSql,
   type PairRouteRow,
+  type SlipFeeRow,
+  type SlipLevelRow,
   type V3EventRow,
 } from '../services/pairRouteFold.ts'
+import { PartitionedRareEvents } from '../services/rareEventLedger.ts'
 import { ROUTE_RULE_BASE, ROUTE_RULE_OMNI_SLIP, ROUTE_RULE_V3 } from '../services/pairRoutes.ts'
 import { PAIR_VOLUME_5MIN_TABLE, pairVolume5minInsertSql } from '../services/pairVolume.ts'
 // The feed's own inbound-XCM walk. Imported, not reimplemented: see the xcm_arrivals
@@ -2547,7 +2550,22 @@ function pairRouteRuleFingerprintSql(maxb: string, hour: string): string {
       arrayReduce('groupBitXor', arrayMap(p -> if(tupleElement(p, 1) <= toUnixTimestamp(${hour}), tupleElement(p, 2), toUInt64(0)), dec_pairs)))`
 }
 
-export function pairRouteStaleHoursSql(): string {
+/** The Omnipool slip fee's inputs: every SlipFeeSet and, from runtime 459, every per-asset AssetSlipFeeLevelSet, oldest first. */
+export interface PairRouteSlipEvents { fees: SlipFeeRow[]; levels: SlipLevelRow[] }
+const pairRouteSlipEvents = new PartitionedRareEvents<{ block_height: number; event_index: number; event_name: string; permill: number; asset: number; level: number }>({
+  eventNames: ['Omnipool.SlipFeeSet', 'Omnipool.AssetSlipFeeLevelSet'],
+  columnsSql: `block_height, event_index, event_name, toUInt32(JSONExtractUInt(args_json, 'slipFee', 'maxSlipFee')) AS permill,
+               toUInt32(JSONExtractUInt(args_json, 'assetId')) AS asset, toUInt32(JSONExtractUInt(args_json, 'level')) AS level`,
+})
+async function readPairRouteSlipEvents(client: ClickHouseClient): Promise<PairRouteSlipEvents> {
+  const events = (await pairRouteSlipEvents.rows(client)).map(r => ({ ...r, b: r.block_height, ei: r.event_index }))
+  return {
+    fees: events.filter(e => e.event_name === 'Omnipool.SlipFeeSet').map(({ b, ei, permill }) => ({ b, ei, permill })),
+    levels: events.filter(e => e.event_name === 'Omnipool.AssetSlipFeeLevelSet').map(({ b, ei, asset, level }) => ({ b, ei, asset, level })),
+  }
+}
+
+export function pairRouteStaleHoursSql(slip: PairRouteSlipEvents): string {
   return staleBucketsSql({
     with: `least((SELECT max(hour) FROM ${PAIR_ROUTE_WATERMARKS_TABLE}),
       toStartOfHour((SELECT max(block_timestamp) FROM price_data.blocks)),
@@ -2565,21 +2583,14 @@ export function pairRouteStaleHoursSql(): string {
     ),
     (SELECT if(count() = 0, toUInt32(4294967295), toUInt32(min(created))) FROM v3_pools) AS v3_from,
     (SELECT groupArray((created, h)) FROM v3_pools) AS v3_pairs,
-    -- The Omnipool slip fee's inputs: every SlipFeeSet and, from runtime 459, every
-    -- per-asset AssetSlipFeeLevelSet (pairRoutes omniSlipSide). A level set re-marks
+    -- The Omnipool slip fee's inputs (pairRoutes omniSlipSide). A level set re-marks
     -- exactly the hours at or after it.
     slip_sets AS (
-      SELECT block_height AS b, cityHash64(block_height, event_index, JSONExtractUInt(argMax(args_json, ingested_at), 'slipFee', 'maxSlipFee')) AS h
-      FROM price_data.raw_events
-      WHERE event_name = 'Omnipool.SlipFeeSet'
-      GROUP BY block_height, event_index
+      SELECT tupleElement(e, 1) AS b, cityHash64(b, tupleElement(e, 2), tupleElement(e, 3)) AS h
+      FROM (SELECT arrayJoin(CAST([${slip.fees.map(e => `(${e.b},${e.ei},${e.permill})`).join(',')}], 'Array(Tuple(UInt32, UInt32, UInt64))')) AS e)
       UNION ALL
-      SELECT block_height AS b, cityHash64('level', block_height, event_index,
-                                           JSONExtractUInt(argMax(args_json, ingested_at), 'assetId'),
-                                           JSONExtractUInt(argMax(args_json, ingested_at), 'level')) AS h
-      FROM price_data.raw_events
-      WHERE event_name = 'Omnipool.AssetSlipFeeLevelSet'
-      GROUP BY block_height, event_index
+      SELECT tupleElement(e, 1) AS b, cityHash64('level', b, tupleElement(e, 2), tupleElement(e, 3), tupleElement(e, 4)) AS h
+      FROM (SELECT arrayJoin(CAST([${slip.levels.map(e => `(${e.b},${e.ei},${e.asset},${e.level})`).join(',')}], 'Array(Tuple(UInt32, UInt32, UInt64, UInt64))')) AS e)
     ),
     (SELECT if(count() = 0, toUInt32(4294967295), toUInt32(min(b))) FROM slip_sets) AS slip_from,
     (SELECT groupArray((b, h)) FROM slip_sets) AS slip_pairs,
@@ -2773,6 +2784,9 @@ export async function foldPairRouteHours(client: ClickHouseClient, hours: readon
   const newestBlock = Math.max(...hours.map(h => Number(h.maxb)))
   let logs: Promise<V3EventRow[]> | null = null
   const v3 = async (b1: number) => (await (logs ??= pairRouteV3Log.upTo(client, newestBlock))).filter(r => Number(r.b) <= b1)
+  const slip = await readPairRouteSlipEvents(client)
+  const slipFee = async (b1: number) => slip.fees.filter(r => r.b <= b1)
+  const slipLevel = async (b1: number) => slip.levels.filter(r => r.b <= b1)
   let written = 0
   for (const h of hours) {
     const hour = chTimestampSeconds(h.bucket)
@@ -2783,7 +2797,7 @@ export async function foldPairRouteHours(client: ClickHouseClient, hours: readon
       const inputs = await loadFoldHourInputs(client, { hour, minb: Number(h.minb), maxb: Number(h.maxb) }, {
         priced: pricedHour.ids, usd: pricedHour.usd, decimals, reservePairs: shared.reservePairs, computedAt,
         v3: Number(h.maxb) >= shared.v3From,
-      }, resumes.has(hour) ? { v3 } : {})
+      }, { slipFee, slipLevel, ...(resumes.has(hour) ? { v3 } : {}) })
       // The hour starts on the routes the previous hour closed on, so a route held
       // by the switch margin carries across the hour boundary as it does across buckets.
       const out = foldHour({ ...inputs, seed: await closingRoutes(client, hour - 3_600) }, resumes.get(hour))
@@ -2866,7 +2880,7 @@ export async function runPairRouteOhlc(client: ClickHouseClient, hoursPerCycle =
   // computed_at is the instant the cycle read the watermarks, so a snapshot
   // ingested while the cycle runs re-marks its hour.
   const computedAtSec = Math.floor(Date.now() / 1000)
-  const res = await client.query({ query: pairRouteStaleHoursSql(), format: 'JSONEachRow' })
+  const res = await client.query({ query: pairRouteStaleHoursSql(await readPairRouteSlipEvents(client)), format: 'JSONEachRow' })
   const stale = await res.json<PairRouteStaleHour>()
   if (!stale.length) return { model, rows: 0 }
   const slice = [...stale].sort((a, b) => b.bucket.localeCompare(a.bucket)).slice(0, hoursPerCycle)

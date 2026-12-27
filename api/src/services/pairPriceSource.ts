@@ -481,13 +481,12 @@ export async function tailInputsAt(client: ClickHouseClient, floor = 0, build: (
 /**
  * The tail's histories up to its head, held in process: every tail build (one per
  * raw head) would otherwise re-read each from the chain's start — all ~72k v3 pool
- * logs (pair-route:v3) and two rare Omnipool event families from raw_events
- * (pair-route:slip-fee, pair-route:slip-level), ~0.6 CPU-s a build together. The
- * v3 logs keep a prefix only while its fingerprint holds (V3EventLog); the slip
- * events are read by the rare-event ledger, which asks only about the blocks above
- * a settled floor trailing the raw head. Each answers the same rows the statements
- * would, so the tail's prices still reach the head it was built at. One set per
- * client (a process holds one).
+ * logs (pair-route:v3) and two rare Omnipool event families from raw_events,
+ * ~0.6 CPU-s a build together. The v3 logs keep a prefix only while its
+ * fingerprint holds (V3EventLog); the slip events are read by the rare-event
+ * ledger, which asks only about the blocks above a settled floor trailing the raw
+ * head. Each answers the same rows the statements would, so the tail's prices
+ * still reach the head it was built at. One set per client (a process holds one).
  */
 interface TailHistories { client: ClickHouseClient; v3: V3EventLog; sources: FoldHistorySources }
 let tailHistories: TailHistories | null = null

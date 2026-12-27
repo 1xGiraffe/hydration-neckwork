@@ -113,7 +113,8 @@ function mockClickHouse(): void {
   const legRow = { block_height: HEIGHT, ts: leg.ts, event_index: 19, extrinsic_index: 2, from_acc: GATEWAY_ACCOUNT, to_acc: MANAGER_ACCOUNT, amount: leg.amount, asset_id: leg.asset_id }
   const answer = (q: string): unknown[] => {
     if (q.includes('raw_ingestion_state')) return [{ head: HEIGHT + 50 }]
-    if (q.includes('EVMAccounts.NttMinterSet')) return [{ asset_id: leg.asset_id, minter: MANAGER }]
+    if (q.includes('system.parts')) return [{ p: '202612', sig: '1' }]
+    if (q.includes('EVMAccounts.NttMinterSet')) return [{ p: '202612', block_height: 1, event_index: 0, asset_id: leg.asset_id, minter: MANAGER }]
     if (q.includes('evm_logs_by_contract') && q.includes(ZEC_WITHDRAW_TOPIC)) return [{ block_height: HEIGHT, event_index: 32 }]
     if (q.includes('FROM price_data.raw_evm_logs') && q.includes('AND extrinsic_index IS NOT NULL')) return [{ block_height: HEIGHT, event_index: 32, extrinsic_index: 2, contract_address: withdraw.contract, topics: withdraw.topics, data: withdraw.data }]
     if (q.includes('FROM price_data.raw_evm_logs') && q.includes(`(${HEIGHT},2)`)) return LOGS.map(l => ({ block_height: HEIGHT, event_index: l.event, extrinsic_index: 2, contract: l.contract, topics: l.topics, data: l.data }))
