@@ -17,6 +17,17 @@ export async function forEachConcurrent<T>(items: T[], concurrency: number, hand
   await Promise.all(Array.from({ length: workerCount }, () => worker()))
 }
 
+/**
+ * Runs the lanes at once and waits for all of them. A failure is thrown only once the other
+ * lanes have stopped too, so nothing is still running when the caller handles it; of several
+ * the first lane's is thrown.
+ */
+export async function sideBySide(...lanes: Array<() => Promise<void>>): Promise<void> {
+  const settled = await Promise.allSettled(lanes.map(lane => lane()))
+  const failed = settled.find(lane => lane.status === 'rejected')
+  if (failed != null) throw failed.reason
+}
+
 /** Runs the tasks handed to it in order, at most `concurrency` at a time. */
 export function concurrencyLimit(concurrency: number): <T>(task: () => Promise<T>) => Promise<T> {
   let running = 0

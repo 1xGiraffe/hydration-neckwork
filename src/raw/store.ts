@@ -2,6 +2,7 @@ import type { ClickHouseSettings } from '@clickhouse/client'
 import { type ClickHouseClient } from '../db/client.js'
 import { BatchAccumulator } from '../store/batch.js'
 import { UNISWAP_V3_TOPICS } from '../price/uniswapV3.js'
+import { sideBySide } from '../util/collections.js'
 import { integerFromEnvironment } from '../util/env.js'
 import { getRawIngestionState, saveRawCheckpoint } from './checkpoint.js'
 import {
@@ -61,14 +62,6 @@ function maxBytesForBalanceObservationInsert(): number {
 
 function jsonRowBytes(row: unknown): number {
   return Buffer.byteLength(JSON.stringify(row)) + 1
-}
-
-// A failure is thrown only once the other lanes have stopped too, so no insert is still
-// running when the caller handles it.
-async function sideBySide(...lanes: Array<() => Promise<void>>): Promise<void> {
-  const settled = await Promise.allSettled(lanes.map(lane => lane()))
-  const failed = settled.find(lane => lane.status === 'rejected')
-  if (failed != null) throw failed.reason
 }
 
 export class RawClickHouseStore {
