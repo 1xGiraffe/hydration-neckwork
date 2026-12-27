@@ -172,8 +172,9 @@ async function queuePage(client: ClickHouseClient, cursor: QueueCursor, limit: n
               q.asset_in, q.asset_out, q.amount_in, q.amount_out,
               toString(q.ingested_at) AS ingested_at
             FROM price_data.account_swap_activity_queue AS q
-            WHERE tuple(q.queued_at, q.block_height, q.event_index, q.ingested_at) >
-              tuple({queuedAt:DateTime64(3)}, {block:UInt32}, {event:UInt32}, {ingestedAt:DateTime})
+            WHERE q.queued_at >= {queuedAt:DateTime64(3)}
+              AND tuple(q.queued_at, q.block_height, q.event_index, q.ingested_at) >
+                tuple({queuedAt:DateTime64(3)}, {block:UInt32}, {event:UInt32}, {ingestedAt:DateTime})
               AND q.queued_at <= subtractMilliseconds(now64(3), {settleMs:UInt32})
             ORDER BY q.queued_at, q.block_height, q.event_index, q.ingested_at
             LIMIT {limit:UInt32}`,
