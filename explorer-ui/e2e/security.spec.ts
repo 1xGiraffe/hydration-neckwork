@@ -52,11 +52,13 @@ test.describe('Security page — desktop', () => {
   // draws only the fuses actually carrying load — and says how many it left out.
   test('the overview shows only the fuses carrying load', async ({ page }) => {
     await page.goto('/security')
-    const shown = page.locator('.fuse-grid .fuse')
+    // The deposit limits' own board: the Wormhole rate limits below it draw the same gauges.
+    const board = page.locator('.pf-card', { hasText: /limits in use/ })
+    const shown = board.locator('.fuse-grid .fuse')
     await expect(shown.first()).toBeVisible()
     // Of the fixture's seven, three are loaded and one is locked.
     await expect(shown).toHaveCount(4)
-    await expect(page.getByText('4 of 7 limits in use')).toBeVisible()
+    await expect(board.getByText('4 of 7 limits in use')).toBeVisible()
     // And it offers the way in to the rest.
     await expect(page.getByRole('link', { name: /See the deposit limits/ })).toBeVisible()
     await expect(page.getByRole('link', { name: /See the withdraw limit/ })).toBeVisible()
