@@ -20243,17 +20243,18 @@ async function getRecentOtc(limit: number, from?: string, to?: string, offset = 
       // an id list rather than a join because the account's order set is small
       // and already in hand.
       //
-      // The signer arm is read only in the blocks that hold an OTC event under the
-      // page's bound — the only pairs it can match — by raw_extrinsics' primary key,
-      // rather than over every extrinsic the accounts ever signed.
+      // The signer arm is read account-first (extrinsics_by_signer holds a row per
+      // signer and effective signer), and only in the blocks that hold an OTC event
+      // under the page's bound — the only pairs it can match — rather than over every
+      // extrinsic the accounts ever signed.
       const makerRef = makerOrderIds.length ? ` OR toUInt32(JSONExtractUInt(e.args_json,'orderId')) IN (${sqlUIntList(makerOrderIds)})` : ''
       const accountRefs = accountSet
         ? `AND ((e.block_height, e.event_index) IN (
               ${accountActivityRefsQuery(accounts!, `event_name IN (${names})`, bound, pageLimit, pageOffset)}
             ) OR (e.block_height, e.extrinsic_index) IN (
-              SELECT block_height, extrinsic_index FROM price_data.raw_extrinsics
-              WHERE block_height IN (SELECT block_height FROM price_data.otc_activity WHERE ${bound})
-                AND (signer IN (${sqlAccountList(accounts!)}) OR effective_signer IN (${sqlAccountList(accounts!)}))
+              SELECT block_height, extrinsic_index FROM price_data.extrinsics_by_signer
+              WHERE account IN (${sqlAccountList(accounts!)})
+                AND block_height IN (SELECT block_height FROM price_data.otc_activity WHERE ${bound})
             )${makerRef})`
         : ''
       const res = await client.query({

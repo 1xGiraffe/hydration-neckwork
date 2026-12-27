@@ -75,7 +75,10 @@ describe('an account\'s OTC orders', () => {
   it('reads the signer arm only in the blocks that hold an OTC event under the page bound', () => {
     const src = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
     const otc = src.slice(src.indexOf('async function getRecentOtc('), src.indexOf('// ICE intents.'))
-    expect(otc).toContain('WHERE block_height IN (SELECT block_height FROM price_data.otc_activity WHERE ${bound})')
+    const arm = otc.match(/OR \(e\.block_height, e\.extrinsic_index\) IN \(([\s\S]*?)\n {12}\)/)?.[1] ?? ''
+    expect(arm).toContain('SELECT block_height, extrinsic_index FROM price_data.extrinsics_by_signer')
+    expect(arm).toContain('WHERE account IN (${sqlAccountList(accounts!)})')
+    expect(arm).toContain('AND block_height IN (SELECT block_height FROM price_data.otc_activity WHERE ${bound})')
     expect(otc).toContain('const makerOrderIds = accountSet ? await otcOrderIdsForAccounts(accounts!) : []')
   })
 })
