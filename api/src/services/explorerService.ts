@@ -35752,8 +35752,8 @@ const ACTIVITY_SOURCE_TABLES: Record<ActivitySource, ActivitySourceTable> = {
  * into a few heads, and each group is one query per source per param chunk on the
  * table's leading key (account, block_height) with a constant bound. FINAL deduplicates
  * by the sort key — exactly the identity — and stays per partition
- * (do_not_merge_across_partitions_select_final: the tables partition by the block's month
- * or year, so no identity spans two partitions). Measured over the 477 swept entities'
+ * (do_not_merge_across_partitions_select_final: the tables partition by the block's month,
+ * quarter or year, so no identity spans two partitions). Measured over the 477 swept entities'
  * accounts (150.9M identities, 2026-10-05): 3.1 s / 547 MiB against 1.4 s / 23 MiB for
  * the physical count() it replaced, which read 611k replayed duplicates as rows;
  * uniqExact or groupBitmap over the identity cost 9.9–11 s / 4.6 s on the Omnipool
@@ -35878,8 +35878,9 @@ export async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accoun
 // The watermark is read at each entry's own head over the entity's whole history,
 // FINAL — every 15 minutes, for every watched entity, ~2 GB a read and ~10k CPU-s a
 // day, though only the newest rows ever move. A source table partitions by the
-// block's month, or by its year (account_activity_v3, account_money_market_activity:
-// read "year" for "month" below), and FINAL is per partition (no identity spans two), so
+// block's month, by its quarter (erc20_transfer_deltas) or by its year
+// (account_activity_v3, account_money_market_activity: read either for "month" below),
+// and FINAL is per partition (no identity spans two), so
 // each mark is a fold of per-month marks: identities add, an XOR fingerprint XORs,
 // a max-stamp takes the later. A month that ended before the head's own month holds
 // only rows below the head, so its part is the same at every head of that month and
@@ -35941,8 +35942,8 @@ async function sealedSlices(table: string, partition: string): Promise<SealedSli
     return sealedSlicesOf(Number(r?.rows ?? 0), Number(r?.first ?? 0), Number(r?.last ?? 0))
   })
 }
-// The month (YYYYMM) or year (YYYY) partitions that ended before `headMonth`, oldest
-// first. A table partitioned by neither has none.
+// The month (YYYYMM), quarter (the YYYYMM of its last month) or year (YYYY) partitions
+// that ended before `headMonth`, oldest first. A table partitioned by none has none.
 export function sealedPartitionsBelow(partitions: ReadonlyMap<string, string>, headMonth: number | undefined): string[] {
   if (headMonth == null) return []
   const headYear = Math.floor(headMonth / 100)

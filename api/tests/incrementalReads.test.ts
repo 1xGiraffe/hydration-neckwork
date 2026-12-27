@@ -28,6 +28,19 @@ describe('sealed months of the source watermark', () => {
     expect(sealedPartitionsBelow(years, 202412)).toEqual([])
   })
 
+  // erc20_transfer_deltas names a quarter by its last month, which keeps the running quarter,
+  // and an older head's own one, among the partitions read at the head.
+  it('seals a quarter named by its last month only once it is over', () => {
+    const tables = readFileSync(new URL('../../clickhouse/schema/001_tables.sql', import.meta.url), 'utf8')
+    expect(tables.split('\n').find(line => line.startsWith('CREATE TABLE IF NOT EXISTS price_data.erc20_transfer_deltas ')))
+      .toContain('PARTITION BY toYYYYMM(toStartOfQuarter(block_timestamp) + toIntervalMonth(2)) ORDER BY')
+    const quarters = new Map([['202606', 'a'], ['202609', 'b'], ['202612', 'c']])
+    expect(sealedPartitionsBelow(quarters, 202610)).toEqual(['202606', '202609'])
+    expect(sealedPartitionsBelow(quarters, 202612)).toEqual(['202606', '202609'])
+    expect(sealedPartitionsBelow(quarters, 202608)).toEqual(['202606'])
+    expect(sealedPartitionsBelow(quarters, 202701)).toEqual(['202606', '202609', '202612'])
+  })
+
   it('seals nothing for a head with no month', () => {
     expect(sealedPartitionsBelow(parts, undefined)).toEqual([])
   })
