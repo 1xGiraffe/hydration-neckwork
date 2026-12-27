@@ -4,7 +4,7 @@ import type {
   HashAndHeight,
 } from '@subsquid/util-internal-processor-tools'
 import { config } from '../config.js'
-import { createClickHouseClient, LONE_WRITER_SETTINGS } from '../db/client.js'
+import { createClickHouseClient, LIVE_WORKLOAD, LONE_WRITER_SETTINGS } from '../db/client.js'
 import { LIVE_VIEWS_INSERT_SETTINGS, RawClickHouseStore } from './store.js'
 import { shouldFlushRaw, type RawFlushLimits } from './flushPolicy.js'
 import type { RawCheckpointState } from './checkpoint.js'
@@ -34,7 +34,7 @@ export class RawDatabase implements FinalDatabase<RawClickHouseStore> {
   async connect(): Promise<HashAndHeight> {
     // Range workers write the same tables side by side; the live pipeline is alone.
     const live = this.finalizeRangeBounds == null
-    const client = createClickHouseClient(live ? LONE_WRITER_SETTINGS : {})
+    const client = createClickHouseClient(live ? { ...LONE_WRITER_SETTINGS, ...LIVE_WORKLOAD } : {})
     this.store = new RawClickHouseStore(client, config.BATCH_SIZE, live ? LIVE_VIEWS_INSERT_SETTINGS : {})
 
     const state = await this.store.getIngestionState(this.pipelineId)

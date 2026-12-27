@@ -177,7 +177,7 @@ describe('RawDatabase insert settings', () => {
       req.resume().on('end', () => {
         const table = /^INSERT INTO price_data\.(\w+)/.exec(params.get('query') ?? '')?.[1]
         if (table != null) {
-          const watched = ['async_insert', 'parallel_view_processing', 'max_threads']
+          const watched = ['async_insert', 'parallel_view_processing', 'max_threads', 'workload']
           inserts.set(table, Object.fromEntries(watched.filter(name => params.has(name)).map(name => [name, params.get(name)!])))
         }
         res.end()
@@ -204,7 +204,7 @@ describe('RawDatabase insert settings', () => {
       await new Promise(resolve => server.close(resolve))
     }
 
-    const usual = pipeline === 'live' ? { async_insert: '0' } : {}
+    const usual = pipeline === 'live' ? { async_insert: '0', workload: 'live' } : {}
     const parallel = pipeline === 'live' ? { ...usual, parallel_view_processing: '1', max_threads: '3' } : usual
     expect(Object.fromEntries(inserts)).toEqual({
       raw_blocks: usual, raw_events: parallel, raw_balance_observations: usual, raw_evm_logs: holding === 'logs' ? parallel : usual, raw_ingestion_state: usual,

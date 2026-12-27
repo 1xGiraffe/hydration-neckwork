@@ -9,7 +9,15 @@ import { config } from '../config.js'
  */
 export const LONE_WRITER_SETTINGS = { async_insert: 0 } as const
 
-export function createClickHouseClient(settings: Partial<typeof LONE_WRITER_SETTINGS> = {}) {
+/**
+ * The workload the live followers run in: their statements and the views their inserts push
+ * into go ahead of everything else when the server is short of CPU. Everything else names
+ * none and runs in `default` (clickhouse/schema/032_workloads.sql). A server that defines
+ * no workloads takes the name and does nothing with it.
+ */
+export const LIVE_WORKLOAD = { workload: 'live' } as const
+
+export function createClickHouseClient(settings: Partial<typeof LONE_WRITER_SETTINGS & typeof LIVE_WORKLOAD> = {}) {
   return createClient({
     url: config.CLICKHOUSE_URL,
     database: config.CLICKHOUSE_DB,
