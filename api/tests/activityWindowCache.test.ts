@@ -313,10 +313,10 @@ describe('activityExactValueFiltered', () => {
     expect(activityExactValueFiltered('trade', { min: 10, token: '0' })).toBe(false)
   })
 
-  it('is used by both the builder and the window plan, and defined once', () => {
+  it('is used by the builder, the window plan and the recent-first rule, and defined once', () => {
     const uses = explorerService.match(/activityExactValueFiltered\(/g) ?? []
 
-    expect(uses).toHaveLength(3)   // the declaration, the builder, the window plan
+    expect(uses).toHaveLength(4)   // the declaration, the builder, the window plan, the recent-first rule
     expect(explorerService).toMatch(/const directExactValueFilter = activityExactValueFiltered\(type, filters\)/)
   })
 })

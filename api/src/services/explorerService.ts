@@ -23033,7 +23033,9 @@ async function recentActivityPage(limit: number, from?: string, to?: string, off
   return pool.length ? [...pool, ...settled].slice(0, limit) : settled
 }
 
-interface ActivityWindow { rows: ActivityRow[]; locallyPaged: boolean }
+// `proven`: every source either ended within its read or reached below the window's last
+// wanted row, so no row it did not read could stand among them.
+interface ActivityWindow { rows: ActivityRow[]; locallyPaged: boolean; proven: boolean }
 
 // The window a page is a slice of: shared by every page whose depth falls in the
 // same bucket, so paging a filtered feed assembles it once instead of per click.
@@ -23055,7 +23057,8 @@ async function activityWindow(
   if (!plan) return buildActivityWindow(limit, from, to, offset, type, filters, action)
   const load = async (key: string, depth: number): Promise<ActivityWindow> => {
     const build = async (): Promise<ActivityWindow> => {
-      const window = await buildActivityWindow(depth, from, to, 0, type, filters, action)
+      const window = from || to || !activityWindowRecentFirst(type, filters, action) ? await buildActivityWindow(depth, from, to, 0, type, filters, action)
+        : await recentActivityWindow(depth, type, filters)
       // Hold exactly the depth this key promises. No page keyed on it reads
       // further, and the rows past it are the ones no source proved complete.
       return { ...window, rows: window.rows.slice(0, depth) }
@@ -23406,6 +23409,13 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
   // branch below already applied in SQL.
   const locallyPaged = activityPagesInMemory(type, action)
   let sourceSaturated = false
+  // Whether a merged source came back as long as it was asked for, before any row of it is dropped.
+  let sourceFull = false
+  const whole = async <T>(read: Promise<T[]>): Promise<T[]> => {
+    const source = await read
+    if (source.length >= fetchN) sourceFull = true
+    return source
+  }
   let plumbingApplied = false
   const otcOnlyAction = type === 'trade' && otcOnlyActivityAction(action)
   if (type === 'trade' && action === 'dca-failed') {
@@ -23725,15 +23735,15 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
     else if (type === 'xcswap') rows = await getRecentXcswaps(fetchN, from, to, undefined, 0, undefined, destinationToken)
     else rows = (await getVoteFeedRows(fetchN, from, to, 0, filters, withCollective)).map(voteActivityRow)
   } else if (type === 'liquidity') {
-    rows = [...await getRecentLiquidity(fetchN, from, to, 0, filters), ...await getRecentV3Rows('liquidity', fetchN, from, to, 0, filters), ...(await getRecentRewardClaims(fetchN, from, to, undefined, assetIdsForToken(filters.token), undefined, undefined, filters, 'referral')).filter(r => r.type === 'liquidity')]
+    rows = [...await whole(getRecentLiquidity(fetchN, from, to, 0, filters)), ...await whole(getRecentV3Rows('liquidity', fetchN, from, to, 0, filters)), ...(await whole(getRecentRewardClaims(fetchN, from, to, undefined, assetIdsForToken(filters.token), undefined, undefined, filters, 'referral'))).filter(r => r.type === 'liquidity')]
   } else if (type === 'mm') {
     // A reward claim names no market (see ValueListFilters.market), so a market
     // filter skips the claims read rather than fetching rows it would drop.
-    rows = [...(await getRecentMoneyMarket(fetchN, from, to, 0, filters)).filter(r => !isModuleAcct(r.who)), ...(filters.market ? [] : (await getRecentRewardClaims(fetchN, from, to, undefined, assetIdsForToken(filters.token), undefined, undefined, filters, 'incentive')).filter(r => r.type === 'mm'))]
+    rows = [...(await whole(getRecentMoneyMarket(fetchN, from, to, 0, filters))).filter(r => !isModuleAcct(r.who)), ...(filters.market ? [] : (await whole(getRecentRewardClaims(fetchN, from, to, undefined, assetIdsForToken(filters.token), undefined, undefined, filters, 'incentive'))).filter(r => r.type === 'mm'))]
   } else if (type === 'otc') {
     rows = await getRecentOtc(limit, from, to, offset, filters)
   } else if (type === 'xcm') {
-    rows = (await Promise.all([getRecentXcm(fetchN, from, to, undefined, 0, filters), getRecentXcmIn(fetchN, from, to, undefined, 0, filters), getRecentXcmOutRemote(fetchN, from, to, undefined, 0, filters), getRecentXcmExecuted(fetchN, from, to, undefined, 0, filters), getRecentNttOut(fetchN, from, to, undefined, 0, filters), getRecentNttIn(fetchN, from, to, undefined, 0, filters)])).flat()
+    rows = (await Promise.all([whole(getRecentXcm(fetchN, from, to, undefined, 0, filters)), whole(getRecentXcmIn(fetchN, from, to, undefined, 0, filters)), whole(getRecentXcmOutRemote(fetchN, from, to, undefined, 0, filters)), whole(getRecentXcmExecuted(fetchN, from, to, undefined, 0, filters)), whole(getRecentNttOut(fetchN, from, to, undefined, 0, filters)), whole(getRecentNttIn(fetchN, from, to, undefined, 0, filters))])).flat()
   } else if (type === 'staking') {
     rows = await getRecentStaking(limit, from, to, undefined, offset, filters)
   } else if (type === 'bond') {
@@ -23754,7 +23764,111 @@ async function buildActivityWindow(limit: number, from: string | undefined, to: 
   rows = rows.filter(r => activityRowMatchesFilters(r, filters) && activityRowMatchesAction(r, action))
   rows.sort(compareActivityRowsNewestFirst)
   if (locallyPaged && rows.length < want && sourceSaturated) throw activityQueryTooBroad()
-  return { rows, locallyPaged }
+  // The classified and transfer loops end only once every source covers the cutoff.
+  return { rows, locallyPaged, proven: locallyPaged && (classified || (!sourceSaturated && !sourceFull)) }
+}
+
+// ── A live window read from its recent blocks ────────────────────────────────
+//
+// Read without a bound, a source that has not filled its share of the window searches its
+// whole history for the rest on every build — and those rows, older than everything the
+// window holds, are then cut. Above a block, every source holds the same rows it has there
+// in the unbounded read, and a row is classified by its own block alone, so a window of
+// `depth` rows above it is the newest `depth` of the whole feed. Only a proven window of
+// that many is taken; one that comes up short widens, by the rule the asset pages widen by
+// (nextRecentWindow), and past the widest the feed is read whole.
+//
+// Not for a feed narrowed by a token, a high floor, a floor in tokens or a filter on the
+// built row: its rows are sparse, and the short windows would be read for nothing.
+export function activityWindowRecentFirst(type: string, filters: ValueListFilters, action?: string): boolean {
+  return !action && filters.token == null && filters.identity == null && !filters.viewerTagged?.size && filters.market == null
+    && filters.minRevenue == null && !(filters.min != null && filters.unit === 'token') && !activityExactValueFiltered(type, filters)
+}
+const ACTIVITY_SPAN_GRID = 250
+const ACTIVITY_SPANS_HELD = 64
+// How many blocks under the head a window's next build reads first. `failedAt`: the head
+// at which that span did not hold the window, so the feed is read whole instead.
+export interface RecentSpan { span: number; failedAt: number | null }
+const activityWindowSpans = new Map<string, RecentSpan>()
+
+// Where a build starts: null reads the feed whole. A failed span is tried again once the
+// head has passed all the blocks it failed on.
+export function recentSpanStart(held: RecentSpan | undefined, head: number): number | null {
+  if (!held) return ASSET_PAGE_RECENT_WINDOWS[0]
+  return held.failedAt != null && head - held.failedAt < held.span ? null : held.span
+}
+
+// What a build leaves behind. `reach`: how far under the head its last wanted row lies,
+// null for a feed that holds fewer. `failed`: the widest span this build read without an
+// answer; `barred`, one a former build did, and this one therefore did not read.
+export function recentSpanAfter(head: number, reach: number | null, failed: number | null, barred?: RecentSpan): RecentSpan | null {
+  // Half as deep again as the rows reach: the next build's are spread a little differently.
+  const next = reach == null ? null : Math.max(ACTIVITY_SPAN_GRID, Math.ceil(reach * 1.5))
+  const bar = failed != null ? { span: failed, failedAt: head } : barred
+  // Rows clearly closer together than when a span failed are a new case, worth a try.
+  if (bar && (next == null || next > bar.span * 0.75)) return bar
+  return next == null ? null : { span: next, failedAt: null }
+}
+
+async function recentActivityWindow(depth: number, type: string, filters: ValueListFilters): Promise<ActivityWindow> {
+  const shape = `${type}:${filterKey(filters)}:${depth}`
+  const head = await indexedRawHead()
+  const held = activityWindowSpans.get(shape)
+  const start = recentSpanStart(held, head)
+  const { window, failed } = await readRecentWindow(depth, head, start,
+    height => cached(`explorer:block-floor:${height}`, 600_000, () => blockFloorAt(height)),
+    floor => buildActivityWindow(depth, floor, undefined, 0, type, filters),
+  )
+  const last = window.rows[depth - 1]
+  const next = recentSpanAfter(head, last ? head - last.blockHeight : null, failed, start == null ? held : undefined)
+  activityWindowSpans.delete(shape)
+  if (next) activityWindowSpans.set(shape, next)
+  for (const stale of activityWindowSpans.keys()) {
+    if (activityWindowSpans.size <= ACTIVITY_SPANS_HELD) break
+    activityWindowSpans.delete(stale)
+  }
+  return window
+}
+
+// The newest `depth` rows of a feed (its rows newest first) from a proven window under
+// `head`, first `span` blocks deep; read whole when no window answers, or without a span.
+// `failed`: the widest span read in vain.
+export async function readRecentWindow<R extends { blockHeight: number }, W extends { rows: R[]; proven: boolean }>(
+  depth: number, head: number, span: number | null,
+  floorAt: (height: number) => Promise<string | null>, build: (floor?: string) => Promise<W>,
+): Promise<{ window: W; failed: number | null }> {
+  let failed: number | null = null
+  while (span != null) {
+    const height = Math.floor((head - span) / ACTIVITY_SPAN_GRID) * ACTIVITY_SPAN_GRID
+    const floor = height > 0 ? await floorAt(height) : null
+    if (!floor) break
+    let window: W
+    try {
+      window = await build(floor)
+    } catch (error) {
+      if ((error as { code?: unknown })?.code !== 'ACTIVITY_QUERY_TOO_BROAD') throw error
+      failed = span
+      break
+    }
+    // A source that takes the floor by its day returns rows below it too: a sample of that
+    // region, never proof of it. The window holds what it has from the floor on.
+    const held = window.rows.filter(row => row.blockHeight >= height).length
+    if (held >= depth && window.proven) return { window, failed: null }
+    failed = span
+    if (held >= depth) break
+    span = nextRecentWindow(depth, { span, rows: held })
+  }
+  return { window: await build(), failed }
+}
+
+// A block floor (parseBlockFloor) at `height`, null when the blocks table has no such row.
+async function blockFloorAt(height: number): Promise<string | null> {
+  const res = await client.query({
+    query: `SELECT toString(block_timestamp) AS t FROM price_data.blocks WHERE block_height = {h:UInt32}`,
+    query_params: { h: height }, format: 'JSONEachRow',
+  })
+  const at = (await res.json<{ t: string }>())[0]?.t
+  return at ? `${at}#${height}` : null
 }
 
 // How long the chain-wide Activity feed is under exactly the filters the page is
