@@ -135,3 +135,17 @@ it('every feed a head push or a moved mark refetches is wrapped', () => {
   expect(markDriven.size).toBe(6)
   expect(hooks.match(/queryFn: pushed\(/g)).toHaveLength(LIVE_PUSH_KEYS.length + FINAL_PUSH_KEYS.length + markDriven.size)
 })
+
+// While the stream is up such a read has no other source than the push, so a key no push
+// names would leave its page standing still.
+it('only a read that a push refetches lets the stream stop its polling', () => {
+  const pushedKeys = new Set<string>([...LIVE_PUSH_KEYS, ...FINAL_PUSH_KEYS])
+  const hooks = readFileSync(new URL('../src/hooks/useExplorerData.ts', import.meta.url), 'utf8')
+    .split('export function ').filter(h => /useInterval\([^()]*, true\)/.test(h))
+  expect(hooks).toHaveLength(pushedKeys.size)
+  for (const hook of hooks) {
+    const keys = [...hook.matchAll(/(?:queryKey: |key = |[?:] )\['([\w-]+)'/g)].map(m => m[1])
+    expect(keys.length, hook.slice(0, hook.indexOf('('))).toBeGreaterThan(0)
+    for (const key of keys) expect(pushedKeys, `${hook.slice(0, hook.indexOf('('))} reads '${key}'`).toContain(key)
+  }
+})

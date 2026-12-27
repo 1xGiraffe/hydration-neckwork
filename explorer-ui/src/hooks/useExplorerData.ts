@@ -487,10 +487,11 @@ export function useAccountVotes(address: string | null, offset = 0, from?: strin
   return useHeldRows(useQuery({ queryKey: key, queryFn: ({ signal }) => api.accountVotes(address as string, offset, limit, from, to, signal), enabled: !!address, refetchInterval: offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 // The /governance page. The overview holds the live cards, so it polls at the
-// feed cadence while mounted; the tables poll nothing — a motion or archive row
-// changes rarely and a refresh is a click away.
+// feed cadence while mounted, with the head stream up or not: no push refetches it,
+// and the api rebuilds it once per block at most. The tables poll nothing — a motion
+// or archive row changes rarely and a refresh is a click away.
 export function useGovernanceOverview() {
-  const ri = useInterval(LIVE_MS, true)
+  const ri = useInterval(LIVE_MS)
   return useQuery({ queryKey: ['governance'], queryFn: ({ signal }) => api.governance(signal), refetchInterval: ri, staleTime: 5_000 })
 }
 export function useGovernanceReferenda(pallet: 'opengov' | 'democracy', status?: string, offset = 0, enabled = true) {
