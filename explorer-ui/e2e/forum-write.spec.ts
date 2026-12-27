@@ -68,7 +68,6 @@ async function setup(page: Page, opts: { canComment?: boolean; canPost?: boolean
     if (path === '/user/auth/verify') return json(route, { token: 'forum-e2e-token', me: { account: ACCOUNT, apiAdmin: false, profile: null, lists: [], subscriptions: [], invites: [], order: [] } })
     if (!req.headers().authorization) return json(route, { error: 'Not logged in' }, 401)
     if (path === '/user/forum/me') return json(route, m.me)
-    if (path === '/user/forum/reactions' && req.method() === 'GET') return json(route, { mine: [] })
     if (path.startsWith('/user/forum/permissions/')) return json(route, { edit: false, delete: false, update: false, comment: true, reason: null })
     if (path === '/user/forum/comments' && req.method() === 'POST') {
       const body = req.postDataJSON() as { body: string; threadKey: string }
@@ -184,9 +183,8 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
       await expect(note).toContainText('add HDX, get your identity verified by a registrar, or vote')
       await expect(page.getByRole('textbox', { name: 'Write a comment' })).toHaveCount(0)
       const imported = page.locator('.cmt').filter({ hasText: 'Imported comment' })
-      await expect(imported.locator('.fa-up')).toBeDisabled()
-      await expect(imported.locator('.fa-up')).toHaveAttribute('title', /Upvoting needs at least 1 HDX/)
       await expect(imported.getByRole('button', { name: 'Reply' })).toBeDisabled()
+      await expect(imported.getByRole('button', { name: 'Reply' })).toHaveAttribute('title', /Commenting needs at least 1 HDX/)
       await expect(imported.getByRole('button', { name: 'Report' })).toBeDisabled()
       await expect(imported.getByRole('button', { name: 'Report' })).toHaveAttribute('title', /Reporting needs/)
     })
