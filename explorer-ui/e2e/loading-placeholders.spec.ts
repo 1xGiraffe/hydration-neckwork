@@ -75,6 +75,46 @@ for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['deskto
   })
 }
 
+// The pool pages' volume rows come from their own read, after the rest of the header card:
+// they hold their place while it is out, and leave it when it has no answer.
+const figure = { volumeUsd: 1_358_845, prevUsd: 1_200_000, changePct: 13 }
+const byWindow = <T,>(value: T) => ({ d1: value, d7: value, d30: value, d365: value })
+const VOLUME = {
+  venue: 'omnipool', poolKey: 'omnipool', asOf: null, kpis: byWindow(figure), fees: byWindow({ lpUsd: 1_100, protocolUsd: 40 }),
+  fills: byWindow(4_321), allTime: { volumeUsd: 0, lpFeeUsd: 0, protocolFeeUsd: 0, fills: 0 },
+  tvlUsd: 20_000_000, meanTvl7dUsd: 19_000_000, meanTvl30dUsd: null, meanTvl365dUsd: null, volumeTvl: byWindow(0.152),
+  feeApr7dPct: null, tvlAgo: byWindow({ usd: null, at: null }), stackAssets: [], chart: { stepSec: 0, buckets: [], series: {} },
+}
+
+for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1440, height: 900 }]] as const) {
+  test.describe(`pool volume rows (${name})`, () => {
+    test.use({ viewport })
+
+    for (const answered of [true, false]) {
+      test(answered ? 'stand at the height they load to' : 'leave no hole when the read has no answer', async ({ page }) => {
+        let answer = () => {}
+        const held = new Promise<void>(resolve => { answer = resolve })
+        await page.route(/\/api\/explorer\/omnipool\/volume(\?|$)/, async route => {
+          await held
+          await route.fulfill({ status: answered ? 200 : 404, contentType: 'application/json', body: JSON.stringify(answered ? VOLUME : { error: 'none' }) })
+        })
+        await page.goto('/omnipool')
+        const rows = page.locator('.dl .dt', { hasText: /^(Volume|Fees to LPs|Volume \/ TVL)$/ })
+        await expect(rows).toHaveCount(3)
+        await expect(page.locator('.dl .dd .sk-bar')).toHaveCount(6)
+        await page.evaluate(() => document.fonts.ready)
+        const height = async () => (await page.locator('.detail-card .dl').first().boundingBox())!.height
+        const waiting = await height()
+        answer()
+        await expect(page.locator('.dl .dd .sk-bar')).toHaveCount(0, { timeout: 15_000 })
+        await expect(rows).toHaveCount(answered ? 3 : 0)
+        if (answered) expect(Math.abs(await height() - waiting)).toBeLessThan(1)
+        else expect(await height()).toBeLessThan(waiting - 100)
+      })
+    }
+  })
+}
+
 // The other two standard chart cards. Both used to reserve a pixel constant that
 // could only be right at one viewport, because the card's head takes its height
 // from its font and wraps its figures below 720px: the account portfolio card
