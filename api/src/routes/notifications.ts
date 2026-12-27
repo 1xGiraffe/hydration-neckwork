@@ -170,8 +170,9 @@ export async function notificationRoutes(fastify: FastifyInstance) {
   })
 
   // Without VAPID keys the server cannot sign a push, so accepting a
-  // subscription would store a credential it can never use.
-  fastify.post('/user/notifications/channels/webpush', async (req, reply) => {
+  // subscription would store a credential it can never use. A browser subscribes
+  // once per device, so this takes the small budget of the other channel routes.
+  fastify.post('/user/notifications/channels/webpush', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
     const accountId = sessionUser(req)
     if (!webPushConfigured()) return reply.status(503).send({ error: 'Web Push is not configured on this deployment' })
     const body = webPushBody.safeParse(req.body)

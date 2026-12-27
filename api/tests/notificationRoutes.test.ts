@@ -205,6 +205,19 @@ describe('channels', () => {
     expect(channelsFor(OWNER)).toHaveLength(0)
   })
 
+  it('rate-limits push subscriptions well below the plugin-wide budget', async () => {
+    const f = await build()
+    const statuses: number[] = []
+    for (let i = 0; i < 12; i++) {
+      const res = await f.inject({
+        method: 'POST', url: '/user/notifications/channels/webpush', headers: auth(), remoteAddress: '10.0.0.8',
+        payload: { subscription: { endpoint: 'nope' } },
+      })
+      statuses.push(res.statusCode)
+    }
+    expect(statuses).toEqual([...Array(10).fill(400), 429, 429])
+  })
+
   it('rate-limits link creation well below the plugin-wide budget', async () => {
     const f = await build()
     let limited = false
