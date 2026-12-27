@@ -1,9 +1,10 @@
 import { SubstrateBatchProcessor } from '@subsquid/substrate-processor'
 import { config } from './config.js'
 import { UNISWAP_V3_POOL_TOPIC0S } from './price/uniswapV3.js'
+import { withFinalityBeat } from './rpc/finalityBeat.js'
 import { withRememberedHeaders } from './rpc/headerMemo.js'
 
-export const processor = withRememberedHeaders(new SubstrateBatchProcessor())
+export const processor = withFinalityBeat(withRememberedHeaders(new SubstrateBatchProcessor()), config.RPC_HEAD_POLL_MS)
   .setGateway({
     url: config.SQD_GATEWAY,
     apiKey: config.SQD_GATEWAY_API_KEY,
@@ -13,7 +14,6 @@ export const processor = withRememberedHeaders(new SubstrateBatchProcessor())
     rateLimit: config.RPC_RATE_LIMIT,
     capacity: config.RPC_CAPACITY,
   })
-  .setRpcDataIngestionSettings({ headPollInterval: config.RPC_HEAD_POLL_MS })
 
   // Start from genesis (will be overridden by checkpoint in production)
   .setBlockRange({ from: 0 })

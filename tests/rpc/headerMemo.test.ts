@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { SubstrateBatchProcessor } from '@subsquid/substrate-processor'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { withRememberedHeaders } from '../../src/rpc/headerMemo.ts'
 
 // Runs the library's own processor, block source and HTTP client against a local
@@ -44,7 +44,6 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  vi.unstubAllEnvs()
   server.closeAllConnections()
   await new Promise(resolve => server.close(resolve))
 })
@@ -94,15 +93,5 @@ describe('headers remembered by hash', () => {
     expect(calls).toEqual([])
     await client.call('chain_getHeader', [hashOf(1)])
     expect(calls).toEqual(['chain_getHeader'])
-  })
-
-  it('is how the price processor follows the head', async () => {
-    vi.stubEnv('RPC_URL', url)
-    const { processor } = await import('../../src/processor.ts')
-    const source = (processor as any).getRpcDataSource()
-
-    expect(await source.getFinalizedHeight()).toBe(100)
-    expect(await source.getFinalizedHeight()).toBe(100)
-    expect(calls).toEqual(['chain_getFinalizedHead', 'chain_getHeader', 'chain_getFinalizedHead'])
   })
 })

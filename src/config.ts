@@ -1,3 +1,4 @@
+import { DEFAULT_HEAD_POLL_MS } from './rpc/finalityBeat.js'
 import {
   integerFromEnvironment,
   minutesFromEnvironment,
@@ -61,11 +62,13 @@ export const config: Config = {
   RPC_RATE_LIMIT: integerFromEnvironment('RPC_RATE_LIMIT', 100), // requests per second
   RPC_CAPACITY: integerFromEnvironment('RPC_CAPACITY', 20), // max concurrent RPC requests
   // How often a live follower asks for the finalized head (the RPC endpoints are
-  // HTTPS, so heads arrive by polling, not subscription). A new head waits half an
-  // interval on average before it is seen, so the interval is kept to a small part
-  // of a 2s block. A poll that finds the head unchanged costs one small request:
-  // the header of a hash already seen comes from memory (rpc/headerMemo.ts).
-  RPC_HEAD_POLL_MS: integerFromEnvironment('RPC_HEAD_POLL_MS', 250),
+  // HTTPS, so heads arrive by polling, not subscription), except around the moments
+  // a new one is due, when it asks more often (rpc/finalityBeat.ts). A head that comes
+  // at any other moment waits half an interval on average before it is seen, so the
+  // interval is kept to a small part of a 2s block. A poll that finds the head
+  // unchanged costs one small request: the header of a hash already seen comes from
+  // memory (rpc/headerMemo.ts). An interval above the default is never undercut.
+  RPC_HEAD_POLL_MS: integerFromEnvironment('RPC_HEAD_POLL_MS', DEFAULT_HEAD_POLL_MS),
 
   // Identity sources beyond Hydration, in falling display priority. The People
   // chains are where Polkadot and Kusama identities actually live — both relay

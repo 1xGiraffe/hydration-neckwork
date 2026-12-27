@@ -46,6 +46,7 @@ import { synthesizeNestedCallRows, type EvmExecution, type RuntimeCallDecoder } 
 import { createClickHouseClient } from '../db/client.js'
 import { minutesFromEnvironment } from '../util/env.js'
 import { isMvSnapshotGridHeight, retainsSnapshotAtHeight, snapshotEveryNBlocksFromEnvironment } from './snapshotCadence.js'
+import { takeHeadPollCounts } from '../rpc/finalityBeat.js'
 import { fetchChainHead, fetchFinalizedHead } from '../rpc/head.js'
 import type {
   RawBlockRow,
@@ -924,6 +925,7 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
       blocksProcessed++
 
       if (blockHeight - lastLogBlock >= logInterval) {
+        const head = takeHeadPollCounts()
         console.log(
           `[Raw][${ingestSource.toUpperCase()}] Block ${blockHeight} | ` +
           `${blocksProcessed} blocks | ` +
@@ -940,7 +942,10 @@ export async function runRaw(options: RawRunOptions = {}): Promise<void> {
           `${mmTriggerRowsPersisted} mm trigger rows | ` +
           `${parserWarningsPersisted} warnings | ` +
           `${snapshotsRefreshed} refreshed | ` +
-          `${snapshotsReused} reused`,
+          `${snapshotsReused} reused | ` +
+          `${head.polls} head polls | ` +
+          `${head.slow} slow | ` +
+          `${head.refused} refused`,
         )
 
         lastLogBlock = blockHeight

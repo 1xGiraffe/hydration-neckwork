@@ -232,6 +232,7 @@ describe('the finality poll of the raw follower beside its money-market reads', 
       result: call.method === 'eth_call' ? POSITION : call.method === 'chain_getHeader' ? { number: '0x64' } : head,
     })
     const { rawProcessor } = await import('../../src/raw/processor.ts')
+    const { config } = await import('../../src/config.ts')
     rawProcessor.setRpcEndpoint({ url: node.url, capacity: 4 })
     const internals = rawProcessor as unknown as {
       getChain(): { rpc: RpcClient }
@@ -245,7 +246,11 @@ describe('the finality poll of the raw follower beside its money-market reads', 
     await vi.waitFor(() => expect(node.openMoneyMarket).toBe(3))
 
     const source = internals.getRpcDataSource()
-    for (let poll = 0; poll < 3; poll++) expect(await source.getFinalizedHeight()).toBe(100)
+    for (let poll = 0; poll < 3; poll++) {
+      // Asked again within the poll interval, the follower answers itself (rpc/finalityBeat.ts).
+      if (poll > 0) await new Promise(resolve => setTimeout(resolve, config.RPC_HEAD_POLL_MS))
+      expect(await source.getFinalizedHeight()).toBe(100)
+    }
     expect(node.order.filter(method => method !== 'eth_call')).toEqual([
       'chain_getFinalizedHead', 'chain_getHeader', 'chain_getFinalizedHead', 'chain_getFinalizedHead',
     ])
