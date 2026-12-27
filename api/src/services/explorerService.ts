@@ -35643,7 +35643,7 @@ async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accounts: str
   }
   const headMonths = await blockMonths([...new Set(heads.values())])
   const refs = new Map<string, SourceMark>() // `${source}|${head}|${id}` → identities, change mark, fingerprint
-  for (const source of sources) {
+  const readSource = async (source: ActivitySource): Promise<void> => {
     const { table, column, change, fingerprint, where, combine, subquery } = ACTIVITY_SOURCE_TABLES[source]
     const byHead = new Map<number, Set<string>>()
     for (const [gkey, head] of heads) {
@@ -35727,6 +35727,10 @@ async function activitySourceMarksOf(scopes: ReadonlyMap<string, { accounts: str
     }
     trimSealedMonthFolds(folds)
   }
+  // One scope's marks are a reader's to wait for, and its sources are small independent
+  // reads, so they are asked together. A sweep's many scopes take one source at a time.
+  if (heads.size === 1) await Promise.all(sources.map(readSource))
+  else for (const source of sources) await readSource(source)
   const out = new Map<string, ActivitySourceMarks>()
   for (const [gkey, head] of heads) {
     const ids = idsOf.get(gkey)!

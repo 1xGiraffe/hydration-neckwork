@@ -29,6 +29,9 @@ describe('the exact count’s statement', () => {
   let failing: string | null
   let fills: number[]
   let service: typeof import('../src/services/explorerService.ts')
+  // The source marks' reads under way, and the most there were at once.
+  let marksReading: number
+  let marksTogether: number
 
   beforeEach(async () => {
     vi.resetModules()
@@ -41,10 +44,16 @@ describe('the exact count’s statement', () => {
     evmTransfer = false
     failing = null
     fills = []
+    marksReading = marksTogether = 0
     service = await import('../src/services/explorerService.ts')
     const client = {
       query: async ({ query }: { query: string }) => {
         asked.push(query)
+        if (query.includes(' AS refs, ')) {
+          marksTogether = Math.max(marksTogether, ++marksReading)
+          await new Promise(resolve => setTimeout(resolve, 5))
+          marksReading--
+        }
         if (failing && query.includes(failing)) {
           failing = null
           throw new Error('read failed')
@@ -180,6 +189,12 @@ describe('the exact count’s statement', () => {
     ;(await import('../src/services/cache.ts')).resetCacheForTests()
     asked = []
     expect(await statement('trade', { ...NOTHING, swaps: 1 })).not.toContain('AND NOT ((rep_in IN')
+  })
+
+  it('reads the marks of the account’s sources side by side', async () => {
+    await statement('all', EVERYTHING)
+    // The indexed events, the ERC-20 and aToken legs, the money market and the two strategies.
+    expect(marksTogether).toBe(6)
   })
 
   it('counts the rows above a stored head by the sources and EVM transfers found above it', async () => {
