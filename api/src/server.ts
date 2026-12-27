@@ -82,6 +82,7 @@ import { initAccountReferendumVotes } from './services/accountReferendumVotes.ts
 import { initProxyMultisigService } from './services/proxyMultisigService.ts'
 import { initHdxService } from './services/hdxService.ts'
 import { initRevenueService } from './services/revenueService.ts'
+import { startUserRevenuePublicationCheck } from './services/userRevenueRead.ts'
 import { initHollarService } from './services/hollarService.ts'
 import { initPositionYield } from './services/positionYield.ts'
 import { initExternalTokenApy } from './services/externalTokenApy.ts'
@@ -276,6 +277,7 @@ fastify.get('/health', async () => {
 
 let stopDashboardWarmup: (() => void) | null = null
 let stopActivityWindowWarmup: (() => void) | null = null
+let stopPublicationCheck: (() => void) | null = null
 
 // Drain in-flight requests and close the ClickHouse keep-alive pool when Docker
 // replaces the API container. This prevents half-open requests during deploys.
@@ -288,6 +290,7 @@ fastify.addHook('onClose', async () => {
   stopBackgroundRefresh()
   stopDashboardWarmup?.()
   stopActivityWindowWarmup?.()
+  stopPublicationCheck?.()
   stopContractRegistryRefresh()
   stopVerifiedContractsRefresh()
   stopExplorerBackgroundTasks()
@@ -568,6 +571,8 @@ async function start() {
     // next reader after a quiet stretch is not the one who waits for the build
     // (activityWindowWarmup.ts). Idle until a window is read.
     stopActivityWindowWarmup = startActivityWindowWarmup()
+    // A newly published User Revenue hour is noticed here, not by the request that asks next.
+    stopPublicationCheck = startUserRevenuePublicationCheck(client)
     // Dashboard warmup: the /hdx cold build alone runs ~15s of ClickHouse
     // (loadStructure's rotation-link scan reads ~19 GiB). The dashboards serve
     // stale-while-revalidate now, but a fresh process has nothing stale to

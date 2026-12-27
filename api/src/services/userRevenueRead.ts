@@ -15,13 +15,14 @@
 // surface states a figure: sums over rows are taken on the exact values, and only the
 // figure shown is snapped (snapUserRevenueDust) or rendered (renderUsd rounds to cents).
 
-import type { ClickHouseClient } from '../db/client.ts'
+import { asBackground } from '../db/admission.ts'
+import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { mapParamChunks } from '../db/queryParams.ts'
-import { cachedSwr } from './cache.ts'
+import { cacheExpiry, cacheInstall, cachedSwr } from './cache.ts'
 import { assetDescriptor } from './explorerAssets.ts'
 import { scaledUsd } from './valuation.ts'
 import {
-  USER_REVENUE_UNMEASURED, hollarInterestFactSql, userRevenueDisplayStream, userRevenueDisplayStreamSql,
+  HOLDER_CLASSES, USER_REVENUE_UNMEASURED, hollarInterestFactSql, userRevenueDisplayStream, userRevenueDisplayStreamSql,
   type HolderClass, type UserRevenueUnmeasured,
 } from './userRevenueStreams.ts'
 
@@ -168,21 +169,27 @@ export function windowsFromRow(r: WindowRow | undefined): UserRevenueWindows {
   }
 }
 
+/** Fresh and stale lifetimes of what the folds published; a new publication replaces both values sooner (checkUserRevenuePublications). */
+const PUBLISHED_FRESH_MS = 60_000
+const PUBLISHED_STALE_MS = 600_000
+const windowsKey = (holderClass: HolderClass): string => `user-revenue:windows:${holderClass}`
+const ACCOUNT_COVERAGE_KEY = 'user-revenue:account-coverage'
+
 /**
  * The headline: net User Revenue (holder class `user` by default) over the last
- * 24 / 168 / 720 closed hours and all time. The fold publishes about once an
- * hour, so a 60 s fresh / 10 min stale cache is never more than one hour behind
- * what the tables hold.
+ * 24 / 168 / 720 closed hours and all time.
  */
 export async function userRevenueWindows(client: ClickHouseClient, holderClass: HolderClass = 'user'): Promise<UserRevenueWindows> {
-  return cachedSwr(`user-revenue:windows:${holderClass}`, 60_000, 600_000, async () => {
-    const [res, gaps] = await Promise.all([
-      client.query({ query: userRevenueWindowsSql(), query_params: { cls: holderClass }, format: 'JSONEachRow' }),
-      unmeasuredTokenRows(client),
-    ])
-    const w = windowsFromRow((await res.json<WindowRow>())[0])
-    return { ...w, coverage: { ...w.coverage, unmeasured: unmeasuredList(gaps) } }
-  })
+  return cachedSwr(windowsKey(holderClass), PUBLISHED_FRESH_MS, PUBLISHED_STALE_MS, () => loadUserRevenueWindows(client, holderClass))
+}
+
+async function loadUserRevenueWindows(client: ClickHouseClient, holderClass: HolderClass): Promise<UserRevenueWindows> {
+  const [res, gaps] = await Promise.all([
+    client.query({ query: userRevenueWindowsSql(), query_params: { cls: holderClass }, format: 'JSONEachRow' }),
+    unmeasuredTokenRows(client),
+  ])
+  const w = windowsFromRow((await res.json<WindowRow>())[0])
+  return { ...w, coverage: { ...w.coverage, unmeasured: unmeasuredList(gaps) } }
 }
 
 export interface UnmeasuredTokenRow { assetId: number; reason: string; hours: number; lastHour: number; stream?: string }
@@ -429,21 +436,85 @@ export function publicationGeneration(coverage: Pick<AccountFoldCoverage, 'compu
 
 /** The account fold's coverage, from its per-month marker rows (account '' / stream ''). */
 export async function accountFoldCoverage(client: ClickHouseClient): Promise<AccountFoldCoverage> {
-  return cachedSwr('user-revenue:account-coverage', 60_000, 600_000, async () => {
-    const res = await client.query({
-      query: `-- ur:account-coverage
+  return cachedSwr(ACCOUNT_COVERAGE_KEY, PUBLISHED_FRESH_MS, PUBLISHED_STALE_MS, () => loadAccountFoldCoverage(client))
+}
+
+async function loadAccountFoldCoverage(client: ClickHouseClient): Promise<AccountFoldCoverage> {
+  const res = await client.query({
+    query: `-- ur:account-coverage
 SELECT toYYYYMM(day) AS m, toUnixTimestamp(max(computed_at)) AS computed, toUnixTimestamp(max(folded_through)) AS through,
        toYYYYMM(${USER_REVENUE_EXPECTED_FIRST_HOUR_SQL}) AS expected_first
 FROM ${USER_REVENUE_DAILY_TABLE}
 WHERE account = '' AND stream = ''
 GROUP BY m ORDER BY m`,
-      format: 'JSONEachRow',
-    })
-    const rows = await res.json<{ m: string; computed: string; through: string; expected_first: string }>()
-    const months = rows.map(r => ({ m: Number(r.m), computed: Number(r.computed), through: Number(r.through) }))
-    const expectedFirst = rows.length ? Number(rows[0].expected_first) || null : null
-    return accountCoverageFromMonths(months, Math.floor(Date.now() / 1000), expectedFirst)
+    format: 'JSONEachRow',
   })
+  const rows = await res.json<{ m: string; computed: string; through: string; expected_first: string }>()
+  const months = rows.map(r => ({ m: Number(r.m), computed: Number(r.computed), through: Number(r.through) }))
+  const expectedFirst = rows.length ? Number(rows[0].expected_first) || null : null
+  return accountCoverageFromMonths(months, Math.floor(Date.now() / 1000), expectedFirst)
+}
+
+/** Each fact table's active parts, as one value per table: a published month (REPLACE PARTITION) changes its table's. */
+export const PUBLICATION_MARKS_SQL = `-- ur:publication-marks
+SELECT concat(database, '.', table) AS t, toString(sipHash64(arraySort(groupArray(name)))) AS mark
+FROM system.parts
+WHERE database = 'price_data' AND table IN (${[USER_REVENUE_DAILY_TABLE, USER_REVENUE_HOURLY_TABLE].map(t => `'${t.split('.')[1]}'`).join(', ')}) AND active
+GROUP BY t`
+
+/** The marks the held values were last read at, per table. */
+const publicationMarks = new Map<string, string>()
+
+/**
+ * Reads the two fact tables' marks and, where one moved, reads again what this
+ * process holds of that table and installs it, so a published hour is served
+ * without a request having waited for it or having been answered with the value
+ * before it. Nothing is asked while nothing is held. A mark is kept only once the
+ * values under it are installed: they are read AFTER it, so they show at least what
+ * it stands for, and a failed read is tried again by the next check.
+ */
+export async function checkUserRevenuePublications(client: ClickHouseClient): Promise<void> {
+  const held = (key: string) => cacheExpiry(key) != null
+  const windows = HOLDER_CLASSES.filter(cls => held(windowsKey(cls)))
+  const coverage = held(ACCOUNT_COVERAGE_KEY)
+  if (!windows.length && !coverage) return
+  const res = await client.query({ query: PUBLICATION_MARKS_SQL, format: 'JSONEachRow' })
+  const marks = new Map((await res.json<{ t: string; mark: string }>()).map(r => [r.t, r.mark]))
+  const reread = async (table: string, install: () => Promise<unknown>) => {
+    const mark = marks.get(table)
+    if (mark == null || publicationMarks.get(table) === mark) return
+    await install()
+    publicationMarks.set(table, mark)
+  }
+  if (coverage) {
+    await reread(USER_REVENUE_DAILY_TABLE, async () =>
+      cacheInstall(ACCOUNT_COVERAGE_KEY, await loadAccountFoldCoverage(client), PUBLISHED_STALE_MS, PUBLISHED_FRESH_MS))
+  }
+  if (windows.length) {
+    await reread(USER_REVENUE_HOURLY_TABLE, async () => {
+      for (const cls of windows) cacheInstall(windowsKey(cls), await loadUserRevenueWindows(client, cls), PUBLISHED_STALE_MS, PUBLISHED_FRESH_MS)
+    })
+  }
+}
+
+const PUBLICATION_CHECK_MS = 5_000
+
+/** Runs the check every few seconds, off every request; returns its stop. */
+export function startUserRevenuePublicationCheck(client: ClickHouseClient, tickMs: number = PUBLICATION_CHECK_MS): () => void {
+  let running = false
+  let failing = false
+  const timer = setInterval(() => {
+    if (running) return
+    running = true
+    asBackground(() => withQueryLogComment('user-revenue:publication-check', () => checkUserRevenuePublications(client)))
+      .then(() => { failing = false }, err => {
+        if (!failing) console.warn('[user-revenue] publication check failed; the held values refresh on their own lifetime until it succeeds', err instanceof Error ? err.message : err)
+        failing = true
+      })
+      .finally(() => { running = false })
+  }, tickMs)
+  timer.unref?.()
+  return () => clearInterval(timer)
 }
 
 /**

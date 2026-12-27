@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  accountCoverageFromMonths, userRevenueWindowsSql, windowFirstDay, windowsFromRow,
+  accountCoverageFromMonths, accountFoldCoverage, checkUserRevenuePublications, userRevenueWindows, userRevenueWindowsSql, windowFirstDay, windowsFromRow,
 } from '../src/services/userRevenueRead.ts'
 import { foldUserRevenueBreakdown } from '../src/services/explorerService.ts'
 
@@ -316,5 +316,62 @@ describe('display streams — HOLLAR interest apart from borrow interest', () =>
     const raw = await accountUserRevenueDetail(client as never, [acct], '2026-09-01', { days: false })
     expect(new Set(raw.rows.map(r => r.stream))).toEqual(new Set(['mm_borrow_interest']))
     expect(raw.rows.reduce((a, r) => a + r.net, 0n)).toBe(-9_674n * T / 1000n)
+  })
+})
+
+describe('checkUserRevenuePublications', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it('puts a new publication into the held values off the request path, and reads nothing while they stand', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.UTC(2026, 7, 14, 12))
+    const daily = 'price_data.account_user_revenue_daily', hourly = 'price_data.user_revenue_hourly'
+    const state = { daily: 'a', hourly: 'a', through: 100 * H, lastHour: 2_000 * H, failCoverage: false }
+    const asked: string[] = []
+    const client = {
+      query: async ({ query }: { query: string }) => {
+        const tag = /-- ur:([a-z-]+)/.exec(query)![1]
+        asked.push(tag)
+        if (tag === 'account-coverage' && state.failCoverage) throw new Error('down')
+        const rows: Record<string, unknown[]> = {
+          'publication-marks': [{ t: daily, mark: state.daily }, { t: hourly, mark: state.hourly }],
+          'account-coverage': [{ m: '202608', computed: '1', through: String(state.through), expected_first: '202608' }],
+          windows: [row({ last_hour: String(state.lastHour) })],
+          unmeasured: [],
+        }
+        return { json: async () => rows[tag] }
+      },
+    } as never
+    const since = () => asked.splice(0)
+
+    // Nothing held: nothing is asked.
+    await checkUserRevenuePublications(client)
+    expect(since()).toEqual([])
+
+    await accountFoldCoverage(client)
+    await userRevenueWindows(client)
+    await checkUserRevenuePublications(client)
+    since()
+    await checkUserRevenuePublications(client)
+    expect(since()).toEqual(['publication-marks'])
+
+    // A month is published: the values are replaced inside their fresh lifetime, and the next request reads nothing.
+    Object.assign(state, { daily: 'b', through: 101 * H })
+    await checkUserRevenuePublications(client)
+    expect(since()).toEqual(['publication-marks', 'account-coverage'])
+    expect((await accountFoldCoverage(client)).publishedThrough).toBe(101 * H)
+    Object.assign(state, { hourly: 'b', lastHour: 2_001 * H })
+    await checkUserRevenuePublications(client)
+    expect(since()).toEqual(['publication-marks', 'windows', 'unmeasured'])
+    expect((await userRevenueWindows(client)).coverage.publishedThrough).toBe(2_002 * H)
+    expect(since()).toEqual([])
+
+    // A failed read leaves the mark behind, so the next check asks again.
+    Object.assign(state, { daily: 'c', through: 102 * H, failCoverage: true })
+    await expect(checkUserRevenuePublications(client)).rejects.toThrow('down')
+    expect((await accountFoldCoverage(client)).publishedThrough).toBe(101 * H)
+    state.failCoverage = false
+    await checkUserRevenuePublications(client)
+    expect((await accountFoldCoverage(client)).publishedThrough).toBe(102 * H)
   })
 })

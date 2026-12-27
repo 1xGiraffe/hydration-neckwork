@@ -1,6 +1,7 @@
 import { parsePort } from '../config.ts'
 import { createClickHouseClient } from '../db/client.ts'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../services/explorerAssets.ts'
+import { startUserRevenuePublicationCheck } from '../services/userRevenueRead.ts'
 import { buildPublicApp } from './app.ts'
 
 // The public REST API runs as its own process (compose service `api-public`) from
@@ -11,11 +12,13 @@ const host = process.env.PUBLIC_API_HOST?.trim() || '0.0.0.0'
 
 const client = createClickHouseClient()
 const app = await buildPublicApp({ client })
+let stopPublicationCheck: (() => void) | null = null
 
 // Drain in-flight requests and close the ClickHouse keep-alive pool when Docker
 // replaces the container, so deploys don't leave half-open requests.
 app.addHook('onClose', async () => {
   stopExplorerAssetsRefresh()
+  stopPublicationCheck?.()
   await client.close()
 })
 
@@ -37,6 +40,8 @@ async function start(): Promise<void> {
     // before accepting traffic so the first request is not an empty registry.
     // The snapshot then refreshes itself every 5 minutes.
     await loadExplorerAssets(client)
+    // A newly published User Revenue hour is noticed here, not by the request that asks next.
+    stopPublicationCheck = startUserRevenuePublicationCheck(client)
     await app.listen({ port, host })
     console.log(`[public-api] Server listening on ${host}:${port}`)
   } catch (err) {

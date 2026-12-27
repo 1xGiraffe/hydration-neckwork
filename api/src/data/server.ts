@@ -2,6 +2,7 @@ import { parsePort } from '../config.ts'
 import { createClickHouseClient } from '../db/client.ts'
 import { loadExplorerAssets, stopExplorerAssetsRefresh } from '../services/explorerAssets.ts'
 import { initForumStore, refreshForumStore, startForumStoreRefresh, stopForumStoreRefresh } from '../services/forumStore.ts'
+import { startUserRevenuePublicationCheck } from '../services/userRevenueRead.ts'
 import { buildDataApp } from './app.ts'
 import { flushUsage, startUsageFlush, stopUsageFlush } from './services/auth.ts'
 
@@ -13,6 +14,7 @@ const host = process.env.DATA_API_HOST?.trim() || '0.0.0.0'
 
 const client = createClickHouseClient()
 const app = await buildDataApp({ client })
+let stopPublicationCheck: (() => void) | null = null
 
 app.addHook('onClose', async () => {
   stopUsageFlush()
@@ -22,6 +24,7 @@ app.addHook('onClose', async () => {
   await flushUsage().catch(() => {})
   stopExplorerAssetsRefresh()
   stopForumStoreRefresh()
+  stopPublicationCheck?.()
   await client.close()
 })
 
@@ -50,6 +53,8 @@ async function start(): Promise<void> {
     await refreshForumStore().catch(err => console.warn('[data-api] forum snapshot boot load failed; forum routes answer 503 until the refresh succeeds', err))
     startForumStoreRefresh()
     startUsageFlush()
+    // A newly published User Revenue hour is noticed here, not by the request that asks next.
+    stopPublicationCheck = startUserRevenuePublicationCheck(client)
     await app.listen({ port, host })
     console.log(`[data-api] Server listening on ${host}:${port}`)
   } catch (err) {
