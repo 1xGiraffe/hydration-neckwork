@@ -4219,9 +4219,9 @@ async function erc20PartyNamer(logs: { block_height: number; extrinsic_index: nu
 }
 
 // `assetId` holds the read to that one asset; `filters.token` names every asset shown as it.
-async function getRecentTransfers(limit: number, from?: string, to?: string, offset = 0, nonPlumbing = false, filters: ValueListFilters = {}, assetId?: number): Promise<TransferRow[]> {
+async function getRecentTransfers(limit: number, from?: string, to?: string, offset = 0, nonPlumbing = false, filters: ValueListFilters = {}, assetId?: number, floorInSql = assetId != null): Promise<TransferRow[]> {
   const tw = timeWindow(from, to)
-  return cached(`explorer:transfers:${await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${nonPlumbing}:${filterKey(filters)}:${assetId ?? ''}`, tw ? 30000 : LIVE_CACHE_MS, async () => {
+  return cached(`explorer:transfers:${await liveHeadTag(Boolean(tw), datedWindowIsClosed(to))}:${limit}:${offset}:${from ?? ''}:${to ?? ''}:${nonPlumbing}:${filterKey(filters)}:${assetId ?? ''}:${floorInSql}`, tw ? 30000 : LIVE_CACHE_MS, async () => {
     const prices = await ensurePrices()
     const tokenIds = assetId != null ? [assetId] : assetIdsForToken(filters.token)
     // Two decoded read models over the same events, each leading its ORDER BY with the
@@ -4230,12 +4230,13 @@ async function getRecentTransfers(limit: number, from?: string, to?: string, off
     const transferTable = tokenIds != null ? 'transfer_activity' : 'transfer_activity_by_time'
     const tokenFilter = assetIdFilterSql('asset_id', tokenIds)
     const postUsdFilter = filters.min != null && filters.unit !== 'token'
-    // One asset's floor is asked in SQL, over that asset's own closes: a high one leaves a
-    // busy asset a page of rows in its whole history. A leg is joined to its close only if
-    // it could clear the floor at all (eventValueCeilingSql) — or is less than a day old,
-    // while the closes around it are still being written.
-    const flooredInSql = postUsdFilter && assetId != null
-    const narrowTo = flooredInSql ? closesNarrowedTo([assetId]) : undefined
+    // One asset's floor is asked in SQL, over that asset's own closes, and the whole feed's
+    // once its rows prove rare (transferFeedRows): a high one leaves a page of rows in the
+    // whole history. A leg is joined to its close only if it could clear the floor at all
+    // (eventValueCeilingSql) — or is less than a day old, while the closes around it are
+    // still being written.
+    const flooredInSql = postUsdFilter && floorInSql
+    const narrowTo = flooredInSql ? closesNarrowedTo(tokenIds) : undefined
     const amountFilter = eventValueFilterSql('asset_id', 'amount', 'block_timestamp',
       postUsdFilter && !flooredInSql ? { ...filters, min: undefined, unit: undefined } : filters, prices, 'transfer_price', { narrowTo })
     const ceiling = flooredInSql ? eventValueCeilingSql([{ assetExpr: 'asset_id', rawAmountExpr: 'amount' }], filters.min!, { narrowTo }) : null
@@ -23267,13 +23268,27 @@ function tradeActivityRow(t: TradeRow): ActivityRow {
 // reads as a transfer. Widening those sources alongside a sparse transfer filter made a
 // 25-row page enumerate >100k unrelated rows and could never complete under the
 // ClickHouse result guard.
+//
+// Every asset's floor is judged on the built rows first: a low one fills its page from the
+// newest legs, which is cheaper than valuing every leg in SQL. Only when the rows found so
+// far say the page lies past the legs a built read may take (transferFloorIsSparse) does the
+// read take the floor itself, where it would otherwise end without an answer. A window
+// opened at a block (the alerts' newest blocks) holds few legs and always stays with the
+// built rows. Either way the answer is the newest rows over the floor from the head down,
+// so a later page continues the one before it whichever way each was read.
+export function transferFloorIsSparse(legsRead: number, rowsFound: number, want: number): boolean {
+  return legsRead * want / Math.max(rowsFound, 1) > MAX_ACTIVITY_SOURCE_ROWS
+}
 async function transferFeedRows(want: number, from: string | undefined, to: string | undefined, filters: ValueListFilters, action?: string, assetId?: number): Promise<ActivityRow[]> {
   const deferredValueFilter = (filters.min != null && filters.unit !== 'token') || filters.minRevenue != null
   // One asset's read takes the floor itself: whether a leg is a transfer is decided from
   // its own extrinsic or block, never from the legs the floor leaves out.
-  const sourceFilters = deferredValueFilter && assetId == null ? { ...filters, min: undefined, unit: undefined } : filters
-  for (let fetchN = Math.max(want * 5, want + 50); ; fetchN = Math.min(fetchN * 4, MAX_ACTIVITY_SOURCE_ROWS)) {
-    const transfers = await getRecentTransfers(fetchN, from, to, 0, true, sourceFilters, assetId)
+  let floorInSql = assetId != null
+  const firstN = Math.max(want * 5, want + 50)
+  let fetchN = firstN
+  for (;;) {
+    const sourceFilters = deferredValueFilter && !floorInSql ? { ...filters, min: undefined, unit: undefined } : filters
+    const transfers = await getRecentTransfers(fetchN, from, to, 0, true, sourceFilters, assetId, floorInSql)
     let rows = await suppressDustTransferRows((await suppressTransferCandidates(transfers)).map(transferActivityRow))
     if (deferredValueFilter && filters.unit !== 'token') await applyHistoricalUsd(rows, activityHistPick)
     // The dense route reaches here with a narrow date range; no source can express a
@@ -23296,7 +23311,13 @@ async function transferFeedRows(want: number, from: string | undefined, to: stri
       ? activitySourceCoversCutoff(transfers.length, fetchN, oldest, cutoff)
       : transfers.length < fetchN
     if (complete) return visibleRows
+    if (!floorInSql && !parseBlockFloor(from) && filters.min != null && filters.unit !== 'token' && transferFloorIsSparse(transfers.length, visibleRows.length, want)) {
+      floorInSql = true
+      fetchN = firstN
+      continue
+    }
     if (fetchN >= MAX_ACTIVITY_SOURCE_ROWS) throw activityQueryTooBroad()
+    fetchN = Math.min(fetchN * 4, MAX_ACTIVITY_SOURCE_ROWS)
   }
 }
 async function buildActivityWindow(limit: number, from: string | undefined, to: string | undefined, offset: number, type: string, filters: ValueListFilters, action?: string): Promise<ActivityWindow> {
