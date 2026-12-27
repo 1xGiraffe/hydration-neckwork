@@ -12,8 +12,8 @@
 //     refreshed every cycle; once raw ingestion has completed every block from
 //     MM_LOGS_FROM to B0, the anchor is captured whole when its table is empty (or
 //     every cycle under --force) and TOPPED UP every other cycle: each candidate
-//     the sources name that has no row yet is read at B0 (atokenAnchor.ts,
-//     anchorKeysToRead). The candidates come from the money market's own logs and
+//     the sources name that has no row yet, and has not already been answered with
+//     zero in this process, is read at B0 (atokenAnchor.ts, anchorKeysToRead). The candidates come from the money market's own logs and
 //     the models fed by them, whose coverage before B0 is partial, plus the
 //     collateral anchor and the Substrate legs of the registry assets over the
 //     aTokens, which fill in over time — so a holder no source named at the first
@@ -23,8 +23,8 @@
 //     gate — once raw ingestion has completed every block from CONTROLLER_LOGS_FROM
 //     to B0, captured whole when its table is empty (or every cycle under
 //     --force-incentive) and TOPPED UP every other cycle: each candidate user the
-//     sources name that has no row yet is read at B0 (mmIncentiveAnchor.ts,
-//     incentiveKeysToRead). Its candidates come from the controller's and the
+//     sources name that has no row yet is read at B0, short of the keys already
+//     answered with zero in this process (mmIncentiveAnchor.ts, incentiveKeysToRead). Its candidates come from the controller's and the
 //     programme aTokens' logs, the aToken anchor and the Substrate legs of the
 //     registry assets over the programme aTokens, which fill in over time. The
 //     coverage gate holds under --force-incentive too.
@@ -64,7 +64,7 @@ export interface AtokenAnchorPort {
   anchorRowCount(): Promise<number>
   /** The gaps in completed raw ingestion over MM_LOGS_FROM..B0. */
   logGaps(): Promise<RawGap[]>
-  /** 'full': every candidate; 'top-up': only the candidates without a row. */
+  /** 'full': every candidate; 'top-up': only the candidates without a row or a remembered zero. */
   capture(mode: AnchorMode): Promise<void>
 }
 
@@ -77,7 +77,7 @@ export interface IncentiveAnchorPort {
   anchorRowCount(): Promise<number>
   /** The gaps in completed raw ingestion over CONTROLLER_LOGS_FROM..B0. */
   controllerLogGaps(): Promise<RawGap[]>
-  /** 'full': every key of every candidate; 'top-up': only the keys without a row. */
+  /** 'full': every key of every candidate; 'top-up': only the keys without a row or a remembered zero. */
   capture(mode: AnchorMode): Promise<void>
 }
 

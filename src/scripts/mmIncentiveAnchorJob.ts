@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs'
 import { BOUNDED_QUERY_SETTINGS, type ClickHouseClient } from '../db/client.js'
 import { toClickHouseDateTime } from '../raw/json.js'
 import { getCompletedRawRanges, missingRawCoverage } from '../raw/ranges.js'
-import { unionCandidates, type AnchorMode, type EthCall } from './atokenAnchor.js'
+import { unionCandidates, ZeroAnswers, type AnchorMode, type EthCall } from './atokenAnchor.js'
 import {
   CONTROLLER_LOGS_FROM, INCENTIVE_TOPIC, NOTHING_ANCHORED, REWARDS_CONTROLLER, incentiveKeysToRead, readIncentiveAnchorKeys, verifyIncentiveAnchor,
   type AnchoredIncentiveKeys, type IncentiveAnchorRow, type Programme,
@@ -44,16 +44,18 @@ export interface IncentiveAnchorJob {
   readAnchorRows(): Promise<IncentiveAnchorRow[]>
   /**
    * Read the anchor at B0 and (unless dryRun) insert it. 'full': every key of every
-   * candidate; 'top-up': the keys the table holds no row for (incentiveKeysToRead).
+   * candidate; 'top-up': the keys the table holds no row for and `zeros` no answer
+   * (incentiveKeysToRead).
    */
   capture(opts: { dryRun: boolean; mode: AnchorMode; outFile?: string | null }): Promise<void>
   /** Re-read every stored row at its anchor block; true when all match (and there are rows). */
   verify(): Promise<boolean>
 }
 
-export function createIncentiveAnchorJob(deps: { client: ClickHouseClient; ethCall: EthCall; anchorBlock: number; rpcUrl: string }): IncentiveAnchorJob {
+export function createIncentiveAnchorJob(deps: { client: ClickHouseClient; ethCall: EthCall; anchorBlock: number; rpcUrl: string; /** Kept by a caller that captures more than once. */ zeros?: ZeroAnswers }): IncentiveAnchorJob {
   const { client, ethCall, rpcUrl } = deps
   const B0 = deps.anchorBlock
+  const zeros = deps.zeros ?? new ZeroAnswers()
 
   async function rows<T>(query: string, params: Record<string, unknown> = {}): Promise<T[]> {
     const res = await client.query({ query, query_params: params, format: 'JSONEachRow', clickhouse_settings: BOUNDED_QUERY_SETTINGS })
@@ -151,21 +153,21 @@ export function createIncentiveAnchorJob(deps: { client: ClickHouseClient; ethCa
 
     readAnchorRows,
 
-    // A top-up reads only the keys without a row (incentiveKeysToRead): every key
-    // of a candidate the table holds no row for — one named since the last capture,
-    // or one that read zero everywhere before (a post-B0 user), which is one call
-    // per key — and a programme index row the table lacks; a full capture reads them
-    // all. Either inserts what read non-zero under the same key, so a repeated row
+    // A top-up reads only the keys without a row that `zeros` does not hold
+    // (incentiveKeysToRead): those of a candidate the table holds no row for — one
+    // named since the last capture, or a post-B0 user in a process's first cycle —
+    // and a programme index row the table lacks; a full capture reads them all.
+    // Either inserts what read non-zero under the same key, so a repeated row
     // replaces itself.
     async capture({ dryRun, mode, outFile }) {
       const startedAt = Date.now()
       const programmes = await programmesOrThrow()
       const candidates = await candidateUsers([...new Set(programmes.map(p => p.asset))])
       const anchored = mode === 'top-up' ? await anchoredKeys() : NOTHING_ANCHORED
-      const keys = incentiveKeysToRead(candidates.users, programmes, anchored, mode)
+      const keys = incentiveKeysToRead(candidates.users, programmes, anchored, mode, zeros.of(REWARDS_CONTROLLER, B0))
       const usersRead = new Set(keys.map(k => k.user_address).filter(u => u !== '')).size
       console.log(JSON.stringify({ type: 'mm_incentive_anchor_start', mode, dry_run: dryRun, anchor_block: B0, rpc_url: rpcUrl, programmes, candidates: candidates.users.length, anchored_users: anchored.users.size, users_read: usersRead, sources: candidates.counts }))
-      const anchorRows = await readIncentiveAnchorKeys(keys, B0, ethCall)
+      const anchorRows = await readIncentiveAnchorKeys(keys, B0, ethCall, REWARDS_CONTROLLER, zeros)
       const summary = {
         rows: anchorRows.length,
         programme_rows: anchorRows.filter(r => r.user_address === '').length,
@@ -176,7 +178,7 @@ export function createIncentiveAnchorJob(deps: { client: ClickHouseClient; ethCa
       }
       if (outFile) writeFileSync(outFile, anchorRows.map(r => JSON.stringify(r)).join('\n') + '\n')
       if (!dryRun && anchorRows.length) await insertRows(anchorRows)
-      console.log(JSON.stringify({ type: 'mm_incentive_anchor_done', mode, dry_run: dryRun, anchor_block: B0, calls: keys.length, ...summary, seconds: Math.round((Date.now() - startedAt) / 1000) }, null, 2))
+      console.log(JSON.stringify({ type: 'mm_incentive_anchor_done', mode, dry_run: dryRun, anchor_block: B0, calls: keys.length, known_zero: zeros.size, ...summary, seconds: Math.round((Date.now() - startedAt) / 1000) }, null, 2))
     },
 
     async verify() {

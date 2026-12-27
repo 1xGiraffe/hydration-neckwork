@@ -117,6 +117,51 @@ export function makeEthCallBatch(rpcUrl: string, fetchImpl: typeof fetch = fetch
 
 export type AnchorMode = 'full' | 'top-up'
 
+/** A complete answer whose first word (the value read) is zero. An empty or cut-off return is not one. */
+export const isZeroAnswer = (hex: string): boolean => /^0x0{64}(?:[0-9a-f]{64})*$/i.test(hex)
+
+/**
+ * The keys the chain has answered with zero at one anchor block, per contract. The
+ * state at that block is final, so the answer stands and a top-up need not ask
+ * again. Only this process remembers it: a restart asks once more. Asked about, or
+ * told of, another block it starts empty. Past `limit` keys it takes no more, and a
+ * key it does not hold is simply read again.
+ */
+export class ZeroAnswers {
+  private block: number | null = null
+  private readonly byContract = new Map<string, Set<string>>()
+  private held = 0
+
+  constructor(private readonly limit = 250_000) {}
+
+  get size(): number { return this.held }
+
+  /** The keys of `contract` known to be zero at `block`. */
+  of(contract: string, block: number): ReadonlySet<string> {
+    this.use(block)
+    return this.byContract.get(contract) ?? new Set()
+  }
+
+  add(contract: string, block: number, keys: readonly string[]): void {
+    this.use(block)
+    let known = this.byContract.get(contract)
+    if (!known) this.byContract.set(contract, known = new Set())
+    for (const key of keys) {
+      if (this.held >= this.limit) return
+      if (known.has(key)) continue
+      known.add(key)
+      this.held++
+    }
+  }
+
+  private use(block: number): void {
+    if (block === this.block) return
+    this.block = block
+    this.byContract.clear()
+    this.held = 0
+  }
+}
+
 /**
  * The anchor keys ('' for the total, else a holder) one cycle reads for a
  * contract. A full capture reads every candidate; a top-up reads only the keys the
@@ -124,12 +169,12 @@ export type AnchorMode = 'full' | 'top-up'
  * pre-B0 holder outside the money market's own log coverage, swept later as a
  * collateral user, or named by a Substrate transfer of the registry asset over the
  * aToken). Rows are pinned at B0, so re-reading an anchored key could only repeat
- * it; a candidate that read zero has no row and is read again, which costs one
- * call and keeps a holder from being missed for good.
+ * it, and so could re-reading one this process has seen answered with zero (`zeros`,
+ * ZeroAnswers). A candidate with neither a row nor such an answer is read.
  */
-export function anchorKeysToRead(candidates: readonly string[], anchored: ReadonlySet<string>, mode: AnchorMode): string[] {
+export function anchorKeysToRead(candidates: readonly string[], anchored: ReadonlySet<string>, mode: AnchorMode, zeros: ReadonlySet<string> = new Set()): string[] {
   const keys = ['', ...candidates]
-  return mode === 'full' ? keys : keys.filter(key => !anchored.has(key))
+  return mode === 'full' ? keys : keys.filter(key => !anchored.has(key) && !zeros.has(key))
 }
 
 /**
@@ -142,8 +187,8 @@ export async function anchorForContract(contract: string, holders: string[], anc
   return anchorRowsForKeys(contract, ['', ...holders], anchorBlock, ethCall)
 }
 
-/** anchorForContract over an explicit key list (anchorKeysToRead's output). */
-export async function anchorRowsForKeys(contract: string, keys: readonly string[], anchorBlock: number, ethCall: EthCall): Promise<AnchorRow[]> {
+/** anchorForContract over an explicit key list (anchorKeysToRead's output); the zero answers go to `zeros`. */
+export async function anchorRowsForKeys(contract: string, keys: readonly string[], anchorBlock: number, ethCall: EthCall, zeros?: ZeroAnswers): Promise<AnchorRow[]> {
   if (!keys.length) return []
   const results = await ethCall(keys.map(h => scaledCall(contract, h)), blockTag(anchorBlock))
   const rows: AnchorRow[] = []
@@ -152,6 +197,7 @@ export async function anchorRowsForKeys(contract: string, keys: readonly string[
     if (scaled == null || scaled <= 0n) return
     rows.push({ contract_address: contract, holder, scaled_balance: scaled.toString(), anchor_block: anchorBlock })
   })
+  zeros?.add(contract, anchorBlock, keys.filter((_, i) => isZeroAnswer(results[i])))
   return rows
 }
 

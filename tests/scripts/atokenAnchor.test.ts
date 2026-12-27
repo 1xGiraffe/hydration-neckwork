@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  MM_LOGS_FROM, SEL, anchorForContract, anchorKeysToRead, anchorRowsForKeys, blockTag, makeEthCallBatch, parseUint, scaledCall, unionCandidates, verificationSample, verifyAnchors,
-  type AnchorRow, type EthCall, type EthCallRequest,
+  MM_LOGS_FROM, SEL, ZeroAnswers, anchorForContract, anchorKeysToRead, anchorRowsForKeys, blockTag, isZeroAnswer, makeEthCallBatch, parseUint, scaledCall, unionCandidates, verificationSample, verifyAnchors,
+  type AnchorMode, type AnchorRow, type EthCall, type EthCallRequest,
 } from '../../src/scripts/atokenAnchor.ts'
 
 // The aToken / variable-debt anchor must be the chain's own scaled balance at B0,
@@ -98,6 +98,106 @@ describe('anchorKeysToRead', () => {
     expect(seen[0].calls).toEqual([scaledCall(ADOT, OTHER)])
     expect(await anchorRowsForKeys(ADOT, [], B0, ethCall)).toEqual([])
     expect(seen).toHaveLength(1)
+  })
+})
+
+// Most candidates never held the token at B0. Its state there is final, so a zero
+// answer is asked for once per process and not again every cycle.
+describe('remembered zero answers', () => {
+  const NEW = '0x2222222222222222222222222222222222222222'
+  const state = { [B0]: { [ADOT]: { '': 9n, [HOLDER]: 9n, [OTHER]: 0n, [NEW]: 4n } } }
+  /** One top-up cycle of a contract, as captureAnchor runs it. */
+  const cycle = async (zeros: ZeroAnswers, ethCall: EthCall, candidates: string[], { contract = ADOT, block = B0, mode = 'top-up' }: { contract?: string; block?: number; mode?: AnchorMode } = {}) => {
+    const keys = anchorKeysToRead(candidates, new Set(['', HOLDER]), mode, zeros.of(contract, block))
+    return { keys, rows: await anchorRowsForKeys(contract, keys, block, ethCall, zeros) }
+  }
+
+  it('asks once, and still reads a newly named candidate in the next cycle', async () => {
+    const { ethCall, seen } = fakeChain(state)
+    const zeros = new ZeroAnswers()
+    expect((await cycle(zeros, ethCall, [HOLDER, OTHER])).keys).toEqual([OTHER])
+    expect((await cycle(zeros, ethCall, [HOLDER, OTHER])).keys).toEqual([])
+    expect(seen).toHaveLength(1)
+    const next = await cycle(zeros, ethCall, [HOLDER, OTHER, NEW])
+    expect(next.keys).toEqual([NEW])
+    expect(next.rows).toEqual([{ contract_address: ADOT, holder: NEW, scaled_balance: '4', anchor_block: B0 }])
+    // A value is never remembered as a zero: until its row is stored it is read again.
+    expect((await cycle(zeros, ethCall, [HOLDER, OTHER, NEW])).keys).toEqual([NEW])
+  })
+
+  it('holds an answer for its own contract only', async () => {
+    const { ethCall } = fakeChain({ [B0]: { ...state[B0], [VDEBT]: { [OTHER]: 0n } } })
+    const zeros = new ZeroAnswers()
+    await cycle(zeros, ethCall, [OTHER])
+    expect((await cycle(zeros, ethCall, [OTHER], { contract: VDEBT })).keys).toEqual([OTHER])
+  })
+
+  it('is emptied by another anchor block, and not refilled by going back', async () => {
+    const { ethCall } = fakeChain({ ...state, [B0 + 1]: state[B0] })
+    const zeros = new ZeroAnswers()
+    await cycle(zeros, ethCall, [OTHER])
+    expect(zeros.size).toBe(1)
+    expect((await cycle(zeros, ethCall, [OTHER], { block: B0 + 1 })).keys).toEqual([OTHER])
+    expect(zeros.size).toBe(1)
+    expect((await cycle(zeros, ethCall, [OTHER])).keys).toEqual([OTHER])
+  })
+
+  it('reads every candidate in a full capture, whatever it remembers', async () => {
+    const { ethCall } = fakeChain(state)
+    const zeros = new ZeroAnswers()
+    await cycle(zeros, ethCall, [HOLDER, OTHER])
+    expect((await cycle(zeros, ethCall, [HOLDER, OTHER], { mode: 'full' })).keys).toEqual(['', HOLDER, OTHER])
+  })
+
+  it('takes a complete zero for one, and nothing empty or cut off', () => {
+    expect(isZeroAnswer(word(0n))).toBe(true)
+    expect(isZeroAnswer(word(1n))).toBe(false)
+    for (const partial of ['', '0x', '0x0', '0x00', word(0n).slice(0, -1), `${word(0n)}00`]) expect(isZeroAnswer(partial)).toBe(false)
+  })
+
+  it('remembers nothing of an empty answer', async () => {
+    const zeros = new ZeroAnswers()
+    const { ethCall } = fakeChain({ [B0]: {} })
+    await cycle(zeros, ethCall, [OTHER])
+    expect(zeros.size).toBe(0)
+    expect((await cycle(zeros, ethCall, [OTHER])).keys).toEqual([OTHER])
+  })
+
+  it.each([
+    ['fails', () => { throw new Error('down') }],
+    ['answers a call with an error', (ids: number[]) => ids.map(id => ({ id, error: { message: 'busy' } }))],
+    ['answers a call with null', (ids: number[]) => ids.map(id => ({ id, result: null }))],
+    ['leaves a call out', (ids: number[]) => ids.slice(1).map(id => ({ id, result: word(0n) }))],
+  ])('remembers nothing when a later batch %s', async (_, answer) => {
+    let batch = 0
+    const fetchImpl = (async (_url: string, init: { body: string }) => {
+      const ids = (JSON.parse(init.body) as { id: number }[]).map(r => r.id)
+      return { ok: true, json: async () => batch++ === 0 ? ids.map(id => ({ id, result: word(0n) })) : answer(ids) }
+    }) as unknown as typeof fetch
+    const zeros = new ZeroAnswers()
+    // Two batches: the first is answered with zeros in full.
+    const ethCall = makeEthCallBatch('http://node', fetchImpl, { chunk: 1, attempts: 1 })
+    await expect(cycle(zeros, ethCall, [OTHER, NEW])).rejects.toThrow()
+    expect(batch).toBe(2)
+    expect(zeros.size).toBe(0)
+  })
+
+  it('stops taking keys at its limit; the rest are read again', async () => {
+    const { ethCall } = fakeChain({ [B0]: { [ADOT]: {} } })
+    const zeros = new ZeroAnswers(1)
+    await cycle(zeros, ethCall, [OTHER, NEW])
+    await cycle(zeros, ethCall, [OTHER, NEW])
+    expect(zeros.size).toBe(1)
+    expect((await cycle(zeros, ethCall, [OTHER, NEW])).keys).toEqual([NEW])
+  })
+
+  it('outlives the cycle in the service, for both anchors', () => {
+    const script = readFileSync(new URL('../../src/scripts/snapshot-atoken-anchors.ts', import.meta.url), 'utf8')
+    expect(script).toMatch(/^const atokenZeros = new ZeroAnswers\(\)$/m)
+    expect(script).toMatch(/^const incentiveZeros = new ZeroAnswers\(\)$/m)
+    expect(script).toContain('mode, atokenZeros.of(contract, B0))')
+    expect(script).toContain('anchorRowsForKeys(contract, keys, B0, ethCall, atokenZeros)')
+    expect(script).toMatch(/createIncentiveAnchorJob\(\{[^}]*zeros: incentiveZeros \}\)/)
   })
 })
 

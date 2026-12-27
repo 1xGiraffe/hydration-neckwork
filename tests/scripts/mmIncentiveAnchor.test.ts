@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CONTROLLER_LOGS_FROM, NOTHING_ANCHORED, anchorCall, anchorKeys, anchorValue, incentiveKeysToRead, readIncentiveAnchorKeys, verifyIncentiveAnchor, INCENTIVE_SEL } from '../../src/scripts/mmIncentiveAnchor.ts'
-import type { EthCall, EthCallRequest } from '../../src/scripts/atokenAnchor.ts'
+import { ZeroAnswers, type EthCall, type EthCallRequest } from '../../src/scripts/atokenAnchor.ts'
+import { createIncentiveAnchorJob } from '../../src/scripts/mmIncentiveAnchorJob.ts'
+import type { ClickHouseClient } from '../../src/db/client.ts'
 
 // The incentive anchor is the RewardsController's own state at B0, read — never
 // derived. Measured on 2026-09-25: 7,122 rows at 8,200,000, every one equal to the
@@ -129,6 +131,70 @@ describe('the top-up', () => {
   })
 })
 
+// Two thirds of the candidates only came after B0 and read zero in every key.
+describe('remembered zero answers', () => {
+  const OTHER = '0x86b31a41eedadd04aa2a347ac7609b01e3ecad46'
+  const LATE = '0x96b31a41eedadd04aa2a347ac7609b01e3ecad46'
+  const accrual = (user: string) => `0xb022418c${pad(user)}${pad(GDOT)}`
+
+  /** The database a job reads: one programme with its index row, USER anchored, `users` named by the logs. */
+  function fakeDatabase(users: string[]) {
+    const inserted: unknown[] = []
+    const client = {
+      query: async ({ query }: { query: string }) => ({
+        json: async () => query.includes('AS asset') ? [{ asset: A690, reward: GDOT }]
+          : query.includes('mm_incentive_anchor') ? [{ u: '', a: A690, r: GDOT }, { u: USER, a: '', r: GDOT }]
+          : query.includes('raw_evm_logs') ? users.map(u => ({ u })) : [],
+      }),
+      insert: async ({ values }: { values: unknown[] }) => { inserted.push(...values) },
+    }
+    return { client: client as unknown as ClickHouseClient, inserted }
+  }
+  /** One cycle, with a job of its own as in the service. */
+  const cycle = async (zeros: ZeroAnswers, ethCall: EthCall, users: string[], mode: 'full' | 'top-up' = 'top-up', anchorBlock = B0) => {
+    const db = fakeDatabase(users)
+    await createIncentiveAnchorJob({ client: db.client, ethCall, anchorBlock, rpcUrl: '', zeros }).capture({ dryRun: false, mode })
+    return db.inserted
+  }
+  beforeEach(() => { vi.spyOn(console, 'log').mockImplementation(() => {}) })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('asks once, and still reads a newly named user in the next cycle', async () => {
+    const chain = fakeChain({ [accrual(LATE)]: 6n })
+    const zeros = new ZeroAnswers()
+    await cycle(zeros, chain.ethCall, [USER, OTHER])
+    expect(chain.seen.map(s => s.calls.length)).toEqual([2])
+    await cycle(zeros, chain.ethCall, [USER, OTHER])
+    expect(chain.seen).toHaveLength(1)
+    const inserted = await cycle(zeros, chain.ethCall, [USER, OTHER, LATE])
+    expect(chain.seen.map(s => s.calls.length)).toEqual([2, 2])
+    expect(inserted).toEqual([expect.objectContaining({ user_address: LATE, asset_address: '', value: '6' })])
+  })
+
+  it('reads all of it in a full capture and at another anchor block', async () => {
+    const chain = fakeChain({})
+    const zeros = new ZeroAnswers()
+    await cycle(zeros, chain.ethCall, [USER, OTHER])
+    await cycle(zeros, chain.ethCall, [USER, OTHER], 'full')
+    await cycle(zeros, chain.ethCall, [USER, OTHER], 'top-up', B0 + 1)
+    expect(chain.seen.map(s => s.calls.length)).toEqual([2, 5, 2])
+  })
+
+  it('remembers nothing of a read with an empty answer in it, or a failed one', async () => {
+    const zeros = new ZeroAnswers()
+    await expect(cycle(zeros, async calls => calls.map((_, i) => (i ? '0x' : `0x${word(0n)}`)), [USER, OTHER])).rejects.toThrow(/empty return/)
+    await expect(cycle(zeros, async () => { throw new Error('down') }, [USER, OTHER])).rejects.toThrow('down')
+    expect(zeros.size).toBe(0)
+  })
+
+  it('judges an answer of several words by the first, the index', async () => {
+    const zeros = new ZeroAnswers()
+    const chain = fakeChain({})
+    await readIncentiveAnchorKeys([{ user_address: '', asset_address: A690, reward_address: GDOT }], B0, chain.ethCall, C, zeros)
+    expect(zeros.size).toBe(1)
+  })
+})
+
 describe('the capture gate', () => {
   it('gates the first capture on raw coverage from the backfill low-water', async () => {
     expect(CONTROLLER_LOGS_FROM).toBe(7_346_900)
@@ -143,6 +209,6 @@ describe('the capture gate', () => {
     expect(job).toMatch(/FROM price_data\.transfer_activity WHERE asset_id IN \(\$\{registryAsset\}\) AND block_height <= \{b0:UInt32\}/)
     expect(job).toMatch(/FROM price_data\.asset_swap_activity WHERE asset_id IN \(\$\{registryAsset\}\) AND block_height <= \{b0:UInt32\}/)
     expect(job).toContain("mode === 'top-up' ? await anchoredKeys() : NOTHING_ANCHORED")
-    expect(job).toContain('incentiveKeysToRead(candidates.users, programmes, anchored, mode)')
+    expect(job).toContain('incentiveKeysToRead(candidates.users, programmes, anchored, mode, ')
   })
 })

@@ -26,7 +26,7 @@
 // asset over the aToken) is read, and is then anchored the cycle after — never
 // left out for good.
 
-import { blockTag, padAddress, parseUint, type AnchorMode, type EthCall, type EthCallRequest } from './atokenAnchor.js'
+import { blockTag, isZeroAnswer, padAddress, parseUint, type AnchorMode, type EthCall, type EthCallRequest, type ZeroAnswers } from './atokenAnchor.js'
 
 export const REWARDS_CONTROLLER = '0x7472a3d0891df2401d981a5954d07e364f05060f'
 
@@ -86,6 +86,9 @@ export interface AnchoredIncentiveKeys { users: ReadonlySet<string>; programmes:
 
 export const NOTHING_ANCHORED: AnchoredIncentiveKeys = { users: new Set(), programmes: new Set() }
 
+/** A key as ZeroAnswers holds it, under the controller's address. */
+export const incentiveKeyId = (k: IncentiveAnchorKey): string => `${k.user_address}|${k.asset_address}|${k.reward_address}`
+
 /**
  * The keys one cycle reads, normalised (lowercased, H160-shaped, deduplicated,
  * sorted). A full capture reads every key (anchorKeys); a top-up reads the
@@ -93,23 +96,26 @@ export const NOTHING_ANCHORED: AnchoredIncentiveKeys = { users: new Set(), progr
  * for. The grain is the user, not the key: a capture reads a user's keys together
  * (one accrual per reward, one index per programme, and the programmes at B0 are
  * fixed once the controller's logs are in), so a user with any row was read whole.
- * A user with none either read zero everywhere — a post-B0 user, re-read at one
- * call per key, the aToken top-up's rule — or was never a candidate: one the
- * sources name since the last capture, which is what the top-up is for.
+ * A user with none either read zero everywhere — a post-B0 user, whose keys this
+ * process reads until it has seen each answered with zero (`zeros`), the aToken
+ * top-up's rule — or was never a candidate: one the sources name since the last
+ * capture, which is what the top-up is for.
  */
-export function incentiveKeysToRead(users: readonly string[], programmes: readonly Programme[], anchored: AnchoredIncentiveKeys, mode: AnchorMode): IncentiveAnchorKey[] {
+export function incentiveKeysToRead(users: readonly string[], programmes: readonly Programme[], anchored: AnchoredIncentiveKeys, mode: AnchorMode, zeros: ReadonlySet<string> = new Set()): IncentiveAnchorKey[] {
   const normUsers = [...new Set(users.map(u => u.toLowerCase()))].filter(u => /^0x[0-9a-f]{40}$/.test(u)).sort()
   const keys = anchorKeys(normUsers, programmes.map(p => ({ asset: p.asset.toLowerCase(), reward: p.reward.toLowerCase() })))
   if (mode === 'full') return keys
-  return keys.filter(k => (k.user_address === '' ? !anchored.programmes.has(`${k.asset_address}|${k.reward_address}`) : !anchored.users.has(k.user_address)))
+  return keys.filter(k => (k.user_address === '' ? !anchored.programmes.has(`${k.asset_address}|${k.reward_address}`) : !anchored.users.has(k.user_address))
+    && !zeros.has(incentiveKeyId(k)))
 }
 
 /**
  * Read the given anchor keys at `anchorBlock` and keep the non-zero values. An
  * empty return (a reverted view) throws: the controller existed at B0 for every
- * programme passed in, so an empty answer is a failed read, not a zero.
+ * programme passed in, so an empty answer is a failed read, not a zero. The zero
+ * answers go to `zeros` once every key has its value.
  */
-export async function readIncentiveAnchorKeys(keys: readonly IncentiveAnchorKey[], anchorBlock: number, ethCall: EthCall, controller = REWARDS_CONTROLLER): Promise<IncentiveAnchorRow[]> {
+export async function readIncentiveAnchorKeys(keys: readonly IncentiveAnchorKey[], anchorBlock: number, ethCall: EthCall, controller = REWARDS_CONTROLLER, zeros?: ZeroAnswers): Promise<IncentiveAnchorRow[]> {
   if (!keys.length) return []
   const results = await ethCall(keys.map(k => anchorCall(k, controller)), blockTag(anchorBlock))
   const rows: IncentiveAnchorRow[] = []
@@ -118,6 +124,7 @@ export async function readIncentiveAnchorKeys(keys: readonly IncentiveAnchorKey[
     if (value == null) throw new Error(`[mm-incentive-anchor] empty return for ${key.user_address || "''"}/${key.asset_address || "''"}/${key.reward_address} at ${anchorBlock}`)
     if (value > 0n) rows.push({ ...key, value: value.toString(), anchor_block: anchorBlock })
   })
+  zeros?.add(controller, anchorBlock, keys.filter((_, i) => isZeroAnswer(results[i])).map(incentiveKeyId))
   return rows
 }
 

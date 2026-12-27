@@ -5,7 +5,7 @@ import { moneyMarketDefinitions, moneyMarketPools } from '../raw/moneyMarket.js'
 import { getCompletedRawRanges, missingRawCoverage } from '../raw/ranges.js'
 import { hasFlag, integerOption, optionalIntegerOption } from '../util/cliArgs.js'
 import {
-  MM_LOGS_FROM, SEL, anchorKeysToRead, anchorRowsForKeys, makeEthCallBatch, padAddress, unionCandidates, verificationSample, verifyAnchors,
+  MM_LOGS_FROM, SEL, ZeroAnswers, anchorKeysToRead, anchorRowsForKeys, makeEthCallBatch, padAddress, unionCandidates, verificationSample, verifyAnchors,
   type AnchorMode, type AnchorRow,
 } from './atokenAnchor.js'
 import { atokenAnchorDecision, runAnchorCycle } from './anchorLoop.js'
@@ -99,6 +99,9 @@ const verifySampleSize = integerOption('verify-sample', 200, { min: 0 })
 const client = createClickHouseClient()
 const ethCall = makeEthCallBatch(RPC_URL)
 const incentiveEthCall = makeEthCallBatch(RPC_URL, fetch, { label: 'mm-incentive-anchor' })
+// What each anchor has been answered with zero, kept from cycle to cycle.
+const atokenZeros = new ZeroAnswers()
+const incentiveZeros = new ZeroAnswers()
 
 async function readReserveMap(): Promise<{ reserve: string; atoken: string; vdebt: string; pool: string; marketKey: string }[]> {
   const pools = moneyMarketPools()
@@ -300,10 +303,11 @@ async function refreshReserveMap(): Promise<ReserveMap> {
 
 // A contract with no code at B0 (a reserve added later) returns empty and yields no
 // rows: its whole history is in the post-B0 deltas. A top-up reads only the keys
-// without a row (anchorKeysToRead) — the candidates named since the last capture,
-// plus every candidate that read zero before (a post-B0 holder), which is one call
-// each; a full capture reads them all. Either inserts what read non-zero, under the
-// same (contract, holder) key, so a repeated row replaces itself.
+// without a row that this process has not yet seen answered with zero
+// (anchorKeysToRead) — the candidates named since the last capture, the first
+// cycle's post-B0 holders and the keys of a contract without code at B0; a full
+// capture reads them all. Either inserts what read non-zero, under the same
+// (contract, holder) key, so a repeated row replaces itself.
 async function captureAnchor(reserveMap: ReserveMap, startedAt: number, mode: AnchorMode): Promise<void> {
   const anchored = mode === 'top-up' ? await anchoredKeys() : new Map<string, Set<string>>()
   const pools = await poolCandidates(reserveMap)
@@ -314,10 +318,10 @@ async function captureAnchor(reserveMap: ReserveMap, startedAt: number, mode: An
     for (const kind of ['atoken', 'vdebt'] as const) {
       const contract = r[kind].toLowerCase()
       const candidates = await candidateHolders(contract, { pool: r.pool.toLowerCase(), reserve: r.reserve.toLowerCase(), kind }, pools)
-      const keys = anchorKeysToRead(candidates.holders, anchored.get(contract) ?? new Set<string>(), mode)
+      const keys = anchorKeysToRead(candidates.holders, anchored.get(contract) ?? new Set<string>(), mode, atokenZeros.of(contract, B0))
       candidateCount += candidates.holders.length
       readCount += keys.length
-      const rows = await anchorRowsForKeys(contract, keys, B0, ethCall)
+      const rows = await anchorRowsForKeys(contract, keys, B0, ethCall, atokenZeros)
       // Per contract only where something was read into the table: a full capture,
       // or a top-up that found a holder (the steady state is one summary line).
       if (mode === 'full' || rows.length) {
@@ -327,7 +331,7 @@ async function captureAnchor(reserveMap: ReserveMap, startedAt: number, mode: An
     }
   }
   const holderRows = anchorRows.filter(r => r.holder !== '').length
-  console.log(JSON.stringify({ type: 'atoken_anchor_computed', mode, reserves: reserveMap.length, map_rows: reserveMap.length, candidates: candidateCount, read: readCount, anchor_rows: anchorRows.length, holder_rows: holderRows }))
+  console.log(JSON.stringify({ type: 'atoken_anchor_computed', mode, reserves: reserveMap.length, map_rows: reserveMap.length, candidates: candidateCount, read: readCount, known_zero: atokenZeros.size, anchor_rows: anchorRows.length, holder_rows: holderRows }))
 
   if (!dryRun && anchorRows.length) await insertAnchorRows(anchorRows)
   console.log(JSON.stringify({ type: 'atoken_anchor_done', mode, dry_run: dryRun, anchor_block: B0, reserves: reserveMap.length, anchor_rows: anchorRows.length, seconds: Math.round((Date.now() - startedAt) / 1000) }, null, 2))
@@ -366,7 +370,7 @@ async function runLoopCycle(): Promise<void> {
   const startedAt = Date.now()
   console.log(JSON.stringify({ type: 'atoken_anchor_start', dry_run: dryRun, anchor_block: B0, rpc_url: RPC_URL }))
   let reserveMap: ReserveMap = []
-  const incentive = createIncentiveAnchorJob({ client, ethCall: incentiveEthCall, anchorBlock: B0, rpcUrl: RPC_URL })
+  const incentive = createIncentiveAnchorJob({ client, ethCall: incentiveEthCall, anchorBlock: B0, rpcUrl: RPC_URL, zeros: incentiveZeros })
   const collateral = createCollateralAnchorJob({
     client,
     anchorBlock: B0,
