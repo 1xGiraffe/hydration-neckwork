@@ -413,6 +413,11 @@ describe('ERC-20 sends on the chain-wide and asset feeds', () => {
 // index — shown in aToken units on every surface the wallet contracts' sends reach, on
 // the same terms (aUSDT/aUSDC between two ordinary accounts: 168 in history).
 describe('aToken transfers', () => {
+  // The count adds the candidates up as they come, with no dedup of its own.
+  it('take a log stored twice by a replay once', () => {
+    expect(body('aTokenTransferCandidateSql')).toMatch(/FROM price_data\.atoken_party_transfers\s+WHERE [^`]*ORDER BY ingested_at DESC LIMIT 1 BY block_height, event_index`/)
+  })
+
   // aDOT, router → 0x5c6208a3…: value 856,090,444,396 scaled at index 1.0547…e27, beside
   // Aave's Transfer log of 902,930,181,592.
   const topics = [

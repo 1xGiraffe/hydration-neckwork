@@ -29668,7 +29668,8 @@ function erc20TransferCandidateSql(scope: Erc20CandidateScope, bound: string, po
 // pallet moves — the Currencies twin right after the BalanceTransfer, same asset, its
 // amount within 1 wei (twinAmountMatches), taken off account_transfer_activity under the
 // viewed accounts like the wallet contracts' twins. Same `free` rule, same account names,
-// same counterparty and token filters.
+// same counterparty and token filters. A replayed log is stored twice until its parts merge,
+// and the count takes these rows as they come, so each log is taken once here.
 function aTokenTransferCandidateSql(scope: Erc20CandidateScope, bound: string, potFilters: string, tokenFilter: string): string {
   const quote = (values: readonly string[]) => values.map(v => `'${v}'`).join(',')
   const contractList = quote(scope.aTokens.map(c => c.contract))
@@ -29679,7 +29680,8 @@ function aTokenTransferCandidateSql(scope: Erc20CandidateScope, bound: string, p
   const legs = `SELECT block_height, event_index, extrinsic_index, block_timestamp, from_address AS f, to_address AS t, amount AS amt,
              toUInt32(transform(contract_address, [${contractList}], [${scope.aTokens.map(c => c.assetId).join(',')}], 0)) AS asset_id
       FROM price_data.atoken_party_transfers
-      WHERE ${bound} AND (from_address IN (${holders}) OR to_address IN (${holders})) AND contract_address IN (${contractList})`
+      WHERE ${bound} AND (from_address IN (${holders}) OR to_address IN (${holders})) AND contract_address IN (${contractList})
+      ORDER BY ingested_at DESC LIMIT 1 BY block_height, event_index`
   // Each twin stands for its amount and the two beside it (one set, read once), read
   // within the months the legs span: an account's rows sit in every monthly part, and
   // each part costs a granule read (1.4M rows for an account with 101 legs, otherwise).
