@@ -105,6 +105,14 @@ describe('pageUserFlow', () => {
     expect(parseUserFlowCursor(formatUserFlowCursor(p2.cursor))).toEqual(p2.cursor)
   })
 
+  it('keeps rows of two streams on one event together at a page\'s end', () => {
+    const rows = [at(100), at(101, 3), at(101, 3, 0, { stream: 'referral_commissions' }), at(102)]
+    const start = { main: [99, 0, 0] as const, v3: [99, 0, 0] as const }
+    const p1 = pageUserFlow({ rows, newestSeconds: null, cursor: start, head: 200, v3Ready: 200, limit: 2 })
+    expect(keys(p1.rows)).toEqual(['100-0-0', '101-3-0', '101-3-0'])
+    expect(keys(pageUserFlow({ rows, newestSeconds: null, cursor: p1.cursor, head: 200, v3Ready: 200, limit: 2 }).rows)).toEqual(['102-0-0'])
+  })
+
   it('seeds from the newest minute of the TAIL (rows land ~50 s after their block), and an empty seed starts just before the head', () => {
     const t = (s: number) => new Date(s * 1000).toISOString().slice(0, 19).replace('T', ' ')
     const newest = Math.floor(Date.parse('2026-08-14T12:00:00Z') / 1000)

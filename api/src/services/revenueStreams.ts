@@ -1974,42 +1974,46 @@ export interface RevenueTail {
  * and no row read from raw can appear later below one already served, where the flow's
  * cursor would skip it. `uniswap_v3_fee` is the exception: its legs are written by the
  * uniswap_v3_legs job seconds after their block, so one can appear below a row already
- * served, and the flow then skips it; the dashboard, which has no cursor, shows it.
- *
- * Cached briefly (single-flight) so concurrent readers share one execution. The marks are part of
- * the cache identity — a tail built from older marks must never be paired with
- * fresher cold caps (rows between the two mark generations would count twice) or
- * vice versa (counted in neither arm).
+ * served; the flow therefore pages that stream on a cursor position of its own
+ * (flowPaging.ts).
+ */
+export async function readRevenueTail(client: ClickHouseClient, hours: number, marks: ReadonlyMap<RevenueStream, string>): Promise<RevenueTail> {
+  const nowSeconds = Math.floor(Date.now() / 1000)
+  const armSql = (stream: EventfulRevenueStream) => buildRevenueEventRowsSql(stream)
+    .replaceAll('{hours:UInt32}', String(Math.min(hours, streamTailHours(marks.get(stream), nowSeconds))))
+  const landed = await client.query({
+    query: `-- rev:tail-head
+SELECT last_block AS head FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live' ORDER BY updated_at DESC LIMIT 1`,
+    format: 'JSONEachRow',
+  })
+  const head = (await landed.json<{ head: number }>())[0]?.head
+  const through = head == null ? null : Number(head)
+  const groups = await Promise.all(TAIL_STREAM_GROUPS.map(async streams => {
+    const arms = streams.map(stream => `SELECT * FROM (
+${armSql(stream)}
+) WHERE block_timestamp > toDateTime('${marks.get(stream) ?? EPOCH_TS}')`)
+    const res = await client.query({
+      query: `-- rev:tail\n${arms.join('\nUNION ALL\n')}`,
+      query_params: { anchor: chTimestamp(nowSeconds) },
+      format: 'JSONEachRow',
+      clickhouse_settings: DECIMAL_STRINGS,
+    })
+    return res.json<RevenueTailRow>()
+  }))
+  const rows = groups.flat().filter(row => through == null || row.block_height <= through)
+  rows.sort((a, b) => a.block_height - b.block_height || a.event_index - b.event_index || a.leg_index - b.leg_index)
+  return { through, rows }
+}
+
+/**
+ * readRevenueTail, cached briefly (single-flight) so concurrent readers share one
+ * execution. The marks are part of the cache identity — a tail built from older marks
+ * must never be paired with fresher cold caps (rows between the two mark generations
+ * would count twice) or vice versa (counted in neither arm).
  */
 export async function revenueTailRows(client: ClickHouseClient, hours: number, marks: ReadonlyMap<RevenueStream, string>): Promise<RevenueTail> {
   const marksKey = [...marks].map(([s, m]) => `${s}=${m}`).sort().join(',')
-  return cached(`revenue:tail:${hours}:${marksKey}`, 2_000, async () => {
-    const nowSeconds = Math.floor(Date.now() / 1000)
-    const armSql = (stream: EventfulRevenueStream) => buildRevenueEventRowsSql(stream)
-      .replaceAll('{hours:UInt32}', String(Math.min(hours, streamTailHours(marks.get(stream), nowSeconds))))
-    const landed = await client.query({
-      query: `-- rev:tail-head
-SELECT last_block AS head FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live' ORDER BY updated_at DESC LIMIT 1`,
-      format: 'JSONEachRow',
-    })
-    const head = (await landed.json<{ head: number }>())[0]?.head
-    const through = head == null ? null : Number(head)
-    const groups = await Promise.all(TAIL_STREAM_GROUPS.map(async streams => {
-      const arms = streams.map(stream => `SELECT * FROM (
-${armSql(stream)}
-) WHERE block_timestamp > toDateTime('${marks.get(stream) ?? EPOCH_TS}')`)
-      const res = await client.query({
-        query: `-- rev:tail\n${arms.join('\nUNION ALL\n')}`,
-        query_params: { anchor: chTimestamp(nowSeconds) },
-        format: 'JSONEachRow',
-        clickhouse_settings: DECIMAL_STRINGS,
-      })
-      return res.json<RevenueTailRow>()
-    }))
-    const rows = groups.flat().filter(row => through == null || row.block_height <= through)
-    rows.sort((a, b) => a.block_height - b.block_height || a.event_index - b.event_index || a.leg_index - b.leg_index)
-    return { through, rows }
-  })
+  return cached(`revenue:tail:${hours}:${marksKey}`, 2_000, () => readRevenueTail(client, hours, marks))
 }
 
 export function revenueTailSeconds(row: RevenueTailRow): number {

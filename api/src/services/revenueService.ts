@@ -29,6 +29,7 @@ import { distributeUsd1e12, externalBorrowWeights } from './borrowAttribution.ts
 import { cached, cachedSwr } from './cache.ts'
 import { chTimestamp } from './clickhouseTime.ts'
 import { accountRef, type AccountRef } from './explorerService.ts'
+import { formatFlowCursor, pageFlow, parseFlowCursor, parsePlainFlowCursor } from './flowPaging.ts'
 import {
   HOLLAR_RESERVE_ADDRESS,
   PROTOCOL_REVENUE_PREDICATE_SQL,
@@ -36,6 +37,7 @@ import {
   hollarBorrowHourlyRows,
   isProtocolRevenue,
   protocolRevenueWindows,
+  readRevenueTail,
   revenueColdCapPredicateSql,
   revenueColdMarks,
   revenueTailHours,
@@ -43,7 +45,6 @@ import {
   revenueTailSeconds,
   type RevenueStream,
   type RevenueTail,
-  type RevenueTailRow,
 } from './revenueStreams.ts'
 import { modlAccountId } from './tagService.ts'
 import { displayDescriptor } from './explorerAssets.ts'
@@ -157,7 +158,6 @@ const tailRows = (hours: number, marks: Map<RevenueStream, string>): Promise<Rev
 const coldCapPredicateSql = revenueColdCapPredicateSql
 const tailSeconds = revenueTailSeconds
 const tailHours = revenueTailHours
-type TailRow = RevenueTailRow
 
 // ---------------------------------------------------------------------------
 // Staker distributions — the trade-fee HDX handed to the staking pots
@@ -612,23 +612,10 @@ GROUP BY account`,
 // Live flow
 // ---------------------------------------------------------------------------
 
-/** Flow cursor: "<block>-<eventIndex>-<legIndex>", strictly increasing. */
-export const FLOW_CURSOR_RE = /^\d{1,10}-\d{1,10}-\d{1,5}$/
-
-function cursorTuple(cursor: string | null): [number, number, number] {
-  if (!cursor) return [0, 0, -1]
-  const [block, event, leg] = cursor.split('-').map(Number)
-  return [block, event, leg]
-}
-
-function afterCursor(row: Pick<TailRow, 'block_height' | 'event_index' | 'leg_index'>, [block, event, leg]: [number, number, number]): boolean {
-  if (row.block_height !== block) return row.block_height > block
-  if (row.event_index !== event) return row.event_index > event
-  return row.leg_index > leg
-}
-
-/** The cursor just before the newest block the tail covered: an empty first page must not skip that block's event 0. */
-const cursorBeforeHead = (head: number): string => `${Math.max(0, head - 1)}-4294967295-65535`
+/** The protocol river's cursor prefix (flowPaging.ts formatFlowCursor). */
+const FLOW_CURSOR_PREFIX = 'p1'
+/** Flow cursor: "p1.<block>-<event>-<leg>.<block>-<event>-<leg>" (two positions), or a single "<block>-<event>-<leg>", which stands for both. */
+export const FLOW_CURSOR_RE = /^(?:p1\.\d{1,10}-\d{1,10}-\d{1,5}\.)?\d{1,10}-\d{1,10}-\d{1,5}$/
 
 /**
  * On a cursorless first call, only the most recent minute seeds the river — the
@@ -636,7 +623,15 @@ const cursorBeforeHead = (head: number): string => `${Math.max(0, head - 1)}-429
  * of a minute after their block, so a wall-clock minute is mostly empty.
  */
 const FLOW_SEED_SECONDS = 60
-const FLOW_MAX_ITEMS = 400
+/** Items per page: a denser stretch is served over the next pulls. */
+const FLOW_PAGE_ITEMS = 400
+/**
+ * The raw tail the river reads, whatever is booked: revenue_events takes an hour in
+ * seconds after its last block lands, and a client that was away for a moment, or
+ * whose v3 legs came late, still has rows of it to come. A cursor older than this
+ * resumes at the tail's start.
+ */
+const FLOW_TAIL_HOURS = 1
 
 async function indexedHead(): Promise<number> {
   return cached('revenue:head', 1_500, async () => {
@@ -645,6 +640,31 @@ async function indexedHead(): Promise<number> {
       format: 'JSONEachRow',
     })
     return Number((await res.json<{ head: number | null }>())[0]?.head ?? 0)
+  })
+}
+
+/**
+ * The block up to which the raw tail's Uniswap v3 fee legs are final: raw-live's
+ * checkpoint, or just below the oldest resolvable Swap whose leg the
+ * uniswap_v3_legs job has not written yet (userFlowV3ReadySql). Null without a
+ * checkpoint. The checkpoint is read first, so every swap up to it is in; a caller
+ * reads its rows after this, so every leg this counted is in them.
+ */
+async function v3LegsReady(): Promise<number | null> {
+  return cached('revenue:v3-legs-ready', 1_500, async () => {
+    const head = await client.query({
+      query: `SELECT last_block AS head FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live' ORDER BY updated_at DESC LIMIT 1`,
+      format: 'JSONEachRow',
+    })
+    const landed = (await head.json<{ head: number }>())[0]?.head
+    if (landed == null) return null
+    const res = await client.query({
+      query: userFlowV3ReadySql(),
+      query_params: { anchor: chTimestamp(Math.floor(Date.now() / 1000)), hours: Math.max(FLOW_TAIL_HOURS, USER_FLOW_TAIL_HOURS) },
+      format: 'JSONEachRow',
+    })
+    const pending = (await res.json<{ pending: string | number | null }>())[0]?.pending
+    return pending == null ? Number(landed) : Math.min(Number(landed), Number(pending) - 1)
   })
 }
 
@@ -718,30 +738,26 @@ async function borrowDrips(blockSeconds: number): Promise<RevenueFlowResponse['d
   })
 }
 
+/**
+ * The protocol river: the raw tail's protocol revenue rows after the caller's
+ * cursor, each once, and the borrow drips.
+ */
 export async function getRevenueFlow(after: string | null): Promise<RevenueFlowResponse> {
-  const [head, { rows, through }, blockMs] = await Promise.all([
-    indexedHead(),
-    coldMarks().then(marks => tailRows(1, marks)),
-    measuredParaBlockMs(client),
-  ])
+  const [head, tail, blockMs] = await Promise.all([indexedHead(), flowTail(), measuredParaBlockMs(client)])
   const blockSeconds = blockMs / 1_000
-  const cursor = cursorTuple(after)
-  const streamed = rows.filter(row => isProtocolRevenue(row.stream, row.dest, row.internal_payer))
-  const seedFrom = streamed.reduce((m, row) => (row.block_timestamp ? Math.max(m, tailSeconds(row)) : m), 0) - FLOW_SEED_SECONDS
-  const items = streamed
-    // asset_reserve (MintedToTreasury) rides along as ITEMS: there is no
-    // reserve-factor drip because that accrual is not observable from events at
-    // all — it accumulates in each reserve's on-chain `accruedToTreasury` and
-    // becomes a row only when someone calls `mintToTreasury` (last 2026-06-25),
-    // so each mint is revenue the river has not streamed yet. The factor is not
-    // zero; a drip would have to be modelled from chain state rather than
-    // measured from our books, which is why there isn't one. Only hollar_borrow
-    // drips, and its hourly reserve rows never reach the flow (they are not
-    // eventful-stream rows).
-    .filter(row => scaledUsd(row.amount_usd) > 0n)
-    .filter(row => (after ? afterCursor(row, cursor) : tailSeconds(row) > seedFrom))
-    .slice(-FLOW_MAX_ITEMS)
-    .map(row => ({
+  const { rows, through, v3Ready } = tail
+  const page = pageFlow({
+    rows,
+    newestSeconds: rows.length ? tailSeconds(rows[rows.length - 1]) : null,
+    cursor: after ? parseFlowCursor(FLOW_CURSOR_PREFIX, after) ?? parsePlainFlowCursor(after) : null,
+    seedSeconds: FLOW_SEED_SECONDS,
+    head: Math.min(head, through ?? head),
+    v3Stream: 'uniswap_v3_fee',
+    v3Ready: v3Ready ?? head,
+    limit: FLOW_PAGE_ITEMS,
+  })
+  return {
+    items: page.rows.map(row => ({
       stream: row.stream,
       block: row.block_height,
       t: tailSeconds(row),
@@ -750,15 +766,37 @@ export async function getRevenueFlow(after: string | null): Promise<RevenueFlowR
       account: row.account ? accountRef(row.account) : null,
       assetId: row.asset_id,
       usd: Number(scaledUsd(row.amount_usd)) / USD_UNIT,
-    }))
-  const last = items[items.length - 1]
-  return {
-    items,
+    })),
     drips: await borrowDrips(blockSeconds),
-    cursor: last ? `${last.block}-${last.eventIndex}-${last.legIndex}` : (after ?? cursorBeforeHead(Math.min(head, through ?? head))),
+    cursor: formatFlowCursor(FLOW_CURSOR_PREFIX, page.cursor),
     head,
     blockSeconds,
   }
+}
+
+/**
+ * The river's rows: every eventful stream's last hour of raw, protocol revenue with
+ * a value only, and the block its v3 rows are final up to — read first, see
+ * v3LegsReady.
+ *
+ * asset_reserve (MintedToTreasury) rides along as ITEMS: there is no
+ * reserve-factor drip because that accrual is not observable from events at
+ * all — it accumulates in each reserve's on-chain `accruedToTreasury` and
+ * becomes a row only when someone calls `mintToTreasury` (last 2026-06-25),
+ * so each mint is revenue the river has not streamed yet. The factor is not
+ * zero; a drip would have to be modelled from chain state rather than
+ * measured from our books, which is why there isn't one. Only hollar_borrow
+ * drips, and its hourly reserve rows never reach the flow (they are not
+ * eventful-stream rows).
+ */
+async function flowTail(): Promise<RevenueTail & { v3Ready: number | null }> {
+  return cached('revenue:flow-tail', 2_000, async () => {
+    const v3Ready = await v3LegsReady()
+    // Read here, not through a cache of its own: rows older than v3Ready could miss a leg it
+    // counted. No marks: the tail then starts at the window, not after what is already booked.
+    const { rows, through } = await readRevenueTail(client, FLOW_TAIL_HOURS, new Map())
+    return { v3Ready, through, rows: rows.filter(row => isProtocolRevenue(row.stream, row.dest, row.internal_payer) && scaledUsd(row.amount_usd) > 0n) }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -1064,29 +1102,25 @@ const rowSeconds = (row: UserFlowTailRow): number => Math.floor(Date.parse(`${ro
 
 /**
  * The raw event tail (the last hour), and the block up to which its Uniswap v3
- * legs are final (userFlowV3ReadySql: just below the oldest resolvable Swap whose
- * leg the derivation has not written yet; the head when none is pending), shared
- * by every reader of one indexed head.
+ * legs are final (v3LegsReady, read first), shared by every reader of one indexed
+ * head.
  */
 async function userFlowTail(head: number): Promise<{ rows: UserFlowTailRow[]; v3Ready: number }> {
   const ssPools = await stableswapPoolAccounts()
   return cached(`revenue:user-flow-tail:${head}`, 2_000, async () => {
     const params = { anchor: chTimestamp(Math.floor(Date.now() / 1000)), hours: USER_FLOW_TAIL_HOURS }
-    const [res, readyRes] = await Promise.all([
-      client.query({
-        query: userFlowTailSql(),
-        query_params: { ...params, ssPoolAccounts: ssPools },
-        format: 'JSONEachRow',
-        clickhouse_settings: DECIMAL_STRINGS,
-      }),
-      client.query({ query: userFlowV3ReadySql(), query_params: params, format: 'JSONEachRow' }),
-    ])
+    const v3Ready = await v3LegsReady()
+    const res = await client.query({
+      query: userFlowTailSql(),
+      query_params: { ...params, ssPoolAccounts: ssPools },
+      format: 'JSONEachRow',
+      clickhouse_settings: DECIMAL_STRINGS,
+    })
     const rows = (await res.json<UserFlowTailRow>()).map(r => ({
       ...r, block_height: Number(r.block_height), event_index: Number(r.event_index), leg_index: Number(r.leg_index), asset_id: Number(r.asset_id),
     }))
     rows.sort((a, b) => a.block_height - b.block_height || a.event_index - b.event_index || a.leg_index - b.leg_index)
-    const pending = (await readyRes.json<{ pending: string | number | null }>())[0]?.pending
-    return { rows, v3Ready: pending == null ? head : Number(pending) - 1 }
+    return { rows, v3Ready: v3Ready ?? head }
   })
 }
 

@@ -162,7 +162,8 @@ describe('getRevenueFlow', () => {
     initRevenueService(client)
     const flow = await getRevenueFlow('100-5-0')
     expect(flow.items.map(i => `${i.block}-${i.eventIndex}`)).toEqual(['101-3', '101-7', '101-9'])
-    expect(flow.cursor).toBe('101-9-0')
+    // The single-position cursor stood for both; no v3 row came, so that position stays.
+    expect(flow.cursor).toBe('p1.101-9-0.100-5-0')
     expect(flow.head).toBe(13_600_000)
     expect(flow.blockSeconds).toBe(6)
     expect(flow.items[1].account?.accountId).toBe(ACCOUNT_B)
@@ -197,7 +198,7 @@ describe('getRevenueFlow', () => {
     initRevenueService(client)
     const first = await getRevenueFlow(null)
     expect(first.items.map(i => i.block)).toEqual([200])
-    expect(first.cursor).toBe('200-1-0')
+    expect(first.cursor).toBe('p1.200-1-0.199-4294967295-65535')
     vi.setSystemTime(NOW + 1_603_000)
     chain.raw_ingestion_state = [{ head: 201 }]
     chain['-- rev:network_fee'].push(tailRow({ stream: 'asset_reserve', block_height: 201, event_index: 3, block_timestamp: ts }))
@@ -215,7 +216,7 @@ describe('getRevenueFlow', () => {
     initRevenueService(client)
     const first = await getRevenueFlow(null)
     expect(first.items).toEqual([])
-    expect(first.cursor).toBe('199-4294967295-65535')
+    expect(first.cursor).toBe('p1.199-4294967295-65535.199-4294967295-65535')
     vi.setSystemTime(NOW + 1_703_000)
     chain['-- rev:tail-head'] = [{ head: 205 }]
     chain['-- rev:network_fee'].push(tailRow({ block_height: 202, event_index: 3, block_timestamp: ts }))
@@ -339,6 +340,9 @@ describe('getRevenueFlow', () => {
     expect(FLOW_CURSOR_RE.test('123-45-0')).toBe(true)
     expect(FLOW_CURSOR_RE.test('123-45')).toBe(false)
     expect(FLOW_CURSOR_RE.test('abc')).toBe(false)
+    expect(FLOW_CURSOR_RE.test('p1.123-45-0.120-4294967295-65535')).toBe(true)
+    expect(FLOW_CURSOR_RE.test('p1.123-45-0')).toBe(false)
+    expect(FLOW_CURSOR_RE.test('u1.123-45-0.123-45-0')).toBe(false)
   })
 })
 
@@ -926,9 +930,80 @@ describe('getRevenueFlow — seed and boundary', () => {
     const { client } = fakeClient({ raw_ingestion_state: [{ head: 13_600_000 }], '-- rev:network_fee': [] })
     initRevenueService(client)
     const flow = await getRevenueFlow(null)
-    expect(flow.cursor).toBe('13599999-4294967295-65535')
+    expect(flow.cursor).toBe('p1.13599999-4294967295-65535.13599999-4294967295-65535')
     const { FLOW_CURSOR_RE } = await service()
     expect(FLOW_CURSOR_RE.test(flow.cursor)).toBe(true)
+  })
+})
+
+describe('getRevenueFlow — every row once', () => {
+  const T0 = NOW + 31_000_000
+  const at = (s: number) => new Date(s * 1000).toISOString().slice(0, 19).replace('T', ' ')
+  const id = (i: { stream: string; block: number; eventIndex: number; legIndex: number }) => `${i.stream}:${i.block}-${i.eventIndex}-${i.legIndex}`
+  const idOf = (r: Row) => `${r.stream}:${r.block_height}-${r.event_index}-${r.leg_index}`
+  // Block 1000 at the chain's start, one block every 6 s; the v3 leg of a swap is written `late` blocks after it.
+  const SECONDS = 6
+  const fee = (block: number, over: Partial<Row> = {}) => ({ late: 0, row: tailRow({ block_height: block, block_timestamp: at(T0 / 1000 + (block - 1_000) * SECONDS), ...over }) })
+  const v3 = (block: number, late: number, event = 7) => ({ ...fee(block, { stream: 'uniswap_v3_fee', event_index: event, leg_index: 2 }), late })
+
+  /** The chain as it stands at `head`: what each statement of a river pull answers. */
+  function chainAt(rows: { late: number; row: Row }[], head: number, marks: Row[] = []) {
+    const landed = rows.filter(r => Number(r.row.block_height) <= head)
+    const pending = landed.filter(r => Number(r.row.block_height) + r.late > head).map(r => Number(r.row.block_height))
+    return {
+      raw_ingestion_state: [{ head }],
+      'toString(max(block_timestamp)) AS mark': marks,
+      '-- rev:user-flow-v3-ready': [{ pending: pending.length ? String(Math.min(...pending)) : null }],
+      '-- rev:network_fee': landed.filter(r => Number(r.row.block_height) + r.late <= head).map(r => r.row),
+    }
+  }
+
+  async function pull(cursor: string | null, rows: { late: number; row: Row }[], head: number, marks?: Row[]) {
+    vi.setSystemTime(T0 + (head - 1_000) * SECONDS * 1_000)
+    const { initRevenueService, getRevenueFlow } = await service()
+    initRevenueService(fakeClient(chainAt(rows, head, marks)).client)
+    return getRevenueFlow(cursor)
+  }
+
+  it('streams a v3 fee written after its block was passed, once, to a steady and to a slow client', async () => {
+    const rows = [fee(1_001), v3(1_002, 1), fee(1_002, { event_index: 9 }), v3(1_003, 4), v3(1_004, 1), fee(1_005), v3(1_007, 0), fee(1_008), v3(1_009, 6), fee(1_010)]
+    const want = rows.map(r => idOf(r.row)).sort()
+    for (const step of [1, 2, 3, 7]) {
+      let cursor: string | null = 'p1.1000-0-0.1000-0-0'
+      const got: string[] = []
+      for (let head = 1_001; head < 1_016 + step; head += step) {
+        const flow = await pull(cursor, rows, head)
+        got.push(...flow.items.map(id))
+        cursor = flow.cursor
+      }
+      expect(got.sort()).toEqual(want)
+    }
+  })
+
+  it('serves a returning client the rows of an hour booked while it was away, and nothing twice', async () => {
+    const rows = [fee(1_600), v3(1_601, 3), fee(1_602), fee(1_603), v3(1_604, 2), fee(1_605)]
+    const first = await pull('p1.1599-0-0.1599-0-0', rows, 1_602)
+    expect(first.items.map(id)).toEqual(['network_fee:1600-1-0', 'network_fee:1602-1-0'])
+    // Meanwhile the hour closed and revenue_events took it whole: every mark is past every row.
+    const marks = ['network_fee', 'uniswap_v3_fee'].map(stream => ({ stream, mark: at(T0 / 1000 + 610 * SECONDS) }))
+    const back = await pull(first.cursor, rows, 1_612, marks)
+    expect(back.items.map(id)).toEqual(['uniswap_v3_fee:1601-7-2', 'network_fee:1603-1-0', 'uniswap_v3_fee:1604-7-2', 'network_fee:1605-1-0'])
+    expect((await pull(back.cursor, rows, 1_620, marks)).items).toEqual([])
+  })
+
+  it('serves a stretch denser than a page over the next pulls', async () => {
+    const rows = Array.from({ length: 900 }, (_, i) => fee(1_700 + Math.floor(i / 300), { event_index: i % 300 }))
+    let cursor: string | null = 'p1.1699-0-0.1699-0-0'
+    const got: string[] = []
+    const sizes: number[] = []
+    for (const head of [1_710, 1_711, 1_712, 1_713]) {
+      const flow = await pull(cursor, rows, head)
+      sizes.push(flow.items.length)
+      got.push(...flow.items.map(id))
+      cursor = flow.cursor
+    }
+    expect(sizes).toEqual([400, 400, 100, 0])
+    expect(got).toEqual(rows.map(r => idOf(r.row)))
   })
 })
 

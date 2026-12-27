@@ -30,14 +30,9 @@
 //       staking because the pot's HDX inflows run well below the gross accrual
 //       the fold books (AccumulatedRpsUpdated), so its inflows would under-report.
 //
-// PAGING. Items page by (block, event, leg) — the FIRST page-size items after the
-// cursor, the cursor moving to the last one returned, so a dense stretch is
-// served over several pulls rather than dropped. The cursor keeps TWO positions:
-// one for the sources written as their block is ingested, one for the Uniswap v3
-// legs, which the uniswap_v3_legs derivation writes minutes later. A v3 leg
-// streams only once every resolvable v3 Swap at or below its block has its fee
-// leg written (userFlowV3ReadySql), so a late v3 leg is still ahead of the v3
-// position when it lands and streams exactly once.
+// PAGING. Items page by (block, event, leg) with two cursor positions
+// (flowPaging.ts), so a dense stretch is served over several pulls and a late
+// Uniswap v3 leg streams exactly once.
 //
 // Earnings only: costs users pay (borrow interest, exit fees, forfeits) never
 // stream, and no item or drip is negative.
@@ -57,6 +52,7 @@ import {
   v3FeeSideSql,
   v3TokenAssetSql,
 } from './revenueStreams.ts'
+import { formatFlowCursor, pageFlow, parseFlowCursor, type FlowCursor, type FlowPageInput } from './flowPaging.ts'
 import { priceSeriesFillSql } from './userRevenueFold.ts'
 import { HUB_FEE_TO_HDX_SUBPOOL_BLOCK } from './userRevenueLp.ts'
 import { GIGAHDX_POT } from './userRevenueMm.ts'
@@ -143,83 +139,18 @@ export function attributeUserShares(rows: readonly UserFlowTailRow[], shares: Re
   return out
 }
 
-/** A position in the tail: (block, event, leg); an item is after it when its triple is greater. */
-export type FlowKey = readonly [block: number, event: number, leg: number]
-/** The cursor's two positions: the at-ingest sources, and the late-written Uniswap v3 legs. */
-export interface UserFlowCursor { main: FlowKey; v3: FlowKey }
-
-const MAX_EVENT = 4_294_967_295
-const MAX_LEG = 65_535
-/** The position just before `block`: every item of the block (event 0 included) is after it. */
-export const beforeBlock = (block: number): FlowKey => (block > 0 ? [block - 1, MAX_EVENT, MAX_LEG] : [0, 0, -1])
-
-const KEY = String.raw`(\d{1,10})-(\d{1,10})-(\d{1,5})`
-const USER_FLOW_CURSOR_RE = new RegExp(`^u1\\.${KEY}\\.${KEY}$`)
-
+/** The user river's cursor prefix; the version keeps an older client's plain cursor from being read as one. */
+const USER_FLOW_CURSOR_PREFIX = 'u1'
 /** The opaque cursor string ("u1.<block>-<event>-<leg>.<block>-<event>-<leg>": at-ingest, then v3). */
-export function formatUserFlowCursor(c: UserFlowCursor): string {
-  const k = ([b, e, l]: FlowKey): string => `${b}-${Math.max(0, e)}-${Math.max(0, l)}`
-  return `u1.${k(c.main)}.${k(c.v3)}`
-}
-
+export const formatUserFlowCursor = (c: FlowCursor): string => formatFlowCursor(USER_FLOW_CURSOR_PREFIX, c)
 /** The cursor a caller passed; null for none, and for anything else (an older client's plain cursor): it re-seeds. */
-export function parseUserFlowCursor(s: string | null | undefined): UserFlowCursor | null {
-  const m = s ? USER_FLOW_CURSOR_RE.exec(s) : null
-  if (!m) return null
-  const n = m.slice(1).map(Number)
-  if (n.some(x => !Number.isSafeInteger(x)) || n[1] > MAX_EVENT || n[4] > MAX_EVENT || n[2] > MAX_LEG || n[5] > MAX_LEG) return null
-  return { main: [n[0], n[1], n[2]], v3: [n[3], n[4], n[5]] }
-}
+export const parseUserFlowCursor = (s: string | null | undefined): FlowCursor | null => (s ? parseFlowCursor(USER_FLOW_CURSOR_PREFIX, s) : null)
 
-const afterKey = (row: Pick<UserFlowTailRow, 'block_height' | 'event_index' | 'leg_index'>, [b, e, l]: FlowKey): boolean =>
-  row.block_height !== b ? row.block_height > b : row.event_index !== e ? row.event_index > e : row.leg_index > l
-
-const rowTime = (row: Pick<UserFlowTailRow, 'block_timestamp'>): number => Math.floor(Date.parse(`${row.block_timestamp.replace(' ', 'T')}Z`) / 1000)
-
-export interface UserFlowPageInput<R extends UserFlowTailRow> {
-  /** The attributed rows (what can stream). */
-  rows: readonly R[]
-  /** Every tail row's newest block time (unix s), attributed or not: the seed's anchor; null for an empty tail. */
-  newestSeconds: number | null
-  cursor: UserFlowCursor | null
-  head: number
-  /** The highest block at or below which every resolvable v3 Swap in the tail has its fee leg written. */
-  v3Ready: number
-  limit?: number
-}
-
-/**
- * One page of items and the next cursor (PURE). Without a cursor the river is
- * seeded from the newest minute of the tail — anchored on the tail's newest row,
- * not on the wall clock, since rows land most of a minute after their block —
- * or, for an empty tail, from just before the head block. Then: each at-ingest
- * row after the main position, and each v3 row after the v3 position at or below
- * `v3Ready`, in (block, event, leg) order, the FIRST `limit` of them; each
- * position moves to the last row of its kind returned, so nothing is skipped and
- * nothing repeats.
- */
-export function pageUserFlow<R extends UserFlowTailRow>(input: UserFlowPageInput<R>): { rows: R[]; cursor: UserFlowCursor } {
-  let cursor = input.cursor
-  if (!cursor) {
-    const floor = input.newestSeconds == null ? null : input.newestSeconds - USER_FLOW_SEED_SECONDS
-    const first = floor == null ? undefined : input.rows.find(r => rowTime(r) > floor)
-    const start = beforeBlock(first ? first.block_height : input.head)
-    cursor = { main: start, v3: start }
-  }
-  const { main, v3 } = cursor
-  const eligible = input.rows
-    .filter(r => (r.stream === USER_FLOW_V3_STREAM ? r.block_height <= input.v3Ready && afterKey(r, v3) : afterKey(r, main)))
-    .sort((a, b) => a.block_height - b.block_height || a.event_index - b.event_index || a.leg_index - b.leg_index || (a.stream < b.stream ? -1 : a.stream > b.stream ? 1 : 0))
-  const page = eligible.slice(0, input.limit ?? USER_FLOW_PAGE_ITEMS)
-  const lastOf = (v3Kind: boolean): FlowKey | null => {
-    for (let i = page.length - 1; i >= 0; i -= 1) {
-      const r = page[i]
-      if ((r.stream === USER_FLOW_V3_STREAM) === v3Kind) return [r.block_height, r.event_index, r.leg_index]
-    }
-    return null
-  }
-  return { rows: page, cursor: { main: lastOf(false) ?? main, v3: lastOf(true) ?? v3 } }
-}
+/** One page of attributed rows and the next cursor (flowPaging.ts pageFlow). */
+export const pageUserFlow = <R extends UserFlowTailRow>(
+  input: Omit<FlowPageInput<R>, 'v3Stream' | 'seedSeconds' | 'limit'> & { limit?: number },
+): { rows: R[]; cursor: FlowCursor } =>
+  pageFlow({ limit: USER_FLOW_PAGE_ITEMS, ...input, v3Stream: USER_FLOW_V3_STREAM, seedSeconds: USER_FLOW_SEED_SECONDS })
 
 /** The tail window every arm binds ({anchor}, {hours}). */
 const WINDOW = `block_timestamp > {anchor:DateTime} - INTERVAL {hours:UInt32} HOUR
