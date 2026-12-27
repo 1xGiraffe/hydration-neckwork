@@ -8,8 +8,9 @@ vi.mock('../src/services/pendingHeadService.ts', async importOriginal => ({
 }))
 let filed = 0
 const filedListeners = new Set<() => void>()
+let liveCheckpoint = 0
 vi.mock('../src/db/accountSwapQueue.ts', () => ({
-  publishLiveCheckpoint: () => {},
+  publishLiveCheckpoint: (block: number) => { liveCheckpoint = block },
   swapsFiledHead: () => filed,
   onSwapsFiled: (listener: () => void) => { filedListeners.add(listener); return () => { filedListeners.delete(listener) } },
 }))
@@ -147,11 +148,12 @@ describe('live stream caps', () => {
 describe('the head poller', () => {
   let row: { head: number; live: number; main: number }
   let reads: number
+  let statements: string[]
   const heads = (written: string[]) => written.filter(f => f.startsWith('event: head')).map(f => JSON.parse(f.split('data: ')[1]) as { head: number; pool: number; filed: number })
   beforeEach(() => {
     vi.useFakeTimers()
-    row = { head: 100, live: 100, main: 90 }; reads = 0; poolGeneration = 0
-    initLiveHeadService({ query: async () => { reads++; return { json: async () => [{ ...row }] } } } as unknown as ClickHouseClient)
+    row = { head: 100, live: 100, main: 90 }; reads = 0; poolGeneration = 0; statements = []
+    initLiveHeadService({ query: async ({ query }: { query: string }) => { reads++; statements.push(query); return { json: async () => [{ ...row }] } } } as unknown as ClickHouseClient)
   })
   afterEach(() => { stopLiveHeadService(); vi.useRealTimers() })
 
@@ -166,6 +168,18 @@ describe('the head poller', () => {
     expect(heads(tab.written).slice(settled).map(f => f.head)).toEqual([101])
     await vi.advanceTimersByTimeAsync(3_000)
     expect(heads(tab.written)).toHaveLength(settled + 1)
+  })
+
+  // A repair writes checkpoints of its own, above blocks the live pipeline has not reached:
+  // swaps are filed up to the live pipeline's block, never up to those.
+  it('files swaps up to the live pipeline\'s own checkpoint', async () => {
+    addLiveHeadClient(fakeClient().res, '192.0.2.1')
+    row = { head: 120, live: 101, main: 90 }
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(liveCheckpoint).toBe(101)
+    const poll = statements.find(q => /\bAS live\b/.test(q))!
+    expect(poll).toMatch(/maxIf\(last_block, pipeline_id = 'raw-live'\) AS live/)
+    expect(poll).toMatch(/max\(last_block\) AS head/)
   })
 
   it('does not push a churning pool more often for looking at the head more often', async () => {

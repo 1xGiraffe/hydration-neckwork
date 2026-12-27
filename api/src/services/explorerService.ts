@@ -1834,7 +1834,21 @@ let pushedPriceHead = 0
 export function publishPriceHead(head: number): void {
   if (head > pushedPriceHead) pushedPriceHead = head
 }
+// Both heads as the SSE broadcaster's poll has just read them. It polls several times a
+// second while a tab is open, so for as long as its last read is younger than the probes'
+// own cache times, they answer from it instead of asking the same again.
+const POLLED_HEADS_MS = 1_000
+let headsPolledAt = -Infinity
+export function publishPolledHeads(raw: number, price: number): void {
+  if (raw <= 0 || price <= 0) return
+  publishIndexedRawHead(raw)
+  publishPriceHead(price)
+  headsPolledAt = performance.now()
+}
+const headsPolled = (): boolean => performance.now() - headsPolledAt < POLLED_HEADS_MS
+
 async function latestPriceBlock(): Promise<number> {
+  if (headsPolled()) return pushedPriceHead
   const probed = await cached('explorer:price-head', 1_000, async () => {
     const res = await client.query({
       query: `SELECT max(block_height) AS head FROM price_data.blocks`,
@@ -1892,6 +1906,7 @@ export async function blockTimestampOf(height: number): Promise<string | null> {
   })
 }
 export async function indexedRawHead(): Promise<number> {
+  if (headsPolled()) return knownIndexedRawHead()
   const probed = await cached('explorer:raw-head', 1_500, async () => {
     const res = await client.query({
       query: `SELECT max(last_block) AS head FROM price_data.raw_ingestion_state`,

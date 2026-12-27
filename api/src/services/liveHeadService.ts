@@ -1,6 +1,6 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import type { ServerResponse } from 'node:http'
-import { ensurePriceState, publishIndexedRawHead, publishPriceHead } from './explorerService.ts'
+import { ensurePriceState, publishPolledHeads } from './explorerService.ts'
 import { mempoolGeneration, pendingBestHeight } from './pendingHeadService.ts'
 import { publishRouteTailHead } from './pairPriceSource.ts'
 import { asBackground } from '../db/admission.ts'
@@ -104,15 +104,17 @@ async function pollOnce(): Promise<void> {
   polling = true
   try {
     const res = await client.query({
-      query: `SELECT
-                (SELECT max(last_block) FROM price_data.raw_ingestion_state) AS head,
-                (SELECT max(last_block) FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live') AS live,
-                (SELECT max(block_height) FROM price_data.blocks) AS main`,
+      query: `SELECT max(last_block) AS head, maxIf(last_block, pipeline_id = 'raw-live') AS live,
+                (SELECT max(block_height) FROM price_data.blocks) AS main
+              FROM price_data.raw_ingestion_state`,
+      // A few granules: more threads only add their own start.
+      clickhouse_settings: { max_threads: 1 },
       format: 'JSONEachRow',
     })
     const row = (await res.json<{ head: number | null; live: number | null; main: number | null }>())[0]
     const head = Number(row?.head ?? 0)
     const main = Number(row?.main ?? 0)
+    publishPolledHeads(head, main)
     publishLiveCheckpoint(Number(row?.live ?? 0))
     const poolTick = polls++ % POOL_POLL_TICKS === 0
     // A moved price head recomposes the price map before anything is pushed
@@ -121,9 +123,7 @@ async function pollOnce(): Promise<void> {
     // The price generation is compared on EVERY tick, not only when the price head
     // moves: a recompose that finished after the tick that saw its head (or one that
     // joined an older head's) changes the generation with no new head to trigger
-    // it. At an unchanged head this is the cached generation (no read beyond the
-    // 1 s head probe).
-    if (main > lastMain) publishPriceHead(main)
+    // it. At an unchanged head this is the cached generation (no read).
     const price = (await ensurePriceState().catch(() => null))?.gen || lastPrice
     // Read after the waits above: the memory timer pushes meanwhile, and a frame must not
     // step back behind what it sent.
@@ -136,8 +136,7 @@ async function pollOnce(): Promise<void> {
       lastBest = Math.max(lastBest, best)
       lastPool = pool
       lastPrice = price
-      publishIndexedRawHead(lastHead)
-      // …and into the route-priced pair tail's head, so the candle refetch this
+      // Into the route-priced pair tail's head too, so the candle refetch this
       // push triggers folds the tail up to the pushed block.
       publishRouteTailHead(lastHead)
       takeFiled()

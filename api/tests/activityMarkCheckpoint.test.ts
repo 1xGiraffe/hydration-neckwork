@@ -81,6 +81,30 @@ describe('the activity mark against the ingestion checkpoint', () => {
     expect(asked.slice(reads).filter(q => q.includes('account_activity_bounds'))).toEqual([])
   })
 
+  it('takes the head a poller has just read, and asks for itself once that is old', async () => {
+    const chain = { mark: 90, checkpoint: 100 }
+    const { service, asked } = await explorer(chain)
+    const probes = () => asked.filter(q => q.includes('raw_ingestion_state')).length
+    let clock = 10_000
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    try {
+      service.publishPolledHeads(105, 104)
+      expect(await service.indexedRawHead()).toBe(105)
+      clock += 999
+      expect(await service.indexedRawHead()).toBe(105)
+      expect(probes()).toBe(0)
+      clock += 1
+      chain.checkpoint = 107
+      expect(await service.indexedRawHead()).toBe(107)
+      expect(probes()).toBe(1)
+      // A poll that read nothing says nothing.
+      service.publishPolledHeads(0, 0)
+      later()
+      expect(await service.indexedRawHead()).toBe(107)
+      expect(probes()).toBe(2)
+    } finally { now.mockRestore() }
+  })
+
   it('looks only above the height it read last, which a failed read leaves where it was', async () => {
     const chain: { mark: number | Error; checkpoint: number } = { mark: 90, checkpoint: 100 }
     const { mark, floors } = await explorer(chain)
