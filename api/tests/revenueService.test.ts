@@ -186,6 +186,42 @@ describe('getRevenueFlow', () => {
     expect(flow.items.map(i => i.block)).toEqual([200])
   })
 
+  it('ends at the checkpoint, so the rows of a batch still landing are neither shown early nor skipped', async () => {
+    vi.setSystemTime(NOW + 1_600_000)
+    const { initRevenueService, getRevenueFlow } = await service()
+    const nowSec = Math.floor((NOW + 1_600_000) / 1000)
+    const ts = new Date((nowSec - 30) * 1000).toISOString().slice(0, 19).replace('T', ' ')
+    // Block 201's fee is in, its other rows are not.
+    const chain = { raw_ingestion_state: [{ head: 200 }], '-- rev:network_fee': [tailRow({ block_height: 200, event_index: 1, block_timestamp: ts }), tailRow({ block_height: 201, event_index: 7, block_timestamp: ts })] as Row[] }
+    const { client } = fakeClient(chain)
+    initRevenueService(client)
+    const first = await getRevenueFlow(null)
+    expect(first.items.map(i => i.block)).toEqual([200])
+    expect(first.cursor).toBe('200-1-0')
+    vi.setSystemTime(NOW + 1_603_000)
+    chain.raw_ingestion_state = [{ head: 201 }]
+    chain['-- rev:network_fee'].push(tailRow({ stream: 'asset_reserve', block_height: 201, event_index: 3, block_timestamp: ts }))
+    expect((await getRevenueFlow(first.cursor)).items.map(i => `${i.block}-${i.eventIndex}`)).toEqual(['201-3', '201-7'])
+  })
+
+  it('starts an empty first page below the checkpoint, not below a head whose batch is still landing', async () => {
+    vi.setSystemTime(NOW + 1_700_000)
+    const { initRevenueService, getRevenueFlow } = await service()
+    const nowSec = Math.floor((NOW + 1_700_000) / 1000)
+    const ts = new Date((nowSec - 30) * 1000).toISOString().slice(0, 19).replace('T', ' ')
+    // Another pipeline's checkpoint (the indexed head) is ahead of raw-live's, which the tail ends at.
+    const chain = { '-- rev:tail-head': [{ head: 200 }], raw_ingestion_state: [{ head: 205 }], '-- rev:network_fee': [] as Row[] }
+    const { client } = fakeClient(chain)
+    initRevenueService(client)
+    const first = await getRevenueFlow(null)
+    expect(first.items).toEqual([])
+    expect(first.cursor).toBe('199-4294967295-65535')
+    vi.setSystemTime(NOW + 1_703_000)
+    chain['-- rev:tail-head'] = [{ head: 205 }]
+    chain['-- rev:network_fee'].push(tailRow({ block_height: 202, event_index: 3, block_timestamp: ts }))
+    expect((await getRevenueFlow(first.cursor)).items.map(i => i.block)).toEqual([202])
+  })
+
   it('derives the borrow drip from the last observed hourly accrual', async () => {
     vi.setSystemTime(NOW + 1_800_000)
     const { initRevenueService, getRevenueFlow } = await service()

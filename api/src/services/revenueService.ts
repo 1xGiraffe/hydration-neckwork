@@ -42,6 +42,7 @@ import {
   revenueTailRows,
   revenueTailSeconds,
   type RevenueStream,
+  type RevenueTail,
   type RevenueTailRow,
 } from './revenueStreams.ts'
 import { modlAccountId } from './tagService.ts'
@@ -152,7 +153,7 @@ const USD_UNIT = 1e12
 // lives in revenueStreams.ts, shared with the public /v1/stats/platform headline.
 export { isProtocolRevenue }
 const coldMarks = (): Promise<Map<RevenueStream, string>> => revenueColdMarks(client)
-const tailRows = (hours: number, marks: Map<RevenueStream, string>): Promise<RevenueTailRow[]> => revenueTailRows(client, hours, marks)
+const tailRows = (hours: number, marks: Map<RevenueStream, string>): Promise<RevenueTail> => revenueTailRows(client, hours, marks)
 const coldCapPredicateSql = revenueColdCapPredicateSql
 const tailSeconds = revenueTailSeconds
 const tailHours = revenueTailHours
@@ -414,7 +415,7 @@ LIMIT 10`,
       format: 'JSONEachRow',
       clickhouse_settings: DECIMAL_STRINGS,
     })
-    const tail = (await tailRows(tailHours(marks, nowSeconds), marks))
+    const tail = (await tailRows(tailHours(marks, nowSeconds), marks)).rows
       .filter(row => isProtocolRevenue(row.stream, row.dest, row.internal_payer))
 
     // Integer 1e-12 USD end to end; one float conversion at the wire below. The
@@ -626,7 +627,7 @@ function afterCursor(row: Pick<TailRow, 'block_height' | 'event_index' | 'leg_in
   return row.leg_index > leg
 }
 
-/** The cursor just before the head block: an empty first page must not skip the head block's event 0. */
+/** The cursor just before the newest block the tail covered: an empty first page must not skip that block's event 0. */
 const cursorBeforeHead = (head: number): string => `${Math.max(0, head - 1)}-4294967295-65535`
 
 /**
@@ -718,7 +719,7 @@ async function borrowDrips(blockSeconds: number): Promise<RevenueFlowResponse['d
 }
 
 export async function getRevenueFlow(after: string | null): Promise<RevenueFlowResponse> {
-  const [head, rows, blockMs] = await Promise.all([
+  const [head, { rows, through }, blockMs] = await Promise.all([
     indexedHead(),
     coldMarks().then(marks => tailRows(1, marks)),
     measuredParaBlockMs(client),
@@ -754,7 +755,7 @@ export async function getRevenueFlow(after: string | null): Promise<RevenueFlowR
   return {
     items,
     drips: await borrowDrips(blockSeconds),
-    cursor: last ? `${last.block}-${last.eventIndex}-${last.legIndex}` : (after ?? cursorBeforeHead(head)),
+    cursor: last ? `${last.block}-${last.eventIndex}-${last.legIndex}` : (after ?? cursorBeforeHead(Math.min(head, through ?? head))),
     head,
     blockSeconds,
   }

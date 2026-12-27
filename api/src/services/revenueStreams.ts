@@ -1944,36 +1944,71 @@ export interface RevenueTailRow {
 }
 
 /**
- * The raw tail: every eventful stream's rows past its own cold mark, one UNION
- * query through the shared builders, bounded to `hours` before now and sorted by
+ * The statements the raw tail is read in, side by side. ClickHouse analyses the arms
+ * of a UNION one after another, and on a window of an hour or two the analysis is most
+ * of the cost, so one statement of every arm answers in the sum of them. The two
+ * extrinsic-fee streams are the heaviest and stand alone.
+ */
+export const TAIL_STREAM_GROUPS: readonly (readonly EventfulRevenueStream[])[] = (() => {
+  const first: EventfulRevenueStream[][] = [['network_fee'], ['xcm_execution_fee'], ['uniswap_v3_fee', 'liquidation_penalty', 'hsm_revenue', 'ice_matched_fee']]
+  return [...first, EVENTFUL_STREAMS.filter(s => !first.flat().includes(s))]
+})()
+
+export interface RevenueTail {
+  /** Newest block the tail covers: raw-live's checkpoint when it was read, null without one. */
+  through: number | null
+  rows: RevenueTailRow[]
+}
+
+/**
+ * The raw tail: every eventful stream's rows past its own cold mark, read
+ * through the shared builders (TAIL_STREAM_GROUPS), bounded to `hours` before now and sorted by
  * chain position. Each arm's own window reaches an hour past its own mark, so a
  * stream quiet for days does not make the others read those days. That loses no
  * row: every builder joins its sources by block, so a row newer than the mark comes
  * from source rows newer than it, and a close is valid for the same time before its
- * trade whatever the window (valuation.ts freshCloseSql). Cached briefly
- * (single-flight) so concurrent readers share one execution. The marks are part of
+ * trade whatever the window (valuation.ts freshCloseSql).
+ *
+ * It ends at raw-live's checkpoint, read BEFORE the statements: a block up to it has
+ * every row of every raw table, so the statements agree on it whenever each one ran,
+ * and no row read from raw can appear later below one already served, where the flow's
+ * cursor would skip it. `uniswap_v3_fee` is the exception: its legs are written by the
+ * uniswap_v3_legs job seconds after their block, so one can appear below a row already
+ * served, and the flow then skips it; the dashboard, which has no cursor, shows it.
+ *
+ * Cached briefly (single-flight) so concurrent readers share one execution. The marks are part of
  * the cache identity — a tail built from older marks must never be paired with
  * fresher cold caps (rows between the two mark generations would count twice) or
  * vice versa (counted in neither arm).
  */
-export async function revenueTailRows(client: ClickHouseClient, hours: number, marks: ReadonlyMap<RevenueStream, string>): Promise<RevenueTailRow[]> {
+export async function revenueTailRows(client: ClickHouseClient, hours: number, marks: ReadonlyMap<RevenueStream, string>): Promise<RevenueTail> {
   const marksKey = [...marks].map(([s, m]) => `${s}=${m}`).sort().join(',')
   return cached(`revenue:tail:${hours}:${marksKey}`, 2_000, async () => {
     const nowSeconds = Math.floor(Date.now() / 1000)
     const armSql = (stream: EventfulRevenueStream) => buildRevenueEventRowsSql(stream)
       .replaceAll('{hours:UInt32}', String(Math.min(hours, streamTailHours(marks.get(stream), nowSeconds))))
-    const arms = EVENTFUL_STREAMS.map(stream => `SELECT * FROM (
+    const landed = await client.query({
+      query: `-- rev:tail-head
+SELECT last_block AS head FROM price_data.raw_ingestion_state WHERE pipeline_id = 'raw-live' ORDER BY updated_at DESC LIMIT 1`,
+      format: 'JSONEachRow',
+    })
+    const head = (await landed.json<{ head: number }>())[0]?.head
+    const through = head == null ? null : Number(head)
+    const groups = await Promise.all(TAIL_STREAM_GROUPS.map(async streams => {
+      const arms = streams.map(stream => `SELECT * FROM (
 ${armSql(stream)}
 ) WHERE block_timestamp > toDateTime('${marks.get(stream) ?? EPOCH_TS}')`)
-    const res = await client.query({
-      query: `-- rev:tail\n${arms.join('\nUNION ALL\n')}`,
-      query_params: { anchor: chTimestamp(nowSeconds) },
-      format: 'JSONEachRow',
-      clickhouse_settings: DECIMAL_STRINGS,
-    })
-    const rows = await res.json<RevenueTailRow>()
+      const res = await client.query({
+        query: `-- rev:tail\n${arms.join('\nUNION ALL\n')}`,
+        query_params: { anchor: chTimestamp(nowSeconds) },
+        format: 'JSONEachRow',
+        clickhouse_settings: DECIMAL_STRINGS,
+      })
+      return res.json<RevenueTailRow>()
+    }))
+    const rows = groups.flat().filter(row => through == null || row.block_height <= through)
     rows.sort((a, b) => a.block_height - b.block_height || a.event_index - b.event_index || a.leg_index - b.leg_index)
-    return rows
+    return { through, rows }
   })
 }
 

@@ -102,10 +102,12 @@ const REVENUE_SOURCES: Record<string, Answer> = {
     { stream: 'network_fee', day: '1.504999999999', week: '10.25', month: '40', all_time: '12345.674999999999' },
     { stream: 'hollar_borrow', day: '0.000000000001', week: '0', month: '5', all_time: '100' },
   ],
-  '-- rev:tail': () => [
+  '-- rev:tail-head': [{ head: 9123501 }],
+  '-- rev:network_fee': () => [
     { stream: 'network_fee', block_height: 9123500, block_timestamp: chTs(Math.floor(Date.now() / 1000) - 3_600), event_index: 3, leg_index: 0, dest: 'protocol', account: '', asset_id: 0, amount: '1', internal_payer: 0, amount_usd: '0.5' },
     { stream: 'network_fee', block_height: 9123501, block_timestamp: chTs(Math.floor(Date.now() / 1000) - 3_600), event_index: 4, leg_index: 0, dest: 'protocol', account: '', asset_id: 0, amount: '1', internal_payer: 1, amount_usd: '1000' },
   ],
+  '-- rev:tail': [],
   // The User Revenue fold's windows: 40 000 folded hours with no gap, every window full.
   '-- ur:windows': [{
     expected_first: '1647086400', first_hour: '1647086400', last_hour: '1791082800', folded: '40000',

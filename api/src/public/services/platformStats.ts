@@ -188,7 +188,7 @@ async function hollarTotalSupply(client: ClickHouseClient): Promise<string | nul
 async function protocolRevenueTotals(client: ClickHouseClient): Promise<PlatformStats['protocolRevenue']> {
   const nowSeconds = Math.floor(Date.now() / 1000)
   const marks = await revenueColdMarks(client)
-  const tail = await revenueTailRows(client, revenueTailHours(marks, nowSeconds), marks)
+  const { rows: tail } = await revenueTailRows(client, revenueTailHours(marks, nowSeconds), marks)
   const windows = [...(await protocolRevenueWindows(client, marks, tail, nowSeconds)).values()]
   const sum = (pick: (w: (typeof windows)[number]) => bigint): string => renderUsd(windows.reduce((a, w) => a + pick(w), 0n))
   return {
