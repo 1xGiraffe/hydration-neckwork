@@ -21,7 +21,7 @@ import { poolsRoutes } from './routes/pools.ts'
 import { volumeRoutes } from './routes/volume.ts'
 import { oracleRoutes } from './routes/oracles.ts'
 import { liveRoutes } from './routes/live.ts'
-import { initLiveHeadService, stopLiveHeadService } from './services/liveHeadService.ts'
+import { initLiveHeadService } from './services/liveHeadService.ts'
 import { initPendingHeadService, startPendingHeadService, stopPendingHeadService } from './services/pendingHeadService.ts'
 import { tagRoutes } from './routes/tags.ts'
 import { userRoutes } from './routes/user.ts'
@@ -125,6 +125,7 @@ import { initNotifications, loadNotifications, removeChannelsOfSession } from '.
 import { startTelegramBot, stopTelegramBot, dropTelegramLinksOfSession } from './notifications/telegramBot.ts'
 import { initEvaluator, startNotificationEvaluator, stopNotificationEvaluator } from './notifications/evaluator.ts'
 import { telegramConfigured } from './notifications/delivery.ts'
+import { exitOnSignals } from './shutdown.ts'
 
 // Trust X-Forwarded-For/X-Real-IP only from loopback/link-local/private-range
 // hops — exactly the explorer-ui nginx container on the compose network (see
@@ -278,7 +279,6 @@ let stopActivityWindowWarmup: (() => void) | null = null
 // replaces the API container. This prevents half-open requests during deploys.
 fastify.addHook('onClose', async () => {
   stopPendingHeadService()
-  stopLiveHeadService()
   stopAssetsRefresh()
   stopExplorerAssetsRefresh()
   stopRuntimeErrorNamesRefresh()
@@ -598,22 +598,7 @@ async function start() {
   }
 }
 
-let shuttingDown = false
-async function shutdown(signal: NodeJS.Signals): Promise<void> {
-  if (shuttingDown) return
-  shuttingDown = true
-  fastify.log.info({ signal }, 'shutting down')
-  try {
-    await fastify.close()
-  } catch (err) {
-    fastify.log.error(err)
-    process.exitCode = 1
-  }
-  process.exit(process.exitCode ?? 0)
-}
-
-process.once('SIGTERM', () => { void shutdown('SIGTERM') })
-process.once('SIGINT', () => { void shutdown('SIGINT') })
+exitOnSignals(fastify)
 // ops/reload-user-lists.sh sends this and waits for one of the two lines.
 process.on('SIGHUP', () => {
   reloadUserLists().then(

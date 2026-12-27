@@ -796,6 +796,8 @@ services:
     # rebuild of `api` leaves derivations/api-public/api-data on the stale tag.
     image: hydration-neckwork-api
     container_name: hydration-neckwork-api
+    # Longer than the process gives itself to stop (api/src/shutdown.ts, 20 s).
+    stop_grace_period: 30s
     # Holds the explorer's in-memory snapshots and caches: today's heap, stated
     # (NODE_OPTIONS below), inside a ceiling at about 3.5x its measured peak.
     mem_limit: 8g

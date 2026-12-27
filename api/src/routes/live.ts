@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { addLiveHeadClient, liveHeadStreamAvailable, removeLiveHeadClient } from '../services/liveHeadService.ts'
+import { addLiveHeadClient, liveHeadStreamAvailable, removeLiveHeadClient, stopLiveHeadService } from '../services/liveHeadService.ts'
 
 // SSE stream of the ingested chain head. The reply is hijacked: fastify's
 // serialization, compression and cache-control hooks must not touch a stream.
@@ -11,8 +11,17 @@ import { addLiveHeadClient, liveHeadStreamAvailable, removeLiveHeadClient } from
 // page polls instead. An admitted stream's slot is released on the first of the
 // request's close, the response's close or a response error, and at once when the
 // connection was already gone by the time the stream was admitted.
+//
+// A stream never ends by itself, and the server's close waits for every connection, so
+// the streams end when it begins. Their pages reconnect to the next process.
 export async function liveRoutes(fastify: FastifyInstance) {
+  let closing = false
+  fastify.addHook('preClose', async () => {
+    closing = true
+    stopLiveHeadService()
+  })
   fastify.get('/explorer/live', (req, reply) => {
+    if (closing) return reply.code(503).header('cache-control', 'no-store').send({ error: 'Shutting down' })
     const client = req.ip ?? ''
     if (!liveHeadStreamAvailable(client)) {
       return reply.code(429).header('cache-control', 'no-store').header('retry-after', '60')
