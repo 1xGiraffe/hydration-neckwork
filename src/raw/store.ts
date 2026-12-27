@@ -49,11 +49,11 @@ function jsonRowBytes(row: unknown): number {
   return Buffer.byteLength(JSON.stringify(row)) + 1
 }
 
-// A failure is thrown only once the other lane has stopped too, so no insert is still
+// A failure is thrown only once the other lanes have stopped too, so no insert is still
 // running when the caller handles it.
-async function bothLanes(first: () => Promise<void>, second: () => Promise<void>): Promise<void> {
-  const lanes = await Promise.allSettled([first(), second()])
-  const failed = lanes.find(lane => lane.status === 'rejected')
+async function sideBySide(...lanes: Array<() => Promise<void>>): Promise<void> {
+  const settled = await Promise.allSettled(lanes.map(lane => lane()))
+  const failed = settled.find(lane => lane.status === 'rejected')
   if (failed != null) throw failed.reason
 }
 
@@ -324,16 +324,16 @@ export class RawClickHouseStore {
 
   // Two steps of two insert lanes side by side; the caller moves the checkpoint only after
   // both steps.
+  // The events start once the blocks, extrinsics and calls are written, so an event a reader
+  // sees always has its call and extrinsic. Those three say nothing about one another.
   // Readers take a table's newest block as proof about others: raw_evm_logs holding a block
   // means its events, aliases and balances are there too, which is what lets an account's
   // activity watermark over events and logs key a page that also shows balances. So the
   // logs, and everything read out of them, wait for the whole first step.
   async flushAll(): Promise<void> {
-    await bothLanes(
+    await sideBySide(
       async () => {
-        await this.flushBlocks()
-        await this.flushExtrinsics()
-        await this.flushCalls()
+        await sideBySide(() => this.flushBlocks(), () => this.flushExtrinsics(), () => this.flushCalls())
         await this.flushEvents()
       },
       async () => {
@@ -342,7 +342,7 @@ export class RawClickHouseStore {
         await this.flushBalanceObservations()
       },
     )
-    await bothLanes(
+    await sideBySide(
       async () => {
         await this.flushEvmLogs()
         await this.flushMoneyMarketEvents()
