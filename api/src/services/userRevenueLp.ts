@@ -35,6 +35,7 @@ import {
   type Ledger,
 } from './userRevenueFold.ts'
 import { OMNI_FIXED, omnipoolRemoveLiquidity } from './lpMath.ts'
+import { giveTurn } from './loopSlices.ts'
 import { OMNIPOOL_AT_SPOT_CAPTURE, omnipoolCapture, omnipoolPositionIncome, splitProRata, type OmnipoolInflowKind } from './userRevenueMath.ts'
 import { UNATTRIBUTED_VIA } from './userRevenueStreams.ts'
 
@@ -713,6 +714,7 @@ export async function buildOmnipool(client: ClickHouseClient, w: FoldWindow, boo
     else segs.set(k, { asset: f.asset, kind: f.kind, valueAsset: f.valueAsset, block: f.block, at: f.at, h, amount: f.amount })
   }
   for (const s of segs.values()) {
+    await giveTurn()
     const pot = `omnipool:${s.asset}`
     const { owners, protocol, remainder } = book.distribute(s.asset, s.kind, s.block, s.amount, s.at)
     for (const [owner, part] of owners) out.add(owner, 'lp_fee_omnipool', pot, '', s.valueAsset, null, 'event', s.h, part)
@@ -751,6 +753,7 @@ export function omnipoolCustody(w: FoldWindow, book: OmnipoolBook, sink: FactSin
       for (let h = 0; h < H; h++) {
         const D = ledger.amounts[h]
         if (D === 0n) continue
+        await giveTurn()
         if (asset == null || !book.gridAt(asset, w.hourBlocks[h].last - 1)) { remainder[h] += D; continue }
         const kind = omnipoolInflowKindOf(ledger)
         const { owners, protocol, remainder: rem } = book.distribute(asset, kind, w.hourBlocks[h].last, D)

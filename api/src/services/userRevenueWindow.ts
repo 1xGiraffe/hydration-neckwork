@@ -53,6 +53,7 @@ import { buildFarmRewards } from './userRevenueFarms.ts'
 import { buildV3LpFees, loadVaultCustodies } from './userRevenueV3.ts'
 import { loadJuicerCustody } from './userRevenueJuicer.ts'
 import { loadHollarDiscounts } from './hollarDiscount.ts'
+import { giveTurn } from './loopSlices.ts'
 import {
   ACCRUING_TOKENS, ERC20_CHECKPOINT_MARK, ESCROW_CHECKPOINT_MARK, REDEMPTION_ESCROWS, REDEMPTION_ESCROW_REMAINDER_VIA, RedemptionEscrowBook, TOKEN_BALANCE_ASSETS,
   buildTokenAccrual, erc20CheckpointPot, erc20Closing, escrowCheckpointPot, loadErc20Book, loadEscrowEvents, loadPegGrid, tokenSegments,
@@ -140,6 +141,7 @@ export function aTokenClaimsCustody(
       for (let h = 0; h < H; h++) {
         const I = ledger.amounts[h]
         if (I === 0n) continue
+        await giveTurn()
         if (w.hourBlocks[h].last <= MM_COVERAGE_FROM_BLOCK) { beforeB0[h] += I; continue }
         const block = h === 0 ? w.openBlock : w.hourBlocks[h - 1].last
         const ts = h === 0 ? w.openTs : w.hourBlocks[h - 1].lastTs
@@ -371,7 +373,7 @@ export async function computeUserRevenueWindow(client: ClickHouseClient, w: Fold
     },
     unresolvedKind: holder => unresolved.get(holder) ?? null,
   }
-  await timed('book', async () => { for (const l of ledgers) await bookLedger(sink, custody, l) })
+  await timed('book', async () => { for (const l of ledgers) { await bookLedger(sink, custody, l); await giveTurn() } })
   for (const m of tokens.markers) sink.mark(m.h, 'token_accrual', `token:${m.token}`, m.reason, m.token)
   for (const m of farmsBuild.markers ?? []) sink.mark(m.h, 'farm_rewards', m.pot, m.reason, m.asset)
 

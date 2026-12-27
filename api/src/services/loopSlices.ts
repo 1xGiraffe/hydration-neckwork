@@ -26,3 +26,18 @@ export async function runInSlices<T>(steps: Generator<void, T>, sliceMs = SLICE_
     until = performance.now() + sliceMs
   }
 }
+
+/** Longer than a request's slice: what waits for a job that uses giveTurn is another job, not a caller. */
+const JOB_SLICE_MS = 50
+let turnedAt = 0
+
+/**
+ * For an async loop over held rows, awaited once per row: gives the event loop a turn when
+ * the last one given here is over `sliceMs` ago. An await alone gives none, since a promise
+ * that is already settled continues before anything that waits for the loop.
+ */
+export async function giveTurn(sliceMs = JOB_SLICE_MS): Promise<void> {
+  if (performance.now() - turnedAt < sliceMs) return
+  await nextTurn()
+  turnedAt = performance.now()
+}

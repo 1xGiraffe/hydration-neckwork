@@ -29,6 +29,7 @@
 
 import type { ClickHouseClient } from '../db/client.ts'
 import { normalizedDebt, normalizedIncome, RAY } from './aaveMath.ts'
+import { giveTurn } from './loopSlices.ts'
 import { hourIndexOfBlock, userRevenueCompactRows as compactRows, userRevenueRows as rows, type FoldWindow, type Ledger } from './userRevenueFold.ts'
 import { MM_COVERAGE_FROM_BLOCK, UNATTRIBUTED_VIA, ethMappedAccount } from './userRevenueStreams.ts'
 import { gigahdxBookings, splitProRata } from './userRevenueMath.ts'
@@ -330,6 +331,7 @@ export async function buildMmInterest(
     return v
   }
   for (const k of keys) {
+    await giveTurn()
     const [holder, contract] = k.split('|')
     const c = byContract.get(contract)
     if (!c) continue

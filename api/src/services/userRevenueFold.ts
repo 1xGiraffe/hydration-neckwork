@@ -31,6 +31,7 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { chTimestamp } from './clickhouseTime.ts'
 import { assetDecimalsOrNull, priceAssetId } from './explorerAssets.ts'
+import { giveTurn } from './loopSlices.ts'
 import {
   BRIDGE_CUSTODY_TAGS,
   FOREIGN_TREASURY_TAGS,
@@ -546,7 +547,7 @@ export async function bookLedger(sink: FactSink, custody: CustodyRegistry, ledge
   const resolver = depth < MAX_CUSTODY_DEPTH ? custody.resolverFor(holder, ledger) : null
   if (resolver) {
     const { parts, remainder, remainderVia, more } = await resolver.resolve(ledger)
-    for (const part of parts) await bookLedger(sink, custody, part, depth + 1)
+    for (const part of parts) { await bookLedger(sink, custody, part, depth + 1); await giveTurn() }
     sink.emitRow('', 'unattributed', ledger.stream, ledger.pot, joinVia(ledger.via, remainderVia), ledger.asset, remainder, ledger.price)
     for (const m of more ?? []) sink.emitRow('', 'unattributed', ledger.stream, ledger.pot, joinVia(ledger.via, m.via), ledger.asset, m.amounts, ledger.price)
     return

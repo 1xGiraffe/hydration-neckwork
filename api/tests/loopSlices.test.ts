@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { runInSlices, runWhole } from '../src/services/loopSlices.ts'
+import { giveTurn, runInSlices, runWhole } from '../src/services/loopSlices.ts'
 import {
   buildMoneyMarketAccountValueClaims,
   mmReserveAddressForAsset,
@@ -57,5 +57,20 @@ describe('runInSlices', () => {
     expect(whole.length).toBeGreaterThan(700)
     // A budget of nothing gives the loop back after every row.
     expect(await runInSlices(moneyMarketAccountValueClaimSteps(holdings, tokens, indices, aggregates, flags), 0)).toEqual(whole)
+  })
+})
+
+describe('giveTurn', () => {
+  it('lets waiting work run during a loop whose own awaits are all settled, and only once per slice', async () => {
+    let turns = 0
+    let on = true
+    const count = (): void => { turns++; if (on) setImmediate(count) }
+    setImmediate(count)
+    for (let i = 0; i < 40; i++) { hold(1); await Promise.resolve() }
+    expect(turns).toBe(0)
+    for (let i = 0; i < 40; i++) { hold(1); await giveTurn(5) }
+    on = false
+    expect(turns).toBeGreaterThanOrEqual(4)
+    expect(turns).toBeLessThan(20)
   })
 })
