@@ -116,7 +116,9 @@ interface WindowRow {
  */
 export const USER_REVENUE_EXPECTED_FIRST_HOUR_SQL = `greatest(
     toStartOfHour((SELECT min(block_timestamp) FROM price_data.blocks WHERE _partition_id != '197001')),
-    (SELECT min(interval_start) FROM price_data.ohlc_1h WHERE _partition_id != '197001') + INTERVAL 1 HOUR)`
+    (SELECT min(interval_start) FROM price_data.ohlc_1h WHERE _partition_id = (
+      SELECT min(partition_id) FROM system.parts
+      WHERE database = 'price_data' AND table = 'ohlc_1h' AND active AND rows > 0 AND partition_id != '197001')) + INTERVAL 1 HOUR)`
 
 /** The windowed SQL: one pass over the hourly facts, markers and amounts together. */
 export function userRevenueWindowsSql(): string {

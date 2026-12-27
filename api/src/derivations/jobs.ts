@@ -534,11 +534,14 @@ export function hourlyFoldCutSql(fold: Pick<HourlyFold, 'watermarks' | 'valued'>
  * it. The epoch rows — the genesis block's 1970 timestamp, a 1970 candle — are no
  * coverage: the 197001 partition holds nothing else, and filtering on the
  * partition rather than the column lets the blocks floor come from part metadata
- * instead of a 15 M-row scan.
+ * instead of a 15 M-row scan. An aggregating table offers no such shortcut, so the
+ * oldest candle is read from the oldest month alone, which the part list names.
  */
 export const PRICED_FLOOR_SQL = `greatest(
     toStartOfHour((SELECT min(block_timestamp) FROM price_data.blocks WHERE _partition_id != '197001')),
-    (SELECT min(interval_start) FROM price_data.ohlc_1h WHERE _partition_id != '197001') + INTERVAL 1 HOUR)`
+    (SELECT min(interval_start) FROM price_data.ohlc_1h WHERE _partition_id = (
+      SELECT min(partition_id) FROM system.parts
+      WHERE database = 'price_data' AND table = 'ohlc_1h' AND active AND rows > 0 AND partition_id != '197001')) + INTERVAL 1 HOUR)`
 
 /**
  * The hours a fold must recompute this cycle, oldest first: staleBucketsSql over

@@ -961,8 +961,8 @@ describe('hourlyFoldStaleHoursSql', () => {
     expect(valued).toContain(`${PRICED_FLOOR_SQL} AS floor`)
     expect(valued).toContain('WHERE src.bucket < cut AND src.bucket >= floor')
     expect(PRICED_FLOOR_SQL).toContain("(SELECT min(block_timestamp) FROM price_data.blocks WHERE _partition_id != '197001')")
-    // A candle is usable from its close.
-    expect(PRICED_FLOOR_SQL).toContain("(SELECT min(interval_start) FROM price_data.ohlc_1h WHERE _partition_id != '197001') + INTERVAL 1 HOUR")
+    // A candle is usable from its close. Only the oldest month that holds rows is read for it.
+    expect(PRICED_FLOOR_SQL.replace(/\s+/g, ' ')).toContain("(SELECT min(interval_start) FROM price_data.ohlc_1h WHERE _partition_id = ( SELECT min(partition_id) FROM system.parts WHERE database = 'price_data' AND table = 'ohlc_1h' AND active AND rows > 0 AND partition_id != '197001')) + INTERVAL 1 HOUR")
     expect(raw).not.toContain('floor')
   })
 
