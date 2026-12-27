@@ -33149,6 +33149,8 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
     // Fetch well past the requested markers: mirror legs (~half the transfer
     // candidates), pool/MM-leg counterparties and same-extrinsic swap echoes are
     // dropped below and must not leave the chart short.
+    // Events of equal value are ranked in chain order, here and in every read below, so
+    // which of them makes the cut and which one marks a schedule never varies.
     const fetch = limit * 4
     const namedEvents = [...SWAP_EVENTS, ...VALUE_EVENT_LIQUIDITY_NAMES].map(n => `'${n}'`).join(',')
     const transferNames = VALUE_EVENT_TRANSFER_NAMES.map(n => `'${n}'`).join(',')
@@ -33203,7 +33205,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
           )
           GROUP BY block_height, event_index
           HAVING value_usd > 0
-          ORDER BY value_usd DESC
+          ORDER BY value_usd DESC, block_height, event_index
           LIMIT {fetch:UInt32}`,
         query_params: { fetch }, format: 'JSONEachRow',
         // Whale/structural accounts carry millions of indexed rows; spill the
@@ -33227,7 +33229,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
               AND lower(ifNull(m.pool_address, '')) IN (${configuredMmPoolsSql()})
           )
           GROUP BY block_height, event_index
-          ORDER BY value_usd DESC
+          ORDER BY value_usd DESC, block_height, event_index
           LIMIT {fetch:UInt32}`,
         query_params: { fetch }, format: 'JSONEachRow',
       }),
@@ -33245,14 +33247,15 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
       dcaProbe.then(found => !found ? null : client.query({
         query: `
           SELECT schedule_id, sum(exec_value) AS total_value_usd, count() AS trades,
-                 argMax(block_height, exec_value) AS block_height, argMax(event_index, exec_value) AS event_index,
-                 argMax(ts, exec_value) AS ts, argMax(asset_id, exec_value) AS asset_id
+                 argMax(block_height, peak) AS block_height, argMax(event_index, peak) AS event_index,
+                 argMax(ts, peak) AS ts, argMax(asset_id, peak) AS asset_id
           FROM (
             SELECT d.schedule_id AS schedule_id, d.block_height AS block_height,
                    if(max(s.value_usd) > 0, max(s.value_usd), any(d.event_value)) AS exec_value,
-                   if(max(s.value_usd) > 0, argMax(s.event_index, s.value_usd), any(d.event_index)) AS event_index,
-                   if(max(s.value_usd) > 0, argMax(s.asset_id, s.value_usd), any(d.sched_asset_out)) AS asset_id,
-                   any(d.ts) AS ts
+                   if(max(s.value_usd) > 0, argMax(s.event_index, (s.value_usd, -toInt64(s.event_index))), any(d.event_index)) AS event_index,
+                   if(max(s.value_usd) > 0, argMax(s.asset_id, (s.value_usd, -toInt64(s.event_index))), any(d.sched_asset_out)) AS asset_id,
+                   any(d.ts) AS ts,
+                   (exec_value, -toInt64(block_height)) AS peak
             FROM (
               SELECT toUInt32(d0.id) AS schedule_id, d0.block_height AS block_height, d0.event_index AS event_index,
                      toString(d0.block_timestamp) AS ts, d0.who AS who, sched.asset_out AS sched_asset_out,
@@ -33284,7 +33287,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
           )
           GROUP BY schedule_id
           HAVING total_value_usd > 0
-          ORDER BY total_value_usd DESC
+          ORDER BY total_value_usd DESC, schedule_id
           LIMIT {fetch:UInt32}`,
         query_params: { fetch }, format: 'JSONEachRow',
         clickhouse_settings: { max_bytes_before_external_group_by: '1500000000' },
@@ -33338,7 +33341,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
           )
           GROUP BY w, block_height, event_index
           HAVING value_usd > 0
-          ORDER BY w, value_usd DESC
+          ORDER BY w, value_usd DESC, block_height, event_index
           LIMIT ${VALUE_JUMP_WINDOW_ROWS} BY w`,
         format: 'JSONEachRow',
         clickhouse_settings: { max_bytes_before_external_group_by: '1500000000' },

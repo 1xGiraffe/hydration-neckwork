@@ -65,3 +65,24 @@ describe('value-event closes are narrowed to the assets the rows can match', () 
     expect(body.slice(at, at + 400)).toContain('AND a.block_height IN (SELECT block_height FROM (${dcaExecsSql}))')
   })
 })
+
+// Equal values are common (round deposits, a schedule's fixed-size executions within one
+// hour's close); ranked by value alone, two builds of one answer could differ.
+describe('value-event candidates of equal value have one order', () => {
+  const body = fn('getAccountValueEvents')
+
+  it('ranks them in chain order in every read', () => {
+    const orders = [...body.matchAll(/ORDER BY (?:w, )?((?:total_)?value_usd DESC.*)/g)].map(m => m[1])
+    expect(orders).toEqual([
+      'value_usd DESC, block_height, event_index',
+      'value_usd DESC, block_height, event_index',
+      'total_value_usd DESC, schedule_id',
+      'value_usd DESC, block_height, event_index',
+    ])
+  })
+
+  it('marks a schedule at the earliest of its largest executions', () => {
+    expect(body).toContain('(exec_value, -toInt64(block_height)) AS peak')
+    expect(body).not.toMatch(/argMax\([\w.]+, (?:exec_value|s\.value_usd)\)/)
+  })
+})
