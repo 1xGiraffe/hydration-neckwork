@@ -4,9 +4,9 @@ import { ensurePriceState, publishIndexedRawHead, publishPriceHead } from './exp
 import { mempoolGeneration, pendingBestHeight } from './pendingHeadService.ts'
 import { publishRouteTailHead } from './pairPriceSource.ts'
 import { asBackground } from '../db/admission.ts'
-import { publishLiveCheckpoint } from '../db/accountSwapQueue.ts'
+import { onSwapsFiled, publishLiveCheckpoint, swapsFiledHead } from '../db/accountSwapQueue.ts'
 
-// Server-sent head events: one shared ClickHouse poller fans two watermarks
+// Server-sent head events: one shared ClickHouse poller fans these watermarks
 // out to every connected tab, so live surfaces refetch the moment their data
 // exists instead of waiting out a poll timer:
 //   head — the raw-ingestion checkpoint (what the explorer's feeds read);
@@ -17,7 +17,10 @@ import { publishLiveCheckpoint } from '../db/accountSwapQueue.ts'
 //   price — the explorer's current price GENERATION, recomposed when `main`
 //          moves and advanced only when a price actually changed, so the
 //          price-bearing pages refetch exactly when there is a new price to
-//          show (and stamp it on their URLs past the micro-cache).
+//          show (and stamp it on their URLs past the micro-cache);
+//   filed — the newest block of `head` whose swaps are on their accounts' pages
+//          too. They are filed right after the block, so an account's or a tag's
+//          page read on `head` alone can miss them.
 // The poller runs only while at least one client is connected (one trivial
 // read per tick, shared by all viewers), and publishes each raw head into the
 // feed caches' head probe BEFORE broadcasting, so a refetch racing the push is
@@ -43,7 +46,7 @@ const POOL_PUSH_MS = 150
 // the pool cannot turn into N clients × ~10 refetches/second. A block-handoff
 // (best-height advance) is latency-critical and bypasses this entirely.
 const POOL_PUSH_MIN_MS = 1_000
-// Both watermarks this timer carries live in memory (see pushMemoryWatermarks),
+// The watermarks this timer carries live in memory (see pushMemoryWatermarks),
 // so it runs whether or not the transaction pool is being read.
 // Comment frames keep idle proxy hops from timing the stream out.
 const KEEPALIVE_MS = 25_000
@@ -66,14 +69,16 @@ let lastMain = 0
 let lastPrice = 0
 let lastBest = 0
 let lastPool = -1
+let lastFiled = 0
 let lastPoolPushMs = 0
 let pollTimer: NodeJS.Timeout | null = null
 let poolTimer: NodeJS.Timeout | null = null
 let keepaliveTimer: NodeJS.Timeout | null = null
 let polling = false
 let polls = 0
+let stopFiledWatch: (() => void) | null = null
 
-export function sseHeadFrame(head: number, main: number, best = 0, pool = 0, price = 0): string {
+export function sseHeadFrame(head: number, main: number, best = 0, pool = 0, price = 0, filed = 0): string {
   // best — the newest UNFINALIZED block the pending layer can show; clients
   //        refetch feeds on its advance so incoming blocks appear pre-finality.
   // pool — the transaction-pool generation counter; it bumps whenever a pool
@@ -81,7 +86,17 @@ export function sseHeadFrame(head: number, main: number, best = 0, pool = 0, pri
   //        update between blocks.
   // price — the explorer's price generation: an opaque id compared for
   //         difference, never order.
-  return `event: head\ndata: {"head":${head},"main":${main},"best":${best},"pool":${pool},"price":${price}}\n\n`
+  // filed — never above `head`; 0 until this process has filed a block.
+  return `event: head\ndata: {"head":${head},"main":${main},"best":${best},"pool":${pool},"price":${price},"filed":${filed}}\n\n`
+}
+const currentFrame = (): string => sseHeadFrame(lastHead, lastMain, lastBest, Math.max(0, lastPool), lastPrice, lastFiled)
+
+// Takes the filed head as far as `head` has been pushed. True when it moved.
+function takeFiled(): boolean {
+  const filed = Math.min(lastHead, swapsFiledHead())
+  if (filed <= lastFiled) return false
+  lastFiled = filed
+  return true
 }
 
 async function pollOnce(): Promise<void> {
@@ -125,7 +140,8 @@ async function pollOnce(): Promise<void> {
       // …and into the route-priced pair tail's head, so the candle refetch this
       // push triggers folds the tail up to the pushed block.
       publishRouteTailHead(lastHead)
-      const frame = sseHeadFrame(lastHead, lastMain, lastBest, lastPool, lastPrice)
+      takeFiled()
+      const frame = currentFrame()
       for (const c of clients.keys()) c.write(frame)
     }
   } catch { /* transient read failure — the next tick retries */ } finally {
@@ -140,8 +156,9 @@ export function poolPushDue(now: number, lastPushMs: number, minIntervalMs = POO
   return now - lastPushMs >= minIntervalMs
 }
 
-// The in-memory watermarks: the transaction-pool generation and the newest
-// UNFINALIZED block. Neither needs a read, so both ride this fast timer rather
+// The in-memory watermarks: the transaction-pool generation, the newest
+// UNFINALIZED block and the filed head. None needs a read, so they ride this fast timer
+// (the filed head its own signal, onSwapsFiled) rather
 // than the ClickHouse poller — which matters most at the handoff, where a
 // transaction leaves the pool the instant its block is imported and would
 // otherwise wait out a tick and its read before its unfinalized row could be pushed.
@@ -150,15 +167,18 @@ function pushMemoryWatermarks(): void {
   const best = pendingBestHeight()
   if (lastHead === 0) return
   const bestMoved = best > lastBest
-  const poolMoved = pool !== lastPool
-  if (!bestMoved && !poolMoved) return
-  // A block-handoff always pushes; a pool-only change is rate-limited so mempool
+  // A block-handoff always pushes; a pool change without one is rate-limited so mempool
   // churn cannot drive a per-client refetch storm.
-  if (poolMoved && !bestMoved && !poolPushDue(Date.now(), lastPoolPushMs)) return
-  if (poolMoved) lastPoolPushMs = Date.now()
-  lastPool = pool
+  const poolMoved = pool !== lastPool && (bestMoved || poolPushDue(Date.now(), lastPoolPushMs))
+  const filedMoved = takeFiled()
+  if (!bestMoved && !poolMoved && !filedMoved) return
+  if (poolMoved) {
+    lastPoolPushMs = Date.now()
+    lastPool = pool
+  }
   lastBest = Math.max(lastBest, best)
-  for (const c of clients.keys()) c.write(sseHeadFrame(lastHead, lastMain, lastBest, lastPool, lastPrice))
+  const frame = currentFrame()
+  for (const c of clients.keys()) c.write(frame)
 }
 
 // Started by the first stream's request, but the work is the process's own: the
@@ -168,6 +188,7 @@ function ensureTimers(): void {
   asBackground(() => {
     pollTimer ??= setInterval(() => { void pollOnce() }, POLL_MS)
     poolTimer ??= setInterval(pushMemoryWatermarks, POOL_PUSH_MS)
+    stopFiledWatch ??= onSwapsFiled(pushMemoryWatermarks)
     keepaliveTimer ??= setInterval(() => { for (const c of clients.keys()) c.write(': ka\n\n') }, KEEPALIVE_MS)
   })
 }
@@ -175,6 +196,8 @@ function ensureTimers(): void {
 function stopTimers(): void {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
   if (poolTimer) { clearInterval(poolTimer); poolTimer = null }
+  stopFiledWatch?.()
+  stopFiledWatch = null
   if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null }
 }
 
@@ -195,7 +218,7 @@ export function addLiveHeadClient(res: ServerResponse, client: string): boolean 
   streamsPerClient.set(client, (streamsPerClient.get(client) ?? 0) + 1)
   // Replay the last known heads immediately, so a (re)connecting tab
   // resynchronizes without waiting for the next block.
-  if (lastHead > 0 || lastMain > 0) res.write(sseHeadFrame(lastHead, lastMain, lastBest, Math.max(0, lastPool), lastPrice))
+  if (lastHead > 0 || lastMain > 0) res.write(currentFrame())
   ensureTimers()
   return true
 }

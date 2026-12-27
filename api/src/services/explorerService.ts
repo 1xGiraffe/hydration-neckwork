@@ -31697,8 +31697,9 @@ const strategyParticipants = STRATEGY_FAMILIES.map(() => new VenueParticipants()
 async function accountActivityWatermark(accounts: string[]): Promise<number> {
   if (!accounts.length) return 0
   // Briefly cached: one page asks for several lists at once, and they should
-  // agree on the height they were built for.
-  const mark = await cached(`explorer:acct-watermark:${accounts.join(',')}`, 2_000, async () => {
+  // agree on the height they were built for. Under the indexed head, because a pushed
+  // head is what asks again: a mark read just before it says nothing about its block.
+  const mark = await cached(`explorer:acct-watermark:${await indexedRawHeadOrKnown()}:${accounts.join(',')}`, 2_000, async () => {
     try {
       // A large tag's member list passes the parameter ceiling, so it is asked
       // in byte-bounded chunks (see db/queryParams.ts). The max over chunks is

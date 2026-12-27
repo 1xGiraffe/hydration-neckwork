@@ -226,7 +226,7 @@ describe('every scoped activity total is counted through the one path', () => {
   // once — measured at 0.007 CPU-seconds for an account and 0.106 for the 730-member tag,
   // against the 1.68 CPU-seconds of the count it spares.
   it('reads the watermark once per scope per burst', () => {
-    expect(body('async function accountActivityWatermark')).toContain("cached(`explorer:acct-watermark:${accounts.join(',')}`, 2_000")
+    expect(body('async function accountActivityWatermark')).toContain("cached(`explorer:acct-watermark:${await indexedRawHeadOrKnown()}:${accounts.join(',')}`, 2_000")
     // Its own definition, the enumerated snapshot's generation, the account tab badges
     // (getAccountTabCounts), the key of the count's held ERC-20 candidates
     // (erc20CandidateRows), the address payload's SWR generation (getAddress), the key of

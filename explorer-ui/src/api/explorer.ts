@@ -30,7 +30,8 @@ import { getSession, setSession } from '../session'
 // polling paused while streaming, that staleness would last until the NEXT
 // block. Per-head URIs keep the shared cache (same head → same entry) while
 // making a new head a guaranteed cache MISS. 0 (not streaming) omits the tag.
-import { finalHeadTag, headTagWait, liveHeadTag, priceHeadTag } from '../live'
+import { filedHeadTag, finalHeadTag, headTagWait, liveHeadTag, priceHeadTag } from '../live'
+import { unsentReads } from '../pushRefetch'
 
 // A failed request carries the API's own explanation (Fastify puts it in
 // `message`, hand-written rejections in `error`). Keeping it on the error lets a
@@ -133,7 +134,9 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 export async function getTagged<T>(path: () => string, signal?: AbortSignal): Promise<T> {
   const wait = headTagWait()
   if (wait) {
+    if (signal) unsentReads.add(signal)
     await wait
+    if (signal) unsentReads.delete(signal)
     if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
   }
   return getJson<T>(path(), signal)
@@ -325,7 +328,8 @@ export const api = {
   omnipoolLps: (assetId: number, offset = 0, limit = 10, signal?: AbortSignal) =>
     getJson<OmnipoolAssetLpsResponse>(withQuery(`/explorer/omnipool/${assetId}/lps`, { offset, limit }), signal),
   holders: (assetId: number, offset = 0, limit = 100, signal?: AbortSignal) => getTagged<HoldersResponse>(() => withQuery(`/explorer/holders/${assetId}`, { offset, limit, pg: priceHeadTag() || undefined }), signal),
-  address: (address: string, signal?: AbortSignal) => getTagged<AddressDetail>(() => withQuery(`/explorer/address/${seg(address)}`, { pg: priceHeadTag() || undefined }), signal),
+  // Refetched for a new price and for a new filed head, and names both.
+  address: (address: string, signal?: AbortSignal) => getTagged<AddressDetail>(() => withQuery(`/explorer/address/${seg(address)}`, { pg: priceHeadTag() || undefined, h: filedHeadTag() || undefined }), signal),
   // Lightweight variant for the hover card: the API skips LP/DCA/proxy/multisig so
   // the preview loads fast (the card only shows name, value, holdings, volumes).
   addressSummary: (address: string, signal?: AbortSignal) => getJson<AddressDetail>(withQuery(`/explorer/address/${seg(address)}`, { summary: '1' }), signal),
@@ -363,9 +367,9 @@ export const api = {
     getJson<ValueEvent[]>(withQuery(`/explorer/address/${seg(address)}/value-events`, { from, to }), signal),
   tagValueEvents: (tagId: string, from?: string, to?: string, signal?: AbortSignal) =>
     getJson<ValueEvent[]>(withQuery(`/explorer/tag/${seg(tagId)}/value-events`, { from, to }), signal),
-  tag: (tagId: string, signal?: AbortSignal) => getJson<TagDetail>(`/explorer/tag/${seg(tagId)}`, signal),
+  tag: (tagId: string, signal?: AbortSignal) => getTagged<TagDetail>(() => withQuery(`/explorer/tag/${seg(tagId)}`, { h: filedHeadTag() || undefined }), signal),
   // Everything of the detail but `balanceHistory`, which is most of a large tag's payload.
-  tagSeries: (tagId: string, signal?: AbortSignal) => getJson<TagDetail>(withQuery(`/explorer/tag/${seg(tagId)}`, { series: '1' }), signal),
+  tagSeries: (tagId: string, signal?: AbortSignal) => getTagged<TagDetail>(() => withQuery(`/explorer/tag/${seg(tagId)}`, { series: '1', h: filedHeadTag() || undefined }), signal),
   // Which PUBLIC list a shared tag link belongs to — the tag page's provenance
   // line, and the probe that tells a public list tag apart from an unknown id
   // for a viewer with no tag map of their own (anonymous, or simply not

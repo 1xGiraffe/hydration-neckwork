@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
-import { pushed, pushRefetch } from '../src/pushRefetch'
-import { FINAL_PUSH_KEYS, LIVE_PUSH_KEYS } from '../src/live'
+import { pushed, pushRefetch, unsentReads } from '../src/pushRefetch'
+import { FILED_PUSH_KEYS, FINAL_PUSH_KEYS, LIVE_PUSH_KEYS } from '../src/live'
 
 // A pushed head starts the newest read beside the running one, which is shown when it
 // lands unless something newer landed first.
@@ -110,6 +110,16 @@ describe('a pushed refetch', () => {
     expect(shown).toEqual([0, 1, 3])
   })
 
+  it('replaces a read that was not sent yet, which would ask the same as the newer one', async () => {
+    push()
+    unsentReads.add(requests[0]!.signal)
+    push()
+    expect(running()).toEqual([2])
+    // Sent, it is left to finish again.
+    push()
+    expect(running()).toEqual([2, 3])
+  })
+
   it('stops both reads when the page closes', async () => {
     push()
     push()
@@ -128,12 +138,12 @@ describe('a pushed refetch', () => {
   })
 })
 
-it('every feed a head push or a moved mark refetches is wrapped', () => {
+it('every read a head push or a moved mark refetches is wrapped', () => {
   const hooks = readFileSync(new URL('../src/hooks/useExplorerData.ts', import.meta.url), 'utf8')
   // A mark-driven list reads its newest page under newestStamp; a viewer's list names it twice.
   const markDriven = new Set(hooks.split('export function ').filter(h => h.includes('newestStamp(offset, markFeed)')).map(h => h.slice(0, h.indexOf('('))))
   expect(markDriven.size).toBe(6)
-  expect(hooks.match(/queryFn: pushed\(/g)).toHaveLength(LIVE_PUSH_KEYS.length + FINAL_PUSH_KEYS.length + markDriven.size)
+  expect(hooks.match(/queryFn: pushed\(/g)).toHaveLength(LIVE_PUSH_KEYS.length + FINAL_PUSH_KEYS.length + FILED_PUSH_KEYS.length + markDriven.size)
 })
 
 // While the stream is up such a read has no other source than the push, so a key no push

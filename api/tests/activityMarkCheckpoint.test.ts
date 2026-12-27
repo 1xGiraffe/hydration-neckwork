@@ -60,12 +60,21 @@ describe('the activity mark against the ingestion checkpoint', () => {
     expect(await mark()).toBe(101)
   })
 
+  // A pushed head is what makes the page ask, so a mark read just before that block's rows
+  // were there must not answer it.
   it('follows a pushed head at once, inside the mark\'s own cache time', async () => {
-    const { service, asked, mark } = await explorer({ mark: 101, checkpoint: 100 })
+    const chain = { mark: 101, checkpoint: 100 }
+    const { service, asked, mark } = await explorer(chain)
     expect(await mark()).toBe(100)
-    const reads = asked.length
     service.publishIndexedRawHead(101)
     expect(await mark()).toBe(101)
+    chain.mark = 102
+    expect(await mark()).toBe(101)
+    service.publishIndexedRawHead(102)
+    expect(await mark()).toBe(102)
+    // One read of the marks per head, however often it is asked for.
+    const reads = asked.length
+    expect(await mark()).toBe(102)
     expect(asked.slice(reads).filter(q => q.includes('account_activity_bounds'))).toEqual([])
   })
 

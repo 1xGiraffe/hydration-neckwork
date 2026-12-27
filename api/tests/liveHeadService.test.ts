@@ -6,6 +6,14 @@ vi.mock('../src/services/pendingHeadService.ts', async importOriginal => ({
   mempoolGeneration: () => poolGeneration,
   pendingBestHeight: () => 0,
 }))
+let filed = 0
+const filedListeners = new Set<() => void>()
+vi.mock('../src/db/accountSwapQueue.ts', () => ({
+  publishLiveCheckpoint: () => {},
+  swapsFiledHead: () => filed,
+  onSwapsFiled: (listener: () => void) => { filedListeners.add(listener); return () => { filedListeners.delete(listener) } },
+}))
+const file = (block: number) => { filed = block; for (const listener of filedListeners) listener() }
 
 import type { ClickHouseClient } from '../src/db/client.ts'
 import {
@@ -33,14 +41,15 @@ function fakeClient(): { res: ServerResponse; written: string[]; ended: boolean 
 afterEach(() => stopLiveHeadService())
 
 describe('sseHeadFrame', () => {
-  it('emits a named event carrying all five watermarks as JSON', () => {
+  it('emits a named event carrying every watermark as JSON', () => {
     // `head` is the raw-ingestion checkpoint (explorer feeds), `main` the
     // price indexer's newest block (preis candles / indexer status), `best`
     // the newest unfinalized block the pending layer can show, `pool` the
     // transaction-pool generation (mempool rows change between blocks),
-    // `price` the explorer's price generation (price-bearing pages).
-    expect(sseHeadFrame(13487500, 13487498, 13487507, 42, 1759500000123)).toBe('event: head\ndata: {"head":13487500,"main":13487498,"best":13487507,"pool":42,"price":1759500000123}\n\n')
-    expect(sseHeadFrame(13487500, 13487498)).toBe('event: head\ndata: {"head":13487500,"main":13487498,"best":0,"pool":0,"price":0}\n\n')
+    // `price` the explorer's price generation (price-bearing pages), `filed` the
+    // newest final block whose swaps are filed (account and tag pages).
+    expect(sseHeadFrame(13487500, 13487498, 13487507, 42, 1759500000123, 13487499)).toBe('event: head\ndata: {"head":13487500,"main":13487498,"best":13487507,"pool":42,"price":1759500000123,"filed":13487499}\n\n')
+    expect(sseHeadFrame(13487500, 13487498)).toBe('event: head\ndata: {"head":13487500,"main":13487498,"best":0,"pool":0,"price":0,"filed":0}\n\n')
   })
 })
 
@@ -138,7 +147,7 @@ describe('live stream caps', () => {
 describe('the head poller', () => {
   let row: { head: number; live: number; main: number }
   let reads: number
-  const heads = (written: string[]) => written.filter(f => f.startsWith('event: head')).map(f => JSON.parse(f.split('data: ')[1]) as { head: number; pool: number })
+  const heads = (written: string[]) => written.filter(f => f.startsWith('event: head')).map(f => JSON.parse(f.split('data: ')[1]) as { head: number; pool: number; filed: number })
   beforeEach(() => {
     vi.useFakeTimers()
     row = { head: 100, live: 100, main: 90 }; reads = 0; poolGeneration = 0
@@ -169,6 +178,34 @@ describe('the head poller', () => {
     expect(tab.written.length - before).toBeLessThanOrEqual(20)
     const pools = heads(tab.written).map(f => f.pool)
     expect(pools).toEqual([...pools].sort((a, b) => a - b))
+  })
+
+  it('sends a filed block at once, without a read and never above the head it pushed', async () => {
+    const tab = fakeClient()
+    addLiveHeadClient(tab.res, '192.0.2.1')
+    await vi.advanceTimersByTimeAsync(1_000)
+    const base = heads(tab.written).at(-1)!.head
+    row = { head: base + 2, live: base + 2, main: 90 }
+    await vi.advanceTimersByTimeAsync(250)
+    let from = heads(tab.written).length, asked = reads
+    file(base + 1)
+    file(base + 2)
+    expect(reads).toBe(asked)
+    expect(heads(tab.written).slice(from).map(f => [f.head, f.filed])).toEqual([[base + 2, base + 1], [base + 2, base + 2]])
+    // Filed before its head was pushed: both go out in the head's own frame.
+    from = heads(tab.written).length
+    file(base + 3)
+    expect(heads(tab.written)).toHaveLength(from)
+    row = { head: base + 3, live: base + 3, main: 90 }
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(heads(tab.written).slice(from).map(f => [f.head, f.filed])).toEqual([[base + 3, base + 3]])
+    // A connecting tab is told as well, and nobody listens once the last one left.
+    const late = fakeClient()
+    addLiveHeadClient(late.res, '192.0.2.2')
+    expect(heads(late.written)[0]!.filed).toBe(base + 3)
+    removeLiveHeadClient(tab.res)
+    removeLiveHeadClient(late.res)
+    expect(filedListeners.size).toBe(0)
   })
 
   it('reads nothing while nobody listens', async () => {

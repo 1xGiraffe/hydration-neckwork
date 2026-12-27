@@ -414,7 +414,7 @@ export function useAssetActivity(assetId: number | null, type = 'all', offset = 
   return useHeldRows(useQuery({ queryKey: key, queryFn: pushed(({ signal }) => api.assetActivity(assetId as number, type, offset, limit, action, from, to, min, minRevenue, signal)), enabled: assetId != null && enabled, refetchInterval: enabled && offset === 0 ? ri : false, staleTime: BLOCK_STALE_MS, placeholderData: keepPreviousData }), key, offset === 0)
 }
 export function useAddress(address: string | null) {
-  return useQuery({ queryKey: ['address', address], queryFn: ({ signal }) => api.address(address as string, signal), enabled: !!address, refetchInterval: useInterval(DETAIL_POLL_MS), staleTime: BLOCK_STALE_MS })
+  return useQuery({ queryKey: ['address', address], queryFn: pushed(({ signal }) => api.address(address as string, signal)), enabled: !!address, refetchInterval: useInterval(DETAIL_POLL_MS), staleTime: BLOCK_STALE_MS })
 }
 // Hover-card variant: the API omits LP/DCA/proxy/multisig so the preview loads fast.
 export function useAddressSummary(address: string | null) {
@@ -634,8 +634,12 @@ export function useTagActivityCounts(tagId: string | null) {
 // history was asked for and is not there yet.
 export function useTagShape(tag: readonly (string | null)[], enabled: boolean, seriesOnly: boolean, read: (seriesOnly: boolean, signal: AbortSignal) => Promise<TagDetail>) {
   const shared = { refetchInterval: useInterval(DETAIL_POLL_MS), staleTime: BLOCK_STALE_MS }
-  const series = useQuery({ queryKey: [...tag, 'series'], queryFn: ({ signal }) => read(true, signal), enabled: enabled && seriesOnly, ...shared })
-  const full = useQuery({ queryKey: [...tag, 'full'], queryFn: ({ signal }) => read(false, signal), enabled: enabled && !seriesOnly, ...shared })
+  const shape = (name: 'series' | 'full') => ({
+    queryKey: [...tag, name], queryFn: pushed(({ signal }) => read(name === 'series', signal)),
+    enabled: enabled && seriesOnly === (name === 'series'), ...shared,
+  })
+  const series = useQuery(shape('series'))
+  const full = useQuery(shape('full'))
   const [asked, other] = seriesOnly ? [series, full] : [full, series]
   const data = asked.data ?? other.data
   return { data, isLoading: !data && asked.isLoading, isError: !data && asked.isError, historyPending: !seriesOnly && !full.data }

@@ -45,11 +45,27 @@ export const PRICE_PUSH_KEYS = ['asset', 'assets', 'holders', 'address', 'oracle
 // they refetch when that head moves — not on the several best-block and pool frames
 // between two of them — and stamp it on their URLs (`finalHeadTag`).
 export const FINAL_PUSH_KEYS = ['asset-activity', 'pool-activity'] as const
+// An account's and a tag's detail. It carries the scope's activity mark, which the page's
+// lists follow (hooks/useActivityMark.ts) and which stands under a final block until that
+// block's swaps are filed, so these refetch when the filed head moves and stamp it on
+// their URLs (`filedHeadTag`).
+export const FILED_PUSH_KEYS = ['address', 'tag'] as const
 
 // `poolOnly` — the frame carried a transaction-pool change and no new block.
-// `prices` — the price generation moved; `pricesOnly` — and nothing else did.
-// `finalized` — the finalized head moved.
-export interface HeadPush { head: number; poolOnly: boolean; prices?: boolean; pricesOnly?: boolean; finalized?: boolean }
+// `prices` — the price generation moved.
+// `finalized` — the finalized head moved; `filed` — the filed head did.
+// `feedsIdle` — nothing the live feeds show moved, neither a block nor the pool.
+export interface HeadPush { head: number; poolOnly: boolean; prices?: boolean; finalized?: boolean; filed?: boolean; feedsIdle?: boolean }
+
+/** The query key prefixes a push refetches, each once whatever moved. */
+export function pushedKeys({ poolOnly, prices, finalized, filed, feedsIdle }: HeadPush): string[] {
+  return [...new Set<string>([
+    ...(feedsIdle ? [] : poolOnly ? POOL_PUSH_KEYS : LIVE_PUSH_KEYS),
+    ...(prices ? PRICE_PUSH_KEYS : []),
+    ...(finalized ? FINAL_PUSH_KEYS : []),
+    ...(filed ? FILED_PUSH_KEYS : []),
+  ])]
+}
 type HeadListener = (push: HeadPush) => void
 const headListeners = new Set<HeadListener>()
 let source: EventSource | null = null
@@ -66,6 +82,9 @@ let lastPool = 0
 // The api's price generation: an opaque id (compared for difference, never
 // order), 0 until the stream has carried one.
 let lastPrice = 0
+// The newest final block whose swaps are on their accounts' pages too; the finalized head
+// itself from an api whose frames do not say.
+let lastFiled = 0
 // Pool-only frames arrive many times per block — every mempool entry that
 // appears, drops or is judged bumps the generation — and the generation rides
 // in `liveHeadTag`, so each one is a DIFFERENT cache key and therefore a full
@@ -129,16 +148,17 @@ const poolThrottle = createPoolThrottle(head => dispatchHead({ head, poolOnly: t
 // silently dropping the event would leave the tab stale until the NEXT head).
 let pendingHidden: HeadPush | null = null
 
-/** Two pushes as one: whatever either of them moved, and "only" when both say so. */
+/** Two pushes as one: whatever either of them moved, and `poolOnly` or `feedsIdle` when both say so. */
 export function mergePushes(a: HeadPush, b: HeadPush): HeadPush {
-  const pricesOnly = !!a.pricesOnly && !!b.pricesOnly
+  const feedsIdle = !!a.feedsIdle && !!b.feedsIdle
   return {
     head: b.head,
     // One real block among them makes the catch-up a full refetch.
-    poolOnly: !pricesOnly && (a.poolOnly || !!a.pricesOnly) && (b.poolOnly || !!b.pricesOnly),
+    poolOnly: !feedsIdle && (a.poolOnly || !!a.feedsIdle) && (b.poolOnly || !!b.feedsIdle),
     prices: !!a.prices || !!b.prices,
-    pricesOnly,
     finalized: !!a.finalized || !!b.finalized,
+    filed: !!a.filed || !!b.filed,
+    feedsIdle,
   }
 }
 
@@ -157,6 +177,11 @@ export function liveHeadTag(): string {
 // FINAL_PUSH_KEYS reads, whose rows change with it and with nothing else a frame carries.
 export function finalHeadTag(): string {
   return streamHealthy && lastHead > 0 ? String(lastHead) : ''
+}
+// The pushed filed head while the stream is healthy, or '': the `h=` of the
+// FILED_PUSH_KEYS reads.
+export function filedHeadTag(): string {
+  return streamHealthy && lastFiled > 0 ? String(lastFiled) : ''
 }
 // The pushed price generation while the stream is healthy, or ''. Stamped on the
 // price-bearing URLs (`pg=`) for the same reason `liveHeadTag` is on the feeds:
@@ -238,17 +263,19 @@ export function useHeadStream(): boolean {
 // the finalized-ingested checkpoint, `best` the newest unfinalized block; both
 // only ever advance. `pool` is the transaction-pool generation and merely
 // CHANGES (an api restart resets it), so it compares for difference; so does
-// `price`, the price generation (absent from an older api).
-export interface HeadFrame { head: number; best: number; pool: number; price?: number }
+// `price`, the price generation (absent from an older api). `filed` advances behind
+// `head`: 0 before the api has filed a block, absent from an older one.
+export interface HeadFrame { head: number; best: number; pool: number; price?: number; filed?: number }
 export function parseHeadEvent(data: string, prev: HeadFrame): HeadFrame | null {
   try {
-    const raw = JSON.parse(data) as { head?: unknown; best?: unknown; pool?: unknown; price?: unknown }
+    const raw = JSON.parse(data) as { head?: unknown; best?: unknown; pool?: unknown; price?: unknown; filed?: unknown }
     const head = Number.isSafeInteger(Number(raw.head)) ? Number(raw.head) : 0
     const best = Number.isSafeInteger(Number(raw.best)) ? Number(raw.best) : 0
     const pool = Number.isSafeInteger(Number(raw.pool)) ? Number(raw.pool) : prev.pool
     const price = raw.price != null && Number.isSafeInteger(Number(raw.price)) && Number(raw.price) > 0 ? Number(raw.price) : prev.price
-    if (head <= prev.head && best <= prev.best && pool === prev.pool && price === prev.price) return null
-    return { head: Math.max(head, prev.head), best: Math.max(best, prev.best), pool, price }
+    const filed = raw.filed != null && Number.isSafeInteger(Number(raw.filed)) ? Math.max(Number(raw.filed), prev.filed ?? 0) : undefined
+    if (head <= prev.head && best <= prev.best && pool === prev.pool && price === prev.price && (filed ?? 0) <= (prev.filed ?? 0)) return null
+    return { head: Math.max(head, prev.head), best: Math.max(best, prev.best), pool, price, filed }
   } catch { return null }
 }
 
@@ -290,12 +317,14 @@ function connectHead(): void {
     // Released before the dispatch below: the refetches it starts build their
     // URLs at once, with the tags this frame sets.
     releaseHeadTagGate()
-    const frame = parseHeadEvent((e as MessageEvent<string>).data, { head: lastHead, best: lastBest, pool: lastPool, price: lastPrice || undefined })
+    const frame = parseHeadEvent((e as MessageEvent<string>).data, { head: lastHead, best: lastBest, pool: lastPool, price: lastPrice || undefined, filed: lastFiled })
     if (frame == null) return
     const blockMoved = frame.head !== lastHead || frame.best !== lastBest
     const finalized = frame.head !== lastHead
     const poolMoved = frame.pool !== lastPool
     const priceMoved = frame.price != null && frame.price !== lastPrice
+    const filedHead = frame.filed ?? frame.head
+    const filed = filedHead > lastFiled
     lastHead = frame.head
     lastBest = frame.best
     // Always current, even for a throttled frame: whenever a dispatch does go
@@ -303,16 +332,17 @@ function connectHead(): void {
     // be keyed to a pool state already superseded.
     lastPool = frame.pool
     if (frame.price != null) lastPrice = frame.price
+    if (filed) lastFiled = filedHead
     const head = Math.max(frame.head, frame.best)
     if (!blockMoved) {
       if (poolMoved) poolThrottle.push(head)
-      // A price push is never throttled: it moves at most once per block.
-      if (priceMoved) dispatchHead({ head, poolOnly: false, prices: true, pricesOnly: true })
+      // Neither is ever throttled: each moves at most once per block.
+      if (priceMoved || filed) dispatchHead({ head, poolOnly: false, prices: priceMoved, filed, feedsIdle: true })
       return
     }
     // A block refetch already subsumes any pool change collapsed behind it.
     poolThrottle.reset()
-    dispatchHead({ head, poolOnly: false, prices: priceMoved, finalized })
+    dispatchHead({ head, poolOnly: false, prices: priceMoved, finalized, filed })
   })
   // Unhealthy until the next frame: polling carries the feeds alone.
   source.addEventListener('error', () => {

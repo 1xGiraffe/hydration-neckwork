@@ -65,19 +65,92 @@ describe('finalized-head pushes', () => {
     expect(pushes).toHaveLength(1)
     doc.hidden = false
     doc.dispatchEvent(new Event('visibilitychange'))
-    expect(pushes[1]).toEqual({ head: 106, poolOnly: false, prices: false, pricesOnly: false, finalized: true })
+    expect(pushes[1]).toEqual({ head: 106, poolOnly: false, prices: false, feedsIdle: false, finalized: true, filed: true })
   })
 
   it('merge what every deferred push moved, and "only" when all of them say so', async () => {
     const { mergePushes } = await import('../src/live')
     const pool: HeadPush = { head: 1, poolOnly: true }
-    const price: HeadPush = { head: 1, poolOnly: false, prices: true, pricesOnly: true }
+    const price: HeadPush = { head: 1, poolOnly: false, prices: true, feedsIdle: true }
     const best: HeadPush = { head: 2, poolOnly: false, prices: false, finalized: false }
-    expect(mergePushes(pool, pool)).toMatchObject({ poolOnly: true, prices: false, pricesOnly: false })
-    expect(mergePushes(price, price)).toMatchObject({ poolOnly: false, prices: true, pricesOnly: true })
-    for (const [a, b] of [[pool, price], [price, pool]]) expect(mergePushes(a, b)).toMatchObject({ poolOnly: true, prices: true, pricesOnly: false })
-    expect(mergePushes(mergePushes(price, price), pool)).toMatchObject({ poolOnly: true, prices: true, pricesOnly: false })
-    expect(mergePushes(price, best)).toMatchObject({ head: 2, poolOnly: false, prices: true, pricesOnly: false, finalized: false })
+    expect(mergePushes(pool, pool)).toMatchObject({ poolOnly: true, prices: false, feedsIdle: false })
+    expect(mergePushes(price, price)).toMatchObject({ poolOnly: false, prices: true, feedsIdle: true })
+    for (const [a, b] of [[pool, price], [price, pool]]) expect(mergePushes(a, b)).toMatchObject({ poolOnly: true, prices: true, feedsIdle: false })
+    expect(mergePushes(mergePushes(price, price), pool)).toMatchObject({ poolOnly: true, prices: true, feedsIdle: false })
+    expect(mergePushes(price, best)).toMatchObject({ head: 2, poolOnly: false, prices: true, feedsIdle: false, finalized: false })
+  })
+})
+
+// An account's and a tag's detail follow the block whose swaps are filed, not the block.
+describe('filed-head pushes', () => {
+  const at = (head: number, filed: number | undefined, price = 7, best = 109) => FakeEventSource.last.emit('head', { head, best, pool: 1, price, filed })
+  // The detail reads each frame causes, as the page makes them.
+  async function page() {
+    const live = await import('../src/live')
+    const { api } = await import('../src/api/explorer')
+    const reads = async (frames: () => void): Promise<string[]> => {
+      const from = urls.length
+      frames()
+      await vi.advanceTimersByTimeAsync(0)
+      return urls.slice(from)
+    }
+    live.subscribeHead(push => {
+      const keys = live.pushedKeys(push)
+      if (keys.includes('address')) void api.address('15abc')
+      if (keys.includes('tag')) void api.tag('t1')
+    })
+    return { live, reads }
+  }
+  const account = (price: number, filed: number) => `/api/explorer/address/15abc?pg=${price}&h=${filed}`
+  const tag = (filed: number) => `/api/explorer/tag/t1?h=${filed}`
+
+  it('read once per filed block, whichever side of it the price moves on', async () => {
+    const { reads } = await page()
+    expect(await reads(() => at(100, 100))).toEqual([account(7, 100), tag(100)])
+    // The price runs ahead of the block, whose own frame has nothing for them yet.
+    expect(await reads(() => at(100, 100, 8))).toEqual([account(8, 100)])
+    expect(await reads(() => at(101, 100, 8))).toEqual([])
+    expect(await reads(() => at(101, 101, 8))).toEqual([account(8, 101), tag(101)])
+    // The price follows it.
+    expect(await reads(() => at(102, 101, 8))).toEqual([])
+    expect(await reads(() => at(102, 102, 8))).toEqual([account(8, 102), tag(102)])
+    expect(await reads(() => at(102, 102, 9))).toEqual([account(9, 102)])
+    // All of it in one frame.
+    expect(await reads(() => at(103, 103, 10))).toEqual([account(10, 103), tag(103)])
+    // Neither an unfinalized block nor a repeated frame has anything for them.
+    expect(await reads(() => { at(103, 103, 10, 110); at(103, 103, 10, 110) })).toEqual([])
+  })
+
+  it('read once on becoming visible, for all that moved meanwhile', async () => {
+    const doc = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', doc)
+    const { reads } = await page()
+    await reads(() => at(100, 100))
+    doc.hidden = true
+    expect(await reads(() => { at(100, 100, 8); at(101, 100, 8); at(101, 101, 8); at(102, 102, 9) })).toEqual([])
+    doc.hidden = false
+    expect(await reads(() => doc.dispatchEvent(new Event('visibilitychange')))).toEqual([account(9, 102), tag(102)])
+  })
+
+  it('read after a reconnect only when a block was filed meanwhile', async () => {
+    const { reads } = await page()
+    await reads(() => at(100, 100))
+    const reconnect = async (filed: number) => {
+      FakeEventSource.last.emit('error')
+      await vi.advanceTimersByTimeAsync(10_000)
+      return reads(() => at(Math.max(100, filed), filed))
+    }
+    expect(await reconnect(100)).toEqual([])
+    // A restarted api that has not filed anything yet names no block.
+    expect(await reconnect(0)).toEqual([])
+    expect(await reconnect(103)).toEqual([account(7, 103), tag(103)])
+  })
+
+  it('follow the finalized head of an api that does not say what is filed', async () => {
+    const { reads } = await page()
+    expect(await reads(() => at(100, undefined))).toEqual([account(7, 100), tag(100)])
+    expect(await reads(() => at(100, undefined, 7, 110))).toEqual([])
+    expect(await reads(() => at(101, undefined, 7, 110))).toEqual([account(7, 101), tag(101)])
   })
 })
 

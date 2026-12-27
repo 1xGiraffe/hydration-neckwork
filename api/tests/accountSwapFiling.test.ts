@@ -6,7 +6,7 @@ vi.mock('../src/services/xcmTrappedArrivals.ts', async importOriginal => ({
 }))
 
 import type { ClickHouseClient } from '../src/db/client.ts'
-import { drainAccountSwapActivityQueue, fileLiveSwaps, liveSwapsFiled, publishLiveCheckpoint, resetLiveSwapsForTests } from '../src/db/accountSwapQueue.ts'
+import { drainAccountSwapActivityQueue, fileLiveSwaps, liveSwapsFiled, onSwapsFiled, publishLiveCheckpoint, resetLiveSwapsForTests, swapsFiledHead } from '../src/db/accountSwapQueue.ts'
 import { getAddressActivityMark, initExplorerService } from '../src/services/explorerService.ts'
 
 // The queue drain over a stand-in for its tables: the predicates that decide which rows a
@@ -126,6 +126,25 @@ describe('filing the live chain\'s swaps ahead of the settled cursor', () => {
     checkpoint = 60_000
     await fileLiveSwaps(client)
     expect([50_100, 59_400, 59_401].map(liveSwapsFiled)).toEqual([false, false, true])
+  })
+
+  it('says when the filed head has moved, once its rows are written', async () => {
+    const told: [number, number][] = []
+    const stop = onSwapsFiled(() => told.push([swapsFiledHead(), written.length]))
+    queue = [swap(100, 5), swap(101, 6)]
+    signers.set('100:2', 'alice')
+    checkpoint = 100
+    await fileLiveSwaps(client)
+    await fileLiveSwaps(client)
+    // The swap of block 101 cannot be resolved yet: the block is not filed.
+    checkpoint = 101
+    await fileLiveSwaps(client)
+    expect(told).toEqual([[100, 1]])
+    signers.set('101:2', 'bob')
+    checkpoint = 102
+    await fileLiveSwaps(client)
+    expect(told).toEqual([[100, 1], [102, 2]])
+    stop()
   })
 
   it('files to a checkpoint another poller has just read, and reads its own once that is old', async () => {

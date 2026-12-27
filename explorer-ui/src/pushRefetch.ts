@@ -20,6 +20,8 @@ export type ReadContext = Pick<QueryFunctionContext, 'client' | 'queryKey' | 'si
 interface Read { seq: number; stop: AbortController }
 interface Feed { seq: number; landed: number; running: number; left: Read | null }
 const feeds = new WeakMap<QueryClient, Map<string, Feed>>()
+/** The reads (by the signal they were given) that still hold their request back. */
+export const unsentReads = new WeakSet<AbortSignal>()
 // Set while refetchBeside runs: react-query aborts the read it replaces synchronously.
 let pushing = false
 
@@ -40,7 +42,8 @@ export function pushed<T>(read: (context: ReadContext) => Promise<T>): (context:
     const own: Read = { seq: ++feed.seq, stop: new AbortController() }
     let replaced = false
     const onAbort = () => {
-      if (pushing && !feed.left) {
+      // One that was not sent yet has nothing to finish: the newer read asks the same.
+      if (pushing && !feed.left && !unsentReads.has(own.stop.signal)) {
         replaced = true
         feed.left = own
         return

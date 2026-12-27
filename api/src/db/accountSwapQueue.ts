@@ -318,6 +318,16 @@ let filedTo = 0
 /** Whether every swap of this block is known to be filed. False says nothing: the queue itself knows. */
 export function liveSwapsFiled(block: number): boolean { return block > filedFrom && block <= filedTo }
 
+/** The newest block whose swaps this process has filed; 0 before its first pass. */
+export function swapsFiledHead(): number { return filedTo }
+
+const filedListeners = new Set<() => void>()
+/** Calls back whenever swapsFiledHead has moved. Returns the way to stop. */
+export function onSwapsFiled(listener: () => void): () => void {
+  filedListeners.add(listener)
+  return () => { filedListeners.delete(listener) }
+}
+
 // The raw-live checkpoint as another reader last saw it, used while it is recent.
 const CHECKPOINT_FRESH_MS = 1_000
 let published = { block: 0, at: -Infinity }
@@ -382,7 +392,11 @@ export async function fileLiveSwaps(client: ClickHouseClient): Promise<number> {
   // starts the filed range again; and a swap whose extrinsic was not there to read is still
   // owed, so the range ends below its block.
   if (filedTo < after) filedFrom = after
-  filedTo = Math.max(filedTo, Math.min(checkpoint, ...unread.map(row => row.block_height - 1)))
+  const to = Math.max(filedTo, Math.min(checkpoint, ...unread.map(row => row.block_height - 1)))
+  if (to > filedTo) {
+    filedTo = to
+    for (const listener of filedListeners) listener()
+  }
   return filedTo
 }
 

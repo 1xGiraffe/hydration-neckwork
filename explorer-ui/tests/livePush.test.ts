@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { FINAL_PUSH_KEYS, LIVE_MS, LIVE_PUSH_KEYS, POOL_PUSH_KEYS, POOL_PUSH_THROTTLE_MS, PRICE_PUSH_KEYS, createPoolThrottle, parseHeadEvent } from '../src/live'
+import { FILED_PUSH_KEYS, FINAL_PUSH_KEYS, LIVE_MS, LIVE_PUSH_KEYS, POOL_PUSH_KEYS, POOL_PUSH_THROTTLE_MS, PRICE_PUSH_KEYS, createPoolThrottle, parseHeadEvent, pushedKeys } from '../src/live'
 import { pendingRefetchMs } from '../src/hooks/useExplorerData'
 
 describe('parseHeadEvent', () => {
@@ -36,6 +36,14 @@ describe('parseHeadEvent', () => {
     // 0 is "no generation yet", never a generation.
     expect(parseHeadEvent('{"head":13487500,"best":13487507,"pool":3,"price":0}', { head: 13487500, best: 13487507, pool: 3 }))
       .toBeNull()
+  })
+
+  it('accepts a frame when only the filed head advances, and says nothing of one the api does not send', () => {
+    const prev = { head: 100, best: 107, pool: 3, filed: 99 }
+    expect(parseHeadEvent('{"head":100,"best":107,"pool":3,"filed":100}', prev)).toEqual({ head: 100, best: 107, pool: 3, filed: 100 })
+    for (const filed of [0, 98, 99]) expect(parseHeadEvent(`{"head":100,"best":107,"pool":3,"filed":${filed}}`, prev)).toBeNull()
+    expect(parseHeadEvent('{"head":101,"best":107,"pool":3,"filed":0}', prev)?.filed).toBe(99)
+    expect(parseHeadEvent('{"head":101,"best":107,"pool":3}', prev)).toEqual({ head: 101, best: 107, pool: 3 })
   })
 
   it('tolerates frames without best/pool (older api) and malformed data', () => {
@@ -94,6 +102,19 @@ describe('LIVE_PUSH_KEYS', () => {
     expect([...FINAL_PUSH_KEYS]).toEqual(['asset-activity', 'pool-activity'])
     const hooks = readFileSync(new URL('../src/hooks/useExplorerData.ts', import.meta.url), 'utf8')
     for (const key of FINAL_PUSH_KEYS) expect(hooks, `queryKey prefix '${key}' missing`).toMatch(new RegExp(`\\['${key}'[,\\]]`))
+  })
+
+  it('filed-head pushes cover an account\'s and a tag\'s detail, each a real query key', () => {
+    expect([...FILED_PUSH_KEYS]).toEqual(['address', 'tag'])
+    const hooks = readFileSync(new URL('../src/hooks/useExplorerData.ts', import.meta.url), 'utf8')
+    for (const key of FILED_PUSH_KEYS) expect(hooks, `queryKey prefix '${key}' missing`).toMatch(new RegExp(`\\['${key}'[,\\]]`))
+  })
+
+  it('a push names every key once, however many watermarks moved', () => {
+    expect(pushedKeys({ head: 1, poolOnly: false, feedsIdle: true, filed: true })).toEqual(['address', 'tag'])
+    expect(pushedKeys({ head: 1, poolOnly: true })).toEqual([...POOL_PUSH_KEYS])
+    const all = pushedKeys({ head: 1, poolOnly: false, prices: true, finalized: true, filed: true })
+    expect(all).toEqual([...LIVE_PUSH_KEYS, ...PRICE_PUSH_KEYS, ...FINAL_PUSH_KEYS, 'tag'])
   })
 
   it('pool pushes cover exactly the pool-carrying feeds, and each is a live key', () => {

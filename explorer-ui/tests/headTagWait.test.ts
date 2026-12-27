@@ -87,7 +87,23 @@ describe('live reads and the first head frame', () => {
     es.emit('head', FRAME)
     await expect(original).rejects.toMatchObject({ name: 'AbortError' })
     await replacement
-    expect(urls).toEqual(['/api/explorer/address/15abc?pg=7'])
+    expect(urls).toEqual(['/api/explorer/address/15abc?pg=7&h=100'])
+  })
+
+  it('are sent once on that frame when a push would leave a running read to finish', async () => {
+    const { live, api } = await load()
+    const { QueryClient, QueryObserver } = await import('@tanstack/react-query')
+    const { pushed, pushRefetch } = await import('../src/pushRefetch')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    live.subscribeHead(push => pushRefetch(client, live.pushedKeys(push)))
+    const observer = new QueryObserver(client, { queryKey: ['address', '15abc'], queryFn: pushed(({ signal }) => api.address('15abc', signal)) })
+    const close = observer.subscribe(() => {})
+    await vi.advanceTimersByTimeAsync(0)
+    FakeEventSource.last!.emit('head', FRAME)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(urls).toEqual(['/api/explorer/address/15abc?pg=7&h=100'])
+    expect(observer.getCurrentResult().data).toEqual([])
+    close()
   })
 
   it('stop waiting on a stream error', async () => {
