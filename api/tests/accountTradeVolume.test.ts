@@ -5,6 +5,7 @@ import {
   accountVolumeSource,
   bucketBlocksPredicate,
   bucketPartition,
+  tradeVolumeCompletionsSql,
 } from '../src/services/accountTradeVolume.ts'
 import { PRICE_LOOKBACK_DAYS } from '../src/services/valuation.ts'
 
@@ -12,10 +13,10 @@ import { PRICE_LOOKBACK_DAYS } from '../src/services/valuation.ts'
 const firstBucket = (partition: string): string =>
   String(Date.UTC(Number(partition.slice(0, 4)), Number(partition.slice(4, 6)) - 1, 1) / 12_000 / ACCOUNT_TRADE_VOLUME_BUCKET_BLOCKS)
 
-const sqlFor = (partition: string, opts: { target?: string; minBlockTime?: string; maxBlockTime?: string } = {}): string =>
+const sqlFor = (partition: string, opts: { target?: string; minBlockTime?: string; maxBlockTime?: string; completions?: boolean } = {}): string =>
   accountTradeVolumeInsertSql(partition, [{ bucket: firstBucket(partition), fingerprint: '7' }],
     opts.target ?? 'price_data.account_trade_volume_staging',
-    { computedAt: '2026-10-02 12:00:00', minBlockTime: opts.minBlockTime, maxBlockTime: opts.maxBlockTime })
+    { computedAt: '2026-10-02 12:00:00', minBlockTime: opts.minBlockTime, maxBlockTime: opts.maxBlockTime, completions: opts.completions })
 
 // Per-account trading volume reads the de-duped net-trade model.
 describe('accountVolumeSource', () => {
@@ -346,6 +347,24 @@ describe('ICE intent fills as owner trades', () => {
     expect(sql).toContain("toDecimal256(if(p.rb != '', p.rb, if(f.order_budget = '', f.order_in, f.order_budget)), 0)) AS amount")
     expect(sql).toContain("if(f.event_name = 'Intent.DcaCompleted', if(ci.amount > 0, ci.amount, cf.amount), f.stated_in) AS amount_in")
     expect(sql).toContain('LEFT JOIN completion_fallback cf ON cf.block_height = f.block_height AND cf.event_index = f.event_index')
+  })
+
+  describe('in buckets checked to hold no completion', () => {
+    const short = sqlFor('202609', { completions: false })
+
+    it('books every fill at its stated amounts and leaves the completions\' reads out', () => {
+      expect(short).toContain('stated_in AS amount_in, stated_out AS amount_out\n  FROM intent_fills\n)')
+      expect(short).not.toMatch(/completion_|fill_slots|pot_legs|transfer_activity_by_time/)
+      // Nothing else differs: the trades are netted and valued by the same text.
+      const rest = (s: string) => s.slice(s.indexOf('v3_direct AS ('))
+      expect(rest(short)).toBe(rest(sql))
+      expect(sqlFor('202609', { completions: true })).toBe(sql)
+    })
+
+    it('counts the completions of exactly those buckets', () => {
+      const flat = tradeVolumeCompletionsSql('202609', [firstBucket('202609')]).replace(/\s+/g, ' ')
+      expect(flat).toBe(`SELECT toString(count()) AS n FROM price_data.intent_events WHERE event_name = 'Intent.DcaCompleted' AND block_height >= 14362830 AND ${bucketBlocksPredicate('202609', [firstBucket('202609')]).replace(/\s+/g, ' ')}`)
+    })
   })
 
   it('drops the pot\'s own Broadcast legs where a fill books them to an owner, so a trade counts once', () => {

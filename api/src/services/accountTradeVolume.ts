@@ -191,11 +191,28 @@ export interface TradeVolumeBucket {
   fingerprint: string
 }
 
+/** How many Intent.DcaCompleted the buckets hold: read after an insert that left them out, 0 proves it missed none, since rows are only ever added. */
+export function tradeVolumeCompletionsSql(partition: string, buckets: readonly string[]): string {
+  return `SELECT toString(count()) AS n FROM price_data.intent_events
+    WHERE event_name = 'Intent.DcaCompleted' AND block_height >= ${ICE_MIN_BLOCK} AND ${bucketBlocksPredicate(partition, buckets)}`
+}
+
 export function accountTradeVolumeInsertSql(
   partition: string,
   buckets: readonly TradeVolumeBucket[],
   targetTable: string,
-  opts: { computedAt: string; minBlockTime?: string; maxBlockTime?: string },
+  opts: {
+    computedAt: string
+    minBlockTime?: string
+    maxBlockTime?: string
+    /**
+     * False only where no bucket holds an Intent.DcaCompleted: the statement then
+     * leaves out the CTEs that work out a completion's amounts, more than half its
+     * cost, and would book a completion as 0. One can land while the statement runs, so
+     * its rows are published only if tradeVolumeCompletionsSql still counts none after it.
+     */
+    completions?: boolean
+  },
 ): string {
   const md = maxDecimals()
   const usdDivisor = (10n ** BigInt(md)).toString()
@@ -305,7 +322,12 @@ intent_fills AS (
         FROM price_data.intent_events AS ie FINAL
         WHERE event_name IN (${INTENT_FILL_EVENTS}) AND ie.extrinsic_index IS NOT NULL AND block_height >= ${ICE_MIN_BLOCK} AND ${pf}) e
   INNER JOIN (SELECT intent_id, owner, asset_in, asset_out, amount_in, budget FROM price_data.intent_orders FINAL) o ON o.intent_id = e.intent_id
-),
+)`
+  const intentTrades = opts.completions === false ? `
+intent_trades AS (
+  SELECT block_height, event_index, block_time, account, asset_in, asset_out, stated_in AS amount_in, stated_out AS amount_out
+  FROM intent_fills
+)` : `
 -- The completion's input when no owner->pot transfer measures it (since ~block
 -- 15,140,000 the pallet repatriates the reserved budget instead, and an Erc20
 -- asset_in leaves no leg at all): what the final trade spends, min(the order's
@@ -437,7 +459,7 @@ v3_direct AS (
 INSERT INTO ${targetTable}
   (account, block_height, trade_key, volume_usd, net_in_usd, net_out_usd, trade_count, registry_fp, computed_at)
 WITH ${V3_TOKEN_ASSETS_CTE},
-${V3_POOLS_CTE},${legacyCte}${intentFills},${v3Direct},
+${V3_POOLS_CTE},${legacyCte}${intentFills},${intentTrades},${v3Direct},
 bcast AS (
   SELECT e.block_height AS block_height, e.event_index AS event_index, e.block_timestamp AS block_time,
          e.event_name AS event_name, e.args_json AS args_json, e.rid AS rid,

@@ -48,6 +48,7 @@ import {
   INTENT_FILL_EVENTS,
   accountTradeVolumeInsertSql,
   bucketPartition,
+  tradeVolumeCompletionsSql,
 } from '../services/accountTradeVolume.ts'
 import {
   ASSET_VOLUME_HOURLY_TABLE,
@@ -720,7 +721,8 @@ export const runRoutedVolumeHourly = (client: ClickHouseClient) => runHourlyFold
 //    fill first — must re-mark the FILL's bucket. No insert-trigger MV can find
 //    that bucket (it is a join), so the staleness query joins the fills' buckets
 //    to their orders' ingest times; both tables are small (tens of thousands of
-//    rows).
+//    rows). The same read tells which buckets hold a DCA completion, the one fill
+//    whose amounts the netting has to work out.
 //  * The fingerprint. The bucket's asset set, plus — for a bucket with direct v3
 //    swaps — the v3 pools' tokens and fee tiers, their resolved assets and those
 //    assets' own valuation fingerprints, so a pool, token mapping or registry
@@ -742,8 +744,11 @@ export const runRoutedVolumeHourly = (client: ClickHouseClient) => runHourlyFold
 const ACCOUNT_TRADE_VOLUME_TABLE = 'price_data.account_trade_volume'
 export const ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE = 'price_data.account_trade_volume_watermarks'
 
-/** A stale account_trade_volume bucket, with the oldest and newest source block times its candle window is bounded by. */
-interface TradeVolumeStaleBucket extends StaleBucket { src_min_ts: string; src_max_ts: string }
+/**
+ * A stale account_trade_volume bucket, with the oldest and newest source block times
+ * its candle window is bounded by, and 1 where it holds an Intent.DcaCompleted.
+ */
+interface TradeVolumeStaleBucket extends StaleBucket { src_min_ts: string; src_max_ts: string; completions: number }
 
 /** The fingerprint of every v3 input outside the Swap logs, valuation of the resolved assets included. */
 function tradeVolumeV3InputsCte(): string {
@@ -776,17 +781,20 @@ export function accountTradeVolumeStaleBucketsSql(table = ACCOUNT_TRADE_VOLUME_T
     late_orders AS (
       -- The newest order ingest behind each bucket's ICE fills. No DISTINCT on the
       -- fills: a max needs none, and hashing (UInt128 id, block) pairs took most of
-      -- the statement's time.
-      SELECT intDiv(f.block_height, ${B}) AS bucket, max(o.order_ingest) AS dep_ingest
-      FROM (SELECT intent_id, block_height FROM price_data.intent_events
+      -- the statement's time. A LEFT JOIN, so a completion whose order is not indexed
+      -- yet still counts as one; its missing order reads as the epoch.
+      SELECT intDiv(f.block_height, ${B}) AS bucket, max(o.order_ingest) AS dep_ingest,
+             max(f.event_name = 'Intent.DcaCompleted') AS completions
+      FROM (SELECT intent_id, block_height, event_name FROM price_data.intent_events
             WHERE event_name IN (${INTENT_FILL_EVENTS}) AND block_height >= ${ICE_MIN_BLOCK}) AS f
-      INNER JOIN (SELECT intent_id, max(ingested_at) AS order_ingest FROM price_data.intent_orders GROUP BY intent_id) AS o
+      LEFT JOIN (SELECT intent_id, max(ingested_at) AS order_ingest FROM price_data.intent_orders GROUP BY intent_id) AS o
         ON o.intent_id = f.intent_id
       GROUP BY bucket
     ),
     src AS (
       SELECT wm.bucket AS bucket, greatest(wm.wm_ingest, lo.dep_ingest) AS src_ingest, wm.src_maxb AS src_maxb,
-             wm.src_min_ts AS src_min_ts, wm.src_max_ts AS src_max_ts, wm.bucket_assets AS bucket_assets, wm.v3 AS v3
+             wm.src_min_ts AS src_min_ts, wm.src_max_ts AS src_max_ts, wm.bucket_assets AS bucket_assets, wm.v3 AS v3,
+             lo.completions AS completions
       FROM wm
       LEFT JOIN late_orders AS lo ON lo.bucket = wm.bucket
     ),
@@ -799,7 +807,7 @@ export function accountTradeVolumeStaleBucketsSql(table = ACCOUNT_TRADE_VOLUME_T
     assetSources: [ACCOUNT_TRADE_VOLUME_WATERMARKS_TABLE],
     fingerprintExtra: `if(src.v3 = 1, (SELECT fp FROM v3_inputs), toUInt64(0))`,
     gate: 'src.src_min_ts >= priced_from AND priced_to >= src.src_maxb',
-    columns: 'toString(src.src_min_ts) AS src_min_ts, toString(src.src_max_ts) AS src_max_ts',
+    columns: 'toString(src.src_min_ts) AS src_min_ts, toString(src.src_max_ts) AS src_max_ts, src.completions AS completions',
   })
 }
 
@@ -831,13 +839,26 @@ export async function runAccountTradeVolume(client: ClickHouseClient, table = AC
     table,
     partitionOf: bucketPartition,
     keptRowsSql: keptTradeRowsSql,
-    insert: (p, buckets, staging) => ({
-      query: accountTradeVolumeInsertSql(p, buckets, staging, {
-        computedAt,
-        minBlockTime: buckets.map(b => b.src_min_ts).sort()[0],
-        maxBlockTime: buckets.map(b => b.src_max_ts).sort().at(-1),
-      }),
-    }),
+    write: async (p, buckets, staging) => {
+      // Only a definite 0 in every bucket leaves the completions out.
+      const completions = !buckets.every(b => Number(b.completions) === 0)
+      const written = await client.command({
+        query: accountTradeVolumeInsertSql(p, buckets, staging, {
+          computedAt,
+          minBlockTime: buckets.map(b => b.src_min_ts).sort()[0],
+          maxBlockTime: buckets.map(b => b.src_max_ts).sort().at(-1),
+          completions,
+        }),
+      })
+      if (!completions) {
+        // One that landed since the staleness check may be booked as 0 in the twin.
+        // Thrown before the swap, so nothing is published; the landing itself brings
+        // on the next pass, whose staleness check sees the completion.
+        const res = await client.query({ query: tradeVolumeCompletionsSql(p, buckets.map(b => b.bucket)), format: 'JSONEachRow' })
+        if ((await res.json<{ n: string }>())[0]?.n !== '0') throw new Error('a DCA completion landed while its bucket was computed without one')
+      }
+      return Number(written.summary?.written_rows ?? 0)
+    },
   }, stale)
   return { model, rows }
 }

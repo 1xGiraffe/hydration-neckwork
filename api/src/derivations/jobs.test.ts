@@ -362,7 +362,17 @@ describe('accountTradeVolumeStaleBucketsSql', () => {
     expect(flat).toContain('SELECT intent_id, max(ingested_at) AS order_ingest FROM price_data.intent_orders GROUP BY intent_id')
     expect(flat).toContain('greatest(wm.wm_ingest, lo.dep_ingest) AS src_ingest')
     // A max over the fills needs them neither distinct nor paid for as such.
-    expect(flat).toContain('FROM (SELECT intent_id, block_height FROM price_data.intent_events')
+    expect(flat).toContain('FROM (SELECT intent_id, block_height, event_name FROM price_data.intent_events')
+  })
+
+  // The netting leaves the completions' part out where this says there are none, so it
+  // must count a completion whose order is not indexed yet, which an INNER JOIN drops.
+  it('says which buckets hold a DCA completion, its order indexed or not', () => {
+    const flat = sql.replace(/\s+/g, ' ')
+    expect(flat).toContain("max(f.event_name = 'Intent.DcaCompleted') AS completions")
+    expect(flat).toContain('LEFT JOIN (SELECT intent_id, max(ingested_at) AS order_ingest FROM price_data.intent_orders GROUP BY intent_id) AS o')
+    expect(flat).toContain('lo.completions AS completions')
+    expect(flat).toContain('src.completions AS completions')
   })
 
   it('re-values a bucket whose registry fingerprint moved, the v3 inputs included where it holds direct v3 swaps', () => {
@@ -392,14 +402,15 @@ describe('runAccountTradeVolume publication', () => {
     { bucket: '8496', src_ingest: '2026-10-02 10:00:00', fingerprint: '11', empty: 0, settled: 1, src_min_ts: '2026-10-02 08:59:58', src_max_ts: '2026-10-02 09:59:58' },
     { bucket: '8497', src_ingest: '2026-10-02 11:59:00', fingerprint: '12', empty: 0, settled: 0, src_min_ts: '2026-10-02 10:00:04', src_max_ts: '2026-10-02 11:58:58' },
   ]
-  function fakeClient() {
+  function fakeClient(rows: object[] = stale, completionsAfter = '0') {
     const commands: string[] = []
     const client = {
       query: async ({ query }: { query: string }) => ({
         json: async () => {
           if (query.includes('system.processes')) return [{ n: '0' }]
           if (query.startsWith('SELECT toString(now())')) return [{ t: '2026-10-02 12:00:00' }]
-          return stale
+          if (query.startsWith('SELECT toString(count()) AS n FROM price_data.intent_events')) return [{ n: completionsAfter }]
+          return rows
         },
       }),
       command: async ({ query }: { query: string }) => { commands.push(query.replace(/\s+/g, ' ').trim()); return { summary: { written_rows: '5' } } },
@@ -426,6 +437,39 @@ describe('runAccountTradeVolume publication', () => {
         `ALTER TABLE price_data.test_atv_staging DROP PARTITION ${p}`,
       ])
       expect(commands.filter(c => c.startsWith('INSERT INTO price_data.test_atv ') || c.includes('DELETE'))).toEqual([])
+    } finally {
+      stopExplorerAssetsRefresh()
+    }
+  })
+
+  it('leaves the DCA completions out only when every bucket is known to hold none', async () => {
+    await loadExplorerAssets({ query: async () => ({ json: async () => [{ asset_id: 0, symbol: 'HDX', name: 'HDX', decimals: 12 }] }) } as never)
+    try {
+      const full = async (completions: Array<number | undefined>) => {
+        const { client, commands } = fakeClient(stale.map((b, i) => ({ ...b, completions: completions[i] })))
+        await runAccountTradeVolume(client, 'price_data.test_atv')
+        return commands[2].includes('completion_prior AS (')
+      }
+      expect(await full([0, 0])).toBe(false)
+      expect(await full([0, 1])).toBe(true)
+      expect(await full([0, undefined])).toBe(true)
+    } finally {
+      stopExplorerAssetsRefresh()
+    }
+  })
+
+  // It would be booked as a trade of 0, its pot legs dropped.
+  it('publishes nothing when a completion landed in a bucket computed without one', async () => {
+    await loadExplorerAssets({ query: async () => ({ json: async () => [{ asset_id: 0, symbol: 'HDX', name: 'HDX', decimals: 12 }] }) } as never)
+    try {
+      const without = stale.map(b => ({ ...b, completions: 0 }))
+      const late = fakeClient(without, '1')
+      await expect(runAccountTradeVolume(late.client, 'price_data.test_atv')).rejects.toThrow('completion landed')
+      expect(late.commands.at(-1)).toContain('INSERT INTO price_data.test_atv_staging')
+      expect(late.commands.filter(c => c.includes('REPLACE PARTITION'))).toEqual([])
+      const none = fakeClient(without, '0')
+      expect(await runAccountTradeVolume(none.client, 'price_data.test_atv')).toEqual({ model: 'account_trade_volume', rows: 5 })
+      expect(none.commands.filter(c => c.includes('REPLACE PARTITION'))).toHaveLength(1)
     } finally {
       stopExplorerAssetsRefresh()
     }
