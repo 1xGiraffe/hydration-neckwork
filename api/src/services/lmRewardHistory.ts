@@ -2,6 +2,7 @@ import type { ClickHouseClient } from '../db/client.ts'
 import { canonicalPlan, type Bucketing } from './bucketLadder.ts'
 import { cached } from './cache.ts'
 import { LmMathError, loyaltyMultiplier, periodOf, userReward, type LoyaltyCurve } from './lmRewardMath.ts'
+import { EVENT_POSITION } from './newestEventSql.ts'
 import { tagged } from './queryTag.ts'
 
 // Unclaimed liquidity-mining rewards per bucket end: for every farm entry an
@@ -413,14 +414,15 @@ const farmParamsOf = (farms: readonly FarmRef[]) => ({ farmPallets: farms.map(f 
 const FARM_CANON_TTL_MS = 10 * 60_000
 const canonTtl = (cb: Bucketing): number => (Date.now() / 1000 - cb.endSec(cb.N) < 3_600 ? 60_000 : FARM_CANON_TTL_MS)
 
+const LAST_SYNC = `WITH argMax(tuple(block_height, event_index, phase, accumulated_rpvs), ${EVENT_POSITION}) AS newest`
+const LAST_SYNC_COLS = 'newest.1 AS blk, newest.2 AS idx, newest.3 AS ph, toString(newest.4) AS rpvs'
+
 /** The farms' last sync per bucket of `bk` (b = -1: the last before the range), folded on that grid. */
 function farmSyncsOnGrid(client: ClickHouseClient, farms: readonly FarmRef[] | null, bk: Bucketing): Promise<SyncRow[]> {
   return select<SyncRow>(client, `-- lm:farm-syncs-by-bucket
+        ${LAST_SYNC}
         SELECT pallet, yield_farm_id, ${bk.ofHeightCarry('block_height')} AS b,
-          argMax(block_height, (block_height, event_index)) AS blk,
-          argMax(event_index, (block_height, event_index)) AS idx,
-          argMax(phase, (block_height, event_index)) AS ph,
-          toString(argMax(accumulated_rpvs, (block_height, event_index))) AS rpvs
+          ${LAST_SYNC_COLS}
         FROM price_data.lm_yield_farm_events FINAL
         WHERE ${farms ? `${farmWhere} AND ` : ''}event_kind = 'sync' AND block_height <= ${bk.endHeight(bk.N)}
         GROUP BY pallet, yield_farm_id, b`, farms ? farmParamsOf(farms) : {})
@@ -457,11 +459,9 @@ async function loadFarmSyncs(client: ClickHouseClient, farms: readonly FarmRef[]
     return out
   })
   const tail = plan.tail ? await select<SyncRow>(client, `-- lm:farm-syncs-tail
+        ${LAST_SYNC}
         SELECT pallet, yield_farm_id, toInt32(${plan.tail.b}) AS b,
-          argMax(block_height, (block_height, event_index)) AS blk,
-          argMax(event_index, (block_height, event_index)) AS idx,
-          argMax(phase, (block_height, event_index)) AS ph,
-          toString(argMax(accumulated_rpvs, (block_height, event_index))) AS rpvs
+          ${LAST_SYNC_COLS}
         FROM price_data.lm_yield_farm_events FINAL
         WHERE ${farmWhere} AND event_kind = 'sync' AND block_height >= ${plan.tail.fromHeight} AND block_height <= ${plan.tail.toHeight}
         GROUP BY pallet, yield_farm_id`, farmParamsOf(farms)) : []

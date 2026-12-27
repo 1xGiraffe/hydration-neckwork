@@ -4,6 +4,7 @@ import { canonicalPlan, type Bucketing } from './bucketLadder.ts'
 import { cached } from './cache.ts'
 import { assetDecimalsOrNull, assetIdFromMmAddress } from './explorerAssets.ts'
 import { loadMmIncentives, mmPrimaryMarket } from './mmIncentiveSnapshot.ts'
+import { EVENT_POSITION } from './newestEventSql.ts'
 import { tagged } from './queryTag.ts'
 
 // Unclaimed money-market (lending) incentives per bucket end: for every holder and
@@ -221,7 +222,7 @@ async function programmeIndexOnGrid(client: ClickHouseClient, programmes: MmInce
   type Row = { asset: string; reward: string; b: number; idx: string; blk: number }
   const fold = (tag: string, bucketSql: string, from: number, to: number, assetList: string[]) => select<Row>(client, `-- ${tag}
     SELECT asset_address AS asset, reward_address AS reward, ${bucketSql} AS b,
-      toString(argMax(asset_index, (block_height, event_index))) AS idx, max(block_height) AS blk
+      toString(argMax(asset_index, ${EVENT_POSITION})) AS idx, max(block_height) AS blk
     FROM price_data.mm_incentive_index_updates
     WHERE asset_address IN {assets:Array(String)} AND block_height >= {from:UInt32} AND block_height <= {to:UInt32}
     GROUP BY asset, reward, b`, { assets: assetList, from, to })
@@ -249,7 +250,7 @@ async function programmeIndexBetween(client: ClickHouseClient, programmes: MmInc
   if (!assets.length || to < from) return out
   const rows = await select<{ asset: string; reward: string; idx: string; blk: number }>(client, `-- mm:incentive-index-tail
     SELECT asset_address AS asset, reward_address AS reward,
-      toString(argMax(asset_index, (block_height, event_index))) AS idx, max(block_height) AS blk
+      toString(argMax(asset_index, ${EVENT_POSITION})) AS idx, max(block_height) AS blk
     FROM price_data.mm_incentive_index_updates
     WHERE asset_address IN {assets:Array(String)} AND block_height >= {from:UInt32} AND block_height <= {to:UInt32}
     GROUP BY asset, reward`, { assets, from, to })

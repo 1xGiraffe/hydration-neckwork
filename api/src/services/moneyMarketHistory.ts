@@ -6,6 +6,7 @@ import { cached } from './cache.ts'
 import { MM_MARKETS, UNDERLYING_TO_ATOKEN_ID, assetIdFromMmAddress } from './explorerAssets.ts'
 import { bucketClosePrices, type BucketPricer, type PriceGrain } from './lpHistory.ts'
 import { loadMmIncentiveHistory, type MmIncentiveHistory } from './mmIncentiveHistory.ts'
+import { EVENT_VERSION } from './newestEventSql.ts'
 import { tagged } from './queryTag.ts'
 
 // The unclaimed lending incentives per bucket (mmIncentiveHistory.ts) ride beside the
@@ -263,21 +264,19 @@ export const reserveKey = (pool: string, reserve: string) => `${pool.toLowerCase
 
 interface IndexFoldRow { pool: string; reserve: string; b: number; blk: number; ev: number; ts: number }
 
-const VERSION = 'tuple(block_height, event_index, ingested_at)'
 /** How far below a window's floor its carry-in updates are looked for first (~a week of 6 s blocks). */
 export const CARRY_LOOKBACK_BLOCKS = 100_000
 
 /** Last row per (pool, reserve, bucket) of a reserve-first MV table over [lo, hi], argMax over the replacement key. */
 async function foldReserveTable<T>(
-  client: ClickHouseClient, tag: string, table: string, cols: string,
+  client: ClickHouseClient, tag: string, table: string, fold: ReserveFold,
   pools: string[], reserves: string[], bucketSql: string, lo: number, hi: number,
 ): Promise<T[]> {
   const res = await client.query(tagged({
     query: `-- ${tag}
+            WITH argMax(tuple(block_height, event_index, ${fold.of}), ${EVENT_VERSION}) AS newest
             SELECT pool_address AS pool, reserve_address AS reserve, ${bucketSql} AS b,
-              ${cols},
-              argMax(block_height, ${VERSION}) AS blk,
-              argMax(event_index, ${VERSION}) AS ev
+              ${fold.cols}, newest.1 AS blk, newest.2 AS ev
             FROM price_data.${table}
             WHERE pool_address IN {pools:Array(String)} AND reserve_address IN {reserves:Array(String)}
               AND block_height >= {lo:UInt32} AND block_height <= {hi:UInt32}
@@ -346,9 +345,13 @@ export function keyFingerprint(keys: readonly string[]): string {
   return `${keys.length}.${h.toString(16)}`
 }
 
-const INDEX_COLS = `toString(argMax(liquidity_index, ${VERSION})) AS liq, toString(argMax(variable_borrow_index, ${VERSION})) AS vbi,
-                toUInt32(toUnixTimestamp(argMax(block_timestamp, ${VERSION}))) AS ts`
-const RATE_COLS = `toString(argMax(liquidity_rate, ${VERSION})) AS liq_rate, toString(argMax(variable_borrow_rate, ${VERSION})) AS vb_rate`
+// What a fold keeps of each bucket's last row, and how it returns it: `of` begins at newest.3.
+interface ReserveFold { of: string; cols: string }
+const INDEX_COLS: ReserveFold = {
+  of: 'liquidity_index, variable_borrow_index, block_timestamp',
+  cols: 'toString(newest.3) AS liq, toString(newest.4) AS vbi, toUInt32(toUnixTimestamp(newest.5)) AS ts',
+}
+const RATE_COLS: ReserveFold = { of: 'liquidity_rate, variable_borrow_rate', cols: 'toString(newest.3) AS liq_rate, toString(newest.4) AS vb_rate' }
 type IdxRow = IndexFoldRow & { liq: string; vbi: string }
 type RateRow = { pool: string; reserve: string; b: number; liq_rate: string; vb_rate: string; blk: number; ev: number }
 
