@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// EventSource closes for good on an answer that is not a 200, so live.ts reopens
-// the stream itself after every error (the explorer's client does the
+// EventSource closes for good on an answer that is not a 200, so headStream.ts
+// reopens the stream itself after every error (the explorer's client does the
 // same, explorer-ui/tests/liveReconnect.test.ts).
 
 type Listener = (event: { data?: string }) => void
@@ -81,12 +81,6 @@ describe('head stream reconnect', () => {
     streams()[5]!.emit('error')
     await vi.advanceTimersByTimeAsync(2_000)
     expect(streams()).toHaveLength(7)
-  })
-
-  it('spreads the retries of tabs that lost the stream together', async () => {
-    const { live } = await connected()
-    expect([live.reconnectDelayMs(0, 0), live.reconnectDelayMs(0, 1)]).toEqual([1_000, 2_000])
-    expect([live.reconnectDelayMs(9, 0), live.reconnectDelayMs(9, 1)]).toEqual([5_000, 10_000])
   })
 
   it('stops retrying once nobody listens', async () => {

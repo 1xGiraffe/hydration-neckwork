@@ -138,3 +138,46 @@ describe('live reads and the first head frame', () => {
     expect(urls).toEqual(['/api/explorer/stats'])
   })
 })
+
+// A tab shown again after its stream had gone silent: what it shows may be an hour old, so
+// it reads at once, but each feed once and no more, whatever the new stream says first.
+describe('a feed shown again behind a silent stream', () => {
+  const STATS = '/api/explorer/stats'
+  async function shownAgain(firstFrame: string | null) {
+    const doc = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', doc)
+    const { live, api } = await load()
+    const { QueryClient, QueryObserver } = await import('@tanstack/react-query')
+    const { pushed, pushRefetch } = await import('../src/pushRefetch')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    live.subscribeHead(push => pushRefetch(client, live.pushedKeys(push)))
+    const observer = new QueryObserver(client, { queryKey: ['stats'], queryFn: pushed(({ signal }) => api.stats(signal)) })
+    const close = observer.subscribe(() => {})
+    FakeEventSource.last!.emit('head', FRAME)
+    await vi.advanceTimersByTimeAsync(1_000)
+    doc.hidden = true
+    // Held back for the reader, then silence while the machine sleeps.
+    FakeEventSource.last!.emit('head', FRAME.replace('100', '101'))
+    vi.setSystemTime(Date.now() + 3_600_000)
+    urls = []
+    const old = FakeEventSource.last!
+    doc.hidden = false
+    doc.dispatchEvent(new Event('visibilitychange'))
+    expect(FakeEventSource.last).not.toBe(old)
+    await vi.advanceTimersByTimeAsync(50)
+    if (firstFrame) FakeEventSource.last!.emit('head', firstFrame)
+    await vi.advanceTimersByTimeAsync(live.HEAD_TAG_WAIT_MS)
+    close()
+    return urls
+  }
+
+  it('reads once, at the head the new stream brings', async () => {
+    expect(await shownAgain('{"head":700,"best":701,"pool":9,"price":8}')).toEqual([`${STATS}?h=700-701.p9`])
+  })
+  it('reads once when the chain has not moved', async () => {
+    expect(await shownAgain(FRAME.replace('100', '101'))).toEqual([`${STATS}?h=101.p3`])
+  })
+  it('reads once when the stream does not answer', async () => {
+    expect(await shownAgain(null)).toEqual([STATS])
+  })
+})

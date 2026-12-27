@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { crossPairRefetchGate, HEAD_SILENCE_LIMIT_MS, headStreamFresh, parseHeads } from '../src/live'
+import { crossPairRefetchGate, parseHeads } from '../src/live'
 
 // A pushed head only counts when it advances: reconnects replay the current
 // heads, which must not re-trigger the chart's candle poll.
@@ -61,37 +61,5 @@ describe('crossPairRefetchGate', () => {
 
   it('refetches for the raw head a chart opened between the two still lacks', () => {
     expect(run(true, [103, 100], [103, 103])).toEqual([true])
-  })
-})
-
-// EventSource fires `error` when the socket DROPS, never when it stays open and
-// stops delivering — a suspended laptop or an idle proxy holding the connection
-// leaves it open and silent. This flag is the only thing deciding whether the
-// chart's fallback poll and the indexer chip's refetch run at all, so an open
-// socket alone must not count as healthy: silence has to hand the surfaces back
-// to their timers.
-describe('headStreamFresh', () => {
-  const now = 1_760_000_000_000
-
-  it('is healthy only while frames keep arriving', () => {
-    expect(headStreamFresh(true, now - 1_000, now)).toBe(true)
-    expect(headStreamFresh(true, now - (HEAD_SILENCE_LIMIT_MS - 1), now)).toBe(true)
-  })
-
-  it('goes unhealthy once the open socket falls silent', () => {
-    expect(headStreamFresh(true, now - HEAD_SILENCE_LIMIT_MS, now)).toBe(false)
-    expect(headStreamFresh(true, now - 3_600_000, now)).toBe(false)
-  })
-
-  it('is never healthy before the first frame, or with the socket down', () => {
-    expect(headStreamFresh(true, 0, now)).toBe(false)
-    expect(headStreamFresh(false, now, now)).toBe(false)
-  })
-
-  // A stalled stream must not sit just under the window forever: the limit is
-  // several nominal blocks, not minutes.
-  it('gives up within a minute of the last frame', () => {
-    expect(HEAD_SILENCE_LIMIT_MS).toBeLessThanOrEqual(60_000)
-    expect(HEAD_SILENCE_LIMIT_MS).toBeGreaterThanOrEqual(12_000)
   })
 })

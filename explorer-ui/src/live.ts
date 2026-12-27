@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { createHeadStream } from './headStream'
 import { NOMINAL_BLOCK_SECONDS } from './utils/dca'
 
 // The explorer is always live. A block lands every ~6s today (2s planned) and
@@ -68,7 +69,6 @@ export function pushedKeys({ poolOnly, prices, finalized, filed, feedsIdle }: He
 }
 type HeadListener = (push: HeadPush) => void
 const headListeners = new Set<HeadListener>()
-let source: EventSource | null = null
 let lastHead = 0
 // The newest UNFINALIZED block the api's pending layer can show. Feeds merge
 // pending rows, so a best-head advance must refetch them just like a newly
@@ -202,6 +202,7 @@ export function priceHeadTag(): string {
 export const HEAD_TAG_WAIT_MS = 150
 let headTagGate: { promise: Promise<void>; release: () => void } | null = null
 function openHeadTagGate(): void {
+  releaseHeadTagGate()
   let release!: () => void
   const promise = new Promise<void>(resolve => { release = resolve })
   const timer = setTimeout(() => releaseHeadTagGate(), HEAD_TAG_WAIT_MS)
@@ -226,13 +227,14 @@ function dispatchHead(push: HeadPush): void {
   pendingHidden = null
   headListeners.forEach(l => l(push))
 }
-if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden || !pendingHidden) return
-    const push = pendingHidden
-    pendingHidden = null
-    headListeners.forEach(l => l(push))
-  })
+// The tab is looked at again: what it held back goes out as one refetch, and a stream
+// that had stopped delivering may have missed anything, so then everything a push covers
+// is read. The new stream's first frame, if it brings a newer head in time, takes that
+// refetch's place before it is sent (openHeadTagGate).
+function dispatchShown(missed: boolean): void {
+  const everything: HeadPush = { head: Math.max(lastHead, lastBest), poolOnly: false, prices: true, finalized: true, filed: true }
+  const push = missed ? everything : pendingHidden
+  if (push) dispatchHead(push)
 }
 
 // Stream health drives the polling fallback: while the SSE channel is open the
@@ -288,76 +290,53 @@ export function isCrawlerAgent(ua: string): boolean {
   return CRAWLER_UA_RE.test(ua)
 }
 
-// EventSource retries a dropped connection by itself but closes for good on any
-// answer that is not a 200, which is what an api restart behind the proxy looks
-// like. So every error closes the source and opens a new one after this delay: it
-// doubles from 1-2 s up to 5-10 s, the random half keeping the tabs that lost the
-// stream together from coming back together. The first frame after reconnecting
-// carries the current head, which refetches whatever landed meanwhile.
-const RECONNECT_BASE_MS = 2_000
-const RECONNECT_MAX_MS = 10_000
-export function reconnectDelayMs(attempt: number, random = Math.random()): number {
-  return Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** attempt) * (0.5 + random / 2)
+function onFrame(data: string): void {
+  // Released before the dispatch below: the refetches it starts build their
+  // URLs at once, with the tags this frame sets.
+  releaseHeadTagGate()
+  advanceHeads(data)
+  // After it, so a refetch these cause carries the tags this frame set.
+  lastFrame = data
+  for (const listener of frameListeners) listener(data)
 }
-let reconnectTimer: ReturnType<typeof setTimeout> | null = null
-// Failures since the last frame.
-let failedConnects = 0
+function advanceHeads(data: string): void {
+  const frame = parseHeadEvent(data, { head: lastHead, best: lastBest, pool: lastPool, price: lastPrice || undefined, filed: lastFiled })
+  if (frame == null) return
+  const blockMoved = frame.head !== lastHead || frame.best !== lastBest
+  const finalized = frame.head !== lastHead
+  const poolMoved = frame.pool !== lastPool
+  const priceMoved = frame.price != null && frame.price !== lastPrice
+  const filedHead = frame.filed ?? frame.head
+  const filed = filedHead > lastFiled
+  lastHead = frame.head
+  lastBest = frame.best
+  // Always current, even for a throttled frame: whenever a dispatch does go
+  // out it must carry the newest generation, or the refetch it triggers would
+  // be keyed to a pool state already superseded.
+  lastPool = frame.pool
+  if (frame.price != null) lastPrice = frame.price
+  if (filed) lastFiled = filedHead
+  const head = Math.max(frame.head, frame.best)
+  if (!blockMoved) {
+    if (poolMoved) poolThrottle.push(head)
+    // Neither is ever throttled: each moves at most once per block.
+    if (priceMoved || filed) dispatchHead({ head, poolOnly: false, prices: priceMoved, filed, feedsIdle: true })
+    return
+  }
+  // A block refetch already subsumes any pool change collapsed behind it.
+  poolThrottle.reset()
+  dispatchHead({ head, poolOnly: false, prices: priceMoved, finalized, filed })
+}
+// The wait for the first frame opens with a stream the page has nothing better than: at
+// the start, and when the tab is shown again behind a dead one. A reconnect holds nothing
+// back, the page is already polling.
+const headStream = createHeadStream('/api/explorer/live', {
+  onFrame, onHealth: setStreamHealthy, onAwaited: openHeadTagGate, onLost: releaseHeadTagGate, onShown: dispatchShown,
+})
 
 function connectHead(): void {
-  if (source || reconnectTimer != null || headListeners.size === 0 || typeof EventSource === 'undefined') return
   if (typeof navigator !== 'undefined' && isCrawlerAgent(navigator.userAgent ?? '')) return
-  source = new EventSource('/api/explorer/live')
-  // A reconnect holds nothing back: the page is already polling.
-  if (failedConnects === 0) openHeadTagGate()
-  source.addEventListener('head', e => {
-    // Healthy from the first frame, not from the open socket: a proxy may answer
-    // for an api that is down.
-    failedConnects = 0
-    setStreamHealthy(true)
-    // Released before the dispatch below: the refetches it starts build their
-    // URLs at once, with the tags this frame sets.
-    releaseHeadTagGate()
-    const frame = parseHeadEvent((e as MessageEvent<string>).data, { head: lastHead, best: lastBest, pool: lastPool, price: lastPrice || undefined, filed: lastFiled })
-    if (frame == null) return
-    const blockMoved = frame.head !== lastHead || frame.best !== lastBest
-    const finalized = frame.head !== lastHead
-    const poolMoved = frame.pool !== lastPool
-    const priceMoved = frame.price != null && frame.price !== lastPrice
-    const filedHead = frame.filed ?? frame.head
-    const filed = filedHead > lastFiled
-    lastHead = frame.head
-    lastBest = frame.best
-    // Always current, even for a throttled frame: whenever a dispatch does go
-    // out it must carry the newest generation, or the refetch it triggers would
-    // be keyed to a pool state already superseded.
-    lastPool = frame.pool
-    if (frame.price != null) lastPrice = frame.price
-    if (filed) lastFiled = filedHead
-    const head = Math.max(frame.head, frame.best)
-    if (!blockMoved) {
-      if (poolMoved) poolThrottle.push(head)
-      // Neither is ever throttled: each moves at most once per block.
-      if (priceMoved || filed) dispatchHead({ head, poolOnly: false, prices: priceMoved, filed, feedsIdle: true })
-      return
-    }
-    // A block refetch already subsumes any pool change collapsed behind it.
-    poolThrottle.reset()
-    dispatchHead({ head, poolOnly: false, prices: priceMoved, finalized, filed })
-  })
-  // Unhealthy until the next frame: polling carries the feeds alone.
-  source.addEventListener('error', () => {
-    source?.close()
-    source = null
-    releaseHeadTagGate()
-    setStreamHealthy(false)
-    reconnectTimer ??= setTimeout(() => { reconnectTimer = null; connectHead() }, reconnectDelayMs(failedConnects++))
-  })
-  // Registered after the listener above, so a refetch it causes carries the tags
-  // this frame set.
-  source.addEventListener('head', e => {
-    lastFrame = (e as MessageEvent<string>).data
-    for (const listener of frameListeners) listener(lastFrame)
-  })
+  headStream.start()
 }
 // Every frame as it came, for a reader of watermarks the pushes above do not carry
 // (pairChartPush.ts), starting with the newest one. It listens on the stream the
@@ -370,21 +349,11 @@ export function subscribeFrames(cb: (data: string) => void): () => void {
   return () => { frameListeners.delete(cb) }
 }
 
-function disconnectHead(): void {
-  source?.close()
-  source = null
-  if (reconnectTimer != null) clearTimeout(reconnectTimer)
-  reconnectTimer = null
-  failedConnects = 0
-  releaseHeadTagGate()
-  setStreamHealthy(false)
-}
-
 export function subscribeHead(cb: HeadListener): () => void {
   headListeners.add(cb)
   connectHead()
   return () => {
     headListeners.delete(cb)
-    if (headListeners.size === 0) disconnectHead()
+    if (headListeners.size === 0) headStream.stop()
   }
 }
