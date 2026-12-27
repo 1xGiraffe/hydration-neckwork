@@ -1,6 +1,6 @@
 import { indexedRawHead, mmMarketByKey } from '../services/explorerService.ts'
 import { getTag as getSystemTag } from '../services/tagService.ts'
-import { canView, getList, tagDisplayIcon } from '../services/userListService.ts'
+import { canView, getList, splitMembers, tagDisplayIcon } from '../services/userListService.ts'
 import type { AccountActivityTarget, NotificationKind, RuleParams } from './notificationRules.ts'
 
 // Where an account-activity rule's TAG targets are resolved: the system tag
@@ -18,7 +18,7 @@ import type { AccountActivityTarget, NotificationKind, RuleParams } from './noti
 export interface ResolvedTarget {
   /** The tag's own display name. */
   name: string
-  /** Accounts currently in the tag — the member set the feed is scoped to. */
+  /** Hydration accounts currently in the tag — the member set the feed is scoped to. */
   members: string[]
   memberCount: number
   icon: string
@@ -47,8 +47,9 @@ export function resolveActivityTarget(viewer: string, target: AccountActivityTar
   const list = getList(target.listId)
   const tag = list?.tags.get(target.tagId)
   if (!list || !tag) return null
+  const { members } = splitMembers(tag.order)
   return {
-    name: tag.name, members: [...tag.order], memberCount: tag.members.size,
+    name: tag.name, members, memberCount: members.length,
     icon: tagDisplayIcon(tag.icon, tag.order), color: tag.color, listName: list.name,
   }
 }

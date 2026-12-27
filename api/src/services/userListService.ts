@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto'
 import type { ClickHouseClient } from '../db/client.ts'
 import { normalizeAddress } from './addressIdentity.ts'
+import { foreignMemberRef, isForeignMember, parseForeignAddress } from './foreignAddress.ts'
 import { UserDataError, profileForAccount } from './userProfileService.ts'
 import { accountIcon } from './omniwatchIdentity.ts'
 // explorerService.ts does not import this module (checked: no import cycle),
@@ -17,8 +18,9 @@ import { resolveDisplayAccountId } from './explorerService.ts'
 import { tagForAccount } from './tagService.ts'
 
 // User tag lists: named collections of tags, each tag holding member
-// accounts. Owned by one account; shareable by invite or publicly;
-// prioritized per viewer. The api process is the single writer —
+// accounts and, by a prefixed id (foreignAddress.ts), addresses on Solana and
+// Sui. Owned by one account; shareable by invite or publicly; prioritized per
+// viewer. The api process is the single writer —
 // these maps ARE the model, ClickHouse is their durability. Every mutation
 // updates memory first, then persists; every row uses the ReplacingMergeTree
 // soft-delete idiom (insert with deleted=1 to remove).
@@ -220,8 +222,9 @@ function checkIcon(icon: string): string {
 // ever fires when the owner left the icon unset, so it never conflicts.
 export function tagDisplayIcon(icon: string, order: string[]): string {
   if (icon) return icon
-  const first = order[0]
+  const first = order.find(id => !isForeignMember(id)) ?? order[0]
   if (!first) return '🏷️'
+  if (isForeignMember(first)) { const ref = foreignMemberRef(first); return ref.emojiUrl || ref.emoji }
   const profile = profileForAccount(first)
   if (profile && profile.avatarVersion > 0) return `/api/explorer/profile-avatar/${first}?v=${profile.avatarVersion}`
   const memberIcon = accountIcon(first)
@@ -364,7 +367,12 @@ function activeSubscriptionCount(accountId: string): number {
 // null for "not visible or missing" so the route can answer both with the same
 // 404 — a private list's tag and an unknown one must be indistinguishable from
 // outside.
-export interface TagContents { name: string; color: string; icon: string; note: string; members: string[] }
+// `members` are the Hydration accounts, the only ones an aggregate can read; `foreign`
+// are the tag's addresses on other chains, which its page only lists.
+export interface TagContents { name: string; color: string; icon: string; note: string; members: string[]; foreign: string[] }
+export function splitMembers(order: string[]): Pick<TagContents, 'members' | 'foreign'> {
+  return { members: order.filter(id => !isForeignMember(id)), foreign: order.filter(isForeignMember) }
+}
 export function visibleTagMembers(viewer: string, listId: string, tagId: string): TagContents | null {
   const list = lists.get(listId)
   if (!list) return null
@@ -373,7 +381,7 @@ export function visibleTagMembers(viewer: string, listId: string, tagId: string)
   if (!isOwner && !isActiveSubscriber) return null
   const tag = list.tags.get(tagId)
   if (!tag) return null
-  return { name: tag.name, color: tag.color, icon: tagDisplayIcon(tag.icon, tag.order), note: tag.note, members: [...tag.order] }
+  return { name: tag.name, color: tag.color, icon: tagDisplayIcon(tag.icon, tag.order), note: tag.note, ...splitMembers(tag.order) }
 }
 
 // The same tag, reached the other way: a PUBLIC list's tag addressed by tag id
@@ -399,7 +407,7 @@ export function publicTagById(tagId: string): (TagContents & { listId: string })
     if (!tag) continue
     return {
       listId: list.listId, name: tag.name, color: tag.color,
-      icon: tagDisplayIcon(tag.icon, tag.order), note: tag.note, members: [...tag.order],
+      icon: tagDisplayIcon(tag.icon, tag.order), note: tag.note, ...splitMembers(tag.order),
     }
   }
   return null
@@ -418,7 +426,7 @@ export function publicListTags(): { listId: string; tagId: string; name: string;
   for (const list of lists.values()) {
     if (list.visibility !== 'public') continue
     for (const tag of list.tags.values()) {
-      out.push({ listId: list.listId, tagId: tag.tagId, name: tag.name, memberCount: tag.order.length })
+      out.push({ listId: list.listId, tagId: tag.tagId, name: tag.name, memberCount: splitMembers(tag.order).members.length })
     }
   }
   return out
@@ -514,7 +522,30 @@ function totalMembershipCount(): number {
   return n
 }
 
+// Which of the 32-byte ids among `texts` are Sui addresses. A Sui address and a raw
+// AccountId32 are written alike, so what is known of the id decides: it is what the list
+// already holds it as, else the Hydration account when it ever held a balance or signed
+// there, or is a runtime account. Being named in an activity does not count, since a
+// transfer to Sui names its recipient. A 20-byte EVM address is never in question.
+async function bareSuiAddresses(texts: string[], list: UserList): Promise<Set<string>> {
+  const open = texts.map(text => ({ text, id: text.trim().toLowerCase() }))
+    .filter(({ id }) => /^0x(?!6d6f646c|7369626c|70617261|45544800)[0-9a-f]{64}$/.test(id) && !list.memberTag.has(id))
+  const accounts = [...new Set(open.map(({ id }) => id).filter(id => !list.memberTag.has(`sui:${id}`)))]
+  const known = new Set(accounts.length ? (await (await client.query({
+    query: `
+      SELECT account_id AS account FROM price_data.account_asset_latest_balances WHERE account_id IN {accounts:Array(String)}
+      UNION DISTINCT
+      SELECT account FROM price_data.extrinsics_by_signer WHERE account IN {accounts:Array(String)}`,
+    query_params: { accounts },
+    format: 'JSONEachRow',
+  })).json<{ account: string }>()).map(r => r.account) : [])
+  return new Set(open.filter(({ id }) => !known.has(id)).map(({ text }) => text))
+}
+
 export async function setTagMembers(owner: string, listId: string, tagId: string, add: string[], remove: string[]): Promise<UserTagDef> {
+  const owned = requireOwned(owner, listId)
+  const sui = await bareSuiAddresses(add, owned)
+  // Read again after the lookup: nothing below waits before memory is changed.
   const list = requireOwned(owner, listId)
   const tag = list.tags.get(tagId)
   if (!tag) throw new UserDataError(404, 'Tag not found')
@@ -527,8 +558,17 @@ export async function setTagMembers(owner: string, listId: string, tagId: string
   // pass the "not already a member" check twice and get pushed into `order`
   // (and persisted with two different positions) for one Set entry — order
   // and membership silently desync until the next full reload.
-  const addIds = [...new Set(add.map(a => { const n = normalizeAddress(a); if (!n) bad.push(a); return n ? resolveDisplayAccountId(n.accountId) : '' }).filter(Boolean))]
-  const removeIds = [...new Set(remove.map(a => { const n = normalizeAddress(a); if (!n) bad.push(a); return n ? resolveDisplayAccountId(n.accountId) : '' }).filter(Boolean))]
+  const memberId = (a: string): string => {
+    const foreign = parseForeignAddress(a)
+    if (foreign) return foreign.id
+    const n = normalizeAddress(a)
+    if (!n) bad.push(a)
+    return n ? resolveDisplayAccountId(n.accountId) : ''
+  }
+  const addIds = [...new Set(add.map(a => memberId(sui.has(a) ? `sui:${a.trim()}` : a)).filter(Boolean))]
+  // A removal names what the tag holds.
+  const heldAsSui = (a: string): boolean => tag.members.has(`sui:${a.trim().toLowerCase()}`) && !tag.members.has(a.trim().toLowerCase())
+  const removeIds = [...new Set(remove.map(a => memberId(heldAsSui(a) ? `sui:${a.trim()}` : a)).filter(Boolean))]
   if (bad.length) throw new UserDataError(400, `Not valid addresses: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? '…' : ''}`)
   const trulyNew = addIds.filter(id => !tag.members.has(id))
   if (tag.members.size + trulyNew.length > LIMITS.membersPerTag) throw new UserDataError(422, `Limited to ${LIMITS.membersPerTag} accounts per tag`)
@@ -728,7 +768,7 @@ export function viewerTaggedAccounts(viewer: string): Set<string> {
   const hit = viewerTaggedCache.get(viewer)
   if (hit && hit.atMutation === mutationCounter) return hit.ids
   const ids = new Set<string>()
-  for (const list of visibleListsFor(viewer)) for (const accountId of list.memberTag.keys()) ids.add(accountId.toLowerCase())
+  for (const list of visibleListsFor(viewer)) for (const accountId of list.memberTag.keys()) if (!isForeignMember(accountId)) ids.add(accountId.toLowerCase())
   viewerTaggedCache.set(viewer, { atMutation: mutationCounter, ids })
   return ids
 }
@@ -744,7 +784,7 @@ export function directoryFoldFor(viewer: string): DirectoryFold | null {
 function computeDirectoryFold(viewer: string): DirectoryFold | null {
   const order = listOrderFor(viewer)
   const candidates = new Set<string>()
-  for (const list of visibleListsFor(viewer)) for (const accountId of list.memberTag.keys()) candidates.add(accountId)
+  for (const list of visibleListsFor(viewer)) for (const accountId of list.memberTag.keys()) if (!isForeignMember(accountId)) candidates.add(accountId)
   if (!candidates.size) return null
   if (candidates.size > MAX_DIRECTORY_FOLD_PAIRS) return null
 
@@ -761,7 +801,7 @@ function computeDirectoryFold(viewer: string): DirectoryFold | null {
     if (!list) continue
     for (const tag of list.tags.values()) {
       for (const accountId of tag.order) {
-        if (claimed.has(accountId)) continue
+        if (claimed.has(accountId) || isForeignMember(accountId)) continue
         // The tag's FULL member count, not how many of its members are
         // candidates here — the pill shows the whole tag, not this slice.
         winner.set(accountId, { tagId: tag.tagId, listId, name: tag.name, color: tag.color, icon: tagDisplayIcon(tag.icon, tag.order), memberCount: tag.members.size })

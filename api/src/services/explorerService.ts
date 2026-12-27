@@ -54,6 +54,7 @@ import { locateVenuePage, poolVenueForScope, venueKeysUnionSql, venueLiquidityEv
 import { identityForAccount, searchIdentitiesByDisplay, type AccountIdentity } from './identityService.ts'
 import { normalizeAddress, hydrationAddress, polkadotAddress, reservedH160AccountId, evmAddressOfAccount, type NormalizedAddress } from './addressIdentity.ts'
 import { accountIcon, emojisMatchingName, emojiNameFor, parseSuffixEmojiQuery } from './omniwatchIdentity.ts'
+import { foreignMemberId } from './foreignAddress.ts'
 import { encodeAddress, base58Encode } from '@polkadot/util-crypto'
 import { hexToU8a } from '@polkadot/util'
 import { proxyInfoFor, multisigCompositionFor, multisigMembershipsFor, pendingMultisigOps, threshold1OpsFor, type ProxyRelation, type PendingMultisigOp } from './proxyMultisigService.ts'
@@ -13544,6 +13545,8 @@ export interface ActivityRow {
     tag?: { id: string; name: string; color: string; icon: string; memberCount?: number } | null
     identity?: { display: string; verified: boolean } | null
     profile?: { name: string; avatarVersion: number } | null
+    // On Solana and Sui: the id a user tag holds this address under (foreignAddress.ts).
+    tagKey?: string
     // A far end the chain names no address for, said in words instead (a Zcash
     // deposit spent from a shielded balance: "shielded sender"). Shown in place of
     // the address; `address` keeps a plain stand-in for readers that predate it.
@@ -16877,8 +16880,11 @@ export function externalChainRef(journeyChain: string, account: string, formatte
       // Encoded here only when the address is not already in the chain's own encoding.
       let address = formatted || h
       if (!formatted) { try { address = base58Encode(hexToU8a(h)) } catch { /* keep hex */ } }
-      acct = remoteAccountRef('AccountId32', h, resolveDisplayAccountId(h), address,
-        `https://orbmarkets.io/address/${encodeURIComponent(address)}`)
+      acct = {
+        ...remoteAccountRef('AccountId32', h, resolveDisplayAccountId(h), address,
+          `https://orbmarkets.io/address/${encodeURIComponent(address)}`),
+        tagKey: foreignMemberId('solana', h),
+      }
     }
     return { chain: 'Solana', paraId: null, account: acct }
   }
@@ -16894,7 +16900,7 @@ export function externalChainRef(journeyChain: string, account: string, formatte
   }
   // A Sui address is its 32 bytes in hex, with no encoding of its own.
   if (consensus === 'sui' && h?.length === 66) {
-    return { chain: 'Sui', paraId: null, account: remoteAccountRef('AccountId32', h, resolveDisplayAccountId(h), h, `https://suiscan.xyz/mainnet/account/${h}`) }
+    return { chain: 'Sui', paraId: null, account: { ...remoteAccountRef('AccountId32', h, resolveDisplayAccountId(h), h, `https://suiscan.xyz/mainnet/account/${h}`), tagKey: foreignMemberId('sui', h) } }
   }
   // Chains with no account model here still name their end of the journey; the
   // formatted address is shown without a link rather than being dropped.

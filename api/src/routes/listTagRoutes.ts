@@ -4,7 +4,7 @@ import {
   getListTagDetail, getListTagHistoryWindow, getListTagLiquidityHistory, getListTagVolumeHistory, getListTagActivity, getListTagExtrinsics, getListTagEvents,
   getListTagVotes, getListTagRevenueBreakdown, getListTagUserRevenue, USER_REVENUE_RANGES, getListTagVotesByReferendum, getListTagTabCounts,
   getListTagListTotal, getListTagValueEvents, membershipFingerprint,
-  type ValueListFilters,
+  type TagDetail, type ValueListFilters,
 } from '../services/explorerService.ts'
 import {
   limitParam, offsetParam, badOffset, textParam, activityTypeParam,
@@ -13,6 +13,7 @@ import {
   accountSortParam, historyWindowSchema, optionalHistoryWindow, orderHistoryQuery, overviewListQueries,
 } from './explorer.ts'
 import { buildScopeOverview, overviewComplete } from '../services/scopeOverview.ts'
+import { foreignMemberRef } from '../services/foreignAddress.ts'
 import { getMembersGovernance } from '../services/governanceRead.ts'
 import { convictionSnapshotReady } from '../services/convictionState.ts'
 import { getListTagLiquidityRewards, getListTagOrderHistory, getListTagPositionsPresence } from '../services/positionsPresence.ts'
@@ -24,7 +25,7 @@ import { getListTagLiquidityRewards, getListTagOrderHistory, getListTagPositions
 export interface ResolvedListTag {
   listId: string
   tagId: string
-  tag: { name: string; color: string; icon: string; note: string; members: string[] }
+  tag: { name: string; color: string; icon: string; note: string; members: string[]; foreign?: string[] }
 }
 
 // The two ways the same seventeen reads are served. A list tag's aggregate view is
@@ -94,6 +95,12 @@ export function membershipSettler(settleMs: number, now: () => number = () => Da
   }
 }
 
+const foreignOnlyDetail = (tagId: string, tag: ResolvedListTag['tag']): TagDetail => ({
+  tagId, name: tag.name, color: tag.color, icon: tag.icon, note: tag.note, members: [],
+  balances: [], topAssets: [], portfolioUsd: 0, userRevenueUsd: null, moneyMarket: [],
+  portfolioSeries: [], portfolioSeriesExHdx: [], portfolioDates: [], portfolioBlocks: [], balanceHistory: [],
+})
+
 // A list tag's own combined portfolio/activity page — the same shape as the
 // system /explorer/tag/:id routes, over a user list's tag instead.
 export function listTagReadRoutes(fastify: FastifyInstance, surface: ListTagReadSurface): void {
@@ -113,8 +120,10 @@ export function listTagReadRoutes(fastify: FastifyInstance, surface: ListTagRead
     const { listId, tagId, tag } = resolved
     const summary = (req.query as { summary?: string })?.summary === '1'
     const detail = await getListTagDetail(listId, { tagId, name: tag.name, color: tag.color, icon: tag.icon, note: tag.note }, tag.members, { summary })
-    if (!detail) return reply.status(404).send({ error: 'Tag not found' })
-    return detail
+    // A tag of nothing but addresses on other chains has no portfolio here, only its addresses.
+    const foreign = tag.foreign ?? []
+    if (!detail && !foreign.length) return reply.status(404).send({ error: 'Tag not found' })
+    return { ...(detail ?? foreignOnlyDetail(tagId, tag)), foreignMembers: foreign.map(foreignMemberRef) }
   })
 
   // Chart-zoom refinement over the list tag's member set (block window).

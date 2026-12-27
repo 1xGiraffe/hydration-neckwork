@@ -27,6 +27,7 @@ import {
   listSummary, LIMITS, type ListSummary, type UserList,
   viewerTaggedAccounts,
 } from '../services/userListService.ts'
+import { foreignMemberRef, isForeignMember } from '../services/foreignAddress.ts'
 import {
   limitParam, offsetParam, badOffset, textParam, valueFilters, activityTypeParam,
   dateParam, activityOffsetParam, boundedActivityOffset,
@@ -122,6 +123,7 @@ export function listDetailResponse(list: UserList, viewer: string | null) {
     shares: isOwner ? sharesFor(list.listId).map(s => ({ account: accountRef(s.accountId), status: s.status })) : undefined,
   }
 }
+const memberRef = (id: string) => isForeignMember(id) ? foreignMemberRef(id) : accountRef(id)
 // A single tag, serialized the same way whether it comes back from create,
 // update, a members write, or a reorder — members as display accountRefs in
 // display order, like a detail tag. Ships TWO icon fields, deliberately not
@@ -137,7 +139,7 @@ export function listDetailResponse(list: UserList, viewer: string | null) {
 function tagRef(t: { tagId: string; name: string; color: string; icon: string; note: string; order: string[] }) {
   return {
     tagId: t.tagId, name: t.name, color: t.color, icon: t.icon, displayIcon: tagDisplayIcon(t.icon, t.order),
-    note: t.note, members: t.order.map(accountRef),
+    note: t.note, members: t.order.map(memberRef),
   }
 }
 function compareTagRefsByName(a: { name: string; tagId: string }, b: { name: string; tagId: string }): number {

@@ -14,6 +14,11 @@ export interface FakeClient extends ClickHouseClient {
    * null to make the watermark unreadable.
    */
   sourceHead?: number | null
+  /**
+   * Raw 32-byte keys that ever held a balance or signed on Hydration, as a tag's
+   * additions look them up. Unset, every key is one: fixtures write accounts that way.
+   */
+  hydrationKeys?: string[]
 }
 
 // The evaluator's watermark query, verbatim: other `max(block_height) AS head`
@@ -38,8 +43,12 @@ export function fakeClient(rowsByTable: Record<string, Record<string, unknown>[]
   const fake = {
     inserts,
     sourceHead: undefined as number | null | undefined,
-    query: async ({ query }: { query: string }) => ({
+    hydrationKeys: undefined as string[] | undefined,
+    query: async ({ query, query_params }: { query: string; query_params?: { accounts?: string[] } }) => ({
       json: async () => {
+        if (query.includes('UNION DISTINCT') && query.includes('extrinsics_by_signer')) {
+          return (query_params?.accounts ?? []).filter(a => fake.hydrationKeys?.includes(a) ?? true).map(account => ({ account }))
+        }
         if (query.trim() === SOURCE_WATERMARK_SQL) {
           const head = fake.sourceHead === undefined ? ingestionHead() : fake.sourceHead
           return head == null ? [] : [{ head }]

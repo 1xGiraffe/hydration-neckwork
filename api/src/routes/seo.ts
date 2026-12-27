@@ -873,7 +873,7 @@ export function pageMeta(path: string): PageMeta {
     const listTag = system ? null : publicTagById(a)
     const tag = system ?? listTag
     if (tag) {
-      const count = tag.members.length
+      const count = tag.members.length + (listTag?.foreign.length ?? 0)
       const note = 'note' in tag && tag.note ? tag.note : null
       const accounts = `${num(count)} ${count === 1 ? 'account' : 'accounts'}`
       return {
@@ -881,7 +881,7 @@ export function pageMeta(path: string): PageMeta {
         heading: tag.name,
         share: { title: `${tag.name} · ${accounts}` },
         facts: [['Tag', tag.name], ['Accounts', num(count)], ...(note ? [['Note', note] as [string, string]] : [])],
-        description: noted(note, `${tag.name} on Hydration — ${accounts}, ${count === 1 ? 'with its' : 'their combined'} value over time, holdings, trading volume, activity and governance votes.`),
+        description: noted(note, !tag.members.length ? `${tag.name} — ${accounts} on other chains.` : `${tag.name} on Hydration — ${accounts}, ${count === 1 ? 'with its' : 'their combined'} value over time, holdings, trading volume, activity and governance votes.`),
         crumbs: [CRUMB_HOME, ['Tags', '/tags']],
       }
     }
