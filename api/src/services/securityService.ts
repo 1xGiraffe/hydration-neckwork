@@ -8,7 +8,7 @@ import { HUB_ASSET_ID } from './lpMath.ts'
 import { nodeFetch } from './nodeGate.ts'
 import { substrateStorageBatch, substrateAllKeys, SUBSTRATE_RPC_URL } from './substrateRpc.ts'
 import { loadPinnedBlock } from './pinnedBlock.ts'
-import { cachedSwr } from './cache.ts'
+import { cacheRefresh, cachedSwr } from './cache.ts'
 import { RareEventLedger, type RareEventRow } from './rareEventLedger.ts'
 import { MS_PER_DAY, nominalBlockMsMismatch, resolveParaBlockTime, type BlockTimeSource, type ResolvedBlockTime } from './blockTime.ts'
 import { runtimeCircuitBreakerDefaults } from './runtimeConstants.ts'
@@ -368,8 +368,9 @@ export function withdrawLimitChainState(): WithdrawLimitChainState | null {
 // registry one on the 60 s chain-state refresh as well; on raw_events the
 // event-name index still left 6.3M rows / 700 MiB and 3.9M / 190 MiB per read.
 export interface RegistryEventRow extends RegistryLimitRow { event_index: number }
+const REGISTRY_LIMIT_EVENTS = ['AssetRegistry.Registered', 'AssetRegistry.Updated']
 const registryLimitLedger = new RareEventLedger<RegistryEventRow>({
-  eventNames: ['AssetRegistry.Registered', 'AssetRegistry.Updated'],
+  eventNames: REGISTRY_LIMIT_EVENTS,
   columnsSql: `block_height, block_timestamp, extrinsic_index, event_index,
                JSONExtractInt(args_json, 'assetId') AS asset_id,
                JSONExtractString(args_json, 'xcmRateLimit') AS xcm_rate_limit`,
@@ -412,24 +413,38 @@ const LIMIT_LEDGER_COLUMNS = 'block_height, block_timestamp, event_name, args_js
 const ledger = <T extends RareEventRow>(eventNames: string[], columnsSql = LIMIT_LEDGER_COLUMNS) =>
   new RareEventLedger<T>({ eventNames, columnsSql, head: async () => (await queryHead()).block_height, client: () => client })
 
-const lockdownLedger = ledger<LimitLedgerRow>(['CircuitBreaker.AssetLockdown', 'CircuitBreaker.AssetLockdownRemoved'])
+const LOCKDOWN_EVENTS = ['CircuitBreaker.AssetLockdown', 'CircuitBreaker.AssetLockdownRemoved']
+const lockdownLedger = ledger<LimitLedgerRow>(LOCKDOWN_EVENTS)
 const depositReleaseLedger = ledger<RareEventRow>(['CircuitBreaker.DepositReleased'], 'block_height, event_index')
-const limitEventLedger = ledger<LimitLedgerRow>([
+const LIMIT_EVENTS = [
   'CircuitBreaker.TradeVolumeLimitChanged', 'CircuitBreaker.AddLiquidityLimitChanged',
   'CircuitBreaker.RemoveLiquidityLimitChanged', 'CircuitBreaker.WithdrawLimitConfigUpdated',
   'CircuitBreaker.WithdrawLockdownTriggered', 'CircuitBreaker.WithdrawLockdownLifted',
   'CircuitBreaker.WithdrawLockdownReset', 'CircuitBreaker.EgressAccountsAdded',
   'CircuitBreaker.EgressAccountsRemoved', 'CircuitBreaker.AssetCategoryUpdated',
-])
+]
+const limitEventLedger = ledger<LimitLedgerRow>(LIMIT_EVENTS)
+const PAUSE_EVENTS = ['TransactionPause.TransactionPaused', 'TransactionPause.TransactionUnpaused']
 const pauseLedger = ledger<PauseLedgerRow>(
-  ['TransactionPause.TransactionPaused', 'TransactionPause.TransactionUnpaused'],
+  PAUSE_EVENTS,
   `${LIMIT_LEDGER_COLUMNS},
    JSONExtractString(args_json, 'palletNameBytes') AS pallet_hex,
    JSONExtractString(args_json, 'functionNameBytes') AS call_hex`,
 )
 // ONE ledger for both tradability surfaces: the stableswap set is a subset of
 // this family, so reading it twice read the same rows twice.
-const tradabilityLedger = ledger<LimitLedgerRow>(['Omnipool.TradableStateUpdated', 'Stableswap.TradableStateUpdated'])
+const TRADABILITY_EVENTS = ['Omnipool.TradableStateUpdated', 'Stableswap.TradableStateUpdated']
+const tradabilityLedger = ledger<LimitLedgerRow>(TRADABILITY_EVENTS)
+
+/** The chain events a row of the security timeline is made from. */
+export const TIMELINE_EVENTS: ReadonlySet<string> = new Set<string>([
+  ...REGISTRY_LIMIT_EVENTS, ...LOCKDOWN_EVENTS, ...LIMIT_EVENTS, ...PAUSE_EVENTS, ...TRADABILITY_EVENTS, ...DEMOCRACY_EVENTS,
+])
+/** And the bridge managers' logs (queryWormholeManagerEvents), by first topic. */
+export const TIMELINE_LOG_TOPICS: ReadonlySet<string> = new Set<string>([
+  TOPIC.paused, TOPIC.notPaused, TOPIC.outboundLimitUpdated, TOPIC.inboundLimitUpdated,
+  TOPIC.outboundTransferQueued, TOPIC.inboundTransferQueued,
+])
 
 // Every asset that currently declares an `xcm_rate_limit`, reconstructed from the
 // registry's own events: `Registered`/`Updated` both carry the asset's full state,
@@ -938,8 +953,25 @@ export interface MemberRow { block_height: number; args_json: string }
 const hexToUtf8 = (hex: string): string => Buffer.from(hex.replace(/^0x/, ''), 'hex').toString('utf8')
 
 export async function getSecurityDashboard(): Promise<SecurityDashboard> {
-  return cachedSwr('explorer:security', 20_000, 120_000, buildSecurityDashboard, snapshotGeneration)
+  return cachedSwr(DASHBOARD_KEY, DASHBOARD_FRESH_MS, DASHBOARD_STALE_MS, buildSecurityDashboard, snapshotGeneration)
 }
+const DASHBOARD_KEY = 'explorer:security'
+const DASHBOARD_FRESH_MS = 20_000
+const DASHBOARD_STALE_MS = 120_000
+
+/**
+ * The timeline as it stands once every row up to `block` is in it: the dashboard is rebuilt,
+ * for its readers too. A rebuild that was already running may have read its rows before the
+ * block landed; one that did is followed by another.
+ */
+export async function securityTimelineThrough(block: number): Promise<SafetyEvent[]> {
+  const rebuild = () => cacheRefresh(DASHBOARD_KEY, DASHBOARD_FRESH_MS, DASHBOARD_STALE_MS, buildSecurityDashboard, snapshotGeneration)
+  let dashboard = await rebuild()
+  if ((rowsReadThrough.get(dashboard) ?? 0) < block) dashboard = await rebuild()
+  return dashboard.timeline
+}
+// The newest block whose rows were all visible before each built dashboard read any.
+const rowsReadThrough = new WeakMap<SecurityDashboard, number>()
 
 // The Technical Committee alone, for pages that show its members without the rest of
 // the dashboard (the governance hub's committee tab): the same member set and
@@ -1004,7 +1036,7 @@ async function buildSecurityDashboard(): Promise<SecurityDashboard> {
   const lockTimes = await resolveLockTimes(lockdownRows, { height: head.block_height, timestamp: head.block_timestamp }, reachedHeight)
   const lockdowns = pairLockdowns(lockdownRows, { height: reachedHeight, timestamps: lockTimes.actual })
 
-  return {
+  const dashboard: SecurityDashboard = {
     head: { blockHeight: head.block_height, blockTimestamp: head.block_timestamp },
     chainAsOf: snap ? new Date(snap.takenAt).toISOString() : null,
     chainBlock: snap?.headBlock ?? null,
@@ -1032,6 +1064,8 @@ async function buildSecurityDashboard(): Promise<SecurityDashboard> {
     },
     wormhole,
   }
+  rowsReadThrough.set(dashboard, eventsHead)
+  return dashboard
 }
 
 // queries
@@ -1100,17 +1134,13 @@ export interface WormholeManagerEventRow {
 async function queryWormholeManagerEvents(): Promise<WormholeManagerEventRow[]> {
   const managers = getWormholeManagers()
   if (!managers.length) return []
-  const topics = [
-    TOPIC.paused, TOPIC.notPaused, TOPIC.outboundLimitUpdated, TOPIC.inboundLimitUpdated,
-    TOPIC.outboundTransferQueued, TOPIC.inboundTransferQueued,
-  ]
   const quoted = (values: readonly string[]) => values.map(v => `'${v.replace(/'/g, '')}'`).join(',')
   const res = await client.query({
     query: `SELECT block_height, block_timestamp, extrinsic_index, event_index,
                    lower(contract_address) AS contract, topics, data
             FROM price_data.raw_evm_logs
             WHERE lower(contract_address) IN (${quoted(managers.map(m => m.manager))})
-              AND topic0 IN (${quoted(topics)})
+              AND topic0 IN (${quoted([...TIMELINE_LOG_TOPICS])})
             ORDER BY block_height, event_index
             LIMIT 1 BY block_height, event_index`,
     format: 'JSONEachRow',

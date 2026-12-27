@@ -11,8 +11,8 @@ import {
   type AccountRef, type ActivityPageOptions, type ActivityRow,
   type ActivityScope, type SettleBudget,
 } from '../services/explorerService.ts'
-import { capChangesInWindow, capIsFull, moneyMarketCapStates, tokenAmount, type CapChange, type ReserveCapState } from '../services/moneyMarketCaps.ts'
-import { getSecurityDashboard, type SafetyEvent } from '../services/securityService.ts'
+import { CAP_CHANGE_TOPICS, capChangesInWindow, capIsFull, moneyMarketCapStates, tokenAmount, type CapChange, type ReserveCapState } from '../services/moneyMarketCaps.ts'
+import { getSecurityDashboard, securityTimelineThrough, TIMELINE_EVENTS, TIMELINE_LOG_TOPICS, type SafetyEvent } from '../services/securityService.ts'
 import { isGenericReferendumTitle, referendumTitleFor } from '../services/referendumTitleService.ts'
 import { enactmentOutcomeFrom, referendumEnactmentTaskId } from '../services/governanceService.ts'
 import { tagMapFor } from '../services/userListService.ts'
@@ -38,6 +38,7 @@ import {
   type RenderAccount, type RenderInput, type RenderPart, type RenderedNotification,
 } from './render.ts'
 import { bilActionSlug } from '../services/bil.ts'
+import { holdsActivity, holdsAny, readBlockContents, type BlockContents } from './blockContents.ts'
 import {
   FORUM_KINDS, forumLaneStatus, persistForumLane, renderForumMatch, resetForumLaneForTests, runForumLane,
   type ForumLaneOutcome, type ForumMatchPayload,
@@ -66,8 +67,8 @@ import { asJob } from '../services/runningJobs.ts'
 //     just past its threshold produces one notification, not one every 30
 //     seconds.
 //
-// Between ticks a short HEAD PASS matches the watched accounts against each final block as
-// soon as its rows are readable (runHeadPass), so their alerts do not wait for the tick.
+// Between ticks a short HEAD PASS matches each final block as soon as its rows are readable
+// (runHeadPass), so what a row lane finds there does not wait for the tick.
 //
 // All I/O lives in the loop below; every matching decision is a pure function
 // over already-fetched rows, which is what the tests exercise.
@@ -1664,10 +1665,10 @@ let client: ClickHouseClient | null = null
 let timer: ReturnType<typeof setInterval> | null = null
 let inFlight = false
 // The head pass that is running (see runHeadPass), whether another was asked for while it
-// or a tick ran, and the newest block one has read.
+// or a tick ran, and the newest block one has read for each kind.
 let headPass: Promise<void> | null = null
 let headPassWanted = false
-let headPassedTo = 0
+const headPassedTo = new Map<RowLaneKind, number>()
 // Whether a tick has run to its end: until one has, the blocks since the last run are the
 // ticks' to catch up on, and no pass runs.
 let caughtUp = false
@@ -1892,7 +1893,7 @@ export function resetEvaluatorForTests(): void {
   client = null
   inFlight = false
   headPass = null
-  headPassedTo = 0
+  headPassedTo.clear()
   caughtUp = false
   unfinishedTicks.clear()
   tick = 0
@@ -2024,18 +2025,21 @@ export async function runEvaluatorTick(): Promise<void> {
   }
 }
 
-// The watched accounts' alerts, as soon as a final block's rows are all readable: a pass
-// over the blocks no pass or tick has matched yet, each time the filed head moves.
+// The row lanes' alerts, as soon as a final block's rows are all readable: a pass over the
+// blocks no pass or tick has matched yet, each time the filed head moves. The watched
+// accounts come first; the other kinds follow, each over its own new blocks and only when
+// those can hold a row of it (passLanes).
 //
-// It only ever brings an alert forward. It moves no cursor, no rotation and no lane health:
-// the next tick matches the same blocks again, with the ones before them, and what was
-// delivered here is dropped there by the notification's id, as every row the ticks'
-// overlapping windows match twice is. So whatever a pass does not reach (more accounts than
-// one budget, a failed read, a block a page is not whole for, a row that lands late) is
-// delivered by the tick.
+// It only ever brings an alert forward. It moves no cursor, no rotation, no lane health and
+// keeps no lane state: the next tick matches the same blocks again, with the ones before
+// them, and what was delivered here is dropped there by the notification's id, as every row
+// the ticks' overlapping windows match twice is. So whatever a pass does not reach (more
+// groups than one budget, a failed read, a block a page is not whole for, a row that lands
+// late) is delivered by the tick.
 //
 // It never runs beside a tick or another pass, nor before the first tick has run: asked for
-// meanwhile, it runs once after.
+// meanwhile, it runs once after. A tick or a newer block that waits for it waits for no more
+// than the lane under way.
 function wantHeadPass(): void {
   headPassWanted = true
   if (!caughtUp || inFlight || headPass) return
@@ -2047,35 +2051,115 @@ function wantHeadPass(): void {
 }
 
 async function runHeadPass(): Promise<void> {
-  try {
-    const rules = activeRulesByKind('account-activity')
-    const cursor = cursorFor('account-activity')
-    // Without a cursor there is no news yet: the first tick seeds it.
-    if (!rules.length || cursor == null) return
-    const { window } = resolveWindow(Math.max(cursor, headPassedTo), swapsFiledHead())
-    if (window.to <= window.from) return
-    // The pages are keyed by the head they know; this one is under the checkpoint.
-    publishIndexedRawHead(window.to)
-    const groups = accountActivityGroups(rules)
-    const above = await activityScopesAbove(activityGroupScopes(groups), window.from)
-    const due = [...groups.keys()].filter(key => above.has(key)).sort().slice(0, SOURCE_FETCH_CAP)
-    const bounds = due.length ? await windowDayBounds(window) : null
-    const matches: RuleMatch[] = []
-    const settle = { leftMs: SETTLE_BUDGET_MS }
-    for (const key of due) {
-      counters.sourceFetches++
-      try {
-        matches.push(...(await accountGroupMatches(groups.get(key)!, window, bounds, settle)).matches)
-      } catch (err) {
-        counters.errors++
-        console.error(`[notifications] head pass: a source group failed and is left to the tick (group #${groupDigest('account-activity', key)}): ${describeError(err)}`)
-      }
+  const head = swapsFiledHead()
+  for (const part of [passAccounts, passLanes]) {
+    try {
+      if (!passIsWaitedFor()) await part(head)
+    } catch (err) {
+      counters.errors++
+      console.error(`[notifications] head pass failed: ${describeError(err)}`)
     }
-    if (await dispatch(matches)) headPassedTo = window.to
-  } catch (err) {
-    counters.errors++
-    console.error(`[notifications] head pass failed: ${describeError(err)}`)
   }
+}
+
+const passIsWaitedFor = (): boolean => inFlight || headPassWanted
+
+/** A kind's blocks no tick and no pass has matched; null when there are none or, without a cursor, no news yet. */
+function passWindow(kind: RowLaneKind, to: number): BlockWindow | null {
+  const cursor = cursorFor(kind)
+  if (cursor == null) return null
+  const { window } = resolveWindow(Math.max(cursor, headPassedTo.get(kind) ?? 0), to)
+  return window.to > window.from ? window : null
+}
+
+async function passAccounts(head: number): Promise<void> {
+  const rules = activeRulesByKind('account-activity')
+  const window = rules.length ? passWindow('account-activity', head) : null
+  if (!window) return
+  // The pages are keyed by the head they know; this one is under the checkpoint.
+  publishIndexedRawHead(window.to)
+  const groups = accountActivityGroups(rules)
+  const above = await activityScopesAbove(activityGroupScopes(groups), window.from)
+  const due = new Map([...groups].filter(([key]) => above.has(key)))
+  const bounds = due.size ? await windowDayBounds(window) : null
+  const settle = { leftMs: SETTLE_BUDGET_MS }
+  const { matches } = await passGroups('account-activity', due, async group => (await accountGroupMatches(group, window, bounds, settle)).matches)
+  if (await dispatch(matches)) headPassedTo.set('account-activity', window.to)
+}
+
+// The kinds a pass matches after the watched accounts. The two governance kinds are the
+// tick's alone: they fire on a level or a block known in advance, not on a row.
+const PASS_LANES: readonly RowLaneKind[] = [
+  'safety', 'tc-motion', 'referendum', 'event', 'extrinsic', 'mm-cap', 'liquidation', 'large-trade', 'large-transfer', 'protocol-revenue',
+]
+
+// Whether blocks with these contents can hold a row of the kind. An extrinsic rule on a
+// block's own inherents is the one thing this leaves to the tick.
+function canHoldRow(kind: RowLaneKind, rules: NotificationRule[], contents: BlockContents): boolean {
+  switch (kind) {
+    case 'safety': return holdsAny(contents.events, TIMELINE_EVENTS) || holdsAny(contents.topics, TIMELINE_LOG_TOPICS)
+    case 'tc-motion': return holdsAny(contents.events, TC_MOTION_EVENT_NAMES)
+    case 'referendum': return holdsAny(contents.events, REFERENDUM_EVENT_NAMES)
+    case 'event': {
+      const sections = new Set(sectionsOf(rules))
+      return [...contents.events].some(name => sections.has(name.split('.')[0].toLowerCase()))
+    }
+    case 'mm-cap': return holdsAny(contents.topics, CAP_CHANGE_TOPICS)
+    default: return holdsActivity(contents)
+  }
+}
+
+async function passLanes(head: number): Promise<void> {
+  if (!client) return
+  const lanes = PASS_LANES.flatMap(kind => {
+    const rules = activeRulesByKind(kind)
+    const window = rules.length ? passWindow(kind, head) : null
+    return window ? [{ kind, rules, window }] : []
+  })
+  if (!lanes.length) return
+  const contents = await readBlockContents(client, { from: Math.min(...lanes.map(l => l.window.from)), to: head })
+  publishIndexedRawHead(contents.to)
+  for (const { kind, rules, window } of lanes) {
+    if (passIsWaitedFor()) return
+    // Nothing is matched above the blocks whose rows are visible.
+    const to = Math.min(window.to, contents.to)
+    if (to <= window.from) continue
+    if (!canHoldRow(kind, rules, contents)) { headPassedTo.set(kind, to); continue }
+    // A lane that fails is the tick's to deliver, and holds back no other.
+    try {
+      const matches = await withQueryLogComment(`notifications:head:${kind}`, () => passMatches(kind, rules, { from: window.from, to }))
+      if (await dispatch(matches)) headPassedTo.set(kind, to)
+    } catch (err) {
+      counters.errors++
+      console.error(`[notifications] head pass: ${kind} failed and is left to the tick: ${describeError(err)}`)
+    }
+  }
+}
+
+async function passMatches(kind: RowLaneKind, rules: NotificationRule[], window: BlockWindow): Promise<RuleMatch[]> {
+  if (kind === 'safety') return evaluateSafety(liveSafetyEvents(await securityTimelineThrough(window.to), window.to), rules, window)
+  // A lane's commit is left alone: the tick resolves the same rows again and keeps the outcome.
+  return (await rowLaneMatches(kind, rules, window, window, { left: SOURCE_FETCH_CAP, pass: true })).matches
+}
+
+// A pass's own visit of source groups: each once, as many as one budget reaches, without the
+// rotation and the coverage the ticks keep. A group that cannot be read is left to the tick.
+async function passGroups(
+  kind: RowLaneKind, groups: ReadonlyMap<string, NotificationRule[]>, run: (group: NotificationRule[]) => Promise<RuleMatch[]>,
+): Promise<{ matches: RuleMatch[]; groups: GroupVisit }> {
+  const all = [...groups.keys()].sort()
+  const matches: RuleMatch[] = [], visited: string[] = []
+  for (const key of all.slice(0, SOURCE_FETCH_CAP)) {
+    counters.sourceFetches++
+    try {
+      matches.push(...await run(groups.get(key)!))
+      visited.push(key)
+    } catch (err) {
+      counters.errors++
+      console.error(`[notifications] head pass: a source group failed and is left to the tick (group #${groupDigest(kind, key)}): ${describeError(err)}`)
+    }
+  }
+  return { matches, groups: { all, visited } }
 }
 
 // Every read a lane starts — its feed fetches and the cache fills they trigger included —
@@ -2144,8 +2228,8 @@ function laneCursor(lane: LaneOutcome, sourceHead: number | null): number {
   return groupsCoveredTo(seen, lane.groups, covered, cursors.get(lane.kind) ?? lane.window.from)
 }
 
-/** Activity source fetches this kind has left this tick. */
-interface FetchBudget { left: number }
+/** Activity source fetches this kind has left this tick, or in this head pass (`pass`). */
+interface FetchBudget { left: number; pass?: true }
 
 // A kind's lane: seed if it has no cursor yet, otherwise window and match.
 // Returns null when there is nothing to advance (seeded, or an empty window).
@@ -2174,43 +2258,46 @@ async function runKindLane(kind: RowLaneKind, rules: NotificationRule[], head: n
       const { matches, groups } = await accountActivityMatches(rules, recheckWindow(window), { left: SOURCE_FETCH_CAP })
       return { kind, matches, window, groups }
     }
+    case 'gov-unvoted':
+    case 'gov-unlockable':
+      return governanceLane(kind, rules, window, sourceHead)
+    default:
+      return { kind, ...await rowLaneMatches(kind, rules, window, recheckWindow(window), { left: SOURCE_FETCH_CAP }), window }
+  }
+}
+
+// What a kind's rows in the window match. `reread` is the window of the lanes whose source
+// can show a row late (recheckWindow); a head pass, which leaves those to the tick, hands in
+// the window itself.
+async function rowLaneMatches(
+  kind: RowLaneKind, rules: NotificationRule[], window: BlockWindow, reread: BlockWindow, budget: FetchBudget,
+): Promise<Pick<LaneOutcome, 'matches' | 'groups' | 'commit'>> {
+  switch (kind) {
     case 'large-trade':
     case 'large-transfer': {
       const feedType = kind === 'large-trade' ? 'trade' : 'transfer'
-      const { matches, groups } = await largeValueMatches(kind, feedType, rules, recheckWindow(window), { left: SOURCE_FETCH_CAP })
+      const { matches, groups } = await largeValueMatches(kind, feedType, rules, reread, budget)
       // A large-trade rule also watches DCA STARTS: a standing order pushing this
       // much per hour is the same event to a subscriber as one big swap. Only the
       // trade kind has schedules to watch; they are queried over the whole window
       // every tick, so a cursor the groups hold back re-reads them harmlessly
       // rather than stepping over them.
       const dca = kind === 'large-trade' ? await dcaStartMatches(rules, window) : []
-      return { kind, matches: [...matches, ...dca], window, groups }
+      return { matches: [...matches, ...dca], groups }
     }
-    case 'protocol-revenue':
-    case 'liquidation': {
-      const { matches, groups } = kind === 'protocol-revenue'
-        ? await protocolRevenueMatches(rules, recheckWindow(window), { left: SOURCE_FETCH_CAP })
-        : await liquidationMatches(rules, recheckWindow(window), { left: SOURCE_FETCH_CAP })
-      return { kind, matches, window, groups }
-    }
-    case 'referendum':
-      return { kind, ...await referendumMatches(rules, window), window }
-    case 'tc-motion':
-      return { kind, matches: evaluateTcMotion(await queryWindowTcMotions(window), rules, window), window }
-    case 'event':
-      return { kind, matches: evaluateEvents(await queryWindowEvents(rules, window), rules, window), window }
+    case 'protocol-revenue': return protocolRevenueMatches(rules, reread, budget)
+    case 'liquidation': return liquidationMatches(rules, reread, budget)
+    case 'referendum': return referendumMatches(rules, window)
+    case 'tc-motion': return { matches: evaluateTcMotion(await queryWindowTcMotions(window), rules, window) }
+    case 'event': return { matches: evaluateEvents(await queryWindowEvents(rules, window), rules, window) }
     case 'mm-cap':
       // The cap CHANGES, as rows. The kind's full/open flips are current state
       // and run on the snapshot rhythm (mmCapMatches); the two never describe the
       // same thing, so nothing arrives twice. Re-read a little below the cursor:
       // the log tables are not ordered against the head watermark, and a row seen
       // twice is dropped by its identity.
-      return { kind, matches: await mmCapChangeMatches(rules, recheckWindow(window)), window }
-    case 'gov-unvoted':
-    case 'gov-unlockable':
-      return governanceLane(kind, rules, window, sourceHead)
-    default:
-      return { kind, matches: evaluateExtrinsics(await queryWindowExtrinsics(rules, window), rules, window), window }
+      return { matches: await mmCapChangeMatches(rules, reread) }
+    default: return { matches: evaluateExtrinsics(await queryWindowExtrinsics(rules, window), rules, window) }
   }
 }
 
@@ -2347,7 +2434,7 @@ async function protocolRevenueMatches(
   // No server-side revenue filter exists, so every rule reads the SAME page whatever
   // its floor — one group, one fetch, floors applied per rule in the evaluator.
   const groups = groupRules(rules, () => 'all')
-  const floor = await windowBlockFloor(window)
+  const floor = await windowBlockFloor(window, budget)
   return visitGroups('protocol-revenue', groups, budget, async group => {
     const rows = await fetchActivityPage(
       limit => getRecentActivity(limit, floor, undefined, 0, 'all', {}, undefined, FORWARD_ONLY_REVENUE_PAGE),
@@ -2374,7 +2461,7 @@ async function liquidationMatches(
   return visitGroups('liquidation', groups, budget, async group => {
     const target = (group[0].params as RuleParams['liquidation']).target
     const bounds = target ? await (dayBounds ??= windowDayBounds(window)) : null
-    const floor = target ? undefined : await (blockFloor ??= windowBlockFloor(window))
+    const floor = target ? undefined : await (blockFloor ??= windowBlockFloor(window, budget))
     const rows = await fetchActivityPage(limit => target
       ? fetchTargetActivity(target, group[0].accountId, limit, {}, 'mm', { revenue: true }, bounds?.from)
       : getRecentActivity(limit, floor, undefined, 0, 'mm', {}, undefined, FORWARD_ONLY_REVENUE_PAGE),
@@ -2561,7 +2648,7 @@ async function largeValueMatches(
   // walk absolutely; the rows are block-filtered to the exact window by
   // evaluateLargeValue either way. A missing floor (block not in the blocks
   // table yet) falls back to the unbounded fetch rather than skipping the tick.
-  const floor = await windowBlockFloor(window)
+  const floor = await windowBlockFloor(window, budget)
   const lowestMin = (of: readonly NotificationRule[]): number => Math.min(...of.map(r => (r.params as RuleParams['large-trade']).minUsd))
   if (kind === 'large-trade' && groups.size > 1 && budget.left > 0) {
     const min = lowestMin(rules)
@@ -2592,17 +2679,22 @@ async function largeValueMatches(
 // sees each row's whole extrinsic; and the page is the feed's newest rows under any
 // lower bound at or below the window, so the rows inside the window are the same
 // as under a day bound or none. undefined (an unbounded read) when the block has
-// no row yet.
-async function windowBlockFloor(window: BlockWindow): Promise<string | undefined> {
+// no row yet: a tick reads on, a head pass leaves the window to it.
+async function windowBlockFloor(window: BlockWindow, budget: FetchBudget): Promise<string | undefined> {
+  const floor = await blockFloorAt(window.from)
+  if (floor == null && budget.pass) throw new Error('no floor for the window yet')
+  return floor
+}
+async function blockFloorAt(height: number): Promise<string | undefined> {
   if (!client) return undefined
   try {
     const res = await client.query({
       query: `SELECT toString(block_timestamp) AS ts FROM price_data.blocks WHERE block_height = {h:UInt32} LIMIT 1`,
-      query_params: { h: window.from },
+      query_params: { h: height },
       format: 'JSONEachRow',
     })
     const ts = (await res.json<{ ts: string }>())[0]?.ts
-    return ts ? blockFloorBound({ height: window.from, timestamp: ts.slice(0, 19) }) ?? undefined : undefined
+    return ts ? blockFloorBound({ height, timestamp: ts.slice(0, 19) }) ?? undefined : undefined
   } catch { return undefined }
 }
 
@@ -2649,6 +2741,7 @@ async function visitGroups(
   run: (group: NotificationRule[]) => Promise<RuleMatch[]>,
   quiet: ReadonlySet<string> = new Set(),
 ): Promise<{ matches: RuleMatch[]; groups: GroupVisit }> {
+  if (budget.pass) return passGroups(kind, groups, run)
   const keys = [...groups.keys()].sort()
   if (!keys.length) return { matches: [], groups: { all: [], visited: [] } }
   // The rotation walks the whole key list and passes over the quiet groups, so which
@@ -2730,6 +2823,9 @@ export const REFERENDUM_PHASE_BY_EVENT: Record<string, ReferendumPhase> = {
   'Referenda.TimedOut': 'timed-out',
   'Referenda.Killed': 'killed',
 }
+
+// The events the referendum lane's two sources are filled from.
+const REFERENDUM_EVENT_NAMES = [...Object.keys(REFERENDUM_PHASE_BY_EVENT), 'Scheduler.Dispatched', 'Scheduler.CallUnavailable']
 
 // OpenGov lifecycle events in the window, from the referendum-first projection
 // `referendum_lifecycle_events` (the same source the referendum pages read).

@@ -51,6 +51,10 @@ const SUPPLY_CAP_TOPIC = '0x0263602682188540a2d633561c0b4453b7d8566285e99f9f6018
 const BORROW_CAP_TOPIC = '0xc51aca575985d521c5072ad11549bad77013bb786d57f30f94b40ed8f8dc9bc4'
 /** keccak256('ReserveInitialized(address,address,address,address,address)') — asset and aToken indexed. */
 const RESERVE_INITIALIZED_TOPIC = '0x3a0ca721fc364424566385a1aa271ed508cc2c0949c2272575fb3013a163a45f'
+/** keccak256('FacilitatorBucketCapacityUpdated(address,uint256,uint256)'). */
+const FACILITATOR_CAPACITY_TOPIC = '0xc795c0a4927c3b6645e4e49a5a519af936b3c1c0e4c323a3f7251063f3f4bb0e'
+/** The first topics of the logs capChangesInWindow reads its changes from. */
+export const CAP_CHANGE_TOPICS: ReadonlySet<string> = new Set([SUPPLY_CAP_TOPIC, BORROW_CAP_TOPIC, FACILITATOR_CAPACITY_TOPIC])
 
 /**
  * Every configurator event that carries a cap, plus the initializations that say
