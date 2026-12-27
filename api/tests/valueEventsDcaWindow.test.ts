@@ -56,8 +56,8 @@ describe('value-event schedule read runs only for a scope with a DCA execution',
   })
 
   it('skips the schedule read without one and reads its rows as none', () => {
-    expect(body).toContain('!hasDcaExecutions ? Promise.resolve(null) : client.query({')
-    const skipped = body.indexOf('!hasDcaExecutions ? Promise.resolve(null) : client.query({')
+    const skipped = body.indexOf('dcaProbe.then(found => !found ? null : client.query({')
+    expect(skipped).toBeGreaterThan(-1)
     expect(body.slice(skipped, skipped + 200)).toContain('SELECT schedule_id, sum(exec_value) AS total_value_usd')
     expect(body).toContain('const dcaRows = !dcaRes ? [] : await dcaRes.json<')
   })

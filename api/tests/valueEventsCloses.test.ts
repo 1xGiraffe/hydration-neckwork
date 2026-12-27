@@ -26,11 +26,35 @@ describe('value-event closes are narrowed to the assets the rows can match', () 
   })
 
   it('narrows each relation by its own source, keyed by price id', () => {
-    expect(body).toContain("narrowTo: `SELECT DISTINCT ${priceAliasIdSql('asset_id')} FROM price_data.account_activity_v3 WHERE account IN (${list}) AND has_amount = 1`")
+    const activity = fn('activityPriceIds')
+    expect(activity).toContain("SELECT DISTINCT ${priceAliasIdSql('asset_id')} AS id FROM price_data.account_activity_v3")
+    expect(activity).toContain('WHERE account IN (${list}) AND has_amount = 1')
+    // Never empty: an empty `narrowTo` narrows nothing.
+    expect(activity).toContain("|| '0'")
+    expect(body).toContain('activityPriceIds(list)')
+    expect(body).toContain('historicalClosesRelationSql({ joinKey: true, narrowTo: activityIds })')
     expect(body).toContain("narrowTo: `SELECT DISTINCT ${priceAliasIdSql(mmAssetIdSql('asset_address'))} FROM price_data.account_money_market_activity WHERE account_id IN (${mmList}) AND event_name = 'LiquidationCall'`")
     expect(body).toContain("narrowTo: `SELECT DISTINCT ${priceAliasIdSql('asset_out')} FROM price_data.dca_schedules WHERE who IN (${list})`")
     expect(body).toMatch(/ASOF LEFT JOIN \$\{liquidationCloses\} liq_price/)
     expect(body).toMatch(/ASOF LEFT JOIN \$\{dcaOutCloses\} out_price/)
+  })
+
+  // The relation takes the oracle fill's reserves from what is loaded when it is built,
+  // which is before the history (another loader of them) has answered.
+  it('loads the oracle fill before building a relation', () => {
+    const load = body.indexOf('loadOracleFillIds(client)')
+    expect(load).toBeGreaterThan(-1)
+    expect(load).toBeLessThan(body.indexOf('historicalClosesRelationSql('))
+  })
+
+  // Only the jump windows come out of the history; the reads over the whole bound start
+  // beside it.
+  it('reads the whole bound without waiting for the history', () => {
+    const wait = body.indexOf('await historyRead')
+    const start = body.indexOf('const boundReads = ahead(')
+    expect(start).toBeGreaterThan(-1)
+    expect(start).toBeLessThan(wait)
+    expect(body.indexOf('selectValueJumps(history')).toBeGreaterThan(wait)
   })
 
   // The schedule read joins each execution to the owner's hook-context swap legs

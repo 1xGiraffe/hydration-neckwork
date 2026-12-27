@@ -33101,6 +33101,18 @@ async function scopeHasDcaExecutions(list: string, bound: string): Promise<boole
   return (await res.json<{ found: number }>()).length > 0
 }
 
+// The price ids of every asset the accounts' activity holds an amount of, as a literal
+// list for historicalClosesRelationSql's `narrowTo` (HDX's alone when it holds none).
+async function activityPriceIds(list: string): Promise<string> {
+  const res = await client.query({
+    query: `SELECT DISTINCT ${priceAliasIdSql('asset_id')} AS id FROM price_data.account_activity_v3
+            WHERE account IN (${list}) AND has_amount = 1
+            ORDER BY id`,
+    format: 'JSONEachRow',
+  })
+  return sqlUIntList((await res.json<{ id: number }>()).map(r => r.id)) || '0'
+}
+
 // Value-chart markers for an explicit account set, bounded to the optional day
 // window (default: the full indexed range, matching the value-history chart's
 // span). Two selection passes share one candidate machinery:
@@ -33127,47 +33139,29 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
     // settled history only recognises at that sync — rewards add small steps at
     // farm syncs, never a claim-sized jump.
     //
-    // Beside it, whether the scope has a DCA execution in the bound at all. Most
-    // accounts never ran a schedule, and for them the schedule read below folds the
-    // closes and the account's swap legs only to join them to no execution; with
-    // none, it answers no row, so it is not sent (a key-prefix read of
-    // dca_events_by_account decides it).
-    const [history, hasDcaExecutions] = await Promise.all([
-      getAccountHistoryShared(historyAccounts, cacheKey).catch(() => null),
-      scopeHasDcaExecutions(list, bound),
-    ])
-    const jumps = selectValueJumps(history, from, to, limit)
-    const windows = [...jumps].sort((x, y) => x.startBlock - y.startBlock)
-    const windowId = new Map(windows.map((w, i) => [w, i + 1]))
-    const windowCondFor = (col: string) => windows.map(w => `(${col} > ${w.startBlock} AND ${col} <= ${w.endBlock})`).join(' OR ') || '0'
+    // Only the jump windows need it, so the reads over the whole bound run beside it.
+    const historyRead = getAccountHistoryShared(historyAccounts, cacheKey).catch(() => null)
+    // Whether the scope has a DCA execution in the bound at all. Most accounts never
+    // ran a schedule, and for them the schedule read below folds the closes and the
+    // account's swap legs only to join them to no execution; with none, it answers no
+    // row, so it is not sent (a key-prefix read of dca_events_by_account decides it).
+    const dcaProbe = ahead(scopeHasDcaExecutions(list, bound))
     // Fetch well past the requested markers: mirror legs (~half the transfer
     // candidates), pool/MM-leg counterparties and same-extrinsic swap echoes are
     // dropped below and must not leave the chart short.
     const fetch = limit * 4
     const namedEvents = [...SWAP_EVENTS, ...VALUE_EVENT_LIQUIDITY_NAMES].map(n => `'${n}'`).join(',')
     const transferNames = VALUE_EVENT_TRANSFER_NAMES.map(n => `'${n}'`).join(',')
-    const xcmInNames = VALUE_EVENT_XCM_IN_NAMES.map(n => `'${n}'`).join(',')
-    const xcmOutNames = VALUE_EVENT_XCM_OUT_NAMES.map(n => `'${n}'`).join(',')
-    // Cross-chain gates, bounded to the jump windows: inbound credits and
-    // remote-initiated pulls execute in hook context inside a MessageQueue.
-    // Processed block; user-sent outbound withdrawals live in an XTokens/
-    // pallet-xcm extrinsic (see VALUE_EVENT_XCM_* above).
-    const xcmSentEventNames = XCM_SENT_EVENTS_SQL
-    const xcmBarrierBlocksSql = `SELECT block_height FROM ${xcmEventActivityTable()}
-                    WHERE event_name IN (${XCM_BARRIER_EVENTS_SQL}) AND extrinsic_index IS NULL AND (${windowCondFor('block_height')})`
-    const xcmSentPairsSql = `SELECT block_height, assumeNotNull(extrinsic_index) FROM price_data.raw_xcm_activity
-                    WHERE source_kind = 'event' AND name IN (${xcmSentEventNames})
-                      AND extrinsic_index IS NOT NULL AND (${windowCondFor('block_height')})`
     const mmList = sqlAccountList([...new Set(accounts.map(evmAccountForm).filter(Boolean) as string[])])
     const mmAssetExpr = mmAssetIdSql('m.asset_address')
     // Each read's hourly closes, narrowed to the price ids of the assets its source
     // holds for these accounts: a superset of what its join can match, so every
     // match is the one the whole relation would make, without folding every
-    // asset's every hour of ohlc_1h (~1.3M rows) in each of the five joins.
-    const activityCloses = historicalClosesRelationSql({
-      joinKey: true,
-      narrowTo: `SELECT DISTINCT ${priceAliasIdSql('asset_id')} FROM price_data.account_activity_v3 WHERE account IN (${list}) AND has_amount = 1`,
-    })
+    // asset's every hour of ohlc_1h (~1.3M rows) in each of the five joins. The
+    // activity's are read once for its three joins: as a subquery each statement would
+    // walk the account's whole activity for them again, twice per relation.
+    const [activityIds] = await Promise.all([activityPriceIds(list), loadOracleFillIds(client)])
+    const activityCloses = historicalClosesRelationSql({ joinKey: true, narrowTo: activityIds })
     const liquidationCloses = historicalClosesRelationSql({
       joinKey: true,
       narrowTo: `SELECT DISTINCT ${priceAliasIdSql(mmAssetIdSql('asset_address'))} FROM price_data.account_money_market_activity WHERE account_id IN (${mmList}) AND event_name = 'LiquidationCall'`,
@@ -33184,7 +33178,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
     // signed swap the account happens to make in the same block still surfaces).
     const dcaExecsSql = `SELECT id, block_height, event_index, block_timestamp, who, amount_out FROM price_data.dca_events_by_account
                     WHERE event_name = 'DCA.TradeExecuted' AND who IN (${list}) AND ${bound}`
-    const [eventRes, liqRes, dcaRes, windowRes, xcmSentRes] = await Promise.all([
+    const boundReads = ahead(Promise.all([
       client.query({
         query: `
           SELECT block_height, event_index, any(extrinsic_index) AS extrinsic_index, any(event_name) AS event_name,
@@ -33248,7 +33242,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
       // row reliably carries asset_out — those value dca_events.amount_out at
       // asset_out's close, gated on direction != '' so an old unknown-asset
       // schedule can never be mis-valued as asset 0 (HDX).
-      !hasDcaExecutions ? Promise.resolve(null) : client.query({
+      dcaProbe.then(found => !found ? null : client.query({
         query: `
           SELECT schedule_id, sum(exec_value) AS total_value_usd, count() AS trades,
                  argMax(block_height, exec_value) AS block_height, argMax(event_index, exec_value) AS event_index,
@@ -33294,7 +33288,26 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
           LIMIT {fetch:UInt32}`,
         query_params: { fetch }, format: 'JSONEachRow',
         clickhouse_settings: { max_bytes_before_external_group_by: '1500000000' },
-      }),
+      })),
+    ]))
+    const history = await historyRead
+    const jumps = selectValueJumps(history, from, to, limit)
+    const windows = [...jumps].sort((x, y) => x.startBlock - y.startBlock)
+    const windowId = new Map(windows.map((w, i) => [w, i + 1]))
+    const windowCondFor = (col: string) => windows.map(w => `(${col} > ${w.startBlock} AND ${col} <= ${w.endBlock})`).join(' OR ') || '0'
+    const xcmInNames = VALUE_EVENT_XCM_IN_NAMES.map(n => `'${n}'`).join(',')
+    const xcmOutNames = VALUE_EVENT_XCM_OUT_NAMES.map(n => `'${n}'`).join(',')
+    // Cross-chain gates, bounded to the jump windows: inbound credits and
+    // remote-initiated pulls execute in hook context inside a MessageQueue.
+    // Processed block; user-sent outbound withdrawals live in an XTokens/
+    // pallet-xcm extrinsic (see VALUE_EVENT_XCM_* above).
+    const xcmSentEventNames = XCM_SENT_EVENTS_SQL
+    const xcmBarrierBlocksSql = `SELECT block_height FROM ${xcmEventActivityTable()}
+                    WHERE event_name IN (${XCM_BARRIER_EVENTS_SQL}) AND extrinsic_index IS NULL AND (${windowCondFor('block_height')})`
+    const xcmSentPairsSql = `SELECT block_height, assumeNotNull(extrinsic_index) FROM price_data.raw_xcm_activity
+                    WHERE source_kind = 'event' AND name IN (${xcmSentEventNames})
+                      AND extrinsic_index IS NOT NULL AND (${windowCondFor('block_height')})`
+    const [windowRes, xcmSentRes] = await Promise.all([
       // Per-jump-window candidates: the same families the global pass ranks,
       // EXTENDED with the cross-chain deposit/withdraw events (gated to real
       // XCM contexts) and WITHOUT the DCA-block exclusion — hook executions are
@@ -33341,6 +33354,7 @@ async function getAccountValueEvents(accounts: string[], cacheKey: string, from?
         format: 'JSONEachRow',
       }),
     ])
+    const [eventRes, liqRes, dcaRes] = await boundReads
     const rows = await eventRes.json<ValueEventCandidateRow>()
     const liqRows = liqRes ? await liqRes.json<{ block_height: number; event_index: number; ts: string; asset_id: number; value_usd: number }>() : []
     const dcaRows = !dcaRes ? [] : await dcaRes.json<{ schedule_id: number; total_value_usd: number; trades: number; block_height: number; event_index: number; ts: string; asset_id: number }>()

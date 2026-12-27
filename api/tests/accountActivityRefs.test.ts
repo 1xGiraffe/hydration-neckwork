@@ -97,7 +97,7 @@ describe('account-activity reference reads limit per account, then merge', () =>
     const helperEnd = explorerService.indexOf('function accountActivityRefsSql', helperStart)
     expect(helperStart).toBeGreaterThan(-1)
 
-    expect(occurrences(explorerService, 'FROM price_data.account_activity_v3\n')).toBe(6) // + the FINAL source-watermark read (activitySourceRefs)
+    expect(occurrences(explorerService, 'FROM price_data.account_activity_v3\n')).toBe(7) // + the FINAL source-watermark read (activitySourceRefs)
     for (let at = explorerService.indexOf('FROM price_data.account_activity_v3\n'); at > -1;
       at = explorerService.indexOf('FROM price_data.account_activity_v3\n', at + 1)) {
       if (at > helperStart && at < helperEnd) continue
@@ -165,7 +165,7 @@ describe('the account activity index has exactly one table behind it', () => {
   // collapsed by the callers' own GROUP BY / groupBitmap instead.
   it('keeps every repointed read off FINAL', () => {
     const reads = explorerService.split('FROM price_data.account_activity_v3\n').slice(1)
-    expect(reads).toHaveLength(6)
+    expect(reads).toHaveLength(7)
     for (const read of reads) expect(read.slice(0, 400)).not.toContain('FINAL')
     // The source watermark's FINAL read names its table through ACTIVITY_SOURCE_TABLES;
     // the one literal FINAL read is the events total's one-account count.
