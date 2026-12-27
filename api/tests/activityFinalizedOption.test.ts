@@ -37,7 +37,7 @@ describe('activity page options', () => {
     expect(body).toMatch(/const livePage0 = offset === 0 && !tw && !action && !opts\.finalizedOnly/)
     expect(body).toContain('${activityPageOptionsKey(opts)}`')
     // The pending rows and the pool rows are both merged only on livePage0.
-    expect(body).toMatch(/if \(livePage0\) \{\s*const pending = await pendingActivityRows/)
+    expect(body).toMatch(/const pending = livePage0 \? await pendingActivityRows/)
     expect(body).toMatch(/if \(!livePage0\) return settled\s*const pool = \(await mempoolActivityRows/)
   })
 })

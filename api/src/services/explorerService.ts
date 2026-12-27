@@ -11754,6 +11754,9 @@ export function eventfulRevenueStreams(): readonly EventfulRevenueStream[] {
   return EVENTFUL_REVENUE_STREAMS
 }
 
+// The tail's longest read: the fee stream values every paid extrinsic of its window.
+const SLOWEST_TAIL_STREAM: EventfulRevenueStream = 'network_fee'
+
 // The stream builders bind an anchored time window. The block set is what actually
 // prunes the read, so the window only has to be wide enough to contain the unbooked
 // tail — it is a bound, not a filter we rely on.
@@ -11807,7 +11810,7 @@ async function revenueTailByExtrinsic(blocks: readonly number[]): Promise<Map<st
   const out = new Map<string, ActivityRevenue>()
   if (!blocks.length) return out
   const query_params = { blocks: [...blocks], anchor: revenueTailAnchor(), hours: REVENUE_TAIL_WINDOW_HOURS }
-  const perStream = await Promise.all(EVENTFUL_REVENUE_STREAMS.map(async stream => {
+  const readStream = async (stream: EventfulRevenueStream) => {
     const res = await client.query({
       query: `
         SELECT r.block_height AS block_height, e.extrinsic_index AS extrinsic_index, e.dca_exec AS dca_exec, r.stream AS stream,
@@ -11821,9 +11824,22 @@ async function revenueTailByExtrinsic(blocks: readonly number[]): Promise<Map<st
       format: 'JSONEachRow',
     })
     return res.json<RevenueSumRow>()
-  }))
+  }
+  // The caller waits for the slowest read, so that one takes the first slot instead of
+  // queueing behind the short ones. The sums are still added in the streams' own order.
+  const slowest = readStream(SLOWEST_TAIL_STREAM)
+  const perStream = await Promise.all(EVENTFUL_REVENUE_STREAMS.map(stream => stream === SLOWEST_TAIL_STREAM ? slowest : readStream(stream)))
   for (const rows of perStream) collectRevenueRows(out, rows)
   return out
+}
+
+/**
+ * Attaches revenue to several groups of rows at once, each as applyActivityRevenue does on
+ * its own: a group whose recompute fails keeps its dashes and takes nothing from the others.
+ * Together they have no more reads in flight than one group's recompute starts.
+ */
+export async function applyActivityRevenueSideBySide(...groups: (readonly RevenueBearing[])[]): Promise<void> {
+  await withReadsCapped(EVENTFUL_REVENUE_STREAMS.length, () => Promise.all(groups.map(applyActivityRevenue)))
 }
 
 export async function applyActivityRevenue(rows: readonly RevenueBearing[]): Promise<void> {
@@ -23049,25 +23065,17 @@ async function recentActivityPage(limit: number, from?: string, to?: string, off
     // page of the same feed, and the enrichment below writes to its rows.
     const sliceOffset = locallyPaged ? offset : 0
     const page = rows.slice(sliceOffset, sliceOffset + limit).map(row => ({ ...row }))
+    // Page 0 of the plain live feed leads with the BASIC unfinalized rows
+    // (pending trades and transfers); dated, deeper and action-filtered views
+    // stay finalized-only. They are the rows most likely to be read, and are valued
+    // as they are built: of the enrichment below they need the revenue alone.
+    const pending = livePage0 ? await pendingActivityRows(type, filters, page[0]?.blockHeight ?? 0) : []
     await Promise.all([
       applyHistoricalUsd(page, activityHistPick),
       applyXcmJourneys(page),
-      ...(withRevenue ? [applyActivityRevenue(page)] : []),
+      ...(withRevenue ? [applyActivityRevenueSideBySide(page, pending)] : []),
     ])
-    // Page 0 of the plain live feed leads with the BASIC unfinalized rows
-    // (pending trades and transfers); dated, deeper and action-filtered views
-    // stay finalized-only.
-    if (livePage0) {
-      const pending = await pendingActivityRows(type, filters, page[0]?.blockHeight ?? 0)
-      // These lead the feed, so they are the rows most likely to be read. They
-      // are merged after the enrichment above, so revenue has to be attached
-      // here or the newest rows on the page would always show a dash.
-      if (pending.length) {
-        if (withRevenue) await applyActivityRevenue(pending)
-        return [...pending, ...page].slice(0, limit)
-      }
-    }
-    return page
+    return pending.length ? [...pending, ...page].slice(0, limit) : page
   })
   // The pool, read fresh per request: classifying a handful of already-decoded
   // projections is in-memory work, so this stays cheap however often the pool
