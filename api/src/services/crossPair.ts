@@ -357,7 +357,7 @@ async function allBlocksPresent(client: ClickHouseClient, partitions: readonly n
   if (unknown.length) {
     const res = await client.query({
       query: `-- cross-pair:complete-blocks
-        SELECT ${PRICES_PARTITION_SQL} AS p, uniqExact(block_height) AS n
+        SELECT ${PRICES_PARTITION_SQL} AS p, groupBitmap(block_height) AS n
         FROM price_data.blocks WHERE block_height BETWEEN {from_block:UInt32} AND {to_block:UInt32} GROUP BY p`,
       query_params: { from_block: partitionStart(unknown[0]!), to_block: partitionStart(unknown[unknown.length - 1]!, 1) - 1 },
       format: 'JSONEachRow',
