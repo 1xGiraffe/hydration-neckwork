@@ -71,6 +71,7 @@ import {
 import { ensureErc20WalletAssets } from './erc20WalletService.ts'
 import { currentMmOraclePrices, withMmOraclePrices } from './mmOraclePrices.ts'
 import { readScaledTotals } from './moneyMarketCaps.ts'
+import { readATokenHoldings } from './aTokenHolders.ts'
 import { deriveFeePayment, hasSubstrateFee, type FeePaymentEvent } from './extrinsicFeePayment.ts'
 import { XCM_BARRIER_EVENTS, XCM_IN_DEPOSIT_EVENTS, XCM_IN_WALK_EVENTS, XCM_WALK_CROSSABLE_EVENTS } from './xcmWalkEvents.ts'
 import { buildTrappedArrivals, trappedArrivals, trappedArrivalsKnown, type TrappedArrival } from './xcmTrappedArrivals.ts'
@@ -6807,92 +6808,19 @@ async function getATokenReserves(): Promise<ATokenReserve[]> {
   })
 }
 
-// Scaled balance per holder for ONE token contract (aToken or vDebt): anchor + Σ delta.
-// Module/pallet accounts are included.
-async function reconstructHolderScaled(contract: string, b0: number): Promise<{ holder: string; scaled: bigint }[]> {
-  const deltaTable = 'price_data.atoken_scaled_deltas_by_contract'
-  const res = await client.query({
-    query: `
-      SELECT holder, toString(sum(anchor) + sum(delta)) AS scaled FROM (
-        SELECT holder, toInt256(scaled_balance) AS anchor, toInt256(0) AS delta
-        FROM price_data.atoken_scaled_anchor FINAL
-        WHERE contract_address = {c:String} AND holder != ''
-        UNION ALL
-        SELECT holder, toInt256(0) AS anchor, sum(scaled_delta) AS delta
-        FROM ${deltaTable} FINAL
-        WHERE contract_address = {c:String} AND block_height > {b0:UInt32}
-        GROUP BY holder
-      ) GROUP BY holder HAVING (sum(anchor) + sum(delta)) > 0`,
-    query_params: { c: contract.toLowerCase(), b0 }, format: 'JSONEachRow',
-  })
-  return (await res.json<{ holder: string; scaled: string }>()).map(r => ({ holder: r.holder.toLowerCase(), scaled: BigInt(r.scaled) }))
-}
-
-// Current positive holder counts for multiple aToken contracts in one scan.
-// This is the count-only equivalent of reconstructHolderScaled: the same
-// anchor/delta fold, pallet accounts included, without materializing every
-// holder or enriching account identities for the asset directory.
-export async function reconstructATokenHolderCounts(
-  db: ClickHouseClient,
-  contracts: string[],
-  b0: number,
-): Promise<Map<string, number>> {
-  const normalized = [...new Set(contracts.map(contract => contract.toLowerCase()).filter(contract => /^0x[0-9a-f]{40}$/.test(contract)))]
-  if (!normalized.length) return new Map()
-  const deltaTable = 'price_data.atoken_scaled_deltas_by_contract'
-  const res = await db.query({
-    query: `
-      SELECT contract, count() AS holders
-      FROM (
-        SELECT contract, holder, sum(anchor) + sum(delta) AS scaled
-        FROM (
-          SELECT lower(contract_address) AS contract, lower(holder) AS holder,
-            toInt256(scaled_balance) AS anchor, toInt256(0) AS delta
-          FROM price_data.atoken_scaled_anchor FINAL
-          WHERE contract_address IN ({contracts:Array(String)}) AND holder != ''
-          UNION ALL
-          SELECT contract_address AS contract, holder, toInt256(0) AS anchor,
-            sum(scaled_delta) AS delta
-          FROM ${deltaTable} FINAL
-          WHERE contract_address IN ({contracts:Array(String)}) AND block_height > {b0:UInt32}
-          GROUP BY contract, holder
-        )
-        GROUP BY contract, holder
-        HAVING scaled > 0
-      ) GROUP BY contract`,
-    query_params: { contracts: normalized, b0 },
-    format: 'JSONEachRow',
-    // Folding all core aToken contracts in one pass avoids rescanning the large
-    // log table once per token. Spill aggregation state early so this directory
-    // summary stays well below the API's normal per-query memory ceiling.
-    clickhouse_settings: {
-      max_threads: 4,
-      max_memory_usage: '3000000000',
-      max_bytes_before_external_group_by: '500000000',
-    },
-  })
-  const counts = new Map<string, number>()
-  for (const row of await res.json<{ contract: string; holders: string | number }>()) {
-    const count = Number(row.holders)
-    if (Number.isSafeInteger(count) && count >= 0) counts.set(row.contract.toLowerCase(), count)
-  }
-  return counts
-}
-
 // GIGAHDX market totals for the HDX dashboard: per-reserve supplied/debt from
 // the scaled-total reconstruction × current indices, plus holder counts. stHDX
 // has no market price of its own — it's staked HDX, valued at the HDX price.
 export interface GigaMarketReserveStat { asset: AssetRef; supplied: number; suppliedUsd: number | null; debt: number; debtUsd: number | null; suppliers: number; borrowers: number }
 export async function getGigaMarketStats(): Promise<GigaMarketReserveStat[] | null> {
-  return cached('explorer:giga-market-stats', 300_000, async () => {
+  return cachedFor('explorer:giga-market-stats', async () => {
+    const none = { value: null, ttlMs: 300_000 }
     const b0 = await aTokenAnchorBlock()
-    if (!b0) return null
+    if (!b0) return none
     const tokens = (await getMmReserveTokens()).filter(t => t.marketKey === 'gigahdx')
-    if (!tokens.length) return null
-    const contracts = tokens.flatMap(t => [t.aToken, t.vDebt])
-    const [indices, totals, counts, prices] = await Promise.all([
-      reserveIndicesNow(), readScaledTotals(client),
-      reconstructATokenHolderCounts(client, contracts, b0), ensurePrices(),
+    if (!tokens.length) return none
+    const [indices, totals, holdings, prices] = await Promise.all([
+      reserveIndicesNow(), readScaledTotals(client), readATokenHoldings(client), ensurePrices(),
     ])
     const out: GigaMarketReserveStat[] = []
     for (const t of tokens) {
@@ -6908,11 +6836,11 @@ export async function getGigaMarketStats(): Promise<GigaMarketReserveStat[] | nu
         asset: reg,
         supplied, suppliedUsd: price != null ? supplied * price : null,
         debt, debtUsd: price != null ? debt * price : null,
-        suppliers: counts.get(t.aToken.toLowerCase()) ?? 0,
-        borrowers: counts.get(t.vDebt.toLowerCase()) ?? 0,
+        suppliers: holdings.holdersOf(t.aToken).length,
+        borrowers: holdings.holdersOf(t.vDebt).length,
       })
     }
-    return out.length ? out : null
+    return { value: out.length ? out : null, ttlMs: holdings.keepMs() }
   })
 }
 
@@ -6997,14 +6925,15 @@ export interface GigaLiquidations { currentPrice: number; spotPrice: number; poi
  */
 export async function getGigaLiquidationLevels(hdxPerStHdx: number): Promise<GigaLiquidations | null> {
   if (!(hdxPerStHdx > 0)) return null
-  return cached(`explorer:giga-liquidations:${hdxPerStHdx.toFixed(8)}`, 300_000, async () => {
+  return cachedFor(`explorer:giga-liquidations:${hdxPerStHdx.toFixed(8)}`, async () => {
+    const none = { value: null, ttlMs: 300_000 }
     const token = (await getMmReserveTokens()).find(t => t.marketKey === 'gigahdx' && assetIdFromMmAddress(t.asset) === 670)
     const spotPrice = (await ensurePrices()).get(0)?.price
     const b0 = await aTokenAnchorBlock()
-    if (!token || !b0 || !(spotPrice != null && spotPrice > 0)) return null
+    if (!token || !b0 || !(spotPrice != null && spotPrice > 0)) return none
     const [indices, holdings, res] = await Promise.all([
       reserveIndicesNow(),
-      reconstructAllActiveMoneyMarketScaled([token.aToken], b0),
+      readATokenHoldings(client),
       // Latest position per borrower in this market; the MV keeps it current.
       client.query({
         query: `SELECT holder,
@@ -7017,19 +6946,16 @@ export async function getGigaLiquidationLevels(hdxPerStHdx: number): Promise<Gig
       }),
     ])
     const idx = indices.get(`${token.poolProxy.toLowerCase()}:${token.asset.toLowerCase()}`)
-    if (!idx) return null
+    if (!idx) return none
     const dec = 10 ** (asset(670).decimals ?? 12)
     const collateralOf = new Map<string, number>()
-    for (const h of holdings) {
-      if (h.contract !== token.aToken.toLowerCase()) continue
-      collateralOf.set(h.holder.toLowerCase(), Number(settledAmount(h.scaled, idx.liq)) / dec)
-    }
+    for (const h of holdings.holdersOf(token.aToken)) collateralOf.set(h.holder, Number(settledAmount(h.scaled, idx.liq)) / dec)
     const rows = (await res.json<GigaPositionQueryRow>())
       .map(r => ({ ...r, collateral: collateralOf.get(r.holder.toLowerCase()) ?? 0 }))
     const oracle = oraclePriceFromPositions(rows)
     const points = liquidationPointsFromPositions(rows, hdxPerStHdx)
-    if (!oracle || !points.length) return null
-    return { currentPrice: oracle / hdxPerStHdx, spotPrice, points }
+    if (!oracle || !points.length) return none
+    return { value: { currentPrice: oracle / hdxPerStHdx, spotPrice, points }, ttlMs: holdings.keepMs() }
   })
 }
 
@@ -7541,35 +7467,6 @@ function mmPositionField(field: string): string {
   return `tupleElement(position, '${field}')`
 }
 
-async function reconstructAllActiveMoneyMarketScaled(
-  contracts: string[],
-  anchorBlock: number,
-): Promise<MoneyMarketScaledHolding[]> {
-  const normalized = [...new Set(contracts.map(contract => contract.toLowerCase()))]
-  if (!normalized.length || !anchorBlock) return []
-  const result = await client.query({
-    query: `SELECT holder,contract,toString(sum(anchor)+sum(delta)) AS scaled
-      FROM (
-        SELECT lower(holder) AS holder,lower(contract_address) AS contract,
-          toInt256(argMax(scaled_balance,updated_at)) AS anchor,toInt256(0) AS delta
-        FROM price_data.atoken_scaled_anchor FINAL
-        WHERE holder!='' AND lower(contract_address) IN {contracts:Array(String)}
-        GROUP BY holder,contract
-        UNION ALL
-        SELECT holder,contract_address AS contract,toInt256(0) AS anchor,
-          sum(scaled_delta) AS delta
-        FROM price_data.atoken_scaled_deltas FINAL
-        WHERE block_height>{anchorBlock:UInt32} AND contract_address IN {contracts:Array(String)}
-        GROUP BY holder,contract
-      )
-      GROUP BY holder,contract HAVING sum(anchor)+sum(delta)>0`,
-    query_params: { contracts: normalized, anchorBlock }, format: 'JSONEachRow',
-  })
-  return (await result.json<{ holder: string; contract: string; scaled: string }>()).map(row => ({
-    holder: row.holder, contract: row.contract, scaled: BigInt(row.scaled),
-  }))
-}
-
 async function loadAllLatestMoneyMarketAggregates(): Promise<LatestMoneyMarketAggregate[]> {
   const result = await client.query({
     query: `SELECT holder,pool,
@@ -7661,7 +7558,10 @@ async function refreshMoneyMarketAccountValuesUncached(): Promise<'republished' 
     aTokenAnchorBlock(), getMmReserveTokens(), reserveIndicesNow(), loadAllLatestMoneyMarketAggregates(),
   ])
   if (!anchorBlock || !tokens.length) throw new Error('money-market anchor or reserve map missing')
-  const holdings = await reconstructAllActiveMoneyMarketScaled(tokens.flatMap(token => [token.aToken, token.vDebt]), anchorBlock)
+  // This generation is served until the next refresh, so it starts from a new base.
+  const held = await readATokenHoldings(client, { newBase: true })
+  const contracts = new Set(tokens.flatMap(token => [token.aToken.toLowerCase(), token.vDebt.toLowerCase()]))
+  const holdings: MoneyMarketScaledHolding[] = [...contracts].flatMap(contract => held.holdersOf(contract).map(h => ({ ...h, contract })))
   // Every holder in the generation's flags, read once (two user-first tables), so a
   // collateral reserve the fold holds nothing of is stored beside the amounts.
   const collateralFlags = await mmCollateralFlagsByHolder([...new Set([...holdings.map(h => h.holder), ...aggregates.map(a => a.holder)])])
@@ -7908,7 +7808,7 @@ function accountIdFromH160(h160: string): string | null {
 // aToken holders (money-market suppliers, from indexed data)
 // aTokens (aPRIME 1043, aDOT 1001, …) are Aave scaled-balance receipts held EVM-side;
 // they never hit substrate Tokens.Accounts. Per-holder balances are reconstructed from
-// the anchor + indexed Mint/Burn/BalanceTransfer deltas (reconstructHolderScaled) and
+// the anchor + indexed Mint/Burn/BalanceTransfer deltas (aTokenHolders.ts) and
 // scaled by the reserve's current liquidityIndex — no per-request RPC. Pallet accounts
 // are holders like any other, so the rows sum to the reconstructed total supply.
 // Returns HolderRow[] ranked by balance.
@@ -7923,13 +7823,13 @@ async function getATokenHolders(aTokenAssetId: number, limit: number, viewerFold
     if (!b0) return { held: [], receipts: [] }  // anchor not established yet → pending (never a wrong event-only sum)
     const reserve = (await getATokenReserves()).find(entry => entry.assetId === aTokenAssetId)
     if (!reserve) return { held: [], receipts: [] }
-    const [scaled, receipts] = await Promise.all([reconstructHolderScaled(reserve.token.aToken, b0), currencyReserveReceipts(aTokenAssetId)])
+    const [holdings, receipts] = await Promise.all([readATokenHoldings(client), currencyReserveReceipts(aTokenAssetId)])
     // Every positive balance is a holder, pallet accounts included (the Treasury's
     // BIL, the Omnipool's aDOT): the substrate-side holder page keeps them too, and
     // leaving them out made the rows sum short of the supply the page values. The
     // currency reserve's balance is the exception: it is its owners' receipts.
     return {
-      held: scaled
+      held: holdings.holdersOf(reserve.token.aToken)
         .map(s => ({ h160: s.holder, bal: settledAmount(s.scaled, reserve.liquidityIndex) }))
         .filter(h => h.bal > 0n),
       receipts,
@@ -8079,11 +7979,8 @@ async function getFoldedDisplayAssetHolders(displayAssetId: number, shareAssetId
               ) WHERE latest_bal > 0`,
       query_params: { assetIds: sourceIds.map(String) }, format: 'JSONEachRow',
     })
-    const reconstructedPromise = b0 > 0
-      ? Promise.all(reserveTokens.map(async token => ({
-          token,
-          holders: await reconstructHolderScaled(token.aToken, b0),
-        })))
+    const reconstructedPromise = b0 > 0 && reserveTokens.length
+      ? readATokenHoldings(client).then(holdings => reserveTokens.map(token => ({ token, holders: holdings.holdersOf(token.aToken) })))
       : Promise.resolve([])
     // The display asset's OWN aToken, when it is one. `reserveTokens` above covers
     // the aTokens whose reserve is one of the SHARE ids; this is the other
@@ -8096,7 +7993,7 @@ async function getFoldedDisplayAssetHolders(displayAssetId: number, shareAssetId
       ? indices.get(`${displayToken.poolProxy.toLowerCase()}:${displayToken.asset.toLowerCase()}`)?.liq ?? 0n
       : 0n
     const displayHoldersPromise = displayToken && b0 > 0 && displayLiquidityIndex > 0n
-      ? reconstructHolderScaled(displayToken.aToken, b0)
+      ? readATokenHoldings(client).then(holdings => holdings.holdersOf(displayToken.aToken))
       : Promise.resolve([])
     // The display aToken's Tokens-side balances are currency-reserve receipts.
     const displayReceiptsPromise = displayToken && b0 > 0 && displayLiquidityIndex > 0n
@@ -10870,13 +10767,8 @@ export async function getAssetHolderCounts(): Promise<Map<number, number>> {
       const b0 = await aTokenAnchorBlock()
       if (!b0) return withFolded(mergeATokenHolderCounts(m, knownATokenIds, [], new Map()), await foldedPromise)
       const reserves = await getATokenReserves()
-      const contracts = reserves.map(entry => entry.token.aToken)
-      const countCacheKey = [...contracts].map(contract => contract.toLowerCase()).sort().join(',')
-      const reconstructed = await cached(
-        `explorer:atoken-holder-counts:${b0}:${countCacheKey}`,
-        300000,
-        () => reconstructATokenHolderCounts(client, contracts, b0),
-      )
+      const holdings = await readATokenHoldings(client)
+      const reconstructed = new Map(reserves.map(({ token }) => [token.aToken.toLowerCase(), holdings.holdersOf(token.aToken).length]))
       return withFolded(mergeATokenHolderCounts(
         m,
         knownATokenIds,

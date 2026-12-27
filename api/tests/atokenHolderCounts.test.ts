@@ -4,7 +4,6 @@ import {
   initExplorerService,
   mergeATokenHolderCounts,
   mmReserveAddressForAsset,
-  reconstructATokenHolderCounts,
 } from '../src/services/explorerService.ts'
 
 describe('aToken asset-list holder counts', () => {
@@ -20,59 +19,6 @@ describe('aToken asset-list holder counts', () => {
     )
 
     expect(result).toEqual(new Map([[46, 27], [1001, 2], [1005, 0]]))
-  })
-
-  it('normalizes and batches contracts for indexed holder reconstruction', async () => {
-    const query = vi.fn(async (_request: {
-      query: string
-      query_params?: unknown
-      clickhouse_settings?: Record<string, unknown>
-    }) => ({
-      json: async () => [
-        { contract: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', holders: '1006' },
-        { contract: '0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', holders: 227 },
-      ],
-    }))
-
-    const result = await reconstructATokenHolderCounts(
-      { query } as never,
-      [
-        '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        'not-an-address',
-        '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-      ],
-      8_200_000,
-    )
-
-    expect(result).toEqual(new Map([
-      ['0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1006],
-      ['0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 227],
-    ]))
-    const request = query.mock.calls[0][0]
-    expect(request.query_params).toEqual({
-      contracts: [
-        '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-      ],
-      b0: 8_200_000,
-    })
-    // Pallet accounts (the Treasury, the Omnipool) are holders like any other: the
-    // count must agree with the holder page, which lists them.
-    expect(request.query).not.toContain('6d6f646c')
-    expect(request.query).toContain('HAVING scaled > 0')
-    expect(request.clickhouse_settings).toMatchObject({
-      max_threads: 4,
-      max_memory_usage: '3000000000',
-      max_bytes_before_external_group_by: '500000000',
-    })
-  })
-
-  it('skips ClickHouse when no valid contracts are supplied', async () => {
-    const query = vi.fn()
-
-    await expect(reconstructATokenHolderCounts({ query } as never, ['invalid'], 1)).resolves.toEqual(new Map())
-    expect(query).not.toHaveBeenCalled()
   })
 
   it('wires reconstructed aToken counts into the asset-list holder map', async () => {
@@ -106,9 +52,14 @@ describe('aToken asset-list holder counts', () => {
           vbi: '1000000000000000000000000000',
         }] }
       }
-      if (sql.includes('sum(anchor) + sum(delta) AS scaled')) {
-        return { json: async () => [{ contract, holders: 2 }] }
+      if (sql.includes('-- mm:holders:bounds')) return { json: async () => [{ anchor: 8_200_000, anchor_version: 'a', head: 8_300_000 }] }
+      if (sql.includes('-- mm:holders:base')) {
+        return { json: async () => [
+          { contract, holder: '0x1111111111111111111111111111111111111111', scaled: '5' },
+          { contract, holder: '0x2222222222222222222222222222222222222222', scaled: '7' },
+        ] }
       }
+      if (sql.includes('-- mm:holders:tail')) return { json: async () => [{ contract: '', party: '', scaled: 'a' }] }
       throw new Error(`Unexpected query: ${sql}`)
     })
     initExplorerService({ query } as never)

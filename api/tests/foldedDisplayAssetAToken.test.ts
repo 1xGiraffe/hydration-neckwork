@@ -32,7 +32,7 @@ describe('a display asset that is itself an aToken', () => {
   // the other direction and nothing reconstructed it before.
   it('reconstructs the display asset\'s own aToken instead', () => {
     expect(src).toContain('const displayToken = displayIsAToken ? tokens.find(token => displayReserves.has(token.asset.toLowerCase())) : undefined')
-    expect(src).toContain('reconstructHolderScaled(displayToken.aToken, b0)')
+    expect(src).toContain('holdings.holdersOf(displayToken.aToken)')
     // Scaled balances are only balances once multiplied by the reserve's index.
     expect(src).toContain('const bal = settledAmount(holder.scaled, displayLiquidityIndex)')
   })

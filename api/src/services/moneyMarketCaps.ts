@@ -182,6 +182,16 @@ FROM (
 ORDER BY block_height, event_index`
 
 /**
+ * Every (contract, holder) that can have a scaled delta above a block: the parties of the
+ * Mint/Burn/BalanceTransfer logs there, which lead the delta table's own key.
+ */
+export const DELTA_PARTIES_ABOVE_CUT = `
+      SELECT DISTINCT lower(contract_address), lower(JSONExtractString(decoded_args_json, party))
+      FROM price_data.raw_evm_logs ARRAY JOIN ['onBehalfOf', 'from', 'to'] AS party
+      WHERE raw_evm_logs.block_height > {cut:UInt32}
+        AND raw_evm_logs.event_name IN ('Mint', 'Burn', 'BalanceTransfer')`
+
+/**
  * Every aToken's and debt token's scaled total supply: the anchor, the cold part's sums
  * through the cut, and the deltas above it. See RESERVE_STATE_SQL for the split.
  */
@@ -195,11 +205,7 @@ const SCALED_TOTALS_SELECT = `SELECT contract, sum(scaled) AS scaled FROM (
   SELECT contract_address AS contract, sum(scaled_delta) AS scaled
   FROM price_data.atoken_scaled_deltas_by_contract FINAL
   WHERE atoken_scaled_deltas_by_contract.block_height > {cut:UInt32}
-    AND (contract_address, holder) IN (
-      SELECT DISTINCT lower(contract_address), lower(JSONExtractString(decoded_args_json, party))
-      FROM price_data.raw_evm_logs ARRAY JOIN ['onBehalfOf', 'from', 'to'] AS party
-      WHERE raw_evm_logs.block_height > {cut:UInt32}
-        AND raw_evm_logs.event_name IN ('Mint', 'Burn', 'BalanceTransfer'))
+    AND (contract_address, holder) IN (${DELTA_PARTIES_ABOVE_CUT})
   GROUP BY contract_address
 ) GROUP BY contract`
 
