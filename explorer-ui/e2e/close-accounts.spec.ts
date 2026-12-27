@@ -22,11 +22,15 @@ async function installAccountRoutes(page: Page, closeHandler: (route: Route, add
   await page.route('**/api/explorer/address/**', async route => {
     const path = new URL(route.request().url()).pathname
     const tail = path.slice(path.indexOf('/api/explorer/address/') + '/api/explorer/address/'.length)
-    const suffix = ['/close-accounts', '/history', '/counts'].find(value => tail.endsWith(value)) ?? ''
-    const address = decodeURIComponent(suffix ? tail.slice(0, -suffix.length) : tail)
+    // Only the detail and the reads named here are this spec's own; every other
+    // read below the address keeps the shared mock's answer, never the detail.
+    const [name, ...rest] = tail.split('/')
+    const address = decodeURIComponent(name)
+    const suffix = rest.length ? `/${rest.join('/')}` : ''
     if (suffix === '/close-accounts') return closeHandler(route, address)
     if (suffix === '/history') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ portfolioSeries: [], portfolioDates: [], balanceHistory: [] }) })
     if (suffix === '/counts') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ extrinsics: 0, events: 0, activity: 0 }) })
+    if (suffix) return route.fallback()
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detailFor(address)) })
   })
 }
