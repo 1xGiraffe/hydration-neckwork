@@ -253,7 +253,8 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
   }, [])
 
   return (
-    <div className={`search ${variant === 'hero' ? 'xl' : ''} search-wrap`} id={variant === 'hero' ? 'heroSearch' : undefined}>
+    <div className={`search ${variant === 'hero' ? 'xl' : ''} search-wrap`} id={variant === 'hero' ? 'heroSearch' : undefined}
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) blurTimeout.current = window.setTimeout(() => setOpen(false), 160) }}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
       <input {...noAutofill}
         id={variant === 'hero' ? 'heroSearchInput' : 'topbarSearchInput'}
@@ -261,7 +262,6 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
         onChange={e => onChange(e.target.value)}
         onKeyDown={onKey}
         onFocus={() => { window.clearTimeout(blurTimeout.current); if (currentResults.length) setOpen(true) }}
-        onBlur={() => { blurTimeout.current = window.setTimeout(() => setOpen(false), 160) }}
         placeholder={variant === 'hero' ? 'Search by account, asset, block, hash or tag' : 'Search'}
         aria-label="Search explorer"
         role="combobox"
@@ -273,10 +273,17 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
       />
       {variant === 'hero' && <span className="hint">↵</span>}
       {variant === 'topbar' && <span className="kbd-slash" title="Press / to search">/</span>}
-      <div id={resultsId} className="search-results" role="listbox" aria-label="Search results" hidden={!open || !value.trim()}>
+      <div id={resultsId} className="search-results" role="listbox" aria-label="Search results" hidden={!open || !value.trim()}
+        // A press inside never takes the focus from the input, so the list stays open.
+        onMouseDown={e => { if (e.button === 0) e.preventDefault() }}>
         {currentResults.length ? currentResults.map((r, i) => (
           <a key={hitKey(r)} id={`${resultsId}-option-${i}`} role="option" aria-selected={i === active} className={`sr-item${i === active ? ' on' : ''}`} href={routeFor(r)}
-            onMouseDown={e => { e.preventDefault(); go(r) }} onMouseEnter={() => setActive(i)}>
+            onClick={e => {
+              // A new tab or window is the browser's to open.
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+              e.preventDefault(); go(r)
+            }}
+            onMouseEnter={() => setActive(i)}>
             <span className="sr-type">{TYPE_LABEL[r.type]}</span>
             <SearchResultBody r={r} />
           </a>
