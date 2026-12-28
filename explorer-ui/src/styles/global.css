@@ -2774,14 +2774,14 @@ a.hdx-card-link:focus-visible { outline: 2px solid var(--sky-deep); outline-offs
   /* let any fixed-width desktop cells (e.g. sparkline) fill the card row */
   .tbl tbody td.spark-cell { width: auto; }
   /* Accounts list: a phone card leads with who this is and what they are worth on
-     one line, then gives the year of portfolio value the whole width of the card —
+     one line, then gives the year of portfolio value a whole line of the card —
      it is the one cell that says more the bigger it gets, and a 110px sparkline
      wedged against the right edge said almost nothing. The remaining facts follow
      as ordinary labelled rows, minus the ones this account does not have: a column
      of em-dashes was most of the card's height. Grid rather than the shared block
      layout, so the first two cells can share a line and the chart can span both. */
   .accounts-tbl tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 10px 0 12px; }
-  .accounts-tbl tbody td { order: 4; grid-column: 1 / -1; }
+  .accounts-tbl tbody td { order: 3; grid-column: 1 / -1; }
   .accounts-tbl tbody td.cell-empty { display: none; }
   /* The pill IS the title, so it keeps the left edge and drops its label. */
   .accounts-tbl tbody td[data-label="Account"] {
@@ -2791,13 +2791,12 @@ a.hdx-card-link:focus-visible { outline: 2px solid var(--sky-deep); outline-offs
   /* Value sits on that same line, weighted like the card's headline figure. */
   .accounts-tbl tbody td[data-label="Value"] { order: 2; grid-column: 2; padding-top: 4px; padding-left: 0; font-size: 15px; font-weight: 600; color: var(--text-high); }
   .accounts-tbl tbody td[data-label="Value"]::before { display: none; }
-  /* User Revenue leads the card's facts, right under who and how much: the one
-     figure the directory is scanned for. Weighted between the headline value and
-     the plain lines; DOM order puts it ahead of the 12M chart sharing its order. */
-  .accounts-tbl tbody td[data-label="User Revenue"] { order: 3; padding-top: 6px; font-size: 14px; font-weight: 600; color: var(--text-high); }
+  /* Everything after that line follows the table's column order. User Revenue leads the
+     money facts, weighted between the headline value and the plain lines. */
+  .accounts-tbl tbody td[data-label="User Revenue"] { padding-top: 6px; font-size: 14px; font-weight: 600; color: var(--text-high); }
   .accounts-tbl tbody td[data-label="User Revenue"].ur-neg { color: var(--red-text); }
-  /* Full-bleed chart under the two of them, its label a caption above it. */
-  .accounts-tbl tbody td[data-label="12M"] { order: 3; text-align: left; padding: 8px 14px 2px; }
+  /* Full-bleed chart, its label a caption above it. */
+  .accounts-tbl tbody td[data-label="12M"] { text-align: left; padding: 8px 14px 2px; }
   .accounts-tbl tbody td[data-label="12M"]::before { float: none; display: block; margin: 0 0 4px; line-height: 1.2; }
   .accounts-tbl tbody td[data-label="12M"] .spark { display: block; width: 100%; height: 56px; }
 

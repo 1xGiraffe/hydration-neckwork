@@ -298,10 +298,8 @@ describe('User Revenue tab and stat', () => {
       expect(html).toMatch(/title="Not counted: [^"]*">—/)
       expect(html).toMatch(/data-label="User Revenue" class="[^"]*cell-empty/)
     }
-    // User Revenue is the first metric after the row's value.
     const cells = [...row(5).matchAll(/data-label="([^"]+)"/g)].map(m => m[1])
-    expect(cells.slice(0, 3)).toEqual(['Account', 'Value', 'User Revenue'])
-    expect(cells[cells.length - 1]).toBe('Activity')
+    expect(cells).toEqual(['Account', 'Value', 'Holdings', '12M', 'User Revenue', 'Supplied', 'Borrowed', 'Health', 'Liquidation', 'Protocol Revenue', 'Trading', 'Activity'])
   })
   it('directory rows: an on-demand activity total fills a row the sweep has not counted', () => {
     const base = { account: ACC, tag: null, portfolioUsd: 1, lastBlock: 1, suppliedUsd: null, borrowedUsd: null } as unknown as TopAccountRow

@@ -106,19 +106,17 @@ export function AccountRow({ r, memberView, lazyActivity, activityPending, activ
         ? <AddrPill account={r.account} noTag />
         : r.tag ? <TagGroupPill tag={r.tag} /> : r.account ? <AddrPill account={r.account} /> : <Dash />}</td>
       <td data-label="Value" className="r mono"><Usd v={r.portfolioUsd} /></td>
-      {/* User Revenue, signed, right after what the account holds: the figure a
-          reader scans the directory for. */}
-      <UserRevenueCell r={r} />
       <td data-label="Holdings" className={`holdings-cell${emptyIf(!r.topAssets?.length)}`}>{r.topAssets?.length ? <TokenIconRow assets={r.topAssets} others={r.otherAssets ?? 0} /> : <Dash />}</td>
       <td data-label="12M" className={`r spark-cell${emptyIf(!(r.sparkline && r.sparkline.length > 1))}`}>{r.sparkline && r.sparkline.length > 1 ? <Sparkline data={r.sparkline} w={80} h={26} /> : <Dash />}</td>
+      <UserRevenueCell r={r} />
       <td data-label="Supplied" className={`r mono${emptyIf(!r.suppliedUsd)}`}>{r.suppliedUsd ? <Usd v={r.suppliedUsd} /> : <Dash />}</td>
       <td data-label="Borrowed" className={`r mono${emptyIf(!r.borrowedUsd)}`}>{r.borrowedUsd ? <Usd v={r.borrowedUsd} /> : <Dash />}</td>
       <td data-label="Health" className={`r${emptyIf(!hf)}`}>{hf && addr
         ? <HealthSimBadge hf={hf} addr={addr} />
         : hf ? <span className={`hf ${hf.cls}`}>{hf.label}</span> : <Dash />}</td>
+      <td data-label="Liquidation" className={`r mono${emptyIf(!r.liquidationVolumeUsd)}`}>{r.liquidationVolumeUsd ? <Usd v={r.liquidationVolumeUsd} /> : <Dash />}</td>
       <td data-label={PROTOCOL_REVENUE} className={`r mono${emptyIf(!r.revenueUsd)}`}>{r.revenueUsd ? <Usd v={r.revenueUsd} /> : <Dash />}</td>
-      <td data-label="Liquidation $" className={`r mono${emptyIf(!r.liquidationVolumeUsd)}`}>{r.liquidationVolumeUsd ? <Usd v={r.liquidationVolumeUsd} /> : <Dash />}</td>
-      <td data-label="Trading $" className={`r mono${emptyIf(!r.tradingVolumeUsd)}`}>{r.tradingVolumeUsd ? <Usd v={r.tradingVolumeUsd} /> : <Dash />}</td>
+      <td data-label="Trading" className={`r mono${emptyIf(!r.tradingVolumeUsd)}`}>{r.tradingVolumeUsd ? <Usd v={r.tradingVolumeUsd} /> : <Dash />}</td>
       {/* A partial total is a floor: the feed runs deeper than it could be
           counted, so it reads as "at least this" instead of as exact. A row
           still being counted on demand reads as such rather than as absent. */}
@@ -170,14 +168,14 @@ export function AccountsTable({ rows, loading, pending, sort, onSort, emptyLabel
         <thead><tr>
           <th>{th('identity', 'Account')}</th>
           <th className="r">{th('value', 'Value')}</th>
-          <th className="r" title={USER_REVENUE_HINT}>{th('user-revenue', USER_REVENUE_SHORT)}</th>
           <th>Holdings</th>
           <th className="r" title="Value over the last 12 months">12M</th>
+          <th className="r" title={USER_REVENUE_HINT}>{th('user-revenue', USER_REVENUE_SHORT)}</th>
           <th className="r">{th('supplied', 'Supplied')}</th><th className="r">{th('borrowed', 'Borrowed')}</th>
           <th className="r" title="Health factor of its loans in the main market. Below 1, they can be liquidated">{th('health', 'Health')}</th>
+          <th className="r" title="Collateral it lost in liquidations, all time">{th('liquidation', 'Liq.')}</th>
           <th className="r" title={PROTOCOL_REVENUE_HINT}>{th('revenue', PROTOCOL_REVENUE_SHORT)}</th>
-          <th className="r" title="Collateral it lost in liquidations, all time">{th('liquidation', 'Liq. $')}</th>
-          <th className="r" title="Trading volume, all time">{th('volume', 'Trading $')}</th>
+          <th className="r" title="Trading volume, all time">{th('volume', 'Trading')}</th>
           <th className="r" title="Actions on its Activity tab">{th('activity', 'Activity')}</th>
         </tr></thead>
         <tbody {...pendingRows(pending)}>
@@ -206,15 +204,15 @@ export function AccountsSortSelect({ id, sort, onSort }: { id: string; sort: Acc
     <div className="mobile-sort">
       <label htmlFor={id}>Sort by</label>
       <select id={id} value={sort} onChange={e => onSort(e.target.value as AccountSortKey)}>
-        <option value="user-revenue">{USER_REVENUE}</option>
-        <option value="value">Value</option>
         <option value="identity">Account</option>
+        <option value="value">Value</option>
+        <option value="user-revenue">{USER_REVENUE}</option>
         <option value="supplied">Supplied</option>
         <option value="borrowed">Borrowed</option>
         <option value="health">Health</option>
+        <option value="liquidation">Liquidation</option>
         <option value="revenue">{PROTOCOL_REVENUE}</option>
-        <option value="liquidation">Liquidation $</option>
-        <option value="volume">Trading $</option>
+        <option value="volume">Trading</option>
         <option value="activity">Activity</option>
       </select>
     </div>

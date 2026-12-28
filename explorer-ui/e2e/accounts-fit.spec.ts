@@ -4,8 +4,8 @@ import { expect, test } from './fixtures/test'
 // The directory's twelve columns fit the page container from a 1200px window up:
 // a column pushed off the right edge of a panel with no visible scrollbar reads
 // as missing, not as scrollable (it was the Activity column, at 1,336px in a
-// 1,230px panel). User Revenue is the first metric after the row's value.
-const HEADERS = ['account', 'value', 'u. revenue', 'holdings', '12m', 'supplied', 'borrowed', 'health', 'p. revenue', 'liq. $', 'trading $', 'activity']
+// 1,230px panel). User Revenue follows what the row holds and its year.
+const HEADERS = ['account', 'value', 'holdings', '12m', 'u. revenue', 'supplied', 'borrowed', 'health', 'liq.', 'p. revenue', 'trading', 'activity']
 
 for (const width of [1200, 1280, 1440, 1920]) {
   test(`the accounts table fits without horizontal scroll at ${width}px`, async ({ page }) => {
@@ -50,7 +50,7 @@ test('sorting by User Revenue asks for sort=user-revenue and ranks the rows by i
 })
 
 // At phone width the table becomes cards: nothing may push the page sideways,
-// every card stays inside the viewport, User Revenue leads a user's facts while a
+// every card stays inside the viewport, the lines follow the column order while a
 // protocol row (its zero is no user's zero) drops the line, and the sort select
 // reaches the same User Revenue ranking.
 test('the accounts directory fits a 390px phone as cards', async ({ page }) => {
@@ -66,6 +66,13 @@ test('the accounts directory fits a 390px phone as cards', async ({ page }) => {
   expect(fit.overflow).toBe(0)
 
   const kraken = rows.filter({ hasText: 'Kraken' }).first()
+  // The lines this account has, read from top to bottom.
+  const shown = await kraken.locator('td').evaluateAll(cells => cells.filter(c => c.getClientRects().length)
+    .map(c => ({ label: c.getAttribute('data-label')!, top: c.getBoundingClientRect().top }))
+    .slice(2).sort((x, y) => x.top - y.top).map(c => c.label))
+  const columns = ['Holdings', '12M', 'User Revenue', 'Supplied', 'Borrowed', 'Health', 'Liquidation', 'Protocol Revenue', 'Trading', 'Activity']
+  expect(shown.length).toBeGreaterThan(3)
+  expect(shown).toEqual(columns.filter(label => shown.includes(label)))
   await expect(kraken.locator('td[data-label="User Revenue"]')).toBeVisible()
   await expect(kraken.locator('td[data-label="User Revenue"]')).toContainText('48.2k')
   const treasuryUr = rows.locator('td[data-label="User Revenue"].cell-empty').first()
