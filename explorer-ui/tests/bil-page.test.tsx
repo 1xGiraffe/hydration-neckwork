@@ -83,15 +83,27 @@ describe('the BIL page', () => {
   })
   it('states NAV, the stated APY beside the realized one, a full vault and the measured processing delay', () => {
     const html = render(dashboard())
-    expect(html).toContain('1.048640')
+    expect(html).toContain('1.0486')
     expect(html).toContain('18.00%')
     expect(html).toContain('17.57%')
     expect(html).toContain('Vault is full')
     expect(html).toContain('17.9 – 53.7 h')
     expect(html).toContain('Claim ready')
-    expect(html).toContain('−0.080% discount')
-    expect(html).toContain('~62 days')
-    expect(html).toContain('over the last 10.1 days')
+    expect(html).toContain('−0.08% discount')
+    expect(html).toContain('18.05% APY earned since launch')
+  })
+  it('states a claimed request by its state alone, with the HOLLAR it was paid', () => {
+    const base = dashboard()
+    const claimed = { ...base.queue!.requests[0], status: 'claimed' as const, claimableHollar: '0', worthHollar: '0' }
+    const html = render(dashboard({ queue: { ...base.queue!, requests: [claimed] } }))
+    const row = html.slice(html.indexOf('id="bil-request-25"')).split('</tr>')[0]
+    expect(row).toContain('53')
+    expect(row).toContain('Claimed')
+    expect(row).not.toContain('paid')
+  })
+  it('states no vault figure twice', () => {
+    const html = render(dashboard())
+    for (const once of ['Pool price vs NAV', 'Vault is full', '3.29M HOLLAR cap', '79% of the cap']) expect(html.split(once), once).toHaveLength(2)
   })
   it('states a queued request\'s wait as a window, and a passed maturity as awaiting processing, never a past time', () => {
     const html = render(dashboard())
@@ -101,14 +113,13 @@ describe('the BIL page', () => {
     expect(html).not.toMatch(/ ,/)
     expect(html).toContain('href="#bil-request-25"')
   })
-  it('states borrowing against BIL as the app does, and where the payouts come from', () => {
+  it('states borrowing against BIL as the app does, and what the payouts were paid from', () => {
     const html = render(dashboard())
     expect(html).toContain('Borrowing against BIL')
-    expect(html).toContain('79.06%')
-    expect(html).toContain('50% · 85%')
+    expect(html).toContain('liquidated at 85%')
     expect(html).toContain('26.00%')
     expect(html).toContain('liquidated')
-    expect(html).toContain('Where payouts come from')
+    expect(html).toContain('Repaid by the borrower')
     expect(html).toContain('partly from new deposits and reinvested money')
   })
   it('says when the current state is unavailable instead of showing zeros', () => {

@@ -6,7 +6,7 @@ import { PAGE_TITLES } from '../pageTitles'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useNow } from '../hooks/useNow'
 import { Link, paths, setQuery, useQueryValue, usePageParam } from '../router'
-import { AddrPill, Ago, AssetAmount, AssetChip, ChartSkeleton, Crumbs, EmptyRow, F, LoadError, Pager, TableSkeleton, Usd, compactAmount } from '../components/ui'
+import { AddrPill, Ago, AssetAmount, ChartSkeleton, Crumbs, EmptyRow, F, LoadError, Pager, TableSkeleton, Usd, compactAmount } from '../components/ui'
 import { ActivityTable } from '../components/ActivityTable'
 import { BIL_ACTION_FILTERS, CAT } from '../components/activityColors'
 import { offeredPages, PAGE_SIZE } from '../utils/activityPaging'
@@ -30,14 +30,15 @@ const SecTitle = (p: { title: string; subtitle?: ReactNode }) => <DashboardSecti
 // states the vault as the official app does — TVL, capacity, APY, the redemption terms
 // (the API's pinned read of the contracts) — then what the indexed history adds: the NAV
 // every deposit and settlement executed at, the maturity ladder, the queue and how long
-// it really takes, the pool's premium or discount, who holds it and every act.
+// it really takes, the pool's premium or discount, who holds it and every act. Each
+// figure is stated once: what the ribbon says is not repeated by a card below it.
 
 const APP_URL = 'https://app.hydration.net/strategies/bil-vault'
 const NARROW = '(max-width: 720px)'
 const ACTIVITY_PAGE = 25
 const ACTIVITY_PAGE_NARROW = 10
 const HOLDERS_SHOWN = 10
-const REQUESTS_SHOWN = 10
+const REQUESTS_SHOWN = 5
 // Fewer days than this read as a table, not a chart (as on the Juicer page).
 const FLOWS_CHART_MIN_DAYS = 14
 const MUTED_SUB = { color: 'var(--text-low)', textTransform: 'none', letterSpacing: 0 } as const
@@ -93,34 +94,27 @@ function Hollar({ d, raw }: { d: BilDashboard; raw: string | null | undefined })
   return raw == null ? <>—</> : <AssetAmount asset={d.hollarAsset} raw={raw} />
 }
 
-const STATUS: Record<BilDashboard['status'], { label: string; tone: string }> = {
-  open: { label: 'Open for deposits', tone: 'ok' },
-  full: { label: 'Vault is full', tone: 'pending' },
-  paused: { label: 'Deposits paused', tone: 'fail' },
-  unavailable: { label: 'Status unavailable', tone: '' },
-}
+/** An amount inside a sentence: plain text, where a token chip would sit off the line. */
+const hollar = (raw: string | null | undefined): string => raw == null ? '—' : `${F.amount(raw, 18)} HOLLAR`
 
 // 0. what this is — the official app's own explanation, its terms and its caveats
 function Intro({ narrow, d }: { narrow: boolean; d: BilDashboard | undefined }) {
-  const terms = d?.apyPct != null && d.termDays != null ? <>a fixed <b>{pct(d.apyPct, 0)} APY over {d.termDays}-day terms</b></> : <>a fixed rate over a fixed term</>
+  const terms = d?.apyPct != null && d.termDays != null ? <>a fixed {pct(d.apyPct, 0)} APY over {d.termDays}-day terms</> : <>a fixed rate over a fixed term</>
   const lockup = lockupDays(d?.termDays ?? null)
   const body = (
     <>
-      <p className="ice-lede">
-        BIL (Brazilian Invoice Loans) is a token that earns {terms}. Your HOLLAR is lent through <b>Decentral</b>, a lending protocol that finances unpaid invoices of Brazilian businesses.
-      </p>
       <ol className="juicer-steps bil-steps" aria-label="How Brazilian Invoice Loans works">
         <li>
           <b>Deposit</b>
-          <span>Your HOLLAR is lent out for a fixed term at a fixed rate. You receive BIL.</span>
+          <span>Your HOLLAR is lent out through Decentral, a protocol that finances unpaid invoices of Brazilian businesses. You receive BIL.</span>
         </li>
         <li>
           <b>Earn</b>
-          <span>Interest makes each BIL worth more HOLLAR over time. Repaid loans pay redemptions or are lent out again.</span>
+          <span>Each BIL grows in value at {terms}. Repaid loans pay redemptions or are lent out again.</span>
         </li>
         <li>
           <b>Withdraw</b>
-          <span>Request a redemption and wait in the queue, still earning until it is settled. Then claim your HOLLAR. You can cancel the part that is not settled yet. Or sell BIL in the pool at once, at the pool’s price.</span>
+          <span>Request a redemption and wait in the queue, still earning until it is settled, then claim your HOLLAR. Or sell BIL in the pool at once, at the pool’s price.</span>
         </li>
       </ol>
       <p className="juicer-risk">
@@ -131,8 +125,8 @@ function Intro({ narrow, d }: { narrow: boolean; d: BilDashboard | undefined }) 
         <dl>
           <dt>NAV</dt><dd>How much HOLLAR one BIL is worth in the vault: everything the vault owns, divided by all BIL.</dd>
           <dt>uBIL</dt><dd>The vault’s own share, always worth the same as BIL. You receive BIL; uBIL shows up when you redeem.</dd>
-          <dt>APY earned so far</dt><dd>How fast the NAV really grew, as a yearly rate without compounding. HOLLAR waiting to be lent out lowers it; lending out earned interest raises it.</dd>
-          <dt>Settled, claimed</dt><dd>Settled: your HOLLAR amount is fixed and stops earning. Claimed: it is paid to you. A large request can settle in parts.</dd>
+          <dt>APY earned</dt><dd>How fast the NAV really grew, as a yearly rate without compounding. HOLLAR waiting to be lent out lowers it; lending out earned interest raises it.</dd>
+          <dt>Settled, claimed</dt><dd>Settled: your HOLLAR amount is fixed and stops earning. Claimed: it is paid to you. A large request can settle in parts, and the part that is not settled yet can be cancelled.</dd>
           <dt>Processing</dt><dd>Decentral approves the payout of each matured loan by hand, which takes time.</dd>
           <dt>Premium, discount</dt><dd>The pool’s BIL price is above (premium) or below (discount) the NAV.</dd>
         </dl>
@@ -146,11 +140,12 @@ function Intro({ narrow, d }: { narrow: boolean; d: BilDashboard | undefined }) 
 // 1. headline strip
 function Ribbon({ d }: { d: BilDashboard }) {
   const nav = wad(d.exchangeRate)
+  const capacity = d.status === 'full' ? 'Vault is full' : d.status === 'paused' ? 'Deposits paused' : d.remaining != null ? hollar(d.remaining) : '—'
   const cells: { k: string; v: ReactNode; s?: ReactNode }[] = [
-    { k: 'TVL', v: <Usd v={d.tvlUsd} />, s: d.tvl != null ? <><span className="mono">{F.amount(d.tvl, d.hollarAsset.decimals)}</span> HOLLAR</> : 'unavailable right now' },
+    { k: 'TVL', v: <Usd v={d.tvlUsd} />, s: d.tvl != null ? <>{hollar(d.tvl)}{d.investedPrincipal != null && <> · {F.amount(d.investedPrincipal, 18)} lent out</>}</> : 'unavailable right now' },
     { k: 'APY', v: pct(d.apyPct), s: <>fixed · <span style={{ color: 'var(--text-high)' }}>{pct(d.realized.d30Pct)}</span> earned over the last {d.realized.d30Days ?? '—'} days</> },
     { k: 'Value of 1 BIL', v: nav != null ? <span className="mono">{nav.toFixed(4)}</span> : '—', s: <>HOLLAR (NAV) · {d.navUsd != null ? F.priceUsd(d.navUsd) : '—'}</> },
-    { k: 'Capacity', v: d.status === 'full' ? 'Full' : d.remaining != null ? <><span className="mono">{F.amount(d.remaining, d.hollarAsset.decimals)}</span> HOLLAR</> : '—', s: d.cap != null ? <>of a <span className="mono">{F.amount(d.cap, d.hollarAsset.decimals)}</span> HOLLAR cap</> : undefined },
+    { k: 'Room for deposits', v: capacity, s: d.cap != null ? <>{hollar(d.cap)} cap</> : undefined },
     { k: 'Holders', v: d.holders != null ? F.int(d.holders) : '—', s: <>{F.int(d.depositors)} ever deposited</> },
     { k: 'Pool price vs NAV', v: premium(d.pool?.premiumVsNavPct, 2), s: d.pool?.mid != null ? <><span className="mono">{d.pool.mid.toFixed(4)}</span> HOLLAR per BIL</> : 'unavailable right now' },
   ]
@@ -166,36 +161,7 @@ function Ribbon({ d }: { d: BilDashboard }) {
   )
 }
 
-// 2. the vault — capacity, NAV, where the money is, the terms
-function VaultSection({ d }: { d: BilDashboard }) {
-  const st = STATUS[d.status]
-  const tvl = num(d.tvl), cap = num(d.cap)
-  const capSegs: ShareSegment[] = d.tvl != null && d.cap != null ? [
-    { key: 'tvl', label: 'Deposited', color: DEPOSIT_COLOR, value: Math.min(tvl, cap), tip: <><span className="t-d">In the vault</span><TipRow label="HOLLAR" value={F.exact(d.tvl, d.hollarAsset.decimals)} /></> },
-    { key: 'room', label: 'Room left', color: 'var(--separator)', value: Math.max(0, cap - tvl), tip: <><span className="t-d">Room left</span><TipRow label="HOLLAR" value={F.exact(d.remaining, d.hollarAsset.decimals)} /></> },
-  ] : []
-  const nav = wad(d.exchangeRate)
-  return (
-    <>
-      <SecTitle title="The vault" subtitle={<>deposit HOLLAR, hold <AssetChip asset={d.bilAsset} /> · <span className={`badge ${st.tone}`}>{st.label}</span></>} />
-      <div className="pf-card">
-        {capSegs.length > 0 && <>
-          <ChartLegend items={[{ label: `In the vault ${F.amount(d.tvl, d.hollarAsset.decimals)} HOLLAR`, color: DEPOSIT_COLOR }, { label: tvl > cap ? `Over the ${F.amount(d.cap, d.hollarAsset.decimals)} cap because of earned interest` : `Room ${F.amount(d.remaining, d.hollarAsset.decimals)} HOLLAR`, color: 'var(--separator)' }]} />
-          <ShareBar segments={capSegs} h={18} />
-        </>}
-        <div className="hdx-cards">
-          <Card k="Value of 1 BIL (NAV)" v={nav != null ? <span className="mono">{nav.toFixed(6)}</span> : '—'} s={<>HOLLAR per BIL · <span className="mono">{F.amount(d.sharesOutstanding, d.ubilAsset.decimals)}</span> uBIL in total</>} />
-          <Card k="APY earned so far" v={pct(d.realized.sinceLaunchPct)} s={<>in the {d.realized.launchDays ?? '—'} days since launch · {pct(d.realized.d30Pct)} over the last {d.realized.d30Days ?? '—'} days · {pct(d.realized.d7Pct)} over the last {d.realized.d7Days ?? '—'} days</>} />
-          <Card k="Lent out" v={<Hollar d={d} raw={d.investedPrincipal} />} s={<>through Decentral, without interest{d.pendingInterest != null && d.pendingInterest !== '0' ? <> · <Hollar d={d} raw={d.pendingInterest} /> interest due, not yet paid</> : null}</>} />
-          <Card k="Not lent out" v={<Hollar d={d} raw={d.idleHollar} />} s={<>plus <Hollar d={d} raw={d.reservedHollar} /> set aside for redemptions waiting to be claimed</>} />
-        </div>
-        {d.status === 'full' && <div className="hdx-note">The vault is full: it takes no new deposits until there is room again.</div>}
-      </div>
-    </>
-  )
-}
-
-// 3. NAV over time — the exact rate each deposit and settlement executed at
+// 2. NAV over time — the exact rate each deposit and settlement executed at
 function NavSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
   const pts = d.rateHistory
   const first = pts[0], last = pts[pts.length - 1]
@@ -203,7 +169,7 @@ function NavSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
   const days = first && last ? dayGrid(first.day, last.day) : []
   const byDay = new Map(pts.map(p => [p.day, p.rate]))
   const stated = d.apyPct
-  const statedLabel = `Fixed ${pct(stated, 0)} since the first deposit, not compounded`
+  const statedLabel = `Fixed ${pct(stated, 0)}, not compounded`
   const series: AreaSeries[] = [
     { key: 'nav', label: 'NAV', color: DEPOSIT_COLOR, values: days.map(day => byDay.get(day) ?? null) },
     ...(first && stated != null ? [{ key: 'stated', label: statedLabel, color: STATED_COLOR, dashed: true,
@@ -211,19 +177,18 @@ function NavSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
   ]
   return (
     <>
-      <SecTitle title="Value of 1 BIL" subtitle="in HOLLAR (NAV), on each day with a deposit or a settled redemption" />
+      <SecTitle title="Value of 1 BIL" subtitle={<>NAV in HOLLAR, on each day with a deposit or a settled redemption{d.realized.sinceLaunchPct != null && <> · {pct(d.realized.sinceLaunchPct)} APY earned since launch</>}</>} />
       <div className="pf-card">
         {pts.length < 2 ? <div className="hdx-note" style={{ marginTop: 0 }}>Not enough data yet.</div> : <>
           <ChartLegend items={[{ label: 'NAV', color: DEPOSIT_COLOR }, { label: statedLabel, color: STATED_COLOR, dashed: true }]} />
           <MultiLineChart buckets={days} series={series} h={narrow ? 300 : 190} yFmt={v => v.toFixed(4)} refLine={null} markLast />
         </>}
-        <div className="hdx-note">Days without a deposit or a settled redemption have no point. The last point is the value now.</div>
       </div>
     </>
   )
 }
 
-// 4. the maturity ladder
+// 3. the maturity ladder
 function LadderSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
   const l = d.ladder
   const now = useNow()
@@ -252,28 +217,22 @@ function LadderSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
   const nextIn = l.next ? (Date.parse(l.next.at) - now) / 1000 : null
   return (
     <>
-      <SecTitle title="Upcoming loan repayments" subtitle="open loans by the day they mature; they pay the redemption queue in this order" />
+      <SecTitle title="Upcoming loan repayments" subtitle={<>{F.int(l.positions)} open loans{d.termDays != null && <> of {d.termDays} days each</>}, by the day they mature{nextIn != null && nextIn > 0 && <> · next in {fmtDuration(nextIn)}</>}</>} />
       <div className="pf-card">
-        <ChartLegend items={[{ label: 'Principal', color: KEEPER_COLOR }, { label: 'Fixed interest', color: YIELD_COLOR }]} />
+        <ChartLegend items={[{ label: `Principal ${hollar(l.principal)}`, color: KEEPER_COLOR }, { label: `Fixed interest ${hollar((BigInt(l.payout) - BigInt(l.principal)).toString())}`, color: YIELD_COLOR }]} />
         <StackedColumnChart columns={columns} h={narrow ? 300 : 180} yFmt={hollarTick} />
-        <div className="hdx-cards">
-          <Card k="Open loans" v={F.int(l.positions)} s={<>{d.termDays ?? '—'} days each, at a fixed rate</>} />
-          <Card k="Principal" dot={KEEPER_COLOR} v={<Hollar d={d} raw={l.principal} />} s={<><Hollar d={d} raw={l.payout} /> due with interest</>} />
-          <Card k="Next maturity" v={l.next ? dt(l.next.at) : '—'} s={l.next ? <>{nextIn != null && nextIn > 0 ? `in ${fmtDuration(nextIn)}` : 'now'} · <Hollar d={d} raw={l.next.payout} /> that day</> : 'no open loan'} />
-          <Card k="Last maturity" v={l.buckets.length ? mdLabel(l.buckets[l.buckets.length - 1].day) : '—'} s="of the loans open today" />
-        </div>
       </div>
     </>
   )
 }
 
-// 5. the redemption queue
+// 4. the redemption queue
 /** A queued redemption's wait as a card value: a range from now, or its state. */
 function waitValue(w: BilWait | null, fromIdle: boolean, covered: boolean, now: number): string {
   if (!covered) return 'no date yet'
   if (fromIdle) return 'next settlement'
   if (!w) return '—'
-  if (w.matured) return 'matured, awaiting processing'
+  if (w.matured) return 'next payout'
   const a = (Date.parse(w.from) - now) / 1000, b = (Date.parse(w.to) - now) / 1000
   return `${fmtDuration(a)} – ${fmtDuration(b)}`
 }
@@ -293,18 +252,16 @@ function QueueSection({ d }: { d: BilDashboard }) {
   const page = rpage !== '' ? Number(rpage) || 0 : linkedIdx >= 0 ? Math.floor(linkedIdx / REQUESTS_SHOWN) : 0
   const pages = Math.max(1, Math.ceil(q.requests.length / REQUESTS_SHOWN))
   const shown = q.requests.slice(page * REQUESTS_SHOWN, (page + 1) * REQUESTS_SHOWN)
-  const lockup = lockupDays(d.termDays)
   return (
     <>
       <SecTitle title="Redemption queue" subtitle="first come, first served, paid as loans mature" />
       <div className="pf-card">
         <div className="hdx-cards" style={{ marginTop: 0 }}>
-          <Card k="Queued" dot={EXIT_COLOR} v={<AssetAmount asset={d.ubilAsset} raw={q.pendingShares} />} s="waiting, still earning" />
-          <Card k="Ready to claim" dot={CLAIM_COLOR} v={<Hollar d={d} raw={q.claimableHollar} />} s="settled redemptions" />
+          <Card k="Queued" dot={EXIT_COLOR} v={<AssetAmount asset={d.ubilAsset} raw={q.pendingShares} />} s="still earning until settled" />
+          <Card k="Ready to claim" dot={CLAIM_COLOR} v={<Hollar d={d} raw={q.claimableHollar} />} s="settled, not yet claimed by the owners" />
           <Card k={`Wait for a new ${F.amount(q.quoteHollar, 18)} HOLLAR request`} v={waitValue(q.quoteWait, q.quoteFromIdle, q.quoteCovered, now)}
-            s={q.quoteWait && !q.quoteFromIdle ? q.quoteWait.matured ? 'behind everyone already in the queue' : <>expected {dt(q.quoteWait.from)} – {dt(q.quoteWait.to)}</> : q.quoteFromIdle ? 'the vault has enough HOLLAR now' : 'more than the open loans will pay'} />
-          <Card k="Processing after maturity" v={q.processing ? `${q.processing.medianHours} – ${q.processing.p90Hours} h` : '—'} s={q.processing ? <>half of {F.int(q.processing.samples)} repaid loans took up to {q.processing.medianHours} h, 90% up to {q.processing.p90Hours} h, the slowest {q.processing.maxHours} h</> : 'no repaid loan yet'} />
-          <Card k="Wait if you deposit today" v={lockup != null ? `~${lockup} days` : '—'} s={<>if only your own {d.termDays ?? '—'}-day loan can pay you, with {APP_PROCESSING_HOURS} h of processing</>} />
+            s={q.quoteWait && !q.quoteFromIdle ? q.quoteWait.matured ? 'the loans that pay it have matured and are being processed' : <>expected {dt(q.quoteWait.from)} – {dt(q.quoteWait.to)}</> : q.quoteFromIdle ? 'the vault has enough HOLLAR now' : 'more than the open loans will pay'} />
+          <Card k="Payout after a loan matures" v={q.processing ? `${q.processing.medianHours} – ${q.processing.p90Hours} h` : '—'} s={q.processing ? <>half of the loans took up to {q.processing.medianHours} h, 90% up to {q.processing.p90Hours} h</> : 'no repaid loan yet'} />
         </div>
         <div className="panel" style={{ marginTop: 12 }}>
           <table className="tbl ice-rank">
@@ -319,10 +276,11 @@ function QueueSection({ d }: { d: BilDashboard }) {
                     {r.cancelledShares !== '0' && r.settledShares !== '0' && <div className="muted" style={{ fontSize: 11 }}>{F.amount(r.cancelledShares, 18)} cancelled</div>}
                   </td>
                   <td data-label="Worth" className="r mono">
-                    {r.status === 'claimed' ? <span className="muted"><Hollar d={d} raw={r.hollarOwed} /> paid</span> : r.status === 'cancelled' ? '—' : <Hollar d={d} raw={r.worthHollar} />}
+                    {r.status === 'cancelled' ? '—' : <Hollar d={d} raw={r.status === 'claimed' ? r.hollarOwed : r.worthHollar} />}
                   </td>
                   <td data-label="State">
-                    <span className={`badge ${BIL_STATUS_TONE[r.status]}`}>{BIL_STATUS_LABEL[r.status]}</span>
+                    {/* Finished requests state it in plain text, so the open ones stand out. */}
+                    <span className={BIL_STATUS_TONE[r.status] ? `badge ${BIL_STATUS_TONE[r.status]}` : 'muted'}>{BIL_STATUS_LABEL[r.status]}</span>
                     {r.pendingShares !== '0' && <div><BilWaitText wait={r.wait} fromIdle={r.paidFromIdle} now={now} /></div>}
                   </td>
                 </tr>
@@ -331,13 +289,13 @@ function QueueSection({ d }: { d: BilDashboard }) {
           </table>
         </div>
         {pages > 1 && <Pager page={page} totalPages={pages} onPage={p => setQuery({ rpage: String(p) })} />}
-        <div className="hdx-note">HOLLAR the vault has not lent out pays first, then each loan as it matures. Expected dates are estimates from past processing times. A request earns until it is settled; then its HOLLAR amount is fixed.</div>
+        <div className="hdx-note">HOLLAR the vault has not lent out pays first, then each loan as it matures. Expected dates are estimates from past processing times.</div>
       </div>
     </>
   )
 }
 
-// 5b. borrowing HOLLAR against BIL — the money market's terms, as the app states them
+// 6. borrowing HOLLAR against BIL — the money market's terms, as the app states them
 function BorrowSection({ d }: { d: BilDashboard }) {
   const b = d.borrowing
   if (!b) return null
@@ -351,22 +309,21 @@ function BorrowSection({ d }: { d: BilDashboard }) {
       <SecTitle title="Borrowing against BIL" subtitle="take a HOLLAR loan with BIL as collateral" />
       <div className="pf-card">
         {segs.length > 0 && <>
-          <ChartLegend items={[{ label: `Borrowed ${F.amount(b.borrowedHollar, 18)} HOLLAR`, color: BORROW_COLOR }, { label: `Borrow cap ${F.amount(b.bucketCap, 18)} HOLLAR`, color: 'var(--separator)' }]} />
+          <ChartLegend items={[{ label: `Borrowed ${hollar(b.borrowedHollar)}, ${pct(used, 0)} of the cap`, color: BORROW_COLOR }, { label: `Cap ${hollar(b.bucketCap)}`, color: 'var(--separator)' }]} />
           <ShareBar segments={segs} h={14} />
         </>}
         <div className="hdx-cards">
-          <Card k="HOLLAR borrowed" dot={BORROW_COLOR} v={<Hollar d={d} raw={b.borrowedHollar} />} s={<>{pct(used, 2)} of the <Hollar d={d} raw={b.bucketCap} /> borrow cap</>} />
-          <Card k="Max loan · liquidation" v={<>{pct(b.maxLtvPct, 0)} · {pct(b.liquidationThresholdPct, 0)}</>} s="loan as a share of the collateral’s value; at the second figure it is liquidated" />
-          <Card k="Borrow APY" v={pct(b.borrowApyPct)} s="variable, it can rise or fall" />
+          <Card k="Max loan" v={pct(b.maxLtvPct, 0)} s={<>of the BIL’s value, liquidated at {pct(b.liquidationThresholdPct, 0)}</>} />
+          <Card k="Borrow APY" v={pct(b.borrowApyPct)} s="variable" />
           <Card k="Max net APY" v={pct(b.maxNetApyPct)} s={<>estimate at {b.maxLeverage != null ? `${b.maxLeverage.toFixed(1)}×` : '—'} leverage and today’s rates</>} />
         </div>
-        <div className="hdx-note">Looping means borrowing HOLLAR against BIL to buy more BIL. It raises the yield and the risk: a higher borrow rate can push the result below the plain APY, and the BIL is liquidated once the loan reaches {pct(b.liquidationThresholdPct, 0)} of the BIL’s value, through added interest or a lower BIL price.</div>
+        <div className="hdx-note">Looping means borrowing HOLLAR against BIL to buy more BIL. It raises the yield and the risk: a higher borrow rate can push the result below the plain APY, and added interest or a lower BIL price can get the BIL liquidated.</div>
       </div>
     </>
   )
 }
 
-// 6. the instant way out — the BIL/HOLLAR pool against NAV
+// 5. the instant way out — the BIL/HOLLAR pool against NAV
 function PoolSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
   const p = d.pool
   if (!p) return null
@@ -380,26 +337,24 @@ function PoolSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
     <>
       <SecTitle title="BIL/HOLLAR pool" subtitle={<>sell BIL at once instead of waiting · <Link to={paths.pool(p.poolId)}>pool {p.poolId}</Link></>} />
       <div className="pf-card">
-        <div className="hdx-cards" style={{ marginTop: 0 }}>
-          <Card k="Pool price vs NAV" dot={POOL_COLOR} v={premium(p.premiumVsNavPct)} s={p.mid != null ? <><span className="mono">{p.mid.toFixed(6)}</span> HOLLAR per BIL</> : '—'} />
-          <Card k="Sell 1,000 BIL now" v={p.sellQuote ? <Hollar d={d} raw={p.sellQuote.hollar} /> : '—'} s={p.sellQuote ? <>{p.sellQuote.price.toFixed(6)} per BIL · {premium(p.sellQuote.vsNavPct)} to NAV, with the {pct(fee, 2)} fee and price impact</> : 'no quote'} />
-          <Card k="In the pool" v={<><AssetAmount asset={d.bilAsset} raw={p.bilReserve} /></>} s={<>+ <Hollar d={d} raw={p.hollarReserve} /></>} />
-        </div>
         {hist.length >= 2 && <>
-          <ChartLegend items={[{ label: 'Pool price vs NAV, daily', color: POOL_COLOR }, { label: `Within the ${pct(fee, 2)} fee`, color: 'var(--text-low)' }]} />
+          <ChartLegend items={[{ label: 'Pool price vs NAV', color: POOL_COLOR }, { label: `Within the ${pct(fee, 2)} fee`, color: 'var(--text-low)' }]} />
           <MultiLineChart buckets={hist.map(h => h.day)} series={series} h={narrow ? 260 : 170} yFmt={v => `${v.toFixed(2)}%`}
             refLine={0} refLabel="NAV" yTicks={pctTicks(values)} zones={[{ from: -fee, to: fee }]} markLast />
         </>}
-        <div className="hdx-note">Above 0, sellers get more than NAV (a premium); below 0, less (a discount). The NAV of some days is estimated from the days around them.</div>
+        <div className="hdx-cards" style={hist.length >= 2 ? undefined : { marginTop: 0 }}>
+          <Card k="Sell 1,000 BIL now" v={p.sellQuote ? <Hollar d={d} raw={p.sellQuote.hollar} /> : '—'} s={p.sellQuote ? <>{premium(p.sellQuote.vsNavPct, 2)} to NAV, fee and price impact included</> : 'no quote'} />
+          <Card k="In the pool" v={<AssetAmount asset={d.bilAsset} raw={p.bilReserve} />} s={<>and {hollar(p.hollarReserve)}</>} />
+        </div>
       </div>
     </>
   )
 }
 
-// 7. what flowed — per day since launch
+// 7. what flowed — per day since launch, and whether the borrower's repayments cover the payouts
 function FlowsSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
   const rows = d.perDay
-  const t = d.totals
+  const t = d.totals, r = d.rollover
   const every = Math.max(1, Math.ceil(rows.length / (narrow ? 5 : 10)))
   const columns: StackColumn[] = rows.map((x, i) => ({
     key: x.day, label: i % every === 0 ? mdLabel(x.day) : '',
@@ -439,32 +394,12 @@ function FlowsSection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
             <StackedColumnChart columns={columns} h={narrow ? 300 : 180} yFmt={hollarTick} />
           </>}
         <div className="hdx-cards">
-          <Card k="Deposits" dot={DEPOSIT_COLOR} v={<Hollar d={d} raw={t.depositsHollar} />} s={<>{F.int(t.deposits)} deposits by {F.int(d.depositors)} accounts · <Usd v={t.depositsUsd} /> when made</>} />
-          <Card k="Redemptions settled" dot={EXIT_COLOR} v={<Hollar d={d} raw={t.settledHollar} />} s={<>{F.int(t.redeems)} requests, {F.int(t.cancels)} cancelled · <Hollar d={d} raw={t.claimedHollar} /> claimed</>} />
-          <Card k="Interest from loans" dot={YIELD_COLOR} v={<Hollar d={d} raw={t.interestHollar} />} s="paid to the vault by matured loans" />
-          <Card k="Loans repaid" dot={KEEPER_COLOR} v={<Hollar d={d} raw={t.principalHollar} />} s={<><Hollar d={d} raw={t.reinvestedHollar} /> lent out again</>} />
+          <Card k="Deposited" dot={DEPOSIT_COLOR} v={<Hollar d={d} raw={t.depositsHollar} />} s={<>{F.int(t.deposits)} deposits by {F.int(d.depositors)} accounts</>} />
+          <Card k="Redemptions settled" dot={EXIT_COLOR} v={<Hollar d={d} raw={t.settledHollar} />} s={<>{F.int(t.redeems)} requests, {F.int(t.cancels)} cancelled</>} />
+          <Card k="Loans repaid to the vault" v={<Hollar d={d} raw={r.paidToVaultHollar} />} s={<>{F.amount(t.interestHollar, 18)} of it interest · {F.amount(t.reinvestedHollar, 18)} lent out again</>} />
+          <Card k="Repaid by the borrower" v={<Hollar d={d} raw={r.repaidHollar} />} s={<>of the {hollar(r.drawnHollar)} it took to finance invoices</>} />
         </div>
-        {t.unpricedRows > 0 && <div className="hdx-note">{F.int(t.unpricedRows)} {t.unpricedRows === 1 ? 'deposit has' : 'deposits have'} no known price and {t.unpricedRows === 1 ? 'is' : 'are'} not in the dollar figure.</div>}
-      </div>
-    </>
-  )
-}
-
-// 7b. where the payouts come from — the borrower's draws and repayments against the vault's flows
-function RolloverSection({ d }: { d: BilDashboard }) {
-  const r = d.rollover
-  const drawn = BigInt(r.drawnHollar), repaid = BigInt(r.repaidHollar)
-  return (
-    <>
-      <SecTitle title="Where payouts come from" subtitle="HOLLAR moved since the vault’s first loan" />
-      <div className="pf-card">
-        <div className="hdx-cards" style={{ marginTop: 0 }}>
-          <Card k="Borrower took" v={<Hollar d={d} raw={r.drawnHollar} />} s="from the Decentral pool, to finance invoices" />
-          <Card k="Borrower repaid" v={<Hollar d={d} raw={r.repaidHollar} />} s={<><Hollar d={d} raw={(drawn > repaid ? drawn - repaid : 0n).toString()} /> less than it took</>} />
-          <Card k="Pool paid the vault" dot={KEEPER_COLOR} v={<Hollar d={d} raw={r.paidToVaultHollar} />} s="matured loans, with interest" />
-          <Card k="Vault lent" dot={DEPOSIT_COLOR} v={<Hollar d={d} raw={r.investedByVaultHollar} />} s="new deposits, and payouts lent out again" />
-        </div>
-        {repaid < BigInt(r.paidToVaultHollar) && <div className="hdx-note">So far the borrower has repaid less than the pool has paid to the vault, so payouts came partly from new deposits and reinvested money, not only from repaid invoices. Payouts on time depend on that money, or the borrower’s repayments, continuing to come in.</div>}
+        {BigInt(r.repaidHollar) < BigInt(r.paidToVaultHollar) && <div className="hdx-note">So far the borrower has repaid less than Decentral has paid to the vault, so payouts came partly from new deposits and reinvested money, not only from repaid invoices. Payouts on time depend on that money, or the borrower’s repayments, continuing to come in.</div>}
       </div>
     </>
   )
@@ -485,10 +420,11 @@ function HoldersSection({ d }: { d: BilDashboard }) {
             {!shown.length ? <EmptyRow cols={4}>{d.asOfBlock == null ? 'The vault’s current data is unavailable right now' : 'No holders'}</EmptyRow> : shown.map(p => (
               <tr key={p.account.accountId}>
                 <td data-label="Holder"><AddrPill account={p.account} noCopy /></td>
-                <td data-label="Position" className="r mono"><Usd v={p.totalUsd} />{p.totalHollar != null && <div className="muted" style={{ fontSize: 11 }}>{F.amount(p.totalHollar, 18)} HOLLAR</div>}</td>
+                <td data-label="Position" className="r mono"><Usd v={p.totalUsd} /></td>
                 <td data-label="Holding" className="r mono">
                   {p.bil !== '0' && <div><AssetAmount asset={d.bilAsset} raw={p.bil} /></div>}
-                  {p.ubil !== '0' && <div><AssetAmount asset={d.ubilAsset} raw={p.ubil} /></div>}
+                  {/* A rounding rest of uBIL beside a BIL balance says nothing. */}
+                  {p.ubil !== '0' && (p.bil === '0' || num(p.ubil) >= 0.01) && <div><AssetAmount asset={d.ubilAsset} raw={p.ubil} /></div>}
                   {p.queuedShares !== '0' && <div className="muted" style={{ fontSize: 11 }}>{F.amount(p.queuedShares, 18)} uBIL queued</div>}
                   {p.claimableHollar !== '0' && <div className="muted" style={{ fontSize: 11 }}>{F.amount(p.claimableHollar, 18)} HOLLAR to claim</div>}
                 </td>
@@ -545,8 +481,8 @@ function ActivitySection({ d, narrow }: { d: BilDashboard; narrow: boolean }) {
 // 10. the contracts behind it
 function ContractsSection({ d }: { d: BilDashboard }) {
   return (
-    <>
-      <SecTitle title="Contracts" subtitle={<>the contracts and accounts behind BIL{d.launchBlock ? <> · first deposit at <Link to={paths.block(d.launchBlock)} className="hash mono">block {F.int(d.launchBlock)}</Link></> : null}</>} />
+    <details className="ice-gloss bil-contracts">
+      <summary>Contracts behind BIL</summary>
       <div className="panel">
         <table className="tbl">
           <thead><tr><th>Role</th><th>Account</th></tr></thead>
@@ -560,7 +496,8 @@ function ContractsSection({ d }: { d: BilDashboard }) {
           </tbody>
         </table>
       </div>
-    </>
+      {d.launchBlock != null && <div className="hdx-note">First deposit at <Link to={paths.block(d.launchBlock)} className="hash">block {F.int(d.launchBlock)}</Link>.</div>}
+    </details>
   )
 }
 
@@ -568,10 +505,10 @@ function BilSkeleton() {
   return (
     <>
       <ChartSkeleton h={78} />
-      <SecTitle title="The vault" /><ChartSkeleton h={220} />
+      <SecTitle title="Value of 1 BIL" /><ChartSkeleton h={220} />
       <SecTitle title="Upcoming loan repayments" /><ChartSkeleton h={220} />
       <SecTitle title="Redemption queue" />
-      <div className="panel"><table className="tbl"><tbody><TableSkeleton cols={5} rows={6} mobileCols={2} /></tbody></table></div>
+      <div className="panel"><table className="tbl"><tbody><TableSkeleton cols={5} rows={5} mobileCols={2} /></tbody></table></div>
     </>
   )
 }
@@ -610,14 +547,12 @@ export function Bil() {
                 ? <>As of <Link to={paths.block(ready.asOfBlock)} className="hash">block {F.int(ready.asOfBlock)}</Link> · <Ago ts={ready.generatedAt} now={now} /></>
                 : 'The vault’s current data is unavailable right now. The history below is still correct.'}
             </div>
-            <VaultSection d={ready} />
             <NavSection d={ready} narrow={narrow} />
             <LadderSection d={ready} narrow={narrow} />
             <QueueSection d={ready} />
             <PoolSection d={ready} narrow={narrow} />
             <BorrowSection d={ready} />
             <FlowsSection d={ready} narrow={narrow} />
-            <RolloverSection d={ready} />
             <HoldersSection d={ready} />
             <ActivitySection d={ready} narrow={narrow} />
             <ContractsSection d={ready} />

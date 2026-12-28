@@ -3347,6 +3347,8 @@ a.orc-consumer:hover .orc-asset span:last-child { text-decoration: underline; }
 .bil-steps li b::before { color: var(--cat-bil); }
 .bil-page tr:target td { background: color-mix(in srgb, var(--cat-bil) 12%, transparent); }
 .bil-page tr[id^="bil-request-"] { scroll-margin-top: 84px; }
+.bil-contracts { margin-top: 28px; }
+.bil-contracts .panel { margin-top: 12px; }
 .bil-feed-controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 @media (max-width: 720px) { .bil-feed-controls { justify-content: flex-start; } }
 
