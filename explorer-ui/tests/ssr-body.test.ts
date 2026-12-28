@@ -15,11 +15,13 @@ describe('the server-rendered page inside #root', () => {
     expect(main).not.toMatch(/hydrateRoot/)
   })
 
-  it('stays transparent for the first moment of a load, then appears in place', () => {
+  it('stays hidden while the app is on its way, then appears in place', () => {
     const rule = /\.ssr \{([^}]*)\}/.exec(css)?.[1] ?? ''
-    // A delay with backwards fill: invisible while the app normally mounts, shown
-    // (not removed) for a reader whose app has not mounted by then.
+    // A delay with backwards fill: hidden while the app mounts, shown (not removed)
+    // for a reader whose app has not mounted by then.
     expect(rule).toMatch(/animation: ssrIn \d+ms [a-z-]+ \d+ms both;/)
-    expect(css).toMatch(/@keyframes ssrIn \{ from \{ opacity: 0; \} \}/)
+    expect(css).toMatch(/@keyframes ssrIn \{ from \{ opacity: 0; visibility: hidden; \} \}/)
+    // Reduced motion zeroes every delay with !important, so this one needs it too.
+    expect(css).toMatch(/@media \(scripting: enabled\) \{ \.ssr \{ animation-delay: \d+s !important; \} \}/)
   })
 })

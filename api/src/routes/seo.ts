@@ -1203,10 +1203,9 @@ function siteJsonLd(): string {
 // read from the same in-memory indexes as the head, never from ClickHouse.
 //
 // The app replaces it: createRoot clears #root on its first commit (no hydration,
-// so nothing has to match). global.css (.ssr) keeps it transparent for the first
-// moment of a load, so a reader whose app mounts in time never sees it flash
-// before the real page, while a reader without scripts, or on a link slow enough
-// to need it, gets it in place.
+// so nothing has to match). global.css (.ssr) keeps it hidden while the app is on
+// its way, so it never flashes before the real page, while a reader without
+// scripts, or whose app does not start, gets it in place.
 const HUB_LINKS: [string, string][] = [
   ['Assets', '/assets'], ['Pools and liquidity', '/liquidity'], ['Omnipool', '/omnipool'], ['HDX', '/hdx'], ['HOLLAR', '/hollar'],
   ['Governance', '/governance'], ['Discussions', '/discussions'], ['Revenue', '/revenue'], ['Volume', '/volume'], ['Security', '/security'],

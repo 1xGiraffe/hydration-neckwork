@@ -727,12 +727,14 @@ svg { display: block; }
 /* ============ SERVER-RENDERED PAGE (#root before the app mounts) ============ */
 /* The head renderer (api/src/routes/seo.ts, renderBody) writes the page's heading,
    facts, text and links into #root for everything that reads HTML without running
-   the app; createRoot replaces them on its first commit. Transparent for the first
-   moment of a load, so a reader whose app mounts in time never sees it flash ahead
-   of the real page, and in place for a reader without scripts or on a slow link
-   (the reduced-motion block drops the delay along with every other animation). */
+   the app; createRoot replaces them on its first commit. Where scripts run, the app
+   is on its way, so the text stays hidden and out of reach of clicks; it appears only
+   when the app has not mounted after several seconds, so a failed load still leaves a
+   readable page. That delay is a wait, not motion: it is !important to outrank the
+   reduced-motion block, which zeroes every other animation's delay. */
 .ssr { animation: ssrIn 160ms ease-out 900ms both; }
-@keyframes ssrIn { from { opacity: 0; } }
+@media (scripting: enabled) { .ssr { animation-delay: 8s !important; } }
+@keyframes ssrIn { from { opacity: 0; visibility: hidden; } }
 .ssr-view { padding: 32px 0 80px; }
 .ssr .page-title { overflow-wrap: anywhere; }
 .ssr-lede { color: var(--text-medium); font-size: 15px; line-height: 1.55; max-width: 760px; margin: -8px 0 24px; overflow-wrap: anywhere; }
