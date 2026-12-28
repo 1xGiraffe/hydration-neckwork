@@ -72,7 +72,7 @@ function ContractRow({ c, now }: { c: ContractInfo; now: number }) {
           : creation.method === 'factory' && creation.timestamp
             ? creation.attribution === 'new-account'
               ? <Ago ts={creation.timestamp} now={now} />
-              : <span title="The creation date is not known. This is its first event."><span className="muted mono" style={{ fontSize: 11 }}>first seen </span><Ago ts={creation.timestamp} now={now} /></span>
+              : <span title="The creation date is not known. This is its first event."><span className="muted mono first-seen" style={{ fontSize: 11 }}>first seen </span><Ago ts={creation.timestamp} now={now} /></span>
             : <Dash />}
       </td>
       <td data-label="Last active" className={`r${emptyIf(!c.lastActivity)}`}>{c.lastActivity ? <Ago ts={c.lastActivity} now={now} /> : <Dash />}</td>

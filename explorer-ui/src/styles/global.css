@@ -986,12 +986,15 @@ svg { display: block; }
 /* Verification as a bare check: the match kind is in the cell's title, so the
    column costs one glyph instead of a chip. Sized like the id-verified tick. */
 .ok-check { color: var(--green-text); font-weight: 600; cursor: help; }
-/* Last active is always one relative duration, so it never needs to wrap. Created
-   carries "first seen" for the 16 factory-attributed contracts, which is the
-   honest label and is allowed its second line — bounded here, so one factory
-   child adds a line instead of tripling the row. */
-.contracts-tbl td[data-label="Last active"] { white-space: nowrap; }
-.contracts-tbl td[data-label="Created"] { max-width: 118px; }
+/* A relative time never wraps; the tighter cell sides pay for its width. A creation
+   date known only from the first event carries "first seen" on a line of its own above
+   the time, so the column stays as narrow as the times in it. */
+.contracts-tbl td:is([data-label="Created"], [data-label="Last active"]) { white-space: nowrap; }
+@media (min-width: 721px) {
+  .contracts-tbl :is(th, td):not(:first-child) { padding-left: 10px; }
+  .contracts-tbl :is(th, td):not(:last-child) { padding-right: 10px; }
+  .contracts-tbl .first-seen { display: block; }
+}
 /* Below 720px each cell is a card line with a floated ::before label, so the
    inner row must not become a flex container there (see the media query above);
    it collapses back to plain inline content. */
@@ -2815,12 +2818,10 @@ a.hdx-card-link:focus-visible { outline: 2px solid var(--sky-deep); outline-offs
   .contracts-tbl tbody td[data-label="12M"] { order: 3; text-align: left; padding: 8px 14px 2px; }
   .contracts-tbl tbody td[data-label="12M"]::before { float: none; display: block; margin: 0 0 4px; line-height: 1.2; }
   .contracts-tbl tbody td[data-label="12M"] .spark { display: block; width: 100%; height: 56px; }
-  /* The Deployer/Created caps are desktop column widths; a card line spans the
-     whole card, so left in place they end the cell 148/118px from the left edge
-     and its right-aligned value lands mid-card (Created also wrapping onto a
-     second line) instead of at the right edge like every other line. */
-  .contracts-tbl tbody td[data-label="Deployer"],
-  .contracts-tbl tbody td[data-label="Created"] { max-width: none; }
+  /* The Deployer cap is a desktop column width; a card line spans the whole card, so
+     left in place it ends the cell 176px from the left edge and its right-aligned value
+     lands mid-card instead of at the right edge like every other line. */
+  .contracts-tbl tbody td[data-label="Deployer"] { max-width: none; }
 
   /* expanded extrinsic/event panel: full-width, never card-ified */
   .tbl tbody tr.exp-row, .tbl tbody tr.exp-row > td { padding: 0; text-align: left; }

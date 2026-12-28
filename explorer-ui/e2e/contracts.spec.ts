@@ -23,6 +23,31 @@ test.describe('desktop', () => {
     await expect(page).toHaveURL(/\/account\/0x/)
   })
 
+  // Ages of every length on one line, with the table still inside its panel.
+  for (const width of [1280, 1440]) {
+    test(`keeps each time on one line at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/contracts')
+      await expect(page.locator('.contracts-tbl tbody tr')).toHaveCount(4)
+      const seen = await page.evaluate(() => {
+        const table = document.querySelector('.contracts-tbl') as HTMLElement
+        const panel = table.closest('.panel') as HTMLElement
+        const times = [...table.querySelectorAll('td:is([data-label="Created"], [data-label="Last active"])')].flatMap(cell => {
+          const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+          const lines: number[] = []
+          while (walk.nextNode()) {
+            const range = document.createRange()
+            range.selectNodeContents(walk.currentNode)
+            lines.push(range.getClientRects().length)
+          }
+          return lines
+        })
+        return { most: Math.max(...times), over: panel.scrollWidth - panel.clientWidth }
+      })
+      expect(seen).toEqual({ most: 1, over: 0 })
+    })
+  }
+
   test('the Chain nav group reaches the directory', async ({ page }) => {
     await page.goto('/blocks')
     await page.locator('.nav-group', { hasText: 'Chain' }).first().hover()
