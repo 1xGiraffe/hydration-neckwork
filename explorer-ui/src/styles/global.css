@@ -629,6 +629,26 @@ svg { display: block; }
 .search-results { position: absolute; top: calc(100% + 8px); left: 0; right: 0; z-index: 120; box-sizing: border-box; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px; padding: 6px; box-shadow: var(--shadow-pop); max-height: 360px; overflow-y: auto; }
 .search-results[hidden] { display: none; }
 .sr-item { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 9px; cursor: pointer; min-width: 0; }
+/* The items last opened from the search, offered while the bar is empty; all of them fit
+   without scrolling. The X lies over the row's end: it appears with the row's highlight,
+   and is always there where nothing can hover. */
+.search-results.recent { max-height: 400px; }
+.recent .sr-row { position: relative; }
+.recent .sr-item { padding-right: 42px; }
+.sr-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 5px 3px 11px; font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-low); }
+.sr-clear { padding: 3px 8px; border-radius: 9999px; color: var(--text-low); }
+.sr-clear:hover { color: var(--text-high); background: var(--panel-hover); }
+.sr-x { position: absolute; right: 6px; top: 50%; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-top: -13px; border-radius: 50%; color: var(--text-low); }
+.search .sr-row .sr-x svg { width: 13px; height: 13px; color: inherit; }
+.sr-x:hover { color: var(--text-high); background: var(--panel); }
+@media (hover: hover) {
+  .sr-x { opacity: 0; }
+  .sr-row:hover .sr-x, .sr-item.on + .sr-x { opacity: 1; }
+}
+@media (pointer: coarse) {
+  .sr-x { right: 0; width: 44px; height: 40px; margin-top: -20px; }
+  .sr-clear { padding: 8px 10px; }
+}
 .sr-item.on, .sr-item:hover { background: var(--panel-hover); }
 .sr-type { font-family: 'GeistMono', ui-monospace, monospace; font-size: 9px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-low); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; min-width: 64px; text-align: center; flex-shrink: 0; white-space: nowrap; }
 .sr-val { font-family: 'GeistMono', ui-monospace, monospace; font-size: 12.5px; color: var(--text-high); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

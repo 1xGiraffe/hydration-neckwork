@@ -4,6 +4,7 @@ import { api } from '../api/explorer'
 import { navigate, paths } from '../router'
 import { forumPostPath } from '../governanceSubjects'
 import type { SearchResult } from '../types'
+import { forgetAllSearches, forgetSearch, hitKey, rememberSearch, useRecentSearches } from '../recentSearches'
 import { mixSearchHits, type Hit } from '../searchMix'
 import { resolveTag, searchUserTags, useTagMapVersion } from '../userTags'
 import { AccountEmoji, AssetIcon, F, ShortAddr, TagIcon, noAutofill } from './ui'
@@ -40,9 +41,8 @@ export function routeFor(r: Hit): string {
 // Exported alongside routeFor: a referendum's `value` is already pallet-qualified
 // (see referendumTitleKey server-side), which is what keeps a same-numbered
 // Democracy and OpenGov referendum from colliding on the same React key.
-export function hitKey(r: Hit): string {
-  return r.type === 'user-tag' ? `user-tag:${r.listId}:${r.tagId}` : `${r.type}:${r.value}`
-}
+export { hitKey }
+const hitName = (r: Hit): string => (r.type === 'user-tag' ? r.name : r.identity?.display ?? r.label ?? r.value)
 export const TYPE_LABEL: Record<Hit['type'], string> = {
   block: 'Block', extrinsic: 'Extrinsic', address: 'Account', asset: 'Asset', tag: 'Tag', 'user-tag': 'Tag', referendum: 'Referendum', pool: 'Pool',
   xcDestination: 'Cross-chain', intent: 'Intent', discussion: 'Discussion', spend: 'Treasury spend',
@@ -187,7 +187,9 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
   const blurTimeout = useRef<number | undefined>(undefined)
   const searchAbort = useRef<AbortController | null>(null)
   const searchSequence = useRef(0)
+  const inputRef = useRef<HTMLInputElement>(null)
   const resultsId = useId()
+  const recent = useRecentSearches()
 
   // `openFirst` is Enter's path: the hits on screen belong to older text, so the
   // search runs first and navigates to what the typed query actually resolves to.
@@ -219,16 +221,20 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
     searchAbort.current?.abort()
     window.clearTimeout(debounce.current)
     if (!v.trim()) {
-      setResults([]); setResultsQuery(''); setOpen(false); setSearched(false)
+      // Emptied again: back to the recent items, none of them picked yet.
+      setResults([]); setResultsQuery(''); setOpen(true); setActive(-1); setSearched(false)
       return
     }
-    setSearched(false)
+    setSearched(false); setActive(0)
     debounce.current = window.setTimeout(() => runSearch(v), 180)
   }
   function go(r: Hit) {
     searchSequence.current++
     searchAbort.current?.abort()
+    rememberSearch(r)
     navigate(routeFor(r)); setOpen(false); setValue(''); setResults([]); setResultsQuery(''); setSearched(false)
+    // Left focused, the bar would open its recent items over the page on the next return to the window.
+    inputRef.current?.blur()
   }
   // Server hits for the text currently in the box; empty while a keystroke is still
   // debouncing. The viewer's own tags need no request, so they are matched at once,
@@ -238,11 +244,33 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
     () => { void tagMapVersion; return mixSearchHits(searchUserTags(value), answered ? results : []) },
     [value, answered, results, tagMapVersion],
   )
+  // Entered empty, the bar offers the items last opened from it.
+  const showsRecent = !value.trim()
+  const shown = showsRecent ? recent : currentResults
+  const expanded = open && (!showsRecent || recent.length > 0)
+  function enter() {
+    window.clearTimeout(blurTimeout.current)
+    if (showsRecent && !open) setActive(-1)
+    if (showsRecent || currentResults.length) setOpen(true)
+  }
+  function forget(r: Hit, i: number) {
+    forgetSearch(hitKey(r))
+    // The highlight stays in place, on the row that moves up; past the end, on the last one.
+    setActive(a => (a > i || a === recent.length - 1 ? a - 1 : a))
+    inputRef.current?.focus()
+  }
+  function onRecentKey(e: React.KeyboardEvent) {
+    const picked = expanded ? recent[active] : undefined
+    if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setActive(a => (expanded ? Math.min(a + 1, recent.length - 1) : 0)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)) }
+    else if (e.key === 'Enter' && picked) go(picked)
+    else if (e.key === 'Delete' && picked) { e.preventDefault(); forget(picked, active) }
+  }
   function onKey(e: React.KeyboardEvent) {
+    if (showsRecent) { onRecentKey(e); return }
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(a + 1, currentResults.length - 1)) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)) }
     else if (e.key === 'Enter') { if (answered && currentResults[active]) go(currentResults[active]); else void runSearch(value, { openFirst: true }) }
-    else if (e.key === 'Escape') { setOpen(false) }
   }
 
   useEffect(() => () => {
@@ -254,40 +282,56 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
 
   return (
     <div className={`search ${variant === 'hero' ? 'xl' : ''} search-wrap`} id={variant === 'hero' ? 'heroSearch' : undefined}
+      onKeyDown={e => { if (e.key === 'Escape') setOpen(false) }}
       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) blurTimeout.current = window.setTimeout(() => setOpen(false), 160) }}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
-      <input {...noAutofill}
+      <input {...noAutofill} ref={inputRef}
         id={variant === 'hero' ? 'heroSearchInput' : 'topbarSearchInput'}
         value={value}
         onChange={e => onChange(e.target.value)}
         onKeyDown={onKey}
-        onFocus={() => { window.clearTimeout(blurTimeout.current); if (currentResults.length) setOpen(true) }}
+        onFocus={enter}
+        onClick={enter}
         placeholder={variant === 'hero' ? 'Search by account, asset, block, hash or tag' : 'Search'}
         aria-label="Search explorer"
         role="combobox"
         aria-autocomplete="list"
-        aria-expanded={open && !!value.trim()}
+        aria-expanded={expanded}
         aria-controls={resultsId}
-        aria-activedescendant={open && currentResults[active] ? `${resultsId}-option-${active}` : undefined}
+        aria-activedescendant={expanded && shown[active] ? `${resultsId}-option-${active}` : undefined}
         spellCheck={false}
       />
       {variant === 'hero' && <span className="hint">↵</span>}
       {variant === 'topbar' && <span className="kbd-slash" title="Press / to search">/</span>}
-      <div id={resultsId} className="search-results" role="listbox" aria-label="Search results" hidden={!open || !value.trim()}
-        // A press inside never takes the focus from the input, so the list stays open.
-        onMouseDown={e => { if (e.button === 0) e.preventDefault() }}>
-        {currentResults.length ? currentResults.map((r, i) => (
-          <a key={hitKey(r)} id={`${resultsId}-option-${i}`} role="option" aria-selected={i === active} className={`sr-item${i === active ? ' on' : ''}`} href={routeFor(r)}
-            onClick={e => {
-              // A new tab or window is the browser's to open.
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-              e.preventDefault(); go(r)
-            }}
-            onMouseEnter={() => setActive(i)}>
-            <span className="sr-type">{TYPE_LABEL[r.type]}</span>
-            <SearchResultBody r={r} />
-          </a>
-        )) : <div className="sr-empty" role="status">{!searched ? 'Searching…' : failed ? 'The search did not work. Try again in a moment.' : `Nothing found for “${value.trim()}”. Try an address, asset name, block number or hash.`}</div>}
+      {/* A press inside never takes the focus from the input, so the list stays open. */}
+      <div className={`search-results${showsRecent ? ' recent' : ''}`} hidden={!expanded} onMouseDown={e => { if (e.button === 0) e.preventDefault() }}>
+        {showsRecent && (
+          <div className="sr-head">Recent
+            <button type="button" className="sr-clear" onClick={() => { forgetAllSearches(); inputRef.current?.focus() }}>Clear</button>
+          </div>
+        )}
+        <div id={resultsId} role="listbox" aria-label={showsRecent ? 'Recent searches' : 'Search results'}>
+          {shown.length ? shown.map((r, i) => (
+            <div key={hitKey(r)} role="presentation" className="sr-row">
+              <a id={`${resultsId}-option-${i}`} role="option" aria-selected={i === active} tabIndex={-1} className={`sr-item${i === active ? ' on' : ''}`} href={routeFor(r)}
+                onClick={e => {
+                  // A new tab or window is the browser's to open; the item counts as opened all the same.
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { rememberSearch(r); return }
+                  e.preventDefault(); go(r)
+                }}
+                onAuxClick={e => { if (e.button === 1) rememberSearch(r) }}
+                onMouseEnter={() => setActive(i)}>
+                <span className="sr-type">{TYPE_LABEL[r.type]}</span>
+                <SearchResultBody r={r} />
+              </a>
+              {showsRecent && (
+                <button type="button" className="sr-x" tabIndex={-1} title="Remove from this list" aria-label={`Remove ${hitName(r)} from recent searches`} onClick={() => forget(r, i)}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                </button>
+              )}
+            </div>
+          )) : <div className="sr-empty" role="status">{!searched ? 'Searching…' : failed ? 'The search did not work. Try again in a moment.' : `Nothing found for “${value.trim()}”. Try an address, asset name, block number or hash.`}</div>}
+        </div>
       </div>
     </div>
   )

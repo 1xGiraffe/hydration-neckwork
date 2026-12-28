@@ -142,6 +142,13 @@ export function listForTag(tagId: string): { listId: string; listName: string } 
   return null
 }
 
+/** One tag of the viewer's own (or subscribed) lists; null while no map holds it. */
+export function userTagById(listId: string, tagId: string): Omit<UserTagSearchHit, 'rank'> | null {
+  const lib = indexes?.find(l => l.listId === listId && l.listId !== 'system')
+  const t = lib?.tags.find(x => x.tagId === tagId)
+  return lib && t ? { listId, listName: lib.name, tagId, name: t.name, color: t.color, icon: t.icon } : null
+}
+
 export interface UserTagSearchHit { listId: string; listName: string; tagId: string; name: string; color: string; icon: string; rank: number }
 
 // Client-side search over the viewer's OWN visible list tags — never the
