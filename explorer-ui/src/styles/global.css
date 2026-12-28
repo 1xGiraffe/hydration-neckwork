@@ -945,7 +945,7 @@ svg { display: block; }
    stays in the pill's title + on the detail page). */
 .accounts-tbl td[data-label="Account"] { max-width: 216px; }
 /* Eleven columns: the accounts directory's holdings set (Value/Holdings/12M/
-   Trading $/Activity) beside the contract-specific ones (Deployer/Txs/Logs/
+   Trading/Activity) beside the contract-specific ones (Deployer/Txs/Logs/
    Created/Last active), with verification folded into the Contract cell as one
    check. Sized and padded to fit a 1440px window without the panel scrolling
    sideways — a column hidden off the right edge with no visible scrollbar reads

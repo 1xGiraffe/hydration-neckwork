@@ -66,7 +66,7 @@ describe('Contracts directory', () => {
 
   it('offers the sortable columns on desktop and the same sorts as a mobile select', () => {
     const html = render([createdRow()])
-    for (const label of ['Contract', 'Created', 'Txs', 'Events', 'Last active', 'Value', 'Trading $', 'Activity']) expect(html).toContain(label)
+    for (const label of ['Contract', 'Created', 'Txs', 'Events', 'Last active', 'Value', '>Trading<', 'Activity']) expect(html).toContain(label)
     expect(html).toContain('th-sort')
     expect(html).toContain('mobile-sort')
     // One option per sort the API accepts — the select is the phone's only way in.
