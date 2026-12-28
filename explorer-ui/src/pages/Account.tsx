@@ -11,7 +11,7 @@ import { markFeedOf, useActivityMarkRefresh } from '../hooks/useActivityMark'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { accountTitle } from '../pageTitles'
 import { Link, paths, redirect, useQueryValue } from '../router'
-import { Crumbs, F, Copy, ShortAddr, ProfilePageSkeleton, moduleName, emojiName, TagIcon, AccountEmoji, UserTagPill, rowNav, EmptyRow } from '../components/ui'
+import { Crumbs, F, AddrPill, Copy, ShortAddr, ProfilePageSkeleton, moduleName, emojiName, TagIcon, AccountEmoji, UserTagPill, rowNav, EmptyRow } from '../components/ui'
 import { PortfolioChart, VolumeSection, ProfileStats, moneyMarketDebtUsd, profileTabs, resolveProfileView, ProxyMultisigSection, ContractSection } from '../components/AccountSections'
 import { SectionBoundary } from '../components/SectionBoundary'
 import { ProfileTabs } from '../components/ProfileTabs'
@@ -201,6 +201,8 @@ export function Account({ address }: { address: string }) {
                       ? <span style={{ fontSize: 18, fontStyle: 'italic', color: 'var(--amber-text)' }}>{data.profile.name}</span>
                       : data.identity?.display
                         ? <span style={{ fontSize: 18 }}>{data.identity.display}{data.identity.verified && <span className="id-verified" title="Verified identity" style={{ marginLeft: 5 }}>✓</span>}</span>
+                        : data.looper
+                          ? <span style={{ fontSize: 18 }}>Looper position #{data.looper.id}</span>
                         : data.contract?.verification?.name
                           // A verified contract's name fills the name slot the way
                           // an identity display name does (never the ✓ — that stays
@@ -221,6 +223,12 @@ export function Account({ address }: { address: string }) {
                     <div className="row gap6" style={{ marginTop: 2, flexWrap: 'wrap', alignItems: 'center' }}>
                       <span className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 11 }}>Tags</span>
                       {associations.map(a => <UserTagPill key={a.listId ?? `system-${a.id}`} tag={a} address={data.evmAddress ?? data.ss58Polkadot} noCopy noMemberSuffix />)}
+                    </div>
+                  )}
+                  {data.looper && (
+                    <div className="row gap6" style={{ marginTop: 2, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span className="muted" style={{ fontFamily: "'GeistMono', ui-monospace, monospace", fontSize: 11 }} title="Whoever holds the position's token owns it">Owner</span>
+                      <AddrPill account={data.looper.owner} noCopy />
                     </div>
                   )}
                   {/* Logged-out teaser, one quiet self-contained line — it names

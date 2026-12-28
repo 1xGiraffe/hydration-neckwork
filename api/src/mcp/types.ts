@@ -437,6 +437,8 @@ export interface ActivityRow {
   intentRemainingBudget?: string | null
   intentMigratedFrom?: number | null
   intentForward?: string | null
+  /** Done by a Looper position: `who` is its owner, this its number and contract. */
+  looper?: { id: string; contract: AccountRef }
 
   // cross-chain swap out through NEAR Intents — the destination is not a
   // registry asset, so it travels as its own fields, never as `assetOut`

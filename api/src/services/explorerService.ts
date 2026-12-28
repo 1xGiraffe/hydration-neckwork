@@ -108,6 +108,7 @@ import { loadForeignCandles } from './foreignCandles.ts'
 import { intentLimitPrice } from './intentLimitPrice.ts'
 import { loadStrategyShareRates, withDerivedSharePrices, type StrategyShareRate } from './strategySharePrice.ts'
 import { BONDS_POT_ACCOUNT, BOND_WAD, bondValueFactorWad, fillPaidFace, fillYield, netPriceWad, paysInFaceUnits, primaryOtcSaleKind, wadNumber, type BondSale, type BondSaleKind, type BondSaleVenue, type BondTerms } from './bonds.ts'
+import { knownLooperPositions, looperHolderAt, looperPositions, type LooperPosition } from './looper.ts'
 import { BIL_ACTIONS, BIL_ACTION_SLUGS, BIL_ASSET_ID, BIL_CONTRACTS, BIL_HOLLAR_ASSET_ID, BIL_MM_POOL, BIL_TOPIC, BIL_VAULT, DECENTRAL_POOL, UBIL_ASSET_ID, UBIL_RESERVE, BIL_ACTION_ASSETS, bilActionOf, bilActionRowSql, bilEventKey, bilFirstInvestmentBlock, bilReinvestPieces, bilRowAssets, decentralBorrowers, decodeBilLog, type BilAction, type BilEvent, type BilLogRow } from './bil.ts'
 import { resolveBridgeMarkers } from './valueEventBridges.ts'
 import { TREASURY_POT, XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, liquidityLegAssetIds, matchLiquidityAmounts, missingLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg } from './liquidityLegs.ts'
@@ -369,7 +370,9 @@ export function resolveDisplayAccountId(accountId: string): string {
 function contractNameOf(accountId: string): { contractName?: string } {
   const evm = evmFromAccountId(accountId)
   if (!evm) return {}
-  const name = contractDisplayName(evm)
+  // A looper position's contract goes by the position: its own name is every position's.
+  const looper = knownLooperPositions().get(evm)
+  const name = looper ? `Looper position #${looper.id}` : contractDisplayName(evm)
   return name ? { contractName: name } : {}
 }
 
@@ -5314,6 +5317,8 @@ export interface AddressDetail {
   tag: { id: string; name: string; color: string; icon: string } | null
   identity: AccountIdentity | null
   profile: { name: string; avatarVersion: number } | null
+  /** Set when the account is a Looper position's contract: the position and who owns it now. */
+  looper?: { id: string; owner: AccountRef }
   relatedAccountIds: string[]
   aliases: { accountId: string | null; evmAddress: string | null; primaryProfile: string; relationship: string; confidence: number }[]
   balances: AddressBalance[]
@@ -5560,6 +5565,11 @@ async function newestStoredPositions(accountList: string): Promise<StoredMmPosit
 }
 
 export async function getAddress(addressInput: string, opts: { summary?: boolean } = {}): Promise<AddressDetail | null> {
+  const detail = await addressDetail(addressInput, opts)
+  const position = detail && looperPositionOf(detail.accountId, await looperPositions(client))
+  return position ? { ...detail, looper: { id: position.id, owner: accountRef(h160AccountId(looperHolderAt(position))) } } : detail
+}
+async function addressDetail(addressInput: string, opts: { summary?: boolean }): Promise<AddressDetail | null> {
   const resolved = await resolveRelatedAccounts(addressInput)
   if (!resolved) return null
   const { norm, aliasRows } = resolved
@@ -13466,6 +13476,7 @@ export interface OnwardLeg {
 
 const WORMHOLE_CHAIN: unique symbol = Symbol('wormhole chain')
 // unified activity
+export interface LooperRef { id: string; contract: AccountRef }
 export interface ActivityRow {
   type: 'transfer' | 'trade' | 'xcm' | 'liquidity' | 'mm' | 'dca' | 'staking' | 'vote' | 'otc' | 'bond' | 'intent' | 'xcswap' | 'juicer' | 'bil'
   blockHeight: number
@@ -13573,6 +13584,9 @@ export interface ActivityRow {
   intentRemainingBudget?: string | null
   intentMigratedFrom?: number | null
   intentForward?: string | null
+  // Done by a Looper position (services/looper.ts): `who` is the position's owner at the
+  // time, this the position — its number and the contract the act ran under.
+  looper?: LooperRef
   // Cross-chain swaps out to NEAR Intents. `assetIn`/`amountIn` are the Hydration
   // side, which is all the chain records; everything below the deposit address is
   // resolved off-chain and is absent until it is (see xcswapSettlements.ts), never
@@ -14021,9 +14035,9 @@ export function revenueFloorPasses(row: ActivityRow, minRevenue: number | undefi
 export function activityRowMatchesFilters(row: ActivityRow, filters: ValueListFilters): boolean {
   // Named / unnamed, judged on the row's ACTOR — the account the row is BY.
   // A row with no actor at all (a block hook, a scheduler payout) has no
-  // account to name and so counts as unnamed.
+  // account to name and so counts as unnamed. A Looper position's act is its owner's.
   if (filters.identity) {
-    const named = accountIsNamed(row.who, filters.viewerTagged)
+    const named = accountIsNamed(looperAct(row, knownLooperPositions())?.who ?? row.who, filters.viewerTagged)
     if (named !== (filters.identity === 'named')) return false
   }
   // The market is the row's own mmMarketKey (moneyMarketActivityFields), the same
@@ -19260,45 +19274,89 @@ export async function withLiquidationDetails<T extends ActivityRow>(rows: T[]): 
   return rows
 }
 
+/** The position an account id is the contract of, or null. */
+const looperPositionOf = (accountId: string | null | undefined, positions: ReadonlyMap<string, LooperPosition>): LooperPosition | null => {
+  const evm = accountId && positions.size ? evmFromAccountId(accountId) : null
+  return evm ? positions.get(evm) ?? null : null
+}
+/**
+ * Whose act a Looper position's row is: the position's owner at that event, and the
+ * position it was done through. null for every other row. A transfer keeps the contract:
+ * it states which account the tokens moved between, and that is the contract's.
+ */
+export function looperAct(row: ActivityRow, positions: ReadonlyMap<string, LooperPosition>): { who: AccountRef; looper: LooperRef } | null {
+  if (row.type === 'transfer') return null
+  const position = looperPositionOf(row.who?.accountId, positions)
+  if (!position) return null
+  const at = row.blockHeight > 0 ? row.blockHeight : undefined
+  return {
+    who: accountRef(h160AccountId(looperHolderAt(position, at, at == null ? undefined : row.eventIndex ?? undefined))),
+    looper: { id: position.id, contract: accountRef(row.who!.accountId) },
+  }
+}
+// Copies: the rows are cached ones, shared with whoever reads the same page next.
+async function withLooperOwners<T extends ActivityRow>(rows: T[]): Promise<T[]> {
+  if (!rows.length) return rows
+  const positions = await looperPositions(client)
+  if (!positions.size) return rows
+  return rows.map(row => { const act = looperAct(row, positions); return act ? { ...row, ...act } : row })
+}
+/**
+ * An account set and the Looper positions it owns now: whose activity its feed lists. A
+ * position's acts carry its owner's name, so the owner's own feed holds them; the
+ * account's balances, extrinsics and events stay the account's own.
+ */
+async function withOwnedLoopers(accounts: string[]): Promise<string[]> {
+  const positions = await looperPositions(client)
+  if (!positions.size) return accounts
+  const owners = strategyScopeH160s(accounts)
+  const owned = [...positions.values()].filter(p => owners.has(looperHolderAt(p))).map(p => h160AccountId(p.contract))
+  return owned.length ? [...new Set([...accounts, ...owned])] : accounts
+}
+
+const finishedRows = async <T extends ActivityRow>(rows: T[]): Promise<T[]> =>
+  withLooperOwners(await withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))))
+
 // The activity surfaces, each marking on the way out the trades that were a bond's LBP
 // purchase or sell back (withBondSaleTrades), naming the far token of a bridge row that
-// was built without one (withRemoteTokens) and completing every money-market
-// liquidation and its funding borrow (withLiquidationDetails) — one place, so the
+// was built without one (withRemoteTokens), completing every money-market
+// liquidation and its funding borrow (withLiquidationDetails) and naming the owner of a
+// Looper position's acts (withLooperOwners) — one place, so the
 // global, block, extrinsic, pool, asset, account and tag feeds and every consumer of
 // them (the activity detail page, the MCP, notifications) name the same row the same
 // way. The `bond` family's own feed lists them through getRecentBonds
 // (bondSaleTradeRows), which marks them with the same rule.
 export async function getRecentActivity(...args: Parameters<typeof getRecentActivityUnmarked>): Promise<Awaited<ReturnType<typeof getRecentActivityUnmarked>>> {
   const rows = await getRecentActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
+  return rows ? finishedRows(rows) : rows
 }
 export async function getExtrinsicActivity(...args: Parameters<typeof getExtrinsicActivityUnmarked>): Promise<Awaited<ReturnType<typeof getExtrinsicActivityUnmarked>>> {
   const rows = await getExtrinsicActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
+  return rows ? finishedRows(rows) : rows
 }
 export async function getBlockActivity(...args: Parameters<typeof getBlockActivityUnmarked>): Promise<Awaited<ReturnType<typeof getBlockActivityUnmarked>>> {
   const rows = await getBlockActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
+  return rows ? finishedRows(rows) : rows
 }
 export async function getPoolSwaps(...args: Parameters<typeof getPoolSwapsUnmarked>): Promise<Awaited<ReturnType<typeof getPoolSwapsUnmarked>>> {
   const rows = await getPoolSwapsUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
+  return rows ? finishedRows(rows) : rows
 }
 export async function getAssetActivity(...args: Parameters<typeof getAssetActivityUnmarked>): Promise<Awaited<ReturnType<typeof getAssetActivityUnmarked>>> {
   const rows = await getAssetActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
+  return rows ? finishedRows(rows) : rows
 }
 export async function getAddressActivity(...args: Parameters<typeof getAddressActivityUnmarked>): Promise<Awaited<ReturnType<typeof getAddressActivityUnmarked>>> {
   const rows = await getAddressActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
+  return rows ? finishedRows(rows) : rows
 }
 export async function getTagActivity(...args: Parameters<typeof getTagActivityUnmarked>): Promise<Awaited<ReturnType<typeof getTagActivityUnmarked>>> {
   const rows = await getTagActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
+  return rows ? finishedRows(rows) : rows
 }
 export async function getListTagActivity(...args: Parameters<typeof getListTagActivityUnmarked>): Promise<Awaited<ReturnType<typeof getListTagActivityUnmarked>>> {
   const rows = await getListTagActivityUnmarked(...args)
-  return rows ? withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))) : rows
+  return rows ? finishedRows(rows) : rows
 }
 /** An account set's LBP purchases and sells back in a window, as the `bond` feed lists them, inside `blocks` when given. */
 async function accountBondSaleTradeRows(accounts: string[], from: string | undefined, to: string | undefined, action: string | undefined, filters: ValueListFilters, blocks?: number[]): Promise<ActivityRow[]> {
@@ -20828,6 +20886,8 @@ export function intentClosesRelationSql(closes: readonly IntentWindowClose[]): s
 export type IntentOrderStatus = 'open' | 'partially-filled' | 'filled' | 'completed' | 'cancelled' | 'expired'
 export interface IntentOrderDetail {
   order: IntentOrder; owner: AccountRef | null; assetIn: AssetRef; assetOut: AssetRef; status: IntentOrderStatus
+  /** Set when a Looper position placed the order: the position, whose owner `owner` then is. */
+  looper?: LooperRef
   filledIn: string; filledOut: string; fills: ActivityRow[]; fillsTotal: number
   /** The fills' average price in dollars, at event time (achievedUsdPrice.ts); null when no fill hour is priced. */
   achievedUsd: AchievedUsd | null
@@ -20913,6 +20973,18 @@ export function dcaMigratedScheduleId(args: Record<string, unknown>): number | n
   return id != null && id.length <= 15 ? Number(id) : null
 }
 export async function getIntentOrder(intentId: string, offset = 0, limit = 25): Promise<IntentOrderDetail | null> {
+  const detail = await intentOrderDetail(intentId, offset, limit)
+  if (!detail) return null
+  const fills = await withLooperOwners(detail.fills)
+  const position = looperPositionOf(detail.owner?.accountId, await looperPositions(client))
+  if (!position) return { ...detail, fills }
+  return {
+    ...detail, fills,
+    owner: accountRef(h160AccountId(looperHolderAt(position, detail.order.blockHeight))),
+    looper: { id: position.id, contract: accountRef(detail.owner!.accountId) },
+  }
+}
+async function intentOrderDetail(intentId: string, offset: number, limit: number): Promise<IntentOrderDetail | null> {
   if (!/^\d+$/.test(intentId)) return null
   // A miss is not cached (cachedFound): the order may be a block away from
   // ClickHouse, and a cached 404 would outlive that wait.
@@ -22874,7 +22946,10 @@ function activityReadFailure(error: unknown): Error {
 // from the budget it hands in, which it can share between all the pages of one pass; once
 // that is spent a page is read as it stands.
 export interface SettleBudget { leftMs: number }
-export interface ActivityPageOptions { revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean; settle?: SettleBudget; onUnfinished?: (wholeTo: number) => void }
+// `ownedPositions: false` leaves out the acts of the Looper positions the accounts own
+// (withOwnedLoopers): a position takes a dozen steps in a minute, which a page groups by
+// eye and a notification would send one by one.
+export interface ActivityPageOptions { ownedPositions?: boolean; revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean; settle?: SettleBudget; onUnfinished?: (wholeTo: number) => void }
 
 // The part of a page's cache key the options decide. Every option that changes what
 // a page holds is in it: revenue enrichment, the forward-only window and the
@@ -32410,11 +32485,11 @@ async function accountActivityWatermark(accounts: string[]): Promise<number> {
 // only. null = unknown account or tag.
 export async function getAddressActivityMark(addressInput: string): Promise<number | null> {
   const resolved = await resolveRelatedAccounts(addressInput)
-  return resolved ? scopedFeedMark(resolved.related) : null
+  return resolved ? scopedFeedMark(await withOwnedLoopers(resolved.related)) : null
 }
 export async function getTagActivityMark(tagId: string): Promise<number | null> {
   const members = tagMembers(tagId)
-  return members ? scopedFeedMark(members) : null
+  return members ? scopedFeedMark(await withOwnedLoopers(members)) : null
 }
 
 /** One scope of a batched activity check: an address's related set, a system tag, or a list tag's members. */
@@ -32581,7 +32656,7 @@ const unfinishedActivityPages = new WeakMap<ActivityRow[], number>()
 // for nearly every scope; one that takes longer goes on, and serves the next asking.
 const SETTLE_WAIT_MS = 3_000
 async function getScopedAccountActivity(
-  accounts: string[],
+  members: string[],
   cacheScope: string,
   type: string,
   limit: number,
@@ -32593,6 +32668,7 @@ async function getScopedAccountActivity(
   opts: ActivityPageOptions = {},
 ): Promise<ActivityRow[]> {
   const window = timeWindow(from, to)
+  const accounts = opts.ownedPositions === false ? members : await withOwnedLoopers(members)
   // A pool venue never reads the enumerated snapshot the hot-scope pass keeps warm.
   if (!(await poolVenueOf(accounts))) noteHotActivityScope(cacheScope, accounts)
   // A CLOSED dated view is history and cannot change; a live one — or a dated one
@@ -33108,7 +33184,9 @@ const LIST_TOTAL_PARTIAL_FRESH_MS = 300_000
 const LIST_TOTAL_PARTIAL_STALE_MS = 1_800_000
 const partialTotalLists = new Map<string, number>()
 
-async function scopedListTotal(accounts: string[], scope: string, query: ScopedListQuery): Promise<ScopedListTotal> {
+async function scopedListTotal(members: string[], scope: string, query: ScopedListQuery): Promise<ScopedListTotal> {
+  // The activity list alone holds the acts of the positions the accounts own.
+  const accounts = query.tab === 'activity' ? await withOwnedLoopers(members) : members
   const key = scopedListTotalKey(scope, query)
   const now = Date.now()
   for (const [seen, until] of partialTotalLists) if (until <= now) partialTotalLists.delete(seen)
@@ -36085,7 +36163,7 @@ async function activityLeaderboardScope(account: string): Promise<ActivityListSc
   const tag = tagForAccount(account)
   const scope = tag ? tagListScope(tag.tagId) : await addressListScope(account)
   if (!scope) return null
-  return { gkey: tag ? tag.tagId : account, accounts: scope.accounts, key: scopedListTotalKey(scope.scope, ACTIVITY_LEADERBOARD_QUERY) }
+  return { gkey: tag ? tag.tagId : account, accounts: await withOwnedLoopers(scope.accounts), key: scopedListTotalKey(scope.scope, ACTIVITY_LEADERBOARD_QUERY) }
 }
 
 export interface ActivityRecountDeps {

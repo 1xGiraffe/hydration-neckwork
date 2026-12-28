@@ -2413,13 +2413,15 @@ async function fetchTargetActivity(
   opts: Pick<ActivityPageOptions, 'revenue' | 'settle' | 'onUnfinished'> = { revenue: false },
   since?: string,
 ): Promise<ActivityRow[] | null> {
+  // The accounts' own acts (ActivityPageOptions.ownedPositions), as activityScopesAbove looks for them.
+  const own = { ...opts, ownedPositions: false }
   switch (target.kind) {
-    case 'address': return getAddressActivity(target.address, type, limit, 0, undefined, filters, since, undefined, opts)
-    case 'tag': return getTagActivity(target.tagId, type, limit, 0, undefined, filters, since, undefined, opts)
+    case 'address': return getAddressActivity(target.address, type, limit, 0, undefined, filters, since, undefined, own)
+    case 'tag': return getTagActivity(target.tagId, type, limit, 0, undefined, filters, since, undefined, own)
     default: {
       const resolved = resolveActivityTarget(viewer, target)
       if (!resolved) return []
-      return getListTagActivity(target.listId, target.tagId, resolved.members, type, limit, 0, undefined, filters, since, undefined, opts)
+      return getListTagActivity(target.listId, target.tagId, resolved.members, type, limit, 0, undefined, filters, since, undefined, own)
     }
   }
 }

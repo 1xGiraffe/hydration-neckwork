@@ -131,6 +131,9 @@ export function ActivityDetailPage({ slug, id }: { slug: ActivitySlug; id: strin
               <div className="dt">Delivered to</div><div className="dd"><AddrPill account={row.fastRelay.recipient} /></div>
             </>}
             {row.who && <><div className="dt">{row.type === 'xcm' && row.fastRelay?.role === 'settlement' ? 'Refilled pool' : 'Account'}</div><div className="dd"><AddrPill account={row.who} /></div></>}
+            {row.looper && <><div className="dt">Through</div><div className="dd"><AddrPill account={row.looper.contract} /> <span className="muted">{ext && !ext.signer
+              ? 'a leveraged position, whose contract took this step by itself'
+              : 'a leveraged position, run by its own contract'}</span></div></>}
             {/* After the account, as on a delivered arrival: the account the message was
                 for reads the same either way, and what went wrong follows it. */}
             {row.type === 'xcm' && row.xcmTrapped && <TrappedRows row={row} />}

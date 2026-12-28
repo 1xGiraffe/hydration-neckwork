@@ -129,7 +129,7 @@ describe('header figure and chart total share one helper', () => {
     return src.slice(at, src.indexOf('\n}\n', at))
   }
   it('getAddress and the tag detail sum the volume set through tradingVolumeUsdOf', () => {
-    for (const fn of ['getAddress', 'buildTagDetailForMembers']) {
+    for (const fn of ['addressDetail', 'buildTagDetailForMembers']) {
       expect(body(fn), fn).toContain('tradingVolumeAccountSet(')
       expect(body(fn), fn).toContain('tradingVolumeUsdOf(volumeAccounts)')
     }

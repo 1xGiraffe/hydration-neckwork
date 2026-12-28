@@ -1065,6 +1065,9 @@ svg { display: block; }
 /* combined activity */
 .pill-badge { display: inline-block; font-family: 'GeistMono', ui-monospace, monospace; font-size: 10px; font-weight: 600; letter-spacing: 0.04em; padding: 3px 9px; border-radius: 9999px; white-space: nowrap; }
 .asset-flow { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.looper-via { color: var(--text-low); white-space: nowrap; }
+.looper-via a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
+.looper-via a:hover { color: var(--text-high); }
 .activity-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
 .activity-chip { font-family: 'GeistMono', ui-monospace, monospace; font-size: 11px; letter-spacing: 0.04em; padding: 6px 13px; border-radius: 9999px; border: 1px solid var(--border); background: var(--panel); color: var(--text-medium); transition: color .14s, background .14s, border-color .14s, transform 90ms ease; }
 .activity-chip:hover { color: var(--text-high); }

@@ -281,7 +281,7 @@ export function Intent({ intentId }: { intentId: string }) {
                     {countdown && countdown.secondsUntil > 0 && <span className="muted"> · ~{new Date(countdown.etaMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>}
                   </div>
                 </>}
-                {data.order.forwardContract && <>
+                {data.order.forwardContract && !data.looper && <>
                   <div className="dt">Forwarded to</div>
                   <div className="dd mono wrap-anywhere"><Link to={paths.account(data.order.forwardContract)} className="hash">{F.shortAddr(data.order.forwardContract)}</Link>
                     <span className="muted"> · the contract that receives each fill</span>
@@ -290,6 +290,7 @@ export function Intent({ intentId }: { intentId: string }) {
 
                 {/* Who and when */}
                 <div className="dt">Owner</div><div className="dd">{data.owner ? <AddrPill account={data.owner} /> : '—'}</div>
+                {data.looper && <><div className="dt">Through</div><div className="dd"><AddrPill account={data.looper.contract} /> <span className="muted">a leveraged position, whose contract placed the order</span></div></>}
                 <div className="dt">Placed</div>
                 <div className="dd mono"><MomentLink at={{ blockHeight: data.order.blockHeight, extrinsicIndex: data.order.extrinsicIndex, timestamp: data.order.timestamp }} now={now} />
                   <span className="muted"> · {data.order.timestamp.slice(0, 16).replace(' ', ' · ')}</span>

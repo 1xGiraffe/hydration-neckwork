@@ -184,11 +184,12 @@ describe('the trades of an extrinsic without a trader of its own', () => {
 // activity detail page reads), the pool, asset, account, tag and list-tag feeds.
 describe('every activity surface completes its liquidations', () => {
   it('applies withLiquidationDetails in each exported wrapper', () => {
+    expect(explorerService.match(/const finishedRows = [^]*?\n\n/)?.[0]).toContain('withLooperOwners(await withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows))))')
     const surfaces = ['getRecentActivity', 'getExtrinsicActivity', 'getBlockActivity', 'getPoolSwaps', 'getAssetActivity', 'getAddressActivity', 'getTagActivity', 'getListTagActivity']
     for (const name of surfaces) {
       const body = explorerService.match(new RegExp(`export async function ${name}\\([^]*?\\n}`))?.[0] ?? ''
       expect(body, name).toContain(`${name}Unmarked(`)
-      expect(body, name).toContain('withLiquidationDetails(withBondSaleTrades(withRemoteTokens(rows)))')
+      expect(body, name).toContain('finishedRows(rows)')
     }
   })
 })

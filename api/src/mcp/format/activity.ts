@@ -466,6 +466,7 @@ function qualifiers(r: ActivityRow): string[] {
     case 'transfer':
       break
   }
+  if (r.looper) out.push(`by its looper position #${r.looper.id}`)
   return out
 }
 
@@ -582,6 +583,7 @@ export function activityDetail(r: ActivityRow, base: string, opts: ActivityDetai
     ['Block', hasRealBlock(r) ? r.blockHeight.toLocaleString('en-US') : null],
     ['Transaction', r.mempool && r.hash ? shortHash(r.hash) : null],
     ['Actor', r.who ? accountLabel(r.who, { withAddress: true }) : null],
+    ['Done through', r.looper ? `looper position #${r.looper.id}, ${accountLabel(r.looper.contract, { withAddress: true })}` : null],
     ['Counterparty', r.to ? accountLabel(r.to, { withAddress: true }) : null],
     ['Headed for', r.onward?.account ? `${r.onward.account.address}${r.onward.chain ? ` on ${r.onward.chain}` : ''}` : null],
     ['Delivered to', r.onward && r.destAccount ? `${r.destAccount.address}${r.destChain ? ` on ${r.destChain}` : ''}` : null],

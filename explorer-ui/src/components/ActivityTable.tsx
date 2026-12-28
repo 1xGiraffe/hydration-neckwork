@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- activity table exports slug/id/label helpers alongside its components */
-import { createContext, memo, useContext, useMemo } from 'react'
+import { createContext, memo, useContext, useMemo, type ReactNode } from 'react'
 import { Link, paths } from '../router'
 import type { ActivitySlug } from '../router'
 import { F, Amt, Usd, AddrPill, AssetChip, AssetAmount, AssetIcon, rowNav, Ago, Waiting, AccountEmoji, ShortAddr, TagIcon, tagMemberSuffix, VoteSideBadge, TableSkeleton, Dash, EmptyRow, ErrorRow, pendingRows, LiveAnchor, ContractGlyph, NATIVE_ASSET, RowEdge } from './ui'
@@ -602,6 +602,12 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
   return null
 }
 
+// The looper position an act was done through, beside the owner it is listed under.
+function WithLooper({ r, children }: { r: ActivityRow; children: ReactNode }) {
+  if (!r.looper) return children
+  return <span className="asset-flow">{children}<span className="looper-via">via <Link to={paths.account(r.looper.contract.address)} title="A leveraged position: its own contract holds the assets and borrows and swaps in steps">looper #{r.looper.id}</Link></span></span>
+}
+
 // Stable identity for a activity row, for React keys + live new-row detection.
 function activityKey(r: ActivityRow): string {
   // A mempool row's only identity is its transaction hash (block coordinates
@@ -656,7 +662,7 @@ const TableRow = memo(function TableRow({ r, noActor, fresh, dcaExecutionLinks }
     <tr {...(nav ?? {})} className={className} title={title} {...(aid && !mempool && !inFlight ? { 'data-activity': `${slug}/${aid}` } : {})} {...(showExt ? { 'data-ext': `${r.blockHeight}-${r.extrinsicIndex}` } : {})}>
       <td data-label="Type"><ActivityBadge r={r} />{fresh && <RowEdge />}</td>
       {!noActor && <td data-label="Account">{r.who ? <AddrPill account={r.who} noCopy /> : <Dash />}</td>}
-      <td data-label="Activity">{r.intentDeadline ? <ClockedDesc r={r} /> : <ActivityDesc r={r} now={0} />}</td>
+      <td data-label="Activity"><WithLooper r={r}>{r.intentDeadline ? <ClockedDesc r={r} /> : <ActivityDesc r={r} now={0} />}</WithLooper></td>
       {/* A dash is "not booked yet", never "$0": the revenue model trails
           the head, and the field is only present once the block is booked. */}
       <td data-label="Protocol Revenue" className="r mono muted">{r.revenue ? <Usd v={r.revenue.protocolUsd} /> : <Dash />}</td>

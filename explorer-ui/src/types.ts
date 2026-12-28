@@ -508,8 +508,12 @@ export interface ExtrinsicDetail extends ExtrinsicSummary {
 // bits, the short "#n" handle.
 export type IntentOrderStatus = 'open' | 'partially-filled' | 'filled' | 'completed' | 'cancelled' | 'expired'
 export interface IntentOrder { intentId: string; seq: number; owner: string; kind: 'swap' | 'dca'; assetIn: number; assetOut: number; amountIn: string; amountOut: string; partial: boolean; partialMin: string | null; slippagePpm: number; budget: string | null; period: number; deadlineMs: number | null; forwardContract: string | null; matchUntilMs?: number | null; blockHeight: number; extrinsicIndex: number | null; timestamp: string }
+// A leveraged position of the Looper contracts, by its number and the contract it runs in.
+export interface LooperRef { id: string; contract: AccountRef }
 export interface IntentOrderDetail {
   order: IntentOrder; owner: AccountRef | null; assetIn: AssetRef; assetOut: AssetRef; status: IntentOrderStatus
+  /** Set when a looper position placed the order; `owner` is then the position's owner. */
+  looper?: LooperRef
   filledIn: string; filledOut: string; fills: ActivityRow[]; fillsTotal: number
   achievedUsd?: AchievedUsd | null
   dca: { remainingBudget: string | null; lastExecutionBlock: number | null; nextEligibleBlock: number | null } | null
@@ -821,6 +825,8 @@ export interface AddressDetail {
   tag: TagRef | null
   identity: AccountIdentity | null
   profile?: ProfileRef | null
+  /** Set when the account is a looper position's contract: the position and its owner now. */
+  looper?: { id: string; owner: AccountRef }
   relatedAccountIds: string[]
   aliases: AddressAlias[]
   balances: AddressBalance[]
@@ -1271,6 +1277,8 @@ export interface ActivityRow {
   intentRemainingBudget?: string | null   // DcaTrade: budget left after this trade, raw units of assetIn
   intentMigratedFrom?: number | null      // Place: the DCA schedule this intent replaced
   intentForward?: string | null
+  // Done by a looper position: `who` is the position's owner, this the position.
+  looper?: LooperRef
   // A cross-chain swap out through NEAR Intents. `assetIn`/`amountIn` are the
   // Hydration side — all the chain records. Everything below is resolved from the
   // 1Click quote by the deposit address and is absent until it is; the destination
