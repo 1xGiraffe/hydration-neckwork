@@ -13,7 +13,7 @@ import { categoryColor } from '../components/activityColors'
 import { NotifyButton } from '../components/NotifyButton'
 import { LARGE_VALUE_MIN_USD } from '../notificationKinds'
 import type { PendingNotification } from '../pendingNotification'
-import { offeredPages } from '../utils/activityPaging'
+import { offeredPages, pagedRows } from '../utils/activityPaging'
 
 const PAGE = 25
 const GLOBAL_SCOPE = {}
@@ -132,7 +132,7 @@ export function Activity() {
   const assets = useAssetFilterOptions()
 
   const rows = data ?? []
-  const pages = offeredPages({ page, rowsOnPage: rows.length, rowCount: count?.total, maxOffset: count?.maxOffset })
+  const pages = offeredPages({ page, rowsOnPage: pagedRows(rows), rowCount: count?.total, maxOffset: count?.maxOffset })
   // The user's OWN "$ from" only — the smol floor is a view preference, and
   // turning it into a $10 alert would be a rule nobody asked for.
   const notifiable = notifiableFilters(type, f.token, f.min)

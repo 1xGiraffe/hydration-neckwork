@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { PAGE_SIZE, offeredPages, servablePageCount } from '../src/utils/activityPaging'
+import { PAGE_SIZE, offeredPages, pagedRows, servablePageCount } from '../src/utils/activityPaging'
+import type { ActivityRow } from '../src/types'
 
 // The chain-wide lists are bounded twice: by how many rows they hold and by how deep
 // the API will serve them. The Activity pager used to know neither — its › arrow was
@@ -63,6 +64,14 @@ describe('offered pages', () => {
     expect(deepest.hasNext).toBe(false)
     expect(deepest.note).toBe('as deep as this list pages — narrow the date range for older rows')
     expect(offeredPages({ page: 99, rowsOnPage: PAGE_SIZE, rowCount: null, maxOffset: 2_500 }).hasNext).toBe(true)
+  })
+
+  it('is not misled by a transfer still on its way, which comes on top of the page', () => {
+    const settled = { type: 'trade', blockHeight: 100 } as ActivityRow
+    const flying = { type: 'xcm', blockHeight: 0, journey: { id: 'x', status: 'sent' } } as unknown as ActivityRow
+    const next = (rows: ActivityRow[]) => offeredPages({ page: 0, rowsOnPage: pagedRows(rows), rowCount: null, maxOffset: 2_500 }).hasNext
+    expect(next([flying, ...Array<ActivityRow>(PAGE_SIZE).fill(settled)])).toBe(true)
+    expect(next([flying, ...Array<ActivityRow>(PAGE_SIZE - 1).fill(settled)])).toBe(false)
   })
 
   it('offers nothing while the bounds are still loading', () => {

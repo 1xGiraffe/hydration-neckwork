@@ -1,4 +1,6 @@
 import type { ListCountQuery } from '../api/explorer'
+import type { ActivityRow } from '../types'
+import { isInFlight } from './journey'
 
 // Paging rules shared by the account and tag detail lists. Each list publishes an
 // exact row total for the filters it is showing, so its pages are real numbers
@@ -31,6 +33,10 @@ export function hasNextPage(totalPages: number | undefined, page: number, rowsOn
   if (maxPages != null && page + 1 >= maxPages) return false
   return totalPages != null ? page + 1 < totalPages : rowsOnPage === pageSize
 }
+
+// How many rows of an activity page count towards it being full. A transfer still on its
+// way here is shown on top of the page's own rows and moves no later page.
+export const pagedRows = (rows: readonly ActivityRow[]): number => rows.filter(r => !isInFlight(r)).length
 
 export interface OfferedPages { totalPages: number | undefined; hasNext: boolean; note: string | undefined }
 

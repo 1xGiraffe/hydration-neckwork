@@ -25,7 +25,7 @@ import { ActivityTable } from './ActivityTable'
 import { InFlight } from './InFlight'
 import { eventFilterFields, extrinsicFilterFields, activityFilterFields, marketFilterField } from './activityFilters'
 import { EmptyRow, ErrorRow, Pager, ActivityChips, TableSkeleton, normalizeActivityAction, normalizeActivityType, pendingRows, LiveAnchor } from './ui'
-import { PAGE_SIZE, activityListCount, eventListCount, extrinsicListCount, hasNextPage, pageCount } from '../utils/activityPaging'
+import { PAGE_SIZE, activityListCount, eventListCount, extrinsicListCount, hasNextPage, pageCount, pagedRows } from '../utils/activityPaging'
 import type { ListCountQuery } from '../api/explorer'
 
 type ActivityScope =
@@ -200,7 +200,7 @@ export function ScopedActivity({ scope, tab, markFeed }: { scope: ActivityScope;
         )}
         <ActivityTable rows={activityRows} now={now} live={page === 0} anchorRef={activity.anchorRef} loading={activity.isFetching && !activity.data?.length} pending={activity.isPlaceholderData} pageSize={PAGE_SIZE}
           error={activity.error} onRetry={() => { void activity.refetch() }} />
-        <Pager page={page} totalPages={totalPages} hasNext={hasNextPage(totalPages, page, activityRows.length)} note={countNote} onPage={setPage} />
+        <Pager page={page} totalPages={totalPages} hasNext={hasNextPage(totalPages, page, pagedRows(activityRows))} note={countNote} onPage={setPage} />
       </>}
 
       {activeTab === 'extrinsics' && <>
