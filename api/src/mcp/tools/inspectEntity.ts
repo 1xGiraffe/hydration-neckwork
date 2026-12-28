@@ -629,7 +629,7 @@ function contractBlock(info: ContractInfo | null | undefined): string | null {
   return kv([
     // The address itself is already in the identity block above.
     ['Verification', verification?.status === 'verified'
-      ? `verified as ${userLine(verification.name, 64) || 'unnamed'}${verification.compilerVersion ? ` · ${verification.compilerVersion}` : ''}${verification.matchType ? ` · ${verification.matchType}` : ''}`
+      ? `verified as ${userLine(verification.name, 64) || 'unnamed'}${verification.compilerVersion ? ` · ${verification.compilerVersion}` : ''}${verification.matchType ? ` · ${verification.matchType}` : ''}${verification.inheritedFrom ? ` · ${verification.inheritedFrom.kind === 'clone' ? 'a minimal proxy of' : 'the same code as'} ${verification.inheritedFrom.account.address}` : ''}`
       : (verification?.status ?? 'not verified')],
     ['Deployed by', info.creation?.deployer ? accountLabel(info.creation.deployer, { withAddress: true }) : null],
     ...contractFactoryRows(info),

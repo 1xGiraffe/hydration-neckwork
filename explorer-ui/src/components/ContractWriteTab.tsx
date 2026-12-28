@@ -25,9 +25,12 @@ import type { ContractInfo } from '../types'
 const neutralBadge = { color: 'var(--neutral)', background: 'color-mix(in srgb, var(--neutral) 14%, transparent)' } as const
 
 export function ContractWriteView({ address, contract }: { address: string; contract: ContractInfo }) {
-  const verified = contract.verification?.status === 'verified' && contract.verification.abiPresent !== false
-  const abi = useContractAbi(address, verified)
   const { proxy, implAbi, implUnverified, resolving } = useProxyContract(address)
+  // A clone is served its implementation's ABI, so that one stands in only when
+  // the chain read that finds the implementation did not answer.
+  const verified = contract.verification?.status === 'verified' && contract.verification.abiPresent !== false
+    && !(contract.verification.inheritedFrom?.kind === 'clone' && (resolving || implAbi))
+  const abi = useContractAbi(verified ? address : undefined, verified)
   const wallet = useContractWallet()
   const [dialogOpen, setDialogOpen] = useState(false)
   // Reconnect a wallet remembered in this browser tab, silently (eth_accounts

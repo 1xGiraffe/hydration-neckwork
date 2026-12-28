@@ -467,7 +467,7 @@ function decodeEligible(source: string): boolean {
 async function ownAbiIndexes(addr: string): Promise<AbiIndexes | null> {
   const info = verifiedContractInfo(addr)
   if (!info?.abiPresent || !decodeEligible(info.source)) return null
-  return cached(`contract:abi-index:${addr}:${info.verifiedAt}`, 3_600_000, async () => {
+  return cached(`contract:abi-index:${addr}:${info.inheritedFrom?.address ?? ''}:${info.verifiedAt}`, 3_600_000, async () => {
     const payload = await getContractAbiPayload(addr)
     return payload ? buildAbiIndexes(payload.abi) : null
   })

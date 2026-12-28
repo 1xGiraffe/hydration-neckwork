@@ -1084,6 +1084,7 @@ export function ContractSection({ contract, now }: { contract?: ContractInfo | n
         <div className="dd proxy-dd">{contract.verification?.status === 'verified'
           ? <>
               <span className="badge ok">✓ Verified{contract.verification.matchType === 'exact_match' ? ' (exact match)' : ' (match)'}</span>
+              {contract.verification.inheritedFrom && <><span className="muted">{contract.verification.inheritedFrom.kind === 'clone' ? 'it runs the verified code of' : 'the same code as'}</span><AddrPill account={contract.verification.inheritedFrom.account} /></>}
               {contract.verification.supersededBytecode && <span className="pill-badge" style={neutralBadge} title="The code changed after it was verified. The source shown is for the old code, not the one running now">superseded bytecode</span>}
             </>
           : <>

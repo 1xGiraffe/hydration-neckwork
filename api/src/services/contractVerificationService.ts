@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
-import { contractByH160 } from './contractRegistryService.ts'
+import { contractByH160, proxyOf } from './contractRegistryService.ts'
 import { fetchDeployedBytecode, resolveCreationTransaction, verifyStandardJson, type CreationTransaction, type MatchType } from './verifierClient.ts'
 import { createSerialQueue } from './verifierQueue.ts'
 import { nameRank } from './searchNames.ts'
@@ -110,9 +110,31 @@ export interface VerifiedContractInfo {
   abiPresent: boolean
   sourceFileCount: number
   codeHash: string        // registry code hash at verification time
+  inheritedFrom?: InheritedVerification
 }
+// A contract nobody submitted a source for, whose code is a verified contract's all the
+// same — a statement about bytes, never about who deployed it or what it is called:
+//  - `clone`: an EIP-1167 minimal proxy. Its code is the standard's fixed forwarder and
+//    one address, which it can never change, so what it runs is that contract's source;
+//  - `same-code`: its runtime code hashes to the code of a contract verified here.
+export interface InheritedVerification { address: string; kind: 'clone' | 'same-code' }
 
 let verifiedByAddress = new Map<string, VerifiedContractInfo>()
+let verifiedByCode = new Map<string, VerifiedContractInfo>()
+
+// One verified contract per code hash, for the contracts sharing its code: a full match
+// before a partial one, then the first verified, so the answer never depends on row order.
+// Only sources compiled and compared here count; an imported ABI proves no bytecode.
+export function verifiedCodeIndex(infos: Iterable<VerifiedContractInfo>): Map<string, VerifiedContractInfo> {
+  const rank = (i: VerifiedContractInfo) => `${i.matchType === 'FULL' ? 0 : 1}:${i.verifiedAt}:${i.address}`
+  const out = new Map<string, VerifiedContractInfo>()
+  for (const info of infos) {
+    if (info.source !== 'verified' || !info.codeHash) continue
+    const held = out.get(info.codeHash)
+    if (!held || rank(info) < rank(held)) out.set(info.codeHash, info)
+  }
+  return out
+}
 
 async function loadVerifiedUncached(): Promise<void> {
   const [abiRows, countRows] = await Promise.all([
@@ -155,6 +177,7 @@ async function loadVerifiedUncached(): Promise<void> {
     })
   }
   verifiedByAddress = next
+  verifiedByCode = verifiedCodeIndex(next.values())
 }
 
 let loadInflight: Promise<void> | null = null
@@ -179,9 +202,34 @@ export function stopVerifiedContractsRefresh(): void {
   refreshTimer = null
 }
 
+/** A contract's verification: its own, else the one its code inherits (InheritedVerification). */
 export function verifiedContractInfo(address: string): VerifiedContractInfo | null {
-  return verifiedByAddress.get(address.toLowerCase()) ?? null
+  const addr = address.toLowerCase()
+  return verifiedByAddress.get(addr) ?? inheritedVerification(addr)
 }
+function inheritedVerification(addr: string): VerifiedContractInfo | null {
+  const entry = contractByH160(addr)
+  if (!entry) return null
+  const from = (info: VerifiedContractInfo, address: string, kind: InheritedVerification['kind']): VerifiedContractInfo =>
+    // The creation was never compared, and the hash is this contract's own.
+    ({ ...info, address: addr, creationMatchType: '', codeHash: entry.codeHash, inheritedFrom: { address, kind } })
+  const same = verifiedByCode.get(entry.codeHash)
+  if (same) return from(same, same.address, 'same-code')
+  const proxy = proxyOf(addr)
+  if (proxy?.kind !== 'eip1167' || !proxy.implementation) return null
+  // The implementation's current code must be the code its source was verified for.
+  const code = contractByH160(proxy.implementation)?.codeHash
+  const target = verifiedByAddress.get(proxy.implementation)
+  const running = target && target.source === 'verified' && target.codeHash === code ? target : code ? verifiedByCode.get(code) : undefined
+  return running ? from(running, proxy.implementation, 'clone') : null
+}
+/** Where a contract's verified artifacts are filed: its own address, or the one it inherits them from. */
+const artifactAddress = (info: VerifiedContractInfo): string => {
+  if (!info.inheritedFrom) return info.address
+  const { address } = info.inheritedFrom
+  return verifiedByAddress.has(address) ? address : verifiedByCode.get(contractByH160(address)?.codeHash ?? '')?.address ?? address
+}
+/** The contracts verified in their own name. */
 export function allVerifiedContracts(): Map<string, VerifiedContractInfo> {
   return verifiedByAddress
 }
@@ -201,6 +249,7 @@ export interface VerificationDisplay {
   abiPresent?: boolean
   sourceFileCount?: number
   supersededBytecode?: boolean
+  inheritedFrom?: InheritedVerification
 }
 
 export function verificationDisplay(info: VerifiedContractInfo | null, currentCodeHash: string): VerificationDisplay {
@@ -217,6 +266,7 @@ export function verificationDisplay(info: VerifiedContractInfo | null, currentCo
     // A CREATE2 redeploy moved the code out from under the verification. Only
     // claimed when both hashes are known — never inferred from absence.
     supersededBytecode: !!info.codeHash && !!currentCodeHash && info.codeHash !== currentCodeHash,
+    ...(info.inheritedFrom ? { inheritedFrom: info.inheritedFrom } : {}),
   }
 }
 
@@ -262,13 +312,14 @@ export async function getVerifiedContract(address: string): Promise<VerifiedCont
 
 export async function getContractAbiPayload(address: string): Promise<{ address: string; abi: unknown; source: string; contractName: string } | null> {
   const addr = normalizeAddressParam(address)
-  const info = verifiedByAddress.get(addr)
+  const info = verifiedContractInfo(addr)
   if (!info?.abiPresent) return null
-  return cached(`contract:abi:${addr}:${info.verifiedAt}`, 3_600_000, async () => {
+  const filedAt = artifactAddress(info)
+  return cached(`contract:abi:${addr}:${filedAt}:${info.verifiedAt}`, 3_600_000, async () => {
     const rows = await client
       .query({
         query: `SELECT abi_json, contract_name, source FROM price_data.contract_abis FINAL WHERE address = {address:String} AND deleted = 0 LIMIT 1`,
-        query_params: { address: addr },
+        query_params: { address: filedAt },
         format: 'JSONEachRow',
       })
       .then(r => r.json<{ abi_json: string; contract_name: string; source: string }>())
@@ -347,9 +398,10 @@ export interface ContractSourcesPayload {
 
 export async function getContractSourcesPayload(address: string): Promise<ContractSourcesPayload | null> {
   const addr = normalizeAddressParam(address)
-  const info = verifiedByAddress.get(addr)
+  const info = verifiedContractInfo(addr)
   if (!info) return null
-  return cached(`contract:sources:${addr}:${info.verifiedAt}`, 3_600_000, async () => {
+  const filedAt = artifactAddress(info)
+  return cached(`contract:sources:${addr}:${filedAt}:${info.verifiedAt}`, 3_600_000, async () => {
     const rows = await client
       .query({
         query: `
@@ -358,7 +410,7 @@ export async function getContractSourcesPayload(address: string): Promise<Contra
           FROM price_data.contract_sources FINAL
           WHERE address = {address:String} AND deleted = 0
           ORDER BY path`,
-        query_params: { address: addr },
+        query_params: { address: filedAt },
         format: 'JSONEachRow',
       })
       .then(r => r.json<{ path: string; content: string; evm_version: string; optimizer_enabled: number; optimizer_runs: number; constructor_arguments: string; compiler_settings: string }>())
@@ -378,7 +430,8 @@ export async function getContractSourcesPayload(address: string): Promise<Contra
         evmVersion: head.evm_version,
         optimizerEnabled: !!Number(head.optimizer_enabled),
         optimizerRuns: Number(head.optimizer_runs) || 0,
-        constructorArguments: head.constructor_arguments,
+        // Another deployment's arguments say nothing about this one's.
+        constructorArguments: info.inheritedFrom ? '' : head.constructor_arguments,
         settings,
       },
     }

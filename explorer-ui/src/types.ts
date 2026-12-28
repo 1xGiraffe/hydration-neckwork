@@ -200,6 +200,9 @@ export interface ContractVerification {
   abiPresent?: boolean
   sourceFileCount?: number
   supersededBytecode?: boolean   // code at the address changed after verification (CREATE2 redeploy)
+  // Verified without a source of its own: a minimal proxy (EIP-1167) of a verified
+  // contract, or a deployment of exactly the same code as one.
+  inheritedFrom?: { kind: 'clone' | 'same-code'; account: AccountRef }
 }
 export interface ContractInfo {
   address: string

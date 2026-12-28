@@ -276,6 +276,41 @@ describe('ContractSection verification chip', () => {
   })
 })
 
+describe('a verification inherited from another contract', () => {
+  const source = { ...verifiedInfo.account, address: '0x' + 'ee'.repeat(20), accountId: '0x45544800' + 'ee'.repeat(20) + '0000000000000000', contractName: 'Position' }
+  const inherited = (kind: 'clone' | 'same-code') => ({ ...verifiedInfo, verification: { ...verifiedInfo.verification!, inheritedFrom: { kind, account: source } } })
+
+  it('names the verified contract, on the overview and above the source', () => {
+    for (const [kind, words] of [['clone', /runs the verified code of/], ['same-code', /the same code as/]] as const) {
+      const out = renderToStaticMarkup(<ContractSection contract={inherited(kind)} now={Date.now()} />)
+      expect(out).toMatch(/Verified/)
+      expect(out).toMatch(words)
+      expect(out).toContain(source.address)
+      const code = render(<ContractCodeView address={ADDR} contract={inherited(kind)} />, seedVerified)
+      expect(code).toContain(source.address)
+      expect(code).toContain('GhoToken.sol')
+    }
+  })
+
+  it('lists a minimal proxy\'s functions once', () => {
+    const out = render(<ContractReadView address={ADDR} contract={inherited('clone')} />, qc => {
+      seedVerified(qc)
+      qc.setQueryData(['proxy-impl', ADDR], { kind: 'eip1167', implementation: source.address })
+      qc.setQueryData(['contract-abi', source.address], abiPayload)
+    })
+    expect(out.match(/balanceOf/g)).toHaveLength(1)
+  })
+
+  it('still lists them when the chain read for the implementation found nothing', () => {
+    const out = render(<ContractReadView address={ADDR} contract={inherited('clone')} />, qc => {
+      seedVerified(qc)
+      qc.setQueryData(['proxy-impl', ADDR], null)
+    })
+    expect(out.match(/balanceOf/g)).toHaveLength(1)
+    expect(out).not.toContain('Verify this contract')
+  })
+})
+
 describe('ContractSection provenance', () => {
   const ref = (h160: string) => ({ accountId: '0x45544800' + h160.slice(2) + '0000000000000000', address: h160, emoji: '🦊', tag: null, isContract: true })
   const FACTORY = '0x' + 'fa'.repeat(20)

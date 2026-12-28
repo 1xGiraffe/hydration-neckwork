@@ -5018,7 +5018,7 @@ export interface ContractDisplay extends ContractMetrics {
   // thousands, so the lists stop at IMPLEMENTATION_OF_LIMIT; the counts are whole.
   implementationOf: { current: AccountRef[]; former: AccountRef[]; currentCount: number; formerCount: number }
   verified: { status: string; name: string; matchType: string } | null
-  verification: VerificationDisplay
+  verification: Omit<VerificationDisplay, 'inheritedFrom'> & { inheritedFrom?: { kind: 'clone' | 'same-code'; account: AccountRef } }
   creation: ContractCreationDisplay
   codeHash: string
   codeSize: number
@@ -5046,6 +5046,7 @@ function contractDisplay(e: ContractRegistryEntry): ContractDisplay {
       blockHeight: c.blockHeight, ...(c.extrinsicIndex != null ? { extrinsicIndex: c.extrinsicIndex } : {}), timestamp: c.timestamp, txHash: c.txHash,
     } : { method: 'unknown' }
   const verification = verificationDisplay(verifiedContractInfo(e.address), e.codeHash)
+  const { inheritedFrom, ...ownVerification } = verification
   const refOf = (h160: string) => accountRef(evmAccountIdFromAddress(h160) ?? h160)
   const p = proxyOf(e.address)
   const served = proxiesOfImplementation(e.address)
@@ -5067,7 +5068,7 @@ function contractDisplay(e: ContractRegistryEntry): ContractDisplay {
     verified: verification.status === 'verified'
       ? { status: 'verified', name: verification.name ?? '', matchType: verification.matchType ?? '' }
       : null,
-    verification,
+    verification: { ...ownVerification, ...(inheritedFrom ? { inheritedFrom: { kind: inheritedFrom.kind, account: refOf(inheritedFrom.address) } } : {}) },
     creation,
     codeHash: e.codeHash,
     codeSize: e.codeSize,

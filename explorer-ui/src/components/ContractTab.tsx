@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/explorer'
 import { useContractAbi, useContractSources, useCompilerVersions } from '../hooks/useExplorerData'
 import { Link, paths, setQuery, useQueryValue } from '../router'
-import { Copy, CopyTextButton, F, JsonView, noAutofill } from './ui'
+import { AddrPill, Copy, CopyTextButton, F, JsonView, noAutofill } from './ui'
 import { Combo } from './Filters'
 import { readFunctions, functionSignature, type AbiFunctionItem, type AbiParam } from '../abiShape'
 import { validateStandardJson, validateContractIdentifier } from '../verifyForm'
@@ -104,7 +104,12 @@ function VerifiedCode({ address, contract }: { address: string; contract: Contra
           <div className="dt">Match</div>
           <div className="dd proxy-dd">
             <span className="badge ok">✓ Verified</span>
-            <span className="muted" style={{ fontSize: 12 }}>{MATCH_EXPLANATION[v.matchType ?? ''] ?? 'verified'}</span>
+            {v.inheritedFrom ? <>
+              <span className="muted" style={{ fontSize: 12 }}>{v.inheritedFrom.kind === 'clone'
+                ? 'a fixed copy that only forwards to a verified contract. The source below is the code it runs, from'
+                : 'the code is identical to a verified contract. The source below is from'}</span>
+              <AddrPill account={v.inheritedFrom.account} />
+            </> : <span className="muted" style={{ fontSize: 12 }}>{MATCH_EXPLANATION[v.matchType ?? ''] ?? 'verified'}</span>}
           </div>
           {v.supersededBytecode && (<>
             <div className="dt">Bytecode</div>
@@ -304,9 +309,12 @@ function VerifyPanel({ address }: { address: string }) {
 /* ============ Read sub-tab ============ */
 
 export function ContractReadView({ address, contract }: { address: string; contract: ContractInfo }) {
-  const verified = contract.verification?.status === 'verified' && contract.verification.abiPresent !== false
-  const abi = useContractAbi(address, verified)
   const { proxy, implAbi, implUnverified, resolving } = useProxyContract(address)
+  // A clone is served its implementation's ABI, so that one stands in only when
+  // the chain read that finds the implementation did not answer.
+  const verified = contract.verification?.status === 'verified' && contract.verification.abiPresent !== false
+    && !(contract.verification.inheritedFrom?.kind === 'clone' && (resolving || implAbi))
+  const abi = useContractAbi(verified ? address : undefined, verified)
   if (resolving || (verified && !abi.data)) return <div className="id-card"><div className="id-card-note">Loading…</div></div>
   if (!verified && !proxy) {
     return (

@@ -473,6 +473,8 @@ export interface ContractInfo {
     verifiedAt?: string | null
     abiPresent?: boolean
     sourceFileCount?: number
+    /** Not submitted itself: an EIP-1167 clone of a verified contract, or the same code as one. */
+    inheritedFrom?: { kind: 'clone' | 'same-code'; account: AccountRef }
   } | null
   creation?: {
     method?: string
