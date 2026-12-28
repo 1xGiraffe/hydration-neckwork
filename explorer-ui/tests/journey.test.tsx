@@ -30,25 +30,21 @@ describe('a transfer under way in a list', () => {
     expect(activityHref(flight, activityId(flight)!)).toBe(`/journey/${SLUG}`)
     expect(parseRoute(`/journey/${SLUG}`)).toEqual({ name: 'journey', id: SLUG })
   })
-  it('counts the guardians, links the VAA, and is marked rather than dimmed', () => {
+  it('is marked by its edge, without a state or a signature count in words', () => {
     const html = table([flight])
-    expect(html).toContain('5/13')
-    expect(html).toContain(`https://wormholescan.io/#/tx/2/${EMITTER}/2131`)
-    expect(html).toContain('Signing')
-    expect(html).toContain('in-flight')
-    expect(html).not.toContain('unfinalized')
-    expect(html).not.toContain('data-activity')
+    expect(html).toContain('class="clickable in-flight"')
+    for (const gone of ['5/13', 'wormholescan', 'Signing', 'journey-tag', 'unfinalized', 'data-activity']) expect(html).not.toContain(gone)
   })
-  it('keeps the guardians on one that arrived and drops the state', () => {
-    const html = table([{ ...flight, blockHeight: 100, eventIndex: 4, finalized: undefined, journey: { ...flight.journey!, status: 'delivered', guardians: { signed: 13, quorum: 13, total: 19 } } }])
-    expect(html).toContain('13/13')
-    expect(table([{ ...flight, journey: { ...flight.journey!, guardians: { signed: 18, quorum: 13, total: 19 } } }])).toContain('18/13')
-    expect(html).not.toContain('journey-tag')
-    expect(html).toContain('data-activity="cross-chain/100-e4"')
+  it('keeps the edge on one that left Hydration and has not arrived', () => {
+    const out: ActivityRow = { ...flight, blockHeight: 100, eventIndex: 4, finalized: undefined, xcmDir: 'out', destChain: 'Ethereum' }
+    expect(table([out])).toContain('in-flight')
+    expect(table([out])).toContain('not arrived on its destination yet')
+    expect(table([{ ...out, journey: { ...out.journey!, status: 'delivered' } }])).not.toContain('in-flight')
   })
-  it('links the VAA of a Wormhole transfer nobody watched, and nothing of an XCM one', () => {
-    expect(table([{ ...flight, journey: undefined, blockHeight: 100, eventIndex: 4 }])).toContain('>VAA<')
-    expect(table([{ ...flight, journey: undefined, blockHeight: 100, eventIndex: 4, messageId: `0x${EMITTER}` }])).not.toContain('wormholescan')
+  it('still names a failure', () => {
+    for (const [status, label] of [['failed', 'Failed'], ['dropped', 'Dropped']] as const) {
+      expect(table([{ ...flight, blockHeight: 100, eventIndex: 4, journey: { ...flight.journey!, status } }])).toContain(`>${label}<`)
+    }
   })
 })
 

@@ -9,7 +9,7 @@ import { parseUtcTimestamp } from '../utils/time'
 import { fmtDuration } from '../utils/dca'
 import { resolveTag, useTagMapVersion } from '../userTags'
 import { convictionLabel, voteSubjectLabel } from '../utils/voteRows'
-import { JourneyChips } from './JourneyChips'
+import { RowJourneyTag } from './JourneyChips'
 import { isInFlight, journeyUnderWay } from '../utils/journey'
 import type { ActivityRow } from '../types'
 
@@ -451,7 +451,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
       : headed && r.who ? <AddrPill account={r.who} noCopy /> : null
     // A failed arrival credited nobody: say so beside the amount, which never landed.
     const trapped = r.xcmTrapped ? <span className="badge fail" title="The transfer failed on Hydration and nobody was credited">trapped</span> : null
-    return <span className="asset-flow">{origin} → <HydrationBadge />{recipient}<AssetAmount asset={r.asset} raw={r.amount} />{trapped}{!headed && <JourneyChips r={r} />}</span>
+    return <span className="asset-flow">{origin} → <HydrationBadge />{recipient}<AssetAmount asset={r.asset} raw={r.amount} />{trapped}{!headed && <RowJourneyTag r={r} />}</span>
   }
   if ((r.type === 'transfer' || r.type === 'xcm') && r.asset) {
     // Asset first, then the arrow, then the destination chain and account. A
@@ -471,7 +471,7 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
     // moved. A local badge only earns its place opposite a counterparty, so a plain
     // local transfer and an outbound hop with nothing left to point at both skip it.
     const local = r.type === 'xcm' && dest ? <HydrationBadge /> : null
-    return <span className="asset-flow">{local}<AssetAmount asset={r.asset} raw={r.amount} />{dest ? <> → {dest}</> : null}{!headed && r.type === 'xcm' && <JourneyChips r={r} />}</span>
+    return <span className="asset-flow">{local}<AssetAmount asset={r.asset} raw={r.amount} />{dest ? <> → {dest}</> : null}{!headed && r.type === 'xcm' && <RowJourneyTag r={r} />}</span>
   }
   if (r.dcaStatus === 'scheduled' && r.assetIn && r.assetOut) {
     // The schedule's terms: only its fixed per-trade leg is known before a trade
@@ -521,12 +521,11 @@ export function ActivityDesc({ r, headed, now }: { r: ActivityRow; headed?: bool
       {!headed && r.xcswapStatus === 'REFUNDED' && <span className="muted">refunded</span>}
       {/* The badge names the action, so the row has to name the OUTCOME: without
           this, an order whose destination never arrives reads exactly like one
-          that settled. While its proceeds are still crossing, the journey says so
-          itself; past that it is shown whenever the sweep has not seen a delivery — an
+          that settled. It is shown whenever the sweep has not seen a delivery — an
           unresolved order included, which is the state a fresh order is in. */}
       {!headed && r.xcswapStatus !== 'SUCCESS' && r.xcswapStatus !== 'REFUNDED' && r.xcswapStatus !== 'FAILED'
-        && !journeyUnderWay(r.journey?.status) && <span className="muted">awaiting delivery</span>}
-      {!headed && <JourneyChips r={r} />}
+        && <span className="muted">awaiting delivery</span>}
+      {!headed && <RowJourneyTag r={r} />}
     </span>
   }
   if (r.type === 'intent' && r.assetIn && r.assetOut) {
@@ -650,11 +649,12 @@ const TableRow = memo(function TableRow({ r, noActor, fresh, dcaExecutionLinks }
   // Sent on another chain, not here yet: a real transaction, only not one of
   // ours, so it is marked rather than dimmed and opens its own page.
   const inFlight = isInFlight(r)
+  const underWay = inFlight || journeyUnderWay(r.journey?.status)
   const unfinalized = r.finalized === false && !mempool && !inFlight
   const nav = aid && !mempool ? rowNav(activityHref(r, aid)) : null
-  const className = [nav?.className, dim ? 'dim' : null, fresh ? 'row-new' : null, unfinalized ? 'unfinalized' : null, inFlight ? 'in-flight' : null, mempool ? 'mempool' : null].filter(Boolean).join(' ') || undefined
+  const className = [nav?.className, dim ? 'dim' : null, fresh ? 'row-new' : null, unfinalized ? 'unfinalized' : null, underWay ? 'in-flight' : null, mempool ? 'mempool' : null].filter(Boolean).join(' ') || undefined
   const title = mempool ? 'Waiting to be put in a block. The result shown is an estimate.'
-    : inFlight ? r.journey?.status === 'delivered' ? 'Arrived in a block that is not final yet'
+    : underWay ? r.journey?.status === 'delivered' ? 'Arrived in a block that is not final yet'
       : r.xcmDir === 'out' ? 'Sent from Hydration, not arrived on its destination yet' : 'Sent on its origin chain, not arrived on Hydration yet'
     : unfinalized ? 'Not final yet, this can still change' : undefined
   const showExt = slug !== 'swap' && slug !== 'dca' && r.extrinsicIndex != null && !mempool

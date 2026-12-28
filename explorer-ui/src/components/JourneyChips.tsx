@@ -1,22 +1,10 @@
 import type { ActivityRow, JourneySummary } from '../types'
-import { isInFlight, JOURNEY_LABEL, journeyUnderWay, vaaUrl } from '../utils/journey'
+import { JOURNEY_LABEL, journeyUnderWay } from '../utils/journey'
 
 const GUARDIANS = 19
 const QUORUM = 13
 
-/** Wormhole's attestation in one chip, linked to the VAA: signatures against those needed, as Wormholescan counts them, so more than enough reads 18/13. */
-export function GuardianChip({ messageId, guardians }: { messageId: string | null | undefined; guardians?: JourneySummary['guardians'] }) {
-  const url = vaaUrl(messageId)
-  if (!url) return null
-  const text = guardians
-    ? `${guardians.signed} of ${guardians.total} Wormhole guardians signed, ${guardians.quorum} needed`
-    : 'Signed by the Wormhole guardians'
-  return (
-    <a className="guardian-chip" href={url} target="_blank" rel="noopener" data-no-hover="true" title={`${text} · opens the VAA on Wormholescan`} aria-label={`${text}. Open the VAA on Wormholescan`}>
-      {guardians ? <><GuardianBar guardians={guardians} />{guardians.signed}/{guardians.quorum}</> : 'VAA'}
-    </a>
-  )
-}
+/** Wormhole's attestation: signatures out of all guardians, with those needed marked. */
 export function GuardianBar({ guardians }: { guardians?: JourneySummary['guardians'] }) {
   const { signed, quorum, total } = guardians ?? { signed: 0, quorum: QUORUM, total: GUARDIANS }
   return (
@@ -27,22 +15,16 @@ export function GuardianBar({ guardians }: { guardians?: JourneySummary['guardia
   )
 }
 
-/**
- * Where a transfer under way stands. Nothing for one that arrived, as the row itself says
- * so, except in a block that is not final yet (`landing`): no row of ours holds it then.
- */
-export function JourneyTag({ journey, landing = false }: { journey: JourneySummary | undefined; landing?: boolean }) {
+const failed = (journey: JourneySummary) => journey.status === 'failed' || journey.status === 'dropped'
+
+/** Where a transfer that has not arrived stands, or that it never will. */
+export function JourneyTag({ journey }: { journey: JourneySummary | undefined }) {
   if (!journey) return null
-  if (landing && journey.status === 'delivered') return <span className="journey-tag"><span className="jt-dot" aria-hidden="true" />Finalizing</span>
   if (journeyUnderWay(journey.status)) return <span className="journey-tag"><span className="jt-dot" aria-hidden="true" />{JOURNEY_LABEL[journey.status]}</span>
-  if (journey.status === 'failed' || journey.status === 'dropped') return <span className="badge fail">{JOURNEY_LABEL[journey.status]}</span>
-  return null
+  return failed(journey) ? <span className="badge fail">{JOURNEY_LABEL[journey.status]}</span> : null
 }
 
-/** Both, as a feed row carries them. */
-export function JourneyChips({ r }: { r: ActivityRow }) {
-  return <>
-    <GuardianChip messageId={r.messageId} guardians={r.journey?.guardians} />
-    {!r.xcmTrapped && <JourneyTag journey={r.journey} landing={isInFlight(r)} />}
-  </>
+/** A feed row names only a failure: the row's edge already marks a transfer under way. */
+export function RowJourneyTag({ r }: { r: ActivityRow }) {
+  return r.journey && !r.xcmTrapped && failed(r.journey) ? <JourneyTag journey={r.journey} /> : null
 }
