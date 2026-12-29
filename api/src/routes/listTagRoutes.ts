@@ -16,6 +16,9 @@ import { buildScopeOverview, overviewComplete } from '../services/scopeOverview.
 import { foreignMemberRef } from '../services/foreignAddress.ts'
 import { getMembersGovernance } from '../services/governanceRead.ts'
 import { convictionSnapshotReady } from '../services/convictionState.ts'
+import { getMembersForum } from '../services/forumRead.ts'
+import { forumReady } from '../services/forumStore.ts'
+import { FORUM_CACHE, MAX_LIMIT, notReady, pageParams } from './forumPage.ts'
 import { getListTagLiquidityRewards, getListTagOrderHistory, getListTagPositionsPresence } from '../services/positionsPresence.ts'
 
 // A list tag resolved to the two things every route below needs: which tag it
@@ -28,7 +31,7 @@ export interface ResolvedListTag {
   tag: { name: string; color: string; icon: string; note: string; members: string[]; foreign?: string[] }
 }
 
-// The two ways the same seventeen reads are served. A list tag's aggregate view is
+// The two ways the same reads are served. A list tag's aggregate view is
 // one page, so it must not become two drifting sets of handlers — the surface
 // carries only what genuinely differs between them:
 //
@@ -268,16 +271,27 @@ export function listTagReadRoutes(fastify: FastifyInstance, surface: ListTagRead
     return getListTagVotesByReferendum(resolved.listId, resolved.tagId, resolved.tag.members, limitParam(q, 25), offset)
   })
 
-  // The Governance tab: the members' locks, delegations and running votes, summed.
+  // The Governance tab: the members' locks, delegations, proxies, deposits and running
+  // votes, together.
   fastify.get(`${base}/governance`, async (req, reply) => {
     const resolved = resolve(req, reply)
     if (!resolved) return
-    if (!convictionSnapshotReady()) {
-      return reply.status(503).header('cache-control', 'no-store').header('retry-after', '10')
-        .send({ error: 'Governance vote state is still loading', reason: 'not-ready', snapshot: 'conviction-state' })
-    }
+    if (!convictionSnapshotReady()) return notReady(reply, 'conviction-state')
     const { listId, tagId, tag } = resolved
     return getMembersGovernance(tag.members, `list-tag:${listId}:${tagId}:${membershipFingerprint(tag.members)}`)
+  })
+
+  // What the members wrote in the forum, in one list, newest first. The public surface
+  // caches it as every other forum read; the viewer's own is never cached.
+  fastify.get(`${base}/forum`, async (req, reply) => {
+    const resolved = resolve(req, reply)
+    if (!resolved) return
+    if (!forumReady()) return notReady(reply, 'forum')
+    const page = pageParams(query(req))
+    if (!page) return reply.status(400).send({ error: `cursor must be a non-negative integer and limit 1-${MAX_LIMIT}` })
+    if (base.startsWith('/explorer/')) reply.header('cache-control', FORUM_CACHE)
+    const { listId, tagId, tag } = resolved
+    return getMembersForum(tag.members, `list-tag:${listId}:${tagId}:${membershipFingerprint(tag.members)}`, page.offset, page.limit)
   })
 
   fastify.get(`${base}/counts`, async (req, reply) => {

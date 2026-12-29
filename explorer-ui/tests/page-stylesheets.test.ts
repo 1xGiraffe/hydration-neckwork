@@ -49,7 +49,7 @@ const SHARED_SHEETS: Record<string, string[]> = {
   'styles/post-thread.css': ['pages/Forum.tsx', 'pages/Referendum.tsx'],
   'styles/gov-lists.css': ['pages/Discussions.tsx', 'pages/Governance.tsx', 'pages/GovernanceMe.tsx'],
   'styles/live-card.css': ['pages/Governance.tsx', 'pages/Referendum.tsx'],
-  'styles/account-governance.css': ['pages/Account.tsx', 'pages/GovernanceMe.tsx'],
+  'styles/account-governance.css': ['pages/Account.tsx', 'pages/GovernanceMe.tsx', 'pages/TagDetail.tsx'],
 }
 
 function files(dir: string): string[] {

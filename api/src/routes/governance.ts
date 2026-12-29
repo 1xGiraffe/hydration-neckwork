@@ -8,7 +8,7 @@ import {
   NEEDS_VOTE_MAX_ACCOUNTS, getAccountGovernance, getGovernanceClock, getMembersGovernance, getGovernanceCalendar, getGovernanceTracks, getNeedsVote, getTallyHistory,
 } from '../services/governanceRead.ts'
 import {
-  BadCursorError, LISTED_POST_KINDS, discussionLabels, getAccountForum, getForumPost, getForumRevisions, getForumThread, getModerationLog,
+  BadCursorError, LISTED_POST_KINDS, discussionLabels, getAccountForum, getForumPost, getForumRevisions, getForumThread, getMembersForum, getModerationLog,
   listDiscussions, type ListedPostKind, type ThreadFilter, type ThreadSort,
 } from '../services/forumRead.ts'
 import { forumMedia, forumReady } from '../services/forumStore.ts'
@@ -20,42 +20,19 @@ import { getGovernanceStats } from '../services/governanceStats.ts'
 import { readBytesCapped } from '../services/cappedBody.ts'
 import { getReferendumStates } from '../services/referendumStates.ts'
 import { getAccountReferendumVotes } from '../services/accountReferendumVotes.ts'
+import { FORUM_CACHE, MAX_LIMIT, notReady, pageParams } from './forumPage.ts'
 
 // Governance and forum read routes (all anonymous, under /explorer/), plus the forum
 // image route the explorer's nginx maps /ipfs/<cid> onto.
-//
-// Forum reads answer `public, max-age=0, s-maxage=2`: inside the explorer's /api/
-// micro-cache for at most two seconds, never in a browser — a reader's own write is
-// visible on its next read (the write returns the new `generation`, and a `?g=` on the
-// re-read is a key the micro-cache has not seen).
 
-const FORUM_CACHE = 'public, max-age=0, s-maxage=2'
 // Every voter of a referendum (the largest has a few hundred): one cached read serves every page.
 const ALL_VOTERS = 1_000_000
-const MAX_LIMIT = 100
 
 const uint32 = z.coerce.number().int().min(0).max(0xffff_ffff)
 const addressParam = z.object({ address: z.string().min(1).max(128) })
 // A forum id: a post id ('s248', '42', 'opengov:450', 'external:0x…@6429878'), a
 // comment id ('s<ObjectId>', 'c<ULID>') or a thread key — printable, bounded.
 const forumId = z.string().min(1).max(160).regex(/^[A-Za-z0-9_:@.#-]+$/)
-
-function pageParams(q: Record<string, unknown>, defLimit = 25): { offset: number; limit: number } | null {
-  const offset = q.cursor == null || q.cursor === '' ? 0 : Number(q.cursor)
-  const limit = q.limit == null || q.limit === '' ? defLimit : Number(q.limit)
-  if (!Number.isInteger(offset) || offset < 0 || offset > 1_000_000) return null
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) return null
-  return { offset, limit }
-}
-
-// A route that answers from a background snapshot answers 503 until that snapshot
-// has loaded — an empty answer would read as real ("no votes", "no discussions").
-// Both load before listen; this covers a boot whose load failed until its refresh
-// succeeds.
-function notReady(reply: FastifyReply, what: 'conviction-state' | 'forum'): FastifyReply {
-  return reply.status(503).header('cache-control', 'no-store').header('retry-after', '10')
-    .send({ error: what === 'forum' ? 'The forum store is still loading' : 'Governance vote state is still loading', reason: 'not-ready', snapshot: what })
-}
 
 function forumReply<T>(reply: FastifyReply, body: T): T {
   reply.header('cache-control', FORUM_CACHE)
@@ -147,7 +124,8 @@ export async function governanceRoutes(fastify: FastifyInstance): Promise<void> 
     return getGovernanceCalendar(Math.floor(from / day) * day, Math.ceil(to / day) * day)
   })
 
-  // A tag's Governance tab: its members' locks, delegations and running votes, summed.
+  // A tag's Governance tab: its members' locks, delegations, proxies, deposits and
+  // running votes, together.
   fastify.get('/explorer/tag/:tagId/governance', async (req, reply) => {
     if (!convictionSnapshotReady()) return notReady(reply, 'conviction-state')
     const p = z.object({ tagId: z.string().min(1).max(64) }).safeParse(req.params)
@@ -155,6 +133,18 @@ export async function governanceRoutes(fastify: FastifyInstance): Promise<void> 
     const members = tagMembers(p.data.tagId)
     if (!members) return reply.status(404).send({ error: 'Tag not found' })
     return getMembersGovernance(members, `tag:${p.data.tagId}`)
+  })
+
+  // What a tag's members wrote in the forum, in one list, newest first.
+  fastify.get('/explorer/tag/:tagId/forum', async (req, reply) => {
+    if (!forumReady()) return notReady(reply, 'forum')
+    const p = z.object({ tagId: z.string().min(1).max(64) }).safeParse(req.params)
+    if (!p.success) return reply.status(400).send({ error: 'Invalid tag id' })
+    const page = pageParams(req.query as Record<string, unknown>)
+    if (!page) return reply.status(400).send({ error: `cursor must be a non-negative integer and limit 1-${MAX_LIMIT}` })
+    const members = tagMembers(p.data.tagId)
+    if (!members) return reply.status(404).send({ error: 'Tag not found' })
+    return forumReply(reply, await getMembersForum(members, `tag:${p.data.tagId}`, page.offset, page.limit))
   })
 
   // Every OpenGov referendum's current state, with the block it entered that state

@@ -104,7 +104,8 @@ export interface ForumThread {
 export interface ForumRevision { revision: number; title: string; body: string; editor: ForumAuthor | null; source: string; createdAt: string }
 export interface ForumRevisions { targetId: string; generation: string; revisions: ForumRevision[] }
 
-export interface AccountForumItem { type: 'post' | 'comment'; id: string; threadKey: string; title: string | null; excerpt: string; createdAt: string }
+/** `author` is set in a tag's list, where it is the member who wrote it. */
+export interface AccountForumItem { type: 'post' | 'comment'; id: string; threadKey: string; title: string | null; excerpt: string; createdAt: string; author?: AccountRef }
 export interface AccountForumPage { generation: string; total: number; rows: AccountForumItem[]; nextCursor: string | null }
 
 export interface SubjectForumRef {
@@ -266,6 +267,8 @@ export interface AccountGovernanceLocks {
  * to; both are absent from older api builds.
  */
 export interface ProxyRelation { account: AccountRef; proxyType: string; delay: number; canVote: boolean; blocked?: 'delay' | 'type' | null; holder?: string }
+/** A tag's proxy relation: `member` is the tag's side of it (the row's `holder`). */
+export interface MemberProxyRelation extends ProxyRelation { member: AccountRef }
 
 export interface AccountGovernance {
   account: AccountRef
@@ -297,29 +300,36 @@ export interface AccountGovernance {
   gigahdxPendingRewards: null
 }
 
-/** One running referendum a group's members vote on, their current votes combined. */
-export interface MembersRunningVote {
-  index: number
-  title: string | null
-  status: string
+/** One referendum a tag's members hold votes on, their votes combined. */
+export interface MembersVoteRow {
+  poll: number
   trackName: string | null
+  referendum: GovernanceVoteRow['referendum']
   voters: number
-  aye: string
-  nay: string
-  abstain: string
-  weighted: { ayes: string; nays: string; support: string }
+  /** Members per side; `split` covers Split and Abstain votes. */
+  sides: { aye: number; nay: number; split: number }
+  balance: string
+  /** The last of the members' locks to run out (`until` null: the referendum's end has no date yet). */
+  afterEnd: { kind: 'locked' | 'none' | 'unknown'; until: BlockMoment | null }
 }
 
-/** A tag's (or list tag's) members' governance now, summed: /explorer/tag/:id/governance. */
+/** A tag's (or list tag's) members' governance now: /explorer/tag/:id/governance. */
 export interface MembersGovernance {
   asOfBlock: number | null
   members: number
   voting: number
   delegating: number
-  locks: { holders: number; locked: string; unlockableNow: string; openEnded: string; nextUnlock: { at: BlockMoment; amount: string } | null }
-  running: MembersRunningVote[]
+  votes: MembersVoteRow[]
+  /** Each member's vote lock, largest first; `openPolls` are the running referenda it waits on. */
+  accountLocks: (AccountGovernanceLocks & { member: AccountRef; openPolls: number[] })[]
+  history: Pick<AccountGovernance['history'], 'referendaVoted' | 'lastVote' | 'observedFrom'>
   delegationsOut: { to: AccountRef; members: number; tracks: number; balance: string }[]
+  /** Accounts outside the tag delegating to a member. */
+  delegationsIn: { from: AccountRef; members: number; tracks: number; balance: string }[]
+  /** A relation between two members is listed once, under `canActFor`. */
+  proxies: { canActFor: MemberProxyRelation[]; actedForBy: MemberProxyRelation[] }
   forum: { posts: number; comments: number }
+  deposits: AccountDeposits
 }
 
 // ---- deposits, the treasury, stats ----
@@ -336,7 +346,7 @@ export interface ReferendumDeposit {
   placedAt: EventAt
   state: DepositState
   refundedAt: EventAt | null
-  /** The depositor as an account reference (on a referendum's own deposits). */
+  /** The depositor as an account reference (on a referendum's own deposits and in a tag's). */
   account?: AccountRef
 }
 
@@ -359,6 +369,8 @@ export interface PreimageDeposit {
   blocked: string | null
   /** Noted under the pallet's older storage (StatusFor); its owner unnotes it the same way. */
   legacy?: boolean
+  /** The owner as an account reference (in a tag's deposits). */
+  account?: AccountRef
 }
 
 export interface AccountDeposits {

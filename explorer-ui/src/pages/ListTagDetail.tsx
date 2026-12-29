@@ -18,6 +18,8 @@ import { usePreloadedTab, OrdersTab, LiquidityTab, BorrowTab, BalancesTreemap, S
 import { tagTabCode, TagGovernance } from '../components/tagTabViews'
 import { tagBorrowAreas } from '../components/positions/borrowAreas'
 import { usePositionsPresence } from '../hooks/usePositions'
+import { useMembersForumCount } from '../hooks/useGovernance'
+import { useIdleGate } from '../hooks/useIdleGate'
 import { useTagMapVersion } from '../userTags'
 import { useStats } from '../hooks/useExplorerData'
 import type { AccountRef } from '../types'
@@ -85,6 +87,9 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
   usePreloadedTab(tagTabCode, view)
   const activityCounts = useListTagActivityCounts(listId, tagId)
   const presence = usePositionsPresence({ kind: 'list-tag', listId, tagId }, !!data)
+  // The Governance tab also shows for a tag whose members only wrote in the forum.
+  const idle = useIdleGate(tagId, !!data)
+  const forumCount = useMembersForumCount({ kind: 'list-tag', listId, tagId }, idle || view === 'governance')
 
   if (!session && !isPublic) {
     return (
@@ -117,7 +122,9 @@ export function ListTagDetail({ listId, tagId }: { listId: string; tagId: string
           const historyBlocks = data.portfolioBlocks && data.portfolioBlocks.length === portfolioSeries.length ? data.portfolioBlocks : undefined
           const debtUsd = moneyMarketDebtUsd(mmList)
           const borrowAreas = tagBorrowAreas(data.moneyMarketByAccount, mmList)
-          const tabs = profileTabs(balances.length, { orders: activeDcas.length + limitOrders.length, liquidity: liquidityPositions.length, borrow: borrowAreas.reduce((n, a) => n + a.markets.length, 0), presence: presence.data, presenceLoading: presence.isLoading, requestedView: view }, activityTotal.data, votesTotal.data?.total ?? undefined, undefined, activityCounts.data?.extrinsics, activityCounts.data?.events, data.revenueUsd, data.userRevenueUsd)
+          const tabs = profileTabs(balances.length, { orders: activeDcas.length + limitOrders.length, liquidity: liquidityPositions.length, borrow: borrowAreas.reduce((n, a) => n + a.markets.length, 0), presence: presence.data, presenceLoading: presence.isLoading, requestedView: view }, activityTotal.data, votesTotal.data?.total ?? undefined, undefined, activityCounts.data?.extrinsics, activityCounts.data?.events, data.revenueUsd, data.userRevenueUsd,
+            // As on the account page: the tab also shows for members with a vote lock or forum activity and no vote.
+            data.balances.some(b => b.asset.assetId === 0 && (b.breakdown ?? []).some(c => c.kind === 'lock' && c.source === 'vote')) || (forumCount.data?.total ?? 0) > 0)
           const activeView = resolveProfileView(view, tabs)
           return (
             <>

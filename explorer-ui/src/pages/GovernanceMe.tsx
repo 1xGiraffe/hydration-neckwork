@@ -8,7 +8,7 @@ import { Amt, Crumbs, F } from '../components/ui'
 import { govApi } from '../api/explorer'
 import { snapshotRetry } from '../hooks/useGovernance'
 import { AccountGovernance } from '../components/gov/AccountGovernance'
-import { afterEnds, lockTotals, voteStateNote } from '../components/gov/govTotals'
+import { afterEnds, lockTotals, locksWithPolls, voteStateNote } from '../components/gov/govTotals'
 import { NeedsYourVote, WatchAccountsForm } from '../components/gov/GovLists'
 import { GovPopover, MomentText, accountLabel, spendableNowOf } from '../components/gov/GovUi'
 import { GovTerms } from '../components/gov/Disclosure'
@@ -68,7 +68,7 @@ export function GovernanceMe() {
   })
   const loaded = govs.flatMap(g => (g.data ? [g.data] : []))
   const reader = useReaderVotes(selected ? [selected] : null)
-  const t = lockTotals(loaded)
+  const t = lockTotals(loaded.flatMap(locksWithPolls))
   const seen = new Set<string>()
   const ready = govs.flatMap((g, i) => (g.data?.locks ?? []).map(l => ({ address: inView[i], account: l.account, spendable: spendableNowOf(l) })))
     .filter(r => { if (r.spendable <= 0n || seen.has(r.account)) return false; seen.add(r.account); return true })

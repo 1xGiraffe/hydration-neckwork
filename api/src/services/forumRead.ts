@@ -10,8 +10,8 @@ import {
 } from './forumStore.ts'
 
 // The forum's read side (explorer routes under /explorer/forum/*): discussions,
-// posts, threads, revisions, the public moderation log and an account's
-// forum activity.
+// posts, threads, revisions, the public moderation log and an account's or a
+// tag's forum activity.
 //
 // Lists answer from the in-process snapshot (forumStore.ts); a post body, a thread,
 // a revision list are one primary-key-bounded FINAL read each, cached per forum
@@ -509,30 +509,49 @@ export interface AccountForumItem {
   createdAt: string
 }
 
-export async function getAccountForum(address: string, offset: number, limit: number): Promise<{ generation: string; total: number; rows: AccountForumItem[]; nextCursor: string | null } | null> {
+/** A tag's row: an account's, with the member who wrote it. */
+export interface MembersForumItem extends AccountForumItem { author: AccountRef }
+
+export interface ForumActivityPage<T> { generation: string; total: number; rows: T[]; nextCursor: string | null }
+
+/** Every visible discussion and comment these accounts wrote, newest first. */
+function forumItemsBy(accounts: readonly string[]): (AccountForumItem & { by: string })[] {
+  const ids = new Set(accounts)
+  const items: (AccountForumItem & { by: string })[] = []
+  for (const p of forumPosts()) {
+    if (p.kind !== 'discussion' || !visible(p) || !ids.has(p.authorAccountId)) continue
+    items.push({ type: 'post', id: p.postId, threadKey: p.postId, title: p.title, excerpt: p.excerpt, createdAt: iso(p.createdAt)!, by: p.authorAccountId })
+  }
+  for (const c of forumComments()) {
+    if (c.kind !== 'comment' || c.hidden || c.deleted || !ids.has(c.authorAccountId)) continue
+    const parent = forumPost(c.threadKey)
+    items.push({
+      type: 'comment', id: c.commentId, threadKey: c.threadKey,
+      title: parent && visible(parent) ? parent.title || null : null,
+      excerpt: c.excerpt, createdAt: iso(c.createdAt)!, by: c.authorAccountId,
+    })
+  }
+  return items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+}
+
+function forumActivityPage<T>(generation: string, all: readonly (AccountForumItem & { by: string })[], offset: number, limit: number, row: (item: AccountForumItem, by: string) => T): ForumActivityPage<T> {
+  const rows = all.slice(offset, offset + limit).map(({ by, ...item }) => row(item, by))
+  return { generation, total: all.length, rows, nextCursor: offset + rows.length < all.length ? String(offset + rows.length) : null }
+}
+
+/** A tag's forum activity: its members' items in one list. `scope` names the membership (the cache key). */
+export async function getMembersForum(members: readonly string[], scope: string, offset: number, limit: number): Promise<ForumActivityPage<MembersForumItem>> {
+  const generation = forumGeneration()
+  const all = await cached(`forum:members:${scope}:${generation}`, 60_000, async () => forumItemsBy(members))
+  return forumActivityPage(generation, all, offset, limit, (item, by) => ({ ...item, author: accountRef(by) }))
+}
+
+export async function getAccountForum(address: string, offset: number, limit: number): Promise<ForumActivityPage<AccountForumItem> | null> {
   const resolved = await resolveRelatedAccounts(address)
   if (!resolved) return null
-  const ids = [...resolved.related]
   const generation = forumGeneration()
-  const all = await cached(`forum:account:${resolved.norm.accountId}:${generation}`, 60_000, async () => {
-    const items: AccountForumItem[] = []
-    for (const p of forumPosts()) {
-      if (p.kind !== 'discussion' || !visible(p) || !ids.includes(p.authorAccountId)) continue
-      items.push({ type: 'post', id: p.postId, threadKey: p.postId, title: p.title, excerpt: p.excerpt, createdAt: iso(p.createdAt)! })
-    }
-    for (const c of forumComments()) {
-      if (c.kind !== 'comment' || c.hidden || c.deleted || !ids.includes(c.authorAccountId)) continue
-      const parent = forumPost(c.threadKey)
-      items.push({
-        type: 'comment', id: c.commentId, threadKey: c.threadKey,
-        title: parent && visible(parent) ? parent.title || null : null,
-        excerpt: c.excerpt, createdAt: iso(c.createdAt)!,
-      })
-    }
-    return items.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-  })
-  const rows = all.slice(offset, offset + limit)
-  return { generation, total: all.length, rows, nextCursor: offset + rows.length < all.length ? String(offset + rows.length) : null }
+  const all = await cached(`forum:account:${resolved.norm.accountId}:${generation}`, 60_000, async () => forumItemsBy(resolved.related))
+  return forumActivityPage(generation, all, offset, limit, item => item)
 }
 
 // ---- the forum facts the referendum surfaces carry ----

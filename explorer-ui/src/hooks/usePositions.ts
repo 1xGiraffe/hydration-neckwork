@@ -8,14 +8,14 @@ import type { OrderHistoryKind, PositionScope } from '../types'
 // scope shape for all three holders (account, system tag, list tag). The query
 // key names the scope, so an account and a tag never share an entry.
 
-const scopeKey = (scope: PositionScope): string[] =>
+export const scopeKey = (scope: PositionScope): string[] =>
   scope.kind === 'account' ? ['account', scope.address]
     : scope.kind === 'tag' ? ['tag', scope.tagId]
       : ['list-tag', scope.listId, scope.tagId]
 
 // A list tag is readable without a session only when it is a public one (see
 // useUser's listTagReadable); the other scopes are always readable.
-function useScopeReadable(scope: PositionScope): boolean {
+export function useScopeReadable(scope: PositionScope): boolean {
   const session = useSession()
   return scope.kind !== 'list-tag' || scope.listId === PUBLIC_LIST_TAG || (!!session && !!scope.listId)
 }

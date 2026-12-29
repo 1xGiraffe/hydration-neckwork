@@ -51,8 +51,7 @@ function groupToTableRow(group: VoteGroupRow): VoteTableRow {
   }
 }
 
-/** `pageSize` pages an account's votes by fewer rows (the account tab's folded history); tag scopes keep the default. */
-export function VotesTab({ scope, pageSize: accountPage }: { scope: VotesScope; pageSize?: number }) {
+export function VotesTab({ scope }: { scope: VotesScope }) {
   const accountAddress = scope.kind === 'account' ? scope.address : null
   const listId = scope.kind === 'list-tag' ? scope.listId : null
   const listTagId = scope.kind === 'list-tag' ? scope.tagId : null
@@ -60,15 +59,14 @@ export function VotesTab({ scope, pageSize: accountPage }: { scope: VotesScope; 
   const query = useQuery()
   const requestedPage = Number.parseInt(query.get('vpage') ?? '', 10)
   const page = Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 0
-  const pageSize = scope.kind === 'account' && accountPage ? accountPage : PAGE_SIZE
-  const offset = page * pageSize
+  const offset = page * PAGE_SIZE
   // Tag scopes group members' votes per referendum by default — the aggregate
   // is what a group page is FOR — with every individual vote one chip away.
   // An account page has exactly one voter, so there is nothing to group.
   const canGroup = scope.kind !== 'account'
   const grouped = canGroup && query.get('vmode') !== 'each'
   const systemTagId = scope.kind === 'tag' ? scope.tagId : null
-  const accountVotes = useAccountVotes(accountAddress, offset, undefined, undefined, pageSize === PAGE_SIZE ? undefined : pageSize)
+  const accountVotes = useAccountVotes(accountAddress, offset)
   const tagVotes = useTagVotes(grouped ? null : systemTagId, offset)
   const listTagVotes = useListTagVotes(grouped ? null : listId, listTagId, offset)
   const tagGrouped = useTagVotesByReferendum(systemTagId, offset, grouped)
@@ -86,7 +84,7 @@ export function VotesTab({ scope, pageSize: accountPage }: { scope: VotesScope; 
   const listTagTotal = useListTagListCount(grouped ? null : listId, listTagId, voteListCount())
   const totalPages = grouped
     ? pageCount(groupedPage.data?.total)
-    : pageCount((scope.kind === 'account' ? accountTotal : scope.kind === 'tag' ? tagTotal : listTagTotal).data?.total, pageSize)
+    : pageCount((scope.kind === 'account' ? accountTotal : scope.kind === 'tag' ? tagTotal : listTagTotal).data?.total)
   const setPage = (nextPage: number) => setQuery({ vpage: nextPage > 0 ? String(nextPage) : null })
   const active = grouped ? groupedPage : votes
 
@@ -121,12 +119,12 @@ export function VotesTab({ scope, pageSize: accountPage }: { scope: VotesScope; 
         showReferendum
         loading={active.isFetching && !rows.length}
         pending={active.isPlaceholderData}
-        pageSize={pageSize}
+        pageSize={PAGE_SIZE}
         anchorRef={grouped ? undefined : votes.anchorRef}
         error={active.error}
         onRetry={() => { void active.refetch() }}
       />
-      <Pager page={page} totalPages={totalPages} hasNext={hasNextPage(totalPages, page, rows.length, undefined, pageSize)} onPage={setPage} />
+      <Pager page={page} totalPages={totalPages} hasNext={hasNextPage(totalPages, page, rows.length, undefined, PAGE_SIZE)} onPage={setPage} />
     </>
   )
 }

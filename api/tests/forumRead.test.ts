@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Fastify from 'fastify'
 import type { ClickHouseClient } from '../src/db/client.ts'
-import { plainText, setForumSnapshotForTest, type ForumPostMeta } from '../src/services/forumStore.ts'
-import { BadCursorError, bannerPathFor, getForumPost, getForumRevisions, getForumThread, imageUrlsIn, initForumRead, listDiscussions, threadKeyFor } from '../src/services/forumRead.ts'
+import { plainText, setForumSnapshotForTest, type ForumCommentMeta, type ForumPostMeta } from '../src/services/forumStore.ts'
+import { BadCursorError, bannerPathFor, getForumPost, getForumRevisions, getForumThread, getMembersForum, imageUrlsIn, initForumRead, listDiscussions, threadKeyFor } from '../src/services/forumRead.ts'
 import { CID_RE, governanceRoutes } from '../src/routes/governance.ts'
 import { setVisibleReferencedCidsForTest } from '../src/services/forumMedia.ts'
 
@@ -158,6 +158,43 @@ describe('threads', () => {
       threads: new Map([['tc:178', { comments: 29, replies: 0, updates: 0, lastCommentAt: 1, commenters: 5 }]]),
     })
     expect(threadKeyFor('council:231')).toBe('tc:178')
+  })
+})
+
+describe("a tag's forum activity", () => {
+  const [A, B, OUT] = ['a1', 'b2', 'c3'].map(x => `0x${x.repeat(32)}`)
+  const comment = (c: Partial<ForumCommentMeta> & { commentId: string }) =>
+    ({ kind: 'comment', threadKey: 's1', excerpt: 'c', hidden: false, deleted: false, authorAccountId: A, createdAt: 1, ...c }) as ForumCommentMeta
+  beforeEach(() => {
+    setForumSnapshotForTest({
+      posts: new Map([
+        ['s1', post({ postId: 's1', title: 'One', authorAccountId: B, createdAt: 10 })],
+        ['s2', post({ postId: 's2', title: 'Secret', authorAccountId: A, createdAt: 50, hidden: true })],
+        ['opengov:5', post({ postId: 'opengov:5', kind: 'opengov', authorAccountId: A, createdAt: 60 })],
+      ]),
+      comments: new Map([
+        ['c1', comment({ commentId: 'c1', createdAt: 20 })],
+        ['c2', comment({ commentId: 'c2', createdAt: 30, threadKey: 's2' })],
+        ['c3', comment({ commentId: 'c3', createdAt: 40, deleted: true })],
+        ['c4', comment({ commentId: 'c4', createdAt: 45, authorAccountId: OUT })],
+      ]),
+    })
+  })
+
+  it('lists every member\'s visible items in one list, newest first, each with its author', async () => {
+    const page = await getMembersForum([A, B], 'test:all', 0, 10)
+    expect(page.rows.map(r => [r.type, r.id, r.title, r.author.accountId])).toEqual([
+      ['comment', 'c2', null, A], ['comment', 'c1', 'One', A], ['post', 's1', 'One', B],
+    ])
+    expect([page.total, page.nextCursor]).toEqual([3, null])
+    expect(JSON.stringify(page)).not.toContain('Secret')
+    expect(page.rows[0]).not.toHaveProperty('by')
+  })
+
+  it('pages the joined list', async () => {
+    const first = await getMembersForum([A, B], 'test:all', 0, 2)
+    expect(first.nextCursor).toBe('2')
+    expect((await getMembersForum([A, B], 'test:all', 2, 2)).rows.map(r => r.id)).toEqual(['s1'])
   })
 })
 

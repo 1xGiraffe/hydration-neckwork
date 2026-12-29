@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { foldMembersGovernance } from '../src/services/governanceRead.ts'
+import { foldMembersGovernance, membersVoteRows, type GovernanceVoteRow } from '../src/services/governanceRead.ts'
 import type { ClassVoting, PollOutcome, UnlockPlan } from '../src/services/convictionState.ts'
 
 const prior = { until: 0, amount: 0n }
@@ -32,6 +32,9 @@ const fold = () => foldMembersGovernance(['a', 'b', 'c', 'a', 'e'], {
     : acc === 'b' ? plan(500n, 0n, [{ block: 50, freeable: 200n }, { block: 90, freeable: 500n }])
       : acc === 'c' ? plan(400n, 0n, [], 400n) : null,
   outcomeOf,
+  // x backs both a and b with the same HDX; c's own delegation to a is the group's, not inbound.
+  delegatorsOf: acc => acc === 'a' ? [{ accountId: 'x', balance: 70n }, { accountId: 'x', balance: 90n }, { accountId: 'c', balance: 400n }]
+    : acc === 'b' ? [{ accountId: 'x', balance: 60n }, { accountId: 'y', balance: 5n }] : [],
   forumOf: acc => (acc === 'a' ? { posts: 1, comments: 2 } : acc === 'b' ? { posts: 0, comments: 5 } : null),
 })
 
@@ -62,8 +65,40 @@ describe("a group's governance, summed over its members", () => {
     expect(fold().delegationsOut.get('d')).toEqual({ members: 1, tracks: 2, balance: 400n })
   })
 
+  it('counts an outside delegator once, at its largest balance, and no member as one', () => {
+    const f = fold()
+    expect([...f.delegationsIn.keys()].sort()).toEqual(['x', 'y'])
+    expect(f.delegationsIn.get('x')).toEqual({ members: 2, tracks: 3, balance: 90n })
+  })
+
   it('adds the members forum posts and comments', () => {
     const f = fold()
     expect([f.posts, f.comments]).toEqual([1, 7])
+  })
+})
+
+describe("a group's current votes, combined per referendum", () => {
+  const vote = (account: string, poll: number, side: string, balance: string, kind: string, block: number | null) => ({
+    account, poll, cls: 0, trackName: 'root', referendum: null, vote: { side, balance },
+    afterEnd: { kind, until: block == null ? null : { block, ts: '2026-01-01T00:00:00Z' } },
+  }) as unknown as GovernanceVoteRow
+
+  it('counts members per side, adds their HDX and keeps the last lock to run out', () => {
+    const [row, ...rest] = membersVoteRows([
+      vote('a', 9, 'Aye', '100', 'locked', 50), vote('b', 9, 'Nay', '20', 'locked', 80), vote('c', 9, 'SplitAbstain', '3', 'none', null),
+    ])
+    expect(rest).toEqual([])
+    expect([row.voters, row.sides, row.balance]).toEqual([3, { aye: 1, nay: 1, split: 1 }, '123'])
+    expect(row.afterEnd).toMatchObject({ kind: 'locked', until: { block: 80 } })
+  })
+
+  it('states no date when one lock has none, and nothing at all when one is unknown', () => {
+    const until = (...votes: GovernanceVoteRow[]) => membersVoteRows(votes)[0].afterEnd
+    const dated = vote('a', 9, 'Aye', '1', 'locked', 50), open = vote('b', 9, 'Aye', '1', 'locked', null), unknown = vote('c', 9, 'Aye', '1', 'unknown', null)
+    expect(until(dated, open)).toEqual({ kind: 'locked', until: null })
+    expect(until(open, dated)).toEqual({ kind: 'locked', until: null })
+    expect(until(unknown, dated)).toEqual({ kind: 'unknown', until: null })
+    expect(until(dated, unknown)).toEqual({ kind: 'unknown', until: null })
+    expect(until(vote('a', 9, 'Aye', '1', 'none', null))).toEqual({ kind: 'none', until: null })
   })
 })

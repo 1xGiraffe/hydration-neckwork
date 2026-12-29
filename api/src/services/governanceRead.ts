@@ -664,163 +664,183 @@ function lockPlanAt(acc: string, atBlock: number, outcomeOf: (poll: number) => P
   return unlockPlan(cvs, l?.conviction ?? 0n, atBlock, outcomeOf, period, stakeCapOf(l), otherLocked)
 }
 
+/** The current votes, voting classes, locks and delegations of some accounts, each row naming its account. */
+async function votingStateOf(accounts: readonly string[], refs: Map<number, OpengovRef>, h: Head): Promise<Pick<AccountGovernance, 'votes' | 'classes' | 'locks' | 'delegations'>> {
+  const others = await otherLocksOf([...accounts])
+  const outcomeOf = outcomeLookup(refs)
+  const period = voteLockingPeriodBlocks()
+  const trackName = (cls: number) => trackById(cls)?.name ?? null
+  // Past lock ends (expired priors and votes) are dated by their indexed blocks.
+  const pastBlocks: number[] = []
+  for (const acc of accounts) for (const c of convictionStateOf(acc)?.classes ?? []) {
+    if (c.prior.until > 0) pastBlocks.push(c.prior.until)
+    if (c.kind === 'casting') for (const { poll, vote } of c.votes) {
+      const after = voteAfterLock(vote, outcomeOf(poll), period, 0n)
+      if (after.untilBlock != null) pastBlocks.push(after.untilBlock)
+    }
+  }
+  const past = await blockTimes(pastBlocks, h)
+  const votes: GovernanceVoteRow[] = []
+  const classes: GovernanceClassRow[] = []
+  const locks: AccountGovernanceLocks[] = []
+  const out: AccountGovernance['delegations']['out'] = []
+  const inbound: AccountGovernance['delegations']['in'] = []
+  for (const acc of accounts) {
+    const state = convictionStateOf(acc)
+    const l = voteLocksOf(acc)
+    const stakeCap = stakeCapOf(l)
+    const cvs = state?.classes ?? []
+    for (const c of cvs) {
+      if (c.kind === 'delegating') {
+        out.push({ from: acc, to: accountRef(c.target), cls: c.cls, trackName: trackName(c.cls), balance: c.balance.toString(), conviction: c.conviction, convictionName: CONVICTION_NAMES[c.conviction] })
+      } else {
+        for (const { poll, vote } of c.votes) {
+          const outcome = outcomeOf(poll)
+          const ref = refs.get(poll)
+          const after = voteAfterLock(vote, outcome, period, stakeCap)
+          const t = voteTally(vote)
+          votes.push({
+            account: acc, cls: c.cls, trackName: trackName(c.cls), poll,
+            referendum: ref ? { index: poll, title: referendumTitleFor('opengov', poll), status: ref.status } : null,
+            vote: {
+              kind: vote.kind,
+              side: vote.kind === 'Standard' ? (vote.aye ? 'Aye' : 'Nay') : vote.kind,
+              conviction: vote.kind === 'Standard' ? vote.conviction : null,
+              convictionName: vote.kind === 'Standard' ? CONVICTION_NAMES[vote.conviction] : null,
+              balance: voteBalance(vote).toString(),
+              aye: vote.kind === 'Standard' ? (vote.aye ? vote.balance.toString() : '0') : vote.aye.toString(),
+              nay: vote.kind === 'Standard' ? (vote.aye ? '0' : vote.balance.toString()) : vote.nay.toString(),
+              abstain: vote.kind === 'SplitAbstain' ? vote.abstain.toString() : '0',
+            },
+            weighted: { ayes: t.ayes.toString(), nays: t.nays.toString(), support: t.support.toString() },
+            lockedNow: voteBalance(vote).toString(),
+            afterEnd: { kind: after.kind, amount: after.amount.toString(), until: after.untilBlock == null ? null : momentOf(h, after.untilBlock, null, past), estimate: after.estimate },
+            finished: outcome.state === 'completed' || outcome.state === 'none',
+            removalForfeitsRewards: outcome.state === 'ongoing',
+          })
+        }
+      }
+      classes.push({
+        account: acc, cls: c.cls, trackName: trackName(c.cls), kind: c.kind,
+        votes: c.kind === 'casting' ? c.votes.length : 0, maxVotes: MAX_VOTES_PER_CLASS,
+        prior: c.prior.amount > 0n ? { amount: c.prior.amount.toString(), until: c.prior.until > 0 ? momentOf(h, c.prior.until, null, past) : null, expired: c.prior.until <= h.block } : null,
+        delegationsIn: { votes: c.delegations.votes.toString(), capital: c.delegations.capital.toString() },
+        delegating: c.kind === 'delegating' ? { target: accountRef(c.target), balance: c.balance.toString(), conviction: c.conviction, convictionName: CONVICTION_NAMES[c.conviction] } : null,
+        requiredNow: classRequirement(c, h.block, 'as-is', outcomeOf, period, stakeCap).toString(),
+      })
+    }
+    for (const d of delegatorsOf(acc)) {
+      inbound.push({ from: accountRef(d.accountId), to: acc, cls: d.cls, trackName: trackName(d.cls), balance: d.balance.toString(), conviction: d.conviction, convictionName: CONVICTION_NAMES[d.conviction] })
+    }
+    // No lock observation at all: the account holds no lock of any kind.
+    const other = others.has(acc) ? others.get(acc)! : l ? null : []
+    const otherMax = (other ?? []).reduce((m, o) => (o.amount > m ? o.amount : m), 0n)
+    const plan = lockPlanAt(acc, h.block, outcomeOf, period, otherMax)
+    if (plan) {
+      const known = other != null
+      const schedule = plan.schedule.map(s => ({
+        at: momentOf(h, s.block), freeable: s.freeable.toString(),
+        spendable: known ? spendableAfterRelease(plan.locked, s.freeable, otherMax).toString() : null,
+      }))
+      const nextStep = plan.schedule.find(s => s.freeable > plan.unlockableNow)
+      locks.push({
+        account: acc,
+        locked: plan.locked.toString(),
+        unlockableAsIs: plan.unlockableAsIs.toString(),
+        unlockableNow: plan.unlockableNow.toString(),
+        unlockableCollect: plan.unlockableCollect.toString(),
+        openEnded: plan.openEnded.toString(),
+        schedule,
+        nextUnlock: nextStep ? { at: momentOf(h, nextStep.block), amount: (nextStep.freeable - plan.unlockableNow).toString() } : null,
+        staker: l && (l.staking > 0n || l.gigahdx > 0n) ? { staking: l.staking.toString(), gigahdx: l.gigahdx.toString() } : null,
+        otherLocks: known ? other!.map(o => ({ id: o.id, name: lockIdName(o.id), amount: o.amount.toString() })) : null,
+        spendableAsIs: known ? plan.spendableAsIs.toString() : null,
+        spendableNow: known ? plan.spendableNow.toString() : null,
+        spendableCollect: known ? plan.spendableCollect.toString() : null,
+        lockObservedAt: l?.block ?? null,
+        estimate: true,
+      })
+    }
+  }
+  votes.sort((a, b) => b.poll - a.poll || a.cls - b.cls)
+  return { votes, classes, locks, delegations: { in: inbound, out } }
+}
+
+/** The referenda some accounts voted on, together: how many, and the newest vote. */
+async function voteHistoryOf(accounts: readonly string[], h: Head): Promise<AccountGovernance['history']> {
+  // Every poll the accounts' observed VotingFor ever held — which
+  // captures votes however they were dispatched (direct, proxy, multisig, batch,
+  // gasless permit), from the seed read at block 15,622,703 on — united with the
+  // direct vote calls, which reach back before the observations began.
+  const voted = new Map<string, number>() // 'pallet:index' → newest block it was voted at
+  const markVote = (key: string, block: number) => { if (block > (voted.get(key) ?? -1)) voted.set(key, block) }
+  const callsRes = await client.query({
+    query: `SELECT pallet, ref_index, max(block_height) AS b
+            FROM price_data.governance_vote_calls_by_voter
+            WHERE voter IN {voters:Array(String)} AND success = 1
+              AND call_name IN ('ConvictionVoting.vote', 'Democracy.vote')
+            GROUP BY pallet, ref_index`,
+    query_params: { voters: [...accounts] }, format: 'JSONEachRow',
+  })
+  for (const r of await callsRes.json<{ pallet: string; ref_index: number; b: number }>()) markVote(`${r.pallet}:${r.ref_index}`, Number(r.b))
+  let lastStd: { block: number; index: number; aye: boolean; conviction: number; balance: bigint } | null = null
+  const markStandard = (block: number, index: number, aye: boolean, conviction: number, balance: bigint) => {
+    if (!lastStd || block > lastStd.block || (block === lastStd.block && index > lastStd.index)) lastStd = { block, index, aye, conviction, balance }
+  }
+  const lastCallRes = await client.query({
+    query: `SELECT ref_index, block_height AS b, vote_byte, balance
+            FROM price_data.governance_vote_calls_by_voter
+            WHERE voter IN {voters:Array(String)} AND success = 1
+              AND call_name = 'ConvictionVoting.vote' AND vote_kind = 'Standard'
+            ORDER BY block_height DESC LIMIT 1`,
+    query_params: { voters: [...accounts] }, format: 'JSONEachRow',
+  })
+  for (const r of await lastCallRes.json<{ ref_index: number; b: number; vote_byte: number; balance: string }>()) {
+    if (/^\d+$/.test(r.balance)) markStandard(Number(r.b), Number(r.ref_index), Number(r.vote_byte) >= 128, Number(r.vote_byte) & 0x7f, BigInt(r.balance))
+  }
+  for (const [, rows] of await convictionHistory([...accounts], h.block)) {
+    let prev = new Map<number, string>()
+    for (const row of rows) {
+      const cur = new Map<number, string>()
+      for (const c of row.classes ?? []) if (c.kind === 'casting') for (const { poll, vote } of c.votes) {
+        const shape = JSON.stringify(vote, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
+        cur.set(poll, shape)
+        // A poll that appears, or whose vote changes, was voted at this block.
+        if (prev.get(poll) !== shape) {
+          markVote(`opengov:${poll}`, row.block)
+          if (vote.kind === 'Standard') markStandard(row.block, poll, vote.aye, vote.conviction, vote.balance)
+        }
+      }
+      prev = cur
+    }
+  }
+  const lastVoteBlock = voted.size ? Math.max(...voted.values()) : null
+  const lastStdFinal = lastStd as { block: number; index: number; aye: boolean; conviction: number; balance: bigint } | null
+  const lastVoteTimes = lastVoteBlock != null || lastStdFinal
+    ? await blockTimes([...(lastVoteBlock != null ? [lastVoteBlock] : []), ...(lastStdFinal ? [lastStdFinal.block] : [])], h)
+    : new Map<number, string>()
+  return {
+    referendaVoted: voted.size,
+    lastVote: lastVoteBlock != null ? momentOf(h, lastVoteBlock, null, lastVoteTimes) : null,
+    lastStandardVote: lastStdFinal ? {
+      index: lastStdFinal.index, aye: lastStdFinal.aye, conviction: Math.min(6, lastStdFinal.conviction),
+      balance: lastStdFinal.balance.toString(), at: momentOf(h, lastStdFinal.block, null, lastVoteTimes),
+    } : null,
+    source: 'voting-state+direct-calls',
+    observedFrom: CONVICTION_STATE_FROM_BLOCK,
+  }
+}
+
 export async function getAccountGovernance(address: string): Promise<AccountGovernance | null> {
   const resolved = await resolveRelatedAccounts(address)
   if (!resolved) return null
   const related = [...resolved.related]
   const snapBlock = convictionSnapshotBlock()
   return cached(`governance:read:account:${resolved.norm.accountId}:${snapBlock}`, 6_000, async () => {
-    const [refs, h, others] = await Promise.all([opengovReferenda(), head(), otherLocksOf(related)])
-    const outcomeOf = outcomeLookup(refs)
-    const period = voteLockingPeriodBlocks()
-    const trackName = (cls: number) => trackById(cls)?.name ?? null
-    // Past lock ends (expired priors and votes) are dated by their indexed blocks.
-    const pastBlocks: number[] = []
-    for (const acc of related) for (const c of convictionStateOf(acc)?.classes ?? []) {
-      if (c.prior.until > 0) pastBlocks.push(c.prior.until)
-      if (c.kind === 'casting') for (const { poll, vote } of c.votes) {
-        const after = voteAfterLock(vote, outcomeOf(poll), period, 0n)
-        if (after.untilBlock != null) pastBlocks.push(after.untilBlock)
-      }
-    }
-    const past = await blockTimes(pastBlocks, h)
-    const votes: GovernanceVoteRow[] = []
-    const classes: GovernanceClassRow[] = []
-    const locks: AccountGovernanceLocks[] = []
-    const out: AccountGovernance['delegations']['out'] = []
-    const inbound: AccountGovernance['delegations']['in'] = []
-    for (const acc of related) {
-      const state = convictionStateOf(acc)
-      const l = voteLocksOf(acc)
-      const stakeCap = stakeCapOf(l)
-      const cvs = state?.classes ?? []
-      for (const c of cvs) {
-        if (c.kind === 'delegating') {
-          out.push({ from: acc, to: accountRef(c.target), cls: c.cls, trackName: trackName(c.cls), balance: c.balance.toString(), conviction: c.conviction, convictionName: CONVICTION_NAMES[c.conviction] })
-        } else {
-          for (const { poll, vote } of c.votes) {
-            const outcome = outcomeOf(poll)
-            const ref = refs.get(poll)
-            const after = voteAfterLock(vote, outcome, period, stakeCap)
-            const t = voteTally(vote)
-            votes.push({
-              account: acc, cls: c.cls, trackName: trackName(c.cls), poll,
-              referendum: ref ? { index: poll, title: referendumTitleFor('opengov', poll), status: ref.status } : null,
-              vote: {
-                kind: vote.kind,
-                side: vote.kind === 'Standard' ? (vote.aye ? 'Aye' : 'Nay') : vote.kind,
-                conviction: vote.kind === 'Standard' ? vote.conviction : null,
-                convictionName: vote.kind === 'Standard' ? CONVICTION_NAMES[vote.conviction] : null,
-                balance: voteBalance(vote).toString(),
-                aye: vote.kind === 'Standard' ? (vote.aye ? vote.balance.toString() : '0') : vote.aye.toString(),
-                nay: vote.kind === 'Standard' ? (vote.aye ? '0' : vote.balance.toString()) : vote.nay.toString(),
-                abstain: vote.kind === 'SplitAbstain' ? vote.abstain.toString() : '0',
-              },
-              weighted: { ayes: t.ayes.toString(), nays: t.nays.toString(), support: t.support.toString() },
-              lockedNow: voteBalance(vote).toString(),
-              afterEnd: { kind: after.kind, amount: after.amount.toString(), until: after.untilBlock == null ? null : momentOf(h, after.untilBlock, null, past), estimate: after.estimate },
-              finished: outcome.state === 'completed' || outcome.state === 'none',
-              removalForfeitsRewards: outcome.state === 'ongoing',
-            })
-          }
-        }
-        classes.push({
-          account: acc, cls: c.cls, trackName: trackName(c.cls), kind: c.kind,
-          votes: c.kind === 'casting' ? c.votes.length : 0, maxVotes: MAX_VOTES_PER_CLASS,
-          prior: c.prior.amount > 0n ? { amount: c.prior.amount.toString(), until: c.prior.until > 0 ? momentOf(h, c.prior.until, null, past) : null, expired: c.prior.until <= h.block } : null,
-          delegationsIn: { votes: c.delegations.votes.toString(), capital: c.delegations.capital.toString() },
-          delegating: c.kind === 'delegating' ? { target: accountRef(c.target), balance: c.balance.toString(), conviction: c.conviction, convictionName: CONVICTION_NAMES[c.conviction] } : null,
-          requiredNow: classRequirement(c, h.block, 'as-is', outcomeOf, period, stakeCap).toString(),
-        })
-      }
-      for (const d of delegatorsOf(acc)) {
-        inbound.push({ from: accountRef(d.accountId), to: acc, cls: d.cls, trackName: trackName(d.cls), balance: d.balance.toString(), conviction: d.conviction, convictionName: CONVICTION_NAMES[d.conviction] })
-      }
-      // No lock observation at all: the account holds no lock of any kind.
-      const other = others.has(acc) ? others.get(acc)! : l ? null : []
-      const otherMax = (other ?? []).reduce((m, o) => (o.amount > m ? o.amount : m), 0n)
-      const plan = lockPlanAt(acc, h.block, outcomeOf, period, otherMax)
-      if (plan) {
-        const known = other != null
-        const schedule = plan.schedule.map(s => ({
-          at: momentOf(h, s.block), freeable: s.freeable.toString(),
-          spendable: known ? spendableAfterRelease(plan.locked, s.freeable, otherMax).toString() : null,
-        }))
-        const nextStep = plan.schedule.find(s => s.freeable > plan.unlockableNow)
-        locks.push({
-          account: acc,
-          locked: plan.locked.toString(),
-          unlockableAsIs: plan.unlockableAsIs.toString(),
-          unlockableNow: plan.unlockableNow.toString(),
-          unlockableCollect: plan.unlockableCollect.toString(),
-          openEnded: plan.openEnded.toString(),
-          schedule,
-          nextUnlock: nextStep ? { at: momentOf(h, nextStep.block), amount: (nextStep.freeable - plan.unlockableNow).toString() } : null,
-          staker: l && (l.staking > 0n || l.gigahdx > 0n) ? { staking: l.staking.toString(), gigahdx: l.gigahdx.toString() } : null,
-          otherLocks: known ? other!.map(o => ({ id: o.id, name: lockIdName(o.id), amount: o.amount.toString() })) : null,
-          spendableAsIs: known ? plan.spendableAsIs.toString() : null,
-          spendableNow: known ? plan.spendableNow.toString() : null,
-          spendableCollect: known ? plan.spendableCollect.toString() : null,
-          lockObservedAt: l?.block ?? null,
-          estimate: true,
-        })
-      }
-    }
-    votes.sort((a, b) => b.poll - a.poll || a.cls - b.cls)
-
+    const [refs, h] = await Promise.all([opengovReferenda(), head()])
+    const [state, history, deposits] = await Promise.all([votingStateOf(related, refs, h), voteHistoryOf(related, h), accountDeposits(related)])
     const proxies = proxyInfoFor(related)
 
-    // Referenda voted on: every poll the account's observed VotingFor ever held — which
-    // captures votes however they were dispatched (direct, proxy, multisig, batch,
-    // gasless permit), from the seed read at block 15,622,703 on — united with the
-    // direct vote calls, which reach back before the observations began.
-    const voted = new Map<string, number>() // 'pallet:index' → newest block it was voted at
-    const markVote = (key: string, block: number) => { if (block > (voted.get(key) ?? -1)) voted.set(key, block) }
-    const callsRes = await client.query({
-      query: `SELECT pallet, ref_index, max(block_height) AS b
-              FROM price_data.governance_vote_calls_by_voter
-              WHERE voter IN {voters:Array(String)} AND success = 1
-                AND call_name IN ('ConvictionVoting.vote', 'Democracy.vote')
-              GROUP BY pallet, ref_index`,
-      query_params: { voters: related }, format: 'JSONEachRow',
-    })
-    for (const r of await callsRes.json<{ pallet: string; ref_index: number; b: number }>()) markVote(`${r.pallet}:${r.ref_index}`, Number(r.b))
-    let lastStd: { block: number; index: number; aye: boolean; conviction: number; balance: bigint } | null = null
-    const markStandard = (block: number, index: number, aye: boolean, conviction: number, balance: bigint) => {
-      if (!lastStd || block > lastStd.block || (block === lastStd.block && index > lastStd.index)) lastStd = { block, index, aye, conviction, balance }
-    }
-    const lastCallRes = await client.query({
-      query: `SELECT ref_index, block_height AS b, vote_byte, balance
-              FROM price_data.governance_vote_calls_by_voter
-              WHERE voter IN {voters:Array(String)} AND success = 1
-                AND call_name = 'ConvictionVoting.vote' AND vote_kind = 'Standard'
-              ORDER BY block_height DESC LIMIT 1`,
-      query_params: { voters: related }, format: 'JSONEachRow',
-    })
-    for (const r of await lastCallRes.json<{ ref_index: number; b: number; vote_byte: number; balance: string }>()) {
-      if (/^\d+$/.test(r.balance)) markStandard(Number(r.b), Number(r.ref_index), Number(r.vote_byte) >= 128, Number(r.vote_byte) & 0x7f, BigInt(r.balance))
-    }
-    for (const [, rows] of await convictionHistory(related, h.block)) {
-      let prev = new Map<number, string>()
-      for (const row of rows) {
-        const cur = new Map<number, string>()
-        for (const c of row.classes ?? []) if (c.kind === 'casting') for (const { poll, vote } of c.votes) {
-          const shape = JSON.stringify(vote, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
-          cur.set(poll, shape)
-          // A poll that appears, or whose vote changes, was voted at this block.
-          if (prev.get(poll) !== shape) {
-            markVote(`opengov:${poll}`, row.block)
-            if (vote.kind === 'Standard') markStandard(row.block, poll, vote.aye, vote.conviction, vote.balance)
-          }
-        }
-        prev = cur
-      }
-    }
-    const lastVoteBlock = voted.size ? Math.max(...voted.values()) : null
-    const lastStdFinal = lastStd as { block: number; index: number; aye: boolean; conviction: number; balance: bigint } | null
-    const lastVoteTimes = lastVoteBlock != null || lastStdFinal
-      ? await blockTimes([...(lastVoteBlock != null ? [lastVoteBlock] : []), ...(lastStdFinal ? [lastStdFinal.block] : [])], h)
-      : new Map<number, string>()
     const forum = related.reduce((acc, id) => {
       const c = forumAuthorCounts(id)
       return c ? { posts: acc.posts + c.posts, comments: acc.comments + c.comments } : acc
@@ -830,27 +850,15 @@ export async function getAccountGovernance(address: string): Promise<AccountGove
       account: accountRef(resolved.norm.accountId),
       related,
       asOfBlock: snapBlock,
-      votes,
-      classes,
-      locks,
-      delegations: { in: inbound, out },
+      ...state,
       proxies: {
         canActFor: proxyRowsOf(related, info => info.delegatorOf, accountRef),
         actedForBy: proxyRowsOf(related, info => info.delegates, accountRef),
         pure: proxies?.isPure ? { creator: accountRef(proxies.isPure.creator), proxyType: proxies.isPure.proxyType, blockHeight: proxies.isPure.blockHeight } : null,
       },
-      history: {
-        referendaVoted: voted.size,
-        lastVote: lastVoteBlock != null ? momentOf(h, lastVoteBlock, null, lastVoteTimes) : null,
-        lastStandardVote: lastStdFinal ? {
-          index: lastStdFinal.index, aye: lastStdFinal.aye, conviction: Math.min(6, lastStdFinal.conviction),
-          balance: lastStdFinal.balance.toString(), at: momentOf(h, lastStdFinal.block, null, lastVoteTimes),
-        } : null,
-        source: 'voting-state+direct-calls',
-        observedFrom: CONVICTION_STATE_FROM_BLOCK,
-      },
+      history,
       forum,
-      deposits: await accountDeposits(related),
+      deposits,
       gigahdxPendingRewards: null,
     }
   })
@@ -922,9 +930,67 @@ export interface MembersGovernance {
     nextUnlock: { at: BlockMoment; amount: string } | null
   }
   running: MembersRunningVote[]
+  /** The members' current votes combined per referendum, newest first: the account tab's list over the group. */
+  votes: MembersVoteRow[]
+  /** Each member's conviction lock, the largest first (the account tab's Unlocking). */
+  accountLocks: (AccountGovernanceLocks & { member: AccountRef; openPolls: number[] })[]
+  /** Referenda any member voted on, and the newest vote. */
+  history: Pick<AccountGovernance['history'], 'referendaVoted' | 'lastVote' | 'observedFrom'>
   /** Delegation targets outside or inside the group, by delegate. */
   delegationsOut: { to: AccountRef; members: number; tracks: number; balance: string }[]
+  /** Accounts outside the group that delegate to a member (a member's own delegation is in `delegationsOut`). */
+  delegationsIn: { from: AccountRef; members: number; tracks: number; balance: string }[]
+  /** The members' proxy relations. One between two members is listed once, under `canActFor`. */
+  proxies: { canActFor: MemberProxyRow[]; actedForBy: MemberProxyRow[] }
   forum: { posts: number; comments: number }
+  /** The members' open deposits together, each with the member that placed it. */
+  deposits: MembersDeposits
+}
+
+/** One referendum the members hold votes on, running or not yet removed. */
+export interface MembersVoteRow {
+  poll: number
+  trackName: string | null
+  referendum: GovernanceVoteRow['referendum']
+  voters: number
+  /** Members per side; `split` covers Split and SplitAbstain votes. */
+  sides: { aye: number; nay: number; split: number }
+  balance: string
+  /**
+   * The last of the members' locks to run out: `none` when no vote keeps one, `unknown`
+   * when any cannot be stated, `until` null while the referendum's end has no date yet.
+   */
+  afterEnd: { kind: 'locked' | 'none' | 'unknown'; until: BlockMoment | null }
+}
+
+/** Members' votes combined per referendum, newest referendum first. Pure. */
+export function membersVoteRows(votes: readonly GovernanceVoteRow[]): MembersVoteRow[] {
+  const rows = new Map<number, MembersVoteRow & { total: bigint }>()
+  for (const v of votes) {
+    const r = rows.get(v.poll) ?? {
+      poll: v.poll, trackName: v.trackName, referendum: v.referendum, voters: 0, sides: { aye: 0, nay: 0, split: 0 },
+      balance: '0', total: 0n, afterEnd: { kind: 'none' as const, until: null },
+    }
+    r.voters++
+    r.sides[v.vote.side === 'Aye' ? 'aye' : v.vote.side === 'Nay' ? 'nay' : 'split']++
+    r.total += BigInt(v.vote.balance)
+    const { kind, until } = v.afterEnd
+    const last = r.afterEnd
+    if (kind === 'unknown') r.afterEnd = { kind, until: null }
+    else if (kind !== 'none' && last.kind !== 'unknown') {
+      if (last.kind === 'none' || !until || (last.until && until.block > last.until.block)) r.afterEnd = { kind: 'locked', until }
+    }
+    rows.set(v.poll, r)
+  }
+  return [...rows.values()].sort((a, b) => b.poll - a.poll).map(({ total, ...r }) => ({ ...r, balance: total.toString() }))
+}
+
+/** One member's proxy relation: `member` is the row's `holder`. */
+export interface MemberProxyRow extends GovProxyRow { member: AccountRef }
+
+export interface MembersDeposits extends Omit<AccountDeposits, 'referenda' | 'preimages'> {
+  referenda: (AccountDeposits['referenda'][number] & { account: AccountRef })[]
+  preimages: (NonNullable<AccountDeposits['preimages']>[number] & { account: AccountRef })[] | null
 }
 
 /** The members' governance summed, in raw integers (foldMembersGovernance's output). */
@@ -939,6 +1005,7 @@ export interface MembersGovernanceFold {
   next: { block: number; amount: bigint } | null
   running: Map<number, { voters: number; aye: bigint; nay: bigint; abstain: bigint; ayes: bigint; nays: bigint; support: bigint }>
   delegationsOut: Map<string, { members: number; tracks: number; balance: bigint }>
+  delegationsIn: Map<string, { members: number; tracks: number; balance: bigint }>
   posts: number
   comments: number
 }
@@ -946,7 +1013,8 @@ export interface MembersGovernanceFold {
 /**
  * Sums a group's governance from each member's voting state and lock plan. A running
  * vote is one whose poll is `ongoing`; a member's delegated HDX counts once per
- * delegate (the largest balance it delegates there: the same HDX backs every track).
+ * delegate (the largest balance it delegates there: the same HDX backs every track),
+ * and an outside delegator's HDX once for the whole group, by the same rule.
  */
 export function foldMembersGovernance(
   members: Iterable<string>,
@@ -954,14 +1022,16 @@ export function foldMembersGovernance(
     classesOf: (acc: string) => ClassVoting[]
     planOf: (acc: string) => UnlockPlan | null
     outcomeOf: (poll: number) => PollOutcome
+    delegatorsOf: (acc: string) => { accountId: string; balance: bigint }[]
     forumOf: (acc: string) => { posts: number; comments: number } | null
   },
 ): MembersGovernanceFold {
   const fold: MembersGovernanceFold = {
     members: 0, voting: 0, delegating: 0, holders: 0, locked: 0n, unlockableNow: 0n, openEnded: 0n, next: null,
-    running: new Map(), delegationsOut: new Map(), posts: 0, comments: 0,
+    running: new Map(), delegationsOut: new Map(), delegationsIn: new Map(), posts: 0, comments: 0,
   }
-  for (const acc of new Set(members)) {
+  const group = new Set(members)
+  for (const acc of group) {
     fold.members++
     const cvs = deps.classesOf(acc)
     if (cvs.some(c => c.kind === 'casting' && c.votes.length)) fold.voting++
@@ -992,6 +1062,15 @@ export function foldMembersGovernance(
       o.members++; o.tracks += d.tracks; o.balance += d.balance
       fold.delegationsOut.set(target, o)
     }
+    const delegators = new Set<string>()
+    for (const d of deps.delegatorsOf(acc)) {
+      if (group.has(d.accountId)) continue
+      const i = fold.delegationsIn.get(d.accountId) ?? { members: 0, tracks: 0, balance: 0n }
+      if (!delegators.has(d.accountId)) { delegators.add(d.accountId); i.members++ }
+      i.tracks++
+      if (d.balance > i.balance) i.balance = d.balance
+      fold.delegationsIn.set(d.accountId, i)
+    }
     const plan = deps.planOf(acc)
     if (plan && plan.locked > 0n) {
       fold.holders++
@@ -1012,15 +1091,20 @@ export function foldMembersGovernance(
 export async function getMembersGovernance(members: string[], scope: string): Promise<MembersGovernance> {
   const snapBlock = convictionSnapshotBlock()
   return cached(`governance:read:members:${scope}:${snapBlock}`, 6_000, async () => {
+    const group = [...new Set(members)]
     const [refs, h] = await Promise.all([opengovReferenda(), head()])
+    const [state, history, deposits] = await Promise.all([votingStateOf(group, refs, h), voteHistoryOf(group, h), accountDeposits(group)])
     const outcomeOf = outcomeLookup(refs)
     const period = voteLockingPeriodBlocks()
-    const f = foldMembersGovernance(members, {
+    const f = foldMembersGovernance(group, {
       classesOf: acc => convictionStateOf(acc)?.classes ?? [],
       planOf: acc => lockPlanAt(acc, h.block, outcomeOf, period),
       outcomeOf,
+      delegatorsOf,
       forumOf: forumAuthorCounts,
     })
+    const inGroup = new Set(group)
+    const withMember = (r: GovProxyRow): MemberProxyRow => ({ ...r, member: accountRef(r.holder) })
     const desc = (a: bigint, b: bigint) => (b > a ? 1 : b < a ? -1 : 0)
     return {
       asOfBlock: snapBlock,
@@ -1039,9 +1123,28 @@ export async function getMembersGovernance(members: string[], scope: string): Pr
           weighted: { ayes: r.ayes.toString(), nays: r.nays.toString(), support: r.support.toString() },
         }
       }),
+      votes: membersVoteRows(state.votes),
+      accountLocks: state.locks
+        .map(l => ({
+          ...l, member: accountRef(l.account),
+          openPolls: [...new Set(state.votes.filter(v => v.account === l.account && !v.finished).map(v => v.poll))].sort((a, b) => b - a),
+        }))
+        .sort((a, b) => desc(BigInt(a.locked), BigInt(b.locked))),
+      history: { referendaVoted: history.referendaVoted, lastVote: history.lastVote, observedFrom: history.observedFrom },
       delegationsOut: [...f.delegationsOut.entries()].sort((a, b) => desc(a[1].balance, b[1].balance))
         .map(([to, d]) => ({ to: accountRef(to), members: d.members, tracks: d.tracks, balance: d.balance.toString() })),
+      delegationsIn: [...f.delegationsIn.entries()].sort((a, b) => desc(a[1].balance, b[1].balance))
+        .map(([from, d]) => ({ from: accountRef(from), members: d.members, tracks: d.tracks, balance: d.balance.toString() })),
+      proxies: {
+        canActFor: proxyRowsOf(group, info => info.delegatorOf, accountRef).map(withMember),
+        actedForBy: proxyRowsOf(group, info => info.delegates.filter(p => !inGroup.has(p.accountId)), accountRef).map(withMember),
+      },
       forum: { posts: f.posts, comments: f.comments },
+      deposits: {
+        ...deposits,
+        referenda: deposits.referenda.map(d => ({ ...d, account: accountRef(d.who) })),
+        preimages: deposits.preimages?.map(p => ({ ...p, account: accountRef(p.owner) })) ?? null,
+      },
     }
   })
 }

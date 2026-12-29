@@ -105,7 +105,7 @@ function ReferendumDepositRow({ d }: { d: AccountDeposits['referenda'][number] }
     <li className="gov-dep-row">
       <span className="gov-dep-main">
         <Link to={paths.referendum('opengov', d.index)} className="gov-deadline-title"><span className="mono muted">#{d.index}</span> {d.title ?? `Referendum #${d.index}`}</Link>
-        <span className="gov-dep-meta">{depositName(d)} · {hdx(d.amount)} · <span className={d.state === 'refundable' ? 'gov-dep-open' : undefined}>{depositStateWord(d)}</span></span>
+        <span className="gov-dep-meta">{depositName(d)} · {hdx(d.amount)} · <span className={d.state === 'refundable' ? 'gov-dep-open' : undefined}>{depositStateWord(d)}</span>{d.account && <> · by <AddrPill account={d.account} noCopy /></>}</span>
       </span>
       {refund && <span className="gov-dep-acts"><RefundButton action={refund} title="Refund deposit" /><CartToggle action={refund} /></span>}
     </li>
@@ -120,7 +120,7 @@ function PreimageRow({ p }: { p: PreimageDeposit }) {
       <span className="gov-dep-main">
         <span className="gov-dep-hash"><span className="mono" title={p.hash}>Preimage {shortHash(p.hash)}</span>{p.usedBy[0] && <> <Link to={paths.referendum('opengov', p.usedBy[0].index)} className="hash">for #{p.usedBy[0].index}</Link></>}</span>
         <span className="gov-dep-meta">
-          {p.len != null ? `${F.int(p.len)} bytes · ` : ''}{hdx(p.amount)} · {p.blocked ? <>held while {use ?? 'a referendum'} runs</> : <span className="gov-dep-open">refundable</span>}
+          {p.len != null ? `${F.int(p.len)} bytes · ` : ''}{hdx(p.amount)} · {p.blocked ? <>held while {use ?? 'a referendum'} runs</> : <span className="gov-dep-open">refundable</span>}{p.account && <> · by <AddrPill account={p.account} noCopy /></>}
         </span>
       </span>
       {refund && <span className="gov-dep-acts"><RefundButton action={refund} title="Refund preimage deposit" /><CartToggle action={refund} /></span>}
@@ -131,7 +131,8 @@ function PreimageRow({ p }: { p: PreimageDeposit }) {
 /**
  * An account's open deposits (account Governance tab, /governance/me): the HDX its
  * referendum deposits and stored preimages hold, what can be refunded now, and one
- * "Refund all" for the lot. A null preimage list is still loading, never "none".
+ * "Refund all" for the lot. A null preimage list is still loading, never "none". A
+ * tag's deposits name the member on each row (`account`).
  */
 export function AccountDepositsSection({ deposits }: { deposits: AccountDeposits }) {
   const [all, setAll] = useState(false)

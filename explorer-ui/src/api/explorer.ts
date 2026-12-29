@@ -768,6 +768,9 @@ export const govApi = {
     getJson<AccountForumPage>(withQuery(`/explorer/address/${seg(address)}/forum`, { limit: 1 }), signal),
   accountForum: (address: string, cursor?: string | null, signal?: AbortSignal) =>
     getJson<AccountForumPage>(withQuery(`/explorer/address/${seg(address)}/forum`, { cursor: cursor ?? undefined, limit: 25 }), signal),
+  /** What a tag's or list tag's members wrote, in one list; every row names its author. */
+  membersForum: (scope: PositionScope, cursor?: string | null, limit = 25, signal?: AbortSignal) =>
+    scopedJson<AccountForumPage>(scope, '/forum', { cursor: cursor ?? undefined, limit }, signal),
 }
 
 // The forum's writes (api/src/routes/forum.ts): bearer session, never cached. Every

@@ -9,6 +9,7 @@ import {
   inviteToList, respondToInvite,
 } from '../src/services/userListService.ts'
 import { fakeClient } from './helpers/userFakes.ts'
+import { setForumSnapshotForTest, type ForumCommentMeta } from '../src/services/forumStore.ts'
 import type { AccountRef, TagDetail } from '../src/services/explorerService.ts'
 
 // The route layer (permission gating, 401/404/200, and correctly plumbing the
@@ -143,6 +144,23 @@ describe('/user/list-tag', () => {
     const f = await build()
     const r = await f.inject({ method: 'GET', url: `/user/list-tag/${listId}/${tagId}/activity?type=bogus`, headers: auth(ownerToken) })
     expect(r.statusCode).toBe(400)
+  })
+
+  it('lists the members\' forum activity to those who may read the tag, never cached', async () => {
+    const f = await build()
+    const get = (token: string, q = '') => f.inject({ method: 'GET', url: `/user/list-tag/${listId}/${tagId}/forum${q}`, headers: auth(token) })
+    setForumSnapshotForTest(null)
+    expect((await get(ownerToken)).statusCode).toBe(503)
+    setForumSnapshotForTest({ comments: new Map([
+      ['c1', { commentId: 'c1', kind: 'comment', threadKey: 's1', excerpt: 'hello', hidden: false, deleted: false, authorAccountId: memberAccountId, createdAt: 1 } as ForumCommentMeta],
+    ]) })
+    const ok = await get(subscriberToken)
+    expect(ok.statusCode).toBe(200)
+    expect(ok.headers['cache-control']).toBe('no-store')
+    expect(ok.json()).toMatchObject({ total: 1, rows: [{ id: 'c1', excerpt: 'hello', author: { accountId: memberAccountId } }] })
+    expect((await get(ownerToken, '?limit=0')).statusCode).toBe(400)
+    expect((await get(outsiderToken)).statusCode).toBe(404)
+    setForumSnapshotForTest(null)
   })
 
   it('gates counts, list-count and value-events', async () => {

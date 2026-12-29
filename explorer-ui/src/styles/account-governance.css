@@ -1,5 +1,6 @@
-/* Shared by the account page and /governance/me (pages/Account.tsx,
-   pages/GovernanceMe.tsx): an account's governance (components/gov/AccountGovernance.tsx).
+/* Shared by the account page, /governance/me and a tag's page (pages/Account.tsx,
+   pages/GovernanceMe.tsx, pages/TagDetail.tsx): the governance of an account and of a
+   tag's members (components/gov/AccountGovernance.tsx, TagGovernance.tsx).
    Imported by exactly those pages' modules, so Vite emits it with the chunk they
    share: it loads, and is preloaded on a direct hit, with them instead of blocking
    every route's first render. Every selector needs a class only modules loaded
@@ -25,14 +26,17 @@
 /* an account's governance */
 .gov-lock-card { padding: 14px 16px; }
 .gov-unlock-steps { margin: 6px 0; padding-left: 18px; font-size: 12.5px; color: var(--text-medium); }
+/* A tag's lock names its member; its votes on one referendum show each side's count. */
+.gov-lock-who { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; font-size: 13px; }
+.gov-sides { display: inline-flex; flex-wrap: wrap; gap: 2px 8px; }
 .gov-lock-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
 .gov-lock-actions .gov-fineprint { margin: 0; flex: 1 1 260px; }
 .gov-after { font-size: 12.5px; }
-/* A delegation is a sentence ("4 members delegate 44.4B HDX to …"): it flows as text,
-   not as flex items, which would put the row's gap between every word and figure. */
 /* Forum text holds long unbroken addresses: the column never grows past the page, and they wrap. */
 .gov-activity { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 13px; overflow-wrap: anywhere; }
 .gov-activity-kind { color: var(--text-low); }
+/* In a tag's list the author's pill leads the line of text. */
+.gov-activity li > .addr-wrap, .gov-activity li > .addr-pill { vertical-align: middle; }
 
 /* /governance/me */
 .gov-lock-why { margin: 0 0 8px; font-size: 13.5px; line-height: 1.55; color: var(--text-medium); max-width: 80ch; }
@@ -44,6 +48,5 @@
 .gov-account .gov-lock-card + .gov-lock-card { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--separator); }
 .gov-account .gov-fold { margin-top: 12px; }
 .gov-account .gov-section + .gov-fold, .gov-empty-line + .gov-fold { margin-top: 18px; }
-.gov-history .panel { overflow-x: auto; }
 .gov-proxies .gov-label.ok, .gov-proxies .gov-label.gov-label-no { background: none; padding: 0; margin-left: 4px; }
 .gov-proxies .gov-label.gov-label-no { color: var(--red-text); }

@@ -1,7 +1,9 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { govApi, isNotReady } from '../api/explorer'
 import { shouldRetryQuery } from '../queryRetry'
+import { scopeKey, useScopeReadable } from './usePositions'
 import type { ListedPostKind, ThreadFilter, ThreadSort } from '../governanceTypes'
+import type { PositionScope } from '../types'
 
 // Governance and forum reads. The snapshot-backed routes (vote state, the forum
 // store) answer 503 `not-ready` while the api is still loading them after a
@@ -170,6 +172,25 @@ export function useAccountForum(address: string | null) {
     initialPageParam: null as string | null,
     getNextPageParam: last => last.nextCursor,
     enabled: !!address,
+    staleTime: 60_000,
+    ...snapshotRetry,
+  })
+}
+
+/** How many forum items a tag's members wrote (useAccountForumCount over a tag). */
+export function useMembersForumCount(scope: PositionScope, enabled = true) {
+  const readable = useScopeReadable(scope)
+  return useQuery({ queryKey: ['forum-members-count', ...scopeKey(scope)], queryFn: ({ signal }) => govApi.membersForum(scope, null, 1, signal), enabled: enabled && readable, staleTime: 300_000, retry: false })
+}
+
+export function useMembersForum(scope: PositionScope, enabled = true) {
+  const readable = useScopeReadable(scope)
+  return useInfiniteQuery({
+    queryKey: ['forum-members', ...scopeKey(scope)],
+    queryFn: ({ signal, pageParam }) => govApi.membersForum(scope, pageParam, 25, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: last => last.nextCursor,
+    enabled: enabled && readable,
     staleTime: 60_000,
     ...snapshotRetry,
   })
