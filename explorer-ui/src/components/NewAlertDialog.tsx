@@ -687,7 +687,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                   )}
                 </select>
                 {kind === 'health-factor' && (
-                  <div className="muted" style={{ fontSize: 11 }}>Each market has its own health factor. This alert watches only this one.</div>
+                  <div className="muted" style={{ fontSize: 11 }}>Each market has its own health factor. This alert watches only this one. Each Looper position in it is watched too.</div>
                 )}
               </div>
             )}

@@ -41,7 +41,7 @@ vi.mock('../src/services/explorerService.ts', async importOriginal => {
     getAddressActivity: async (address: string, type: string, _limit: number, _offset: number, action?: string, filters?: Record<string, unknown>, since?: string, _to?: string, opts?: { settle?: { leftMs: number }; onUnfinished?: (wholeTo: number) => void }) => {
       if (opts?.settle) { settleLeft.push(opts.settle.leftMs); opts.settle.leftMs -= 3_000 }
       if (opts?.settle && wholeTo != null) opts.onUnfinished?.(wholeTo)
-      activityCalls.push({ kind: 'address', address, type, action, filters, from: since })
+      activityCalls.push({ kind: 'address', address, type, action, filters, from: since, opts })
       if (failAddress != null && address === failAddress) throw new Error('Field value too long')
       return activityRows
     },
@@ -54,8 +54,16 @@ vi.mock('../src/services/explorerService.ts', async importOriginal => {
       healthFactorCalls.push(`${market}:${address}`)
       return healthFactors.get(`${market}:${address}`) ?? null
     },
+    heldLoopersByAddress: async (addresses: readonly string[]) => new Map([...loopers].filter(([a]) => addresses.includes(a))),
   }
 })
+// The Looper positions an address holds, and the ones still building up.
+const loopers = new Map<string, { id: string; contract: string; from: number }[]>()
+const buildingLoopers = new Set<string>()
+vi.mock('../src/services/looper.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/services/looper.ts')>(),
+  looperStates: async (_client: unknown, contracts: readonly string[]) => new Map(contracts.map(c => [c, { status: buildingLoopers.has(c) ? 'building' : 'active' }])),
+}))
 // Health factors keyed `${market}:${address}`, the way the lane asks for them.
 const healthFactorCalls: string[] = []
 const healthFactors = new Map<string, number | null>()
@@ -126,6 +134,8 @@ beforeEach(async () => {
   checkedFloors.length = 0
   healthFactorCalls.length = 0
   healthFactors.clear()
+  loopers.clear()
+  buildingLoopers.clear()
   capStates = []
   capChanges = []
   tables = { raw_ingestion_state: [{ head: 1_000 }], raw_events: [], raw_extrinsics: [], referendum_lifecycle_events: [] }
@@ -739,6 +749,77 @@ describe('health-factor lane', () => {
     expect(inbox()).toHaveLength(1)
     expect(String(inbox()[0].title)).toContain('Health factor 1.05')
     expect(String(inbox()[0].body)).toContain('GIGAHDX')
+  })
+
+  describe('a Looper position the account holds', () => {
+    const NINE = '0x' + '99'.repeat(20), TEN = '0x' + '10'.repeat(20)
+    const ticks = async (n = 5) => { for (let i = 0; i < n; i++) await runEvaluatorTick() }
+    const watch = (threshold = 1.1) => createRule(OWNER, { kind: 'health-factor', params: { address: ADDRESSES[0], threshold } })
+
+    it('is a loan of its own beside the account\'s', async () => {
+      loopers.set(ADDRESSES[0], [{ id: '9', contract: NINE, from: 100 }, { id: '10', contract: TEN, from: 200 }])
+      for (const a of [ADDRESSES[0], NINE, TEN]) healthFactors.set(`core:${a}`, 2)
+      await watch()
+      await ticks(1)
+      healthFactors.set(`core:${NINE}`, 1.05)
+      setHead(1_030)
+      await ticks()
+      expect(inbox()).toHaveLength(1)
+      expect(String(inbox()[0].title)).toContain('Health factor 1.05')
+      expect(String(inbox()[0].body)).toContain('Looper position #9')
+      expect(inbox()[0].url).toBe(`/account/${NINE}`)
+      // The others are still armed.
+      healthFactors.set(`core:${TEN}`, 1.04)
+      healthFactors.set(`core:${ADDRESSES[0]}`, 1.03)
+      await ticks()
+      expect(inbox().map(r => String(r.title).match(/[\d.]+/)![0]).sort()).toEqual(['1.03', '1.04', '1.05'])
+    })
+
+    it('leaves a rule\'s own state as it was when one is opened, and when the last is gone', async () => {
+      healthFactors.set(`core:${ADDRESSES[0]}`, 2)
+      await watch()
+      await ticks(1)
+      loopers.set(ADDRESSES[0], [{ id: '9', contract: NINE, from: 100 }])
+      healthFactors.set(`core:${NINE}`, 1.5)
+      // Already past the line on the very tick the position appears: armed before, so it fires.
+      healthFactors.set(`core:${ADDRESSES[0]}`, 1.05)
+      setHead(1_030)
+      await ticks()
+      expect(inbox()).toHaveLength(1)
+      loopers.clear()
+      await ticks()
+      expect(inbox()).toHaveLength(1)
+      healthFactors.set(`core:${ADDRESSES[0]}`, 2)
+      await ticks()
+      healthFactors.set(`core:${ADDRESSES[0]}`, 1.01)
+      await ticks()
+      expect(inbox()).toHaveLength(2)
+    })
+
+    it('says nothing while it builds up to the level its owner chose', async () => {
+      loopers.set(ADDRESSES[0], [{ id: '9', contract: NINE, from: 100 }])
+      buildingLoopers.add(NINE)
+      healthFactors.set(`core:${NINE}`, 3)
+      await watch(1.5)
+      await ticks(1)
+      healthFactors.set(`core:${NINE}`, 1.2)
+      setHead(1_030)
+      await ticks()
+      buildingLoopers.clear()
+      await ticks()
+      expect(inbox()).toHaveLength(0)
+    })
+
+    it('counts among the target\'s loans for a liquidation alert, not for its activity', async () => {
+      await createRule(OWNER, { kind: 'liquidation', params: { target: { kind: 'address', address: ADDRESSES[0] } } })
+      await createRule(OWNER, { kind: 'account-activity', params: { target: { kind: 'address', address: ADDRESSES[0] } } })
+      await ticks(1)
+      setHead(1_030)
+      await ticks()
+      const owned = (type: string) => new Set(activityCalls.filter(c => c.kind === 'address' && c.type === type).map(c => c.opts?.ownedPositions))
+      expect(owned('mm')).toEqual(new Set([true]))
+      expect(owned('all')).toEqual(new Set([false]))
+    })
   })
 })
 

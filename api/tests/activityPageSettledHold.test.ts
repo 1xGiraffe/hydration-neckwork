@@ -163,7 +163,7 @@ describe('a scoped page is held past its backstop only when nothing under its ke
     const lane = bodyOf(evaluator, 'async function accountGroupMatches')
     expect(lane).toContain('const opts = { revenue: false, settle,')
     expect(lane).toContain("filters, 'all', opts,")
-    expect(bodyOf(evaluator, 'async function liquidationMatches')).toContain("'mm', { revenue: true }")
+    expect(bodyOf(evaluator, 'async function liquidationMatches')).toContain("'mm', { revenue: true, ownedPositions: true }")
   })
 })
 

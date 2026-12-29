@@ -380,11 +380,11 @@ describe('asset feed recent window first', () => {
 describe('notification lanes read the scoped feed from the window’s first day', () => {
   it('passes the lower bound alone', () => {
     const fetch = body(evaluator, 'async function fetchTargetActivity(')
-    expect(fetch).toContain('const own = { ...opts, ownedPositions: false }')
+    expect(fetch).toContain('const own = { ownedPositions: false, ...opts }')
     expect(fetch.match(/filters, since, undefined, own\)/g)).toHaveLength(3)
     expect(body(evaluator, 'async function accountActivityMatches(')).toContain('const bounds = await windowDayBounds(window)')
     expect(evaluator).toContain("fetchTargetActivity(params[0].target, group[0].accountId, limit, filters, 'all', opts, bounds?.from)")
-    expect(evaluator).toContain("fetchTargetActivity(target, group[0].accountId, limit, {}, 'mm', { revenue: true }, bounds?.from)")
+    expect(evaluator).toContain("fetchTargetActivity(target, group[0].accountId, limit, {}, 'mm', { revenue: true, ownedPositions: true }, bounds?.from)")
   })
 })
 

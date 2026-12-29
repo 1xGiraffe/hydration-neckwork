@@ -1,12 +1,13 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { onSwapsFiled, swapsFiledHead } from '../db/accountSwapQueue.ts'
 import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
+import { looperStates, type LooperState } from '../services/looper.ts'
 import { normalizeAddress } from '../services/addressIdentity.ts'
 import { assetDescriptor, displayDescriptor, idsDisplayedAs } from '../services/explorerAssets.ts'
 import { avgBlockMsSql, clampBlockMs, NOMINAL_PARA_BLOCK_MS } from '../services/blockTime.ts'
 import {
   accountRef, activityRowMatchesAction, activityTypeMatchesFamily, assetIdFromMmAddress, blockFloorBound, ensurePrices,
-  activityScopesAbove, getAddressActivity, getListTagActivity, getMarketHealthFactor, getRecentActivity, getTagActivity, isIntentFillAction,
+  activityScopesAbove, getAddressActivity, getListTagActivity, getMarketHealthFactor, heldLoopersByAddress, getRecentActivity, getTagActivity, isIntentFillAction,
   mmMarketByKey, mmReserveIdsForAsset, publishIndexedRawHead,
   type AccountRef, type ActivityPageOptions, type ActivityRow,
   type ActivityScope, type SettleBudget,
@@ -348,7 +349,9 @@ export type MatchPayload =
   | { lane: 'block'; block: number }
   | { lane: 'health-factor'; address: string; account: AccountRef | null; threshold: number; value: number
       /** The isolated market's display label — a health factor means nothing without saying whose. */
-      market: string }
+      market: string
+      /** Set for the loan of a Looper position the account holds; `address` is then the position's contract. */
+      looper?: { id: string } }
   | { lane: 'mm-cap'; market: string; side: CapSide
       /** true = the cap was reached, false = the reserve opened up again. */
       full: boolean
@@ -1162,6 +1165,7 @@ export function renderMatch(match: RuleMatch, _rule: NotificationRule, viewerTag
       const title: RenderPart[] = [textPart(activityHeadline(row))]
       if (row.who) title.push(textPart('by'), accountPart(renderAccount(row.who, viewerTag)))
       const body: (string | RenderPart[])[] = [activityAmountLine(row, viewerTag)]
+      if (row.looper) body.push(`Looper position #${row.looper.id}`)
       // Only the lanes that watch revenue ask the feed to attach it, so the field's
       // presence is the signal that this alert is about revenue — no need to branch on
       // the rule's kind. Absent means nobody computed it (a lane that opted out, or a
@@ -1354,8 +1358,8 @@ export function renderMatch(match: RuleMatch, _rule: NotificationRule, viewerTag
         // The headline already names the value and whose position it is, so the
         // body names the market — the markets are isolated, and a borrower in two
         // has two health factors — states the threshold once, and stops.
-        body: [[textPart(`${p.market} · below the ${compactAmount(p.threshold)} you set.`)]],
-        path: `/account/${encodeURIComponent(p.account?.address ?? p.address)}`,
+        body: [[textPart(`${p.looper ? `Looper position #${p.looper.id} · ` : ''}${p.market} · below the ${compactAmount(p.threshold)} you set.`)]],
+        path: `/account/${encodeURIComponent(p.looper ? p.address : p.account?.address ?? p.address)}`,
       }
     }
     case 'mm-cap': {
@@ -2410,11 +2414,12 @@ function activitySourceKey(rule: NotificationRule): string | null {
 async function fetchTargetActivity(
   target: RuleParams['account-activity']['target'], viewer: string,
   limit: number, filters: { min?: number; unit?: 'usd' }, type = 'all',
-  opts: Pick<ActivityPageOptions, 'revenue' | 'settle' | 'onUnfinished'> = { revenue: false },
+  opts: Pick<ActivityPageOptions, 'revenue' | 'settle' | 'onUnfinished' | 'ownedPositions'> = { revenue: false },
   since?: string,
 ): Promise<ActivityRow[] | null> {
-  // The accounts' own acts (ActivityPageOptions.ownedPositions), as activityScopesAbove looks for them.
-  const own = { ...opts, ownedPositions: false }
+  // Unless asked otherwise the accounts' own acts (ActivityPageOptions.ownedPositions), as
+  // activityScopesAbove looks for them.
+  const own = { ownedPositions: false, ...opts }
   switch (target.kind) {
     case 'address': return getAddressActivity(target.address, type, limit, 0, undefined, filters, since, undefined, own)
     case 'tag': return getTagActivity(target.tagId, type, limit, 0, undefined, filters, since, undefined, own)
@@ -2464,8 +2469,9 @@ async function liquidationMatches(
     const target = (group[0].params as RuleParams['liquidation']).target
     const bounds = target ? await (dayBounds ??= windowDayBounds(window)) : null
     const floor = target ? undefined : await (blockFloor ??= windowBlockFloor(window, budget))
+    // A Looper position is its owner's loan, so its liquidation is one of the target's.
     const rows = await fetchActivityPage(limit => target
-      ? fetchTargetActivity(target, group[0].accountId, limit, {}, 'mm', { revenue: true }, bounds?.from)
+      ? fetchTargetActivity(target, group[0].accountId, limit, {}, 'mm', { revenue: true, ownedPositions: true }, bounds?.from)
       : getRecentActivity(limit, floor, undefined, 0, 'mm', {}, undefined, FORWARD_ONLY_REVENUE_PAGE),
       window)
     return evaluateLiquidations(rows, group, window)
@@ -3432,14 +3438,33 @@ async function healthFactorMatches(): Promise<RuleMatch[]> {
   // takes the tag's own member order. Every address is read in the rule's own
   // market — the markets are isolated, and a rule watches exactly one of them.
   const MAX_TAG_MEMBERS = 50
+  const named = new Map<string, string[]>(rules.map(rule => {
+    const p = rule.params as RuleParams['health-factor']
+    return [rule.ruleId, p.target.kind === 'address'
+      ? [p.target.address]
+      : (resolveActivityTarget(rule.accountId, p.target)?.members ?? []).slice(0, MAX_TAG_MEMBERS)]
+  }))
+  // Beside each address, the Looper positions it holds: every one is a loan of its own, read
+  // at its contract and told of by its number. Capped like the members, and past the cap a
+  // rule watches the ones opened last.
+  const MAX_LOOPERS = 200
+  const held = await heldLoopersByAddress([...named.values()].flat()).catch((): Awaited<ReturnType<typeof heldLoopersByAddress>> => new Map())
+  const looperOf = new Map<string, { id: string; owner: string }>()
   const watched = new Map<string, { market: string; addresses: string[] }>()
   for (const rule of rules) {
-    const p = rule.params as RuleParams['health-factor']
-    const addresses = p.target.kind === 'address'
-      ? [p.target.address]
-      : (resolveActivityTarget(rule.accountId, p.target)?.members ?? []).slice(0, MAX_TAG_MEMBERS)
-    watched.set(rule.ruleId, { market: p.market, addresses })
+    const own = named.get(rule.ruleId)!
+    const loopers = own.flatMap(owner => (held.get(owner) ?? []).map(h => ({ ...h, owner }))).sort((a, b) => b.from - a.from).slice(0, MAX_LOOPERS)
+    for (const h of loopers) looperOf.set(h.contract, { id: h.id, owner: h.owner })
+    watched.set(rule.ruleId, {
+      market: (rule.params as RuleParams['health-factor']).market,
+      addresses: [...new Set([...own, ...loopers.map(h => h.contract)])],
+    })
   }
+  // While a position builds up, its health factor falls to the level its owner chose. That is
+  // the opening, not a warning: it is watched from the first level it settles at.
+  const building = new Set(client && looperOf.size
+    ? [...await looperStates(client, [...looperOf.keys()]).catch(() => new Map<string, LooperState>())].filter(([, state]) => state.status === 'building').map(([contract]) => contract)
+    : [])
 
   // One lookup per (market, address): several rules on one position (a warning
   // threshold and a panic threshold), or one address in several watched tags,
@@ -3462,20 +3487,21 @@ async function healthFactorMatches(): Promise<RuleMatch[]> {
   // position whose health factor cannot be read, must never look like an
   // imminent liquidation.
   const readings = await mapBounded(positions, HEALTH_FACTOR_CONCURRENCY,
-    p => getMarketHealthFactor(p.address, p.market).catch(() => null))
+    async p => (building.has(p.address) ? null : getMarketHealthFactor(p.address, p.market).catch(() => null)))
   const byPosition = new Map<string, number | null>(positions.map((p, i) => [p.key, readings[i]]))
 
   // Arm state is PER (rule, member) — one member crossing must not disarm the
   // rule for the others — but persisted as one row per rule (the same
   // armStateKey the store deletes with the rule): an address rule keeps the
-  // legacy plain ArmState shape, a tag rule bundles `{ members: { addr: state } }`.
+  // legacy plain ArmState shape while its own loan is the only one with a state, and any
+  // other bundles `{ members: { addr: state } }`.
   const MEMBER_KEY_SEP = '\n'
   const prev = new Map<string, ArmState>()
   for (const rule of rules) {
     const raw = getNotificationState(armStateKey(rule.ruleId))
     const single = parseArmState(raw)
-    const addresses = watched.get(rule.ruleId)?.addresses ?? []
-    if (single && addresses.length === 1) { prev.set(`${rule.ruleId}${MEMBER_KEY_SEP}${addresses[0]}`, single); continue }
+    const own = named.get(rule.ruleId) ?? []
+    if (single && own.length === 1) { prev.set(`${rule.ruleId}${MEMBER_KEY_SEP}${own[0]}`, single); continue }
     const bundled = parseMemberArmStates(raw)
     if (bundled) for (const [addr, state] of bundled) prev.set(`${rule.ruleId}${MEMBER_KEY_SEP}${addr}`, state)
   }
@@ -3504,8 +3530,9 @@ async function healthFactorMatches(): Promise<RuleMatch[]> {
     }
     const rule = rules.find(r => r.ruleId === ruleId)
     const isSingleAddress = rule && (rule.params as RuleParams['health-factor']).target.kind === 'address'
-    const value = isSingleAddress && states.size === 1
-      ? JSON.stringify([...states.values()][0])
+    const ownState = states.get(addresses[0])
+    const value = isSingleAddress && states.size === 1 && ownState
+      ? JSON.stringify(ownState)
       : JSON.stringify({ members: Object.fromEntries(states) })
     armWrite(armStateKey(ruleId), value)
   }
@@ -3517,7 +3544,8 @@ async function healthFactorMatches(): Promise<RuleMatch[]> {
     const address = f.ruleId.slice(sep + 1)
     const rule = byId.get(ruleId)!
     const market = (rule.params as RuleParams['health-factor']).market
-    const norm = normalizeAddress(address)
+    const looper = looperOf.get(address)
+    const norm = normalizeAddress(looper?.owner ?? address)
     return {
       ruleId, accountId: rule.accountId, kind: rule.kind,
       // The member is part of the identity: two members of one tag crossing in
@@ -3528,6 +3556,7 @@ async function healthFactorMatches(): Promise<RuleMatch[]> {
         account: norm ? accountRef(norm.accountId) : null,
         threshold: f.threshold, value: f.value,
         market: mmMarketByKey(market)?.label ?? market,
+        ...(looper ? { looper: { id: looper.id } } : {}),
       } as MatchPayload,
     }
   })
