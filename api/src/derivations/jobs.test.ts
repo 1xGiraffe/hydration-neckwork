@@ -701,7 +701,7 @@ describe('revenueEventsStaleHoursSql', () => {
     expect(flat).toContain('SELECT intent_id, max(ingested_at) AS order_ingest FROM price_data.intent_orders GROUP BY intent_id')
   })
 
-  it('re-values an hour whose registry, chain-state, tag or v3 fingerprint moved', () => {
+  it('re-values an hour whose registry, chain-state, tag, fee-receiver or v3 fingerprint moved', () => {
     // The reserve map and the B0 anchors are folded into their asset's fingerprint
     // (built against the registry as it stands now, as the expectation is).
     expect(revenueEventsStaleHoursSql().replace(/\s+/g, ' '))
@@ -709,7 +709,8 @@ describe('revenueEventsStaleHoursSql', () => {
     expect(flat).toContain('LEFT JOIN reserve_inputs AS ai ON ai.a = x.a')
     expect(flat).toContain('FROM price_data.atoken_reserve_map FINAL')
     expect(flat).toContain('FROM price_data.atoken_scaled_anchor AS x FINAL')
-    const current = 'bitXor(src.fp, bitXor((SELECT fp FROM internal_payers), if(src.v3 = 1, (SELECT fp FROM v3_revenue_inputs), toUInt64(0))))'
+    const receivers = "arrayReduce('groupBitXor', arrayMap(p -> p.3, arrayFilter(p -> p.1 <= src.maxb AND p.2 >= src.minb, (SELECT periods FROM fee_receivers))))"
+    const current = `bitXor(src.fp, bitXor(bitXor((SELECT fp FROM internal_payers), if(src.v3 = 1, (SELECT fp FROM v3_revenue_inputs), toUInt64(0))), ${receivers}))`
     expect(sql).toContain(`toString(${current}) AS fingerprint`)
     expect(sql).toContain(`OR der.fp_min != ${current} OR der.fp_max != ${current}`)
     expect(flat).toContain('FROM price_data.account_tags FINAL')
@@ -1041,7 +1042,7 @@ describe('staleBucketsSql fingerprints', () => {
   it.each(valued)('%s looks an asset\'s hash up in one array of (asset, hash) pairs', (_model, build) => {
     const flat = build().replace(/\s+/g, ' ')
     // Two arrays from two reads may list the assets in different orders, pairing an asset with another's hash.
-    expect(flat.match(/groupArray\(/g)).toHaveLength(1)
+    expect(flat.match(/groupArray\(\(a, h\)\)/g)).toHaveLength(1)
     expect(flat).toContain('(SELECT arraySort(groupArray((a, h))) FROM (')
     expect(flat).toContain("arrayReduce('groupBitXor', arrayMap(x -> transform(x, asset_fps.1, asset_fps.2, toUInt64(0)), bucket_assets)) AS fp FROM src) AS src")
   })

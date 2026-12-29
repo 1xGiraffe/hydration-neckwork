@@ -231,12 +231,17 @@ export function hasSubstrateFee(feeHdx: string | null, tipHdx: string | null): b
  * converts fee and tip through the same price with independent truncation, so
  * the split can differ from the chain's own by at most one raw unit — which no
  * display of a fee can show.
+ *
+ * `receivers` are the accounts governance has transaction fees paid to in the
+ * extrinsic's block (feeReceivers.ts). A deposit to one is a treasury deposit in
+ * every rule here but the XCM weight trader's, which pays the treasury alone.
  */
 export function deriveFeePayment(
   events: readonly FeePaymentEvent[],
   payer: string | null,
   feeHdx: string | null,
   tipHdx: string | null,
+  receivers?: ReadonlySet<string>,
 ): DerivedFeePayment | null {
   if (!payer) return null
   const who = payer.toLowerCase()
@@ -277,7 +282,9 @@ export function deriveFeePayment(
       const cid = currencyOf(e.name, e.args)
       if (cid != null) debited.add(cid)
     } else if (DEPOSIT_EVENTS.has(e.name)) {
-      if (accountArg(e.args, 'who') !== TREASURY_ACCOUNT) continue
+      const to = accountArg(e.args, 'who')
+      const toTreasury = to === TREASURY_ACCOUNT
+      if (!toTreasury && (to == null || !receivers?.has(to))) continue
       const cid = currencyOf(e.name, e.args)
       const amount = amountArg(e.args)
       const previous = previousTreasuryDeposit
@@ -287,7 +294,7 @@ export function deriveFeePayment(
       if (dustSweep || mirror) continue
       if (cid != null && amount != null && amount > 0n) {
         deposits.push({ assetId: cid, amount, contract: e.name === 'Currencies.Deposited' ? logContract : null })
-        lastDepositContiguous = true
+        lastDepositContiguous = toTreasury
       }
     } else if (e.name === 'EVM.Log') {
       // Run bookkeeping for the XCM rule (XCM_FEE_RUN_EVENTS), and the adapter's

@@ -38,6 +38,22 @@ describe('deriveFeePayment', () => {
     })
   })
 
+  it('reads the fee off the receiver governance set, and off the treasury it falls back to', () => {
+    const receiver = '0x45544800' + 'ab'.repeat(20) + '0000000000000000'
+    const events = (to: string) => [withdrawn(5, PAYER, '67211138'), withdrawn(5, PAYER, '36234999126'), deposited(5, to, '67211138')]
+    const fee = { assetId: 5, amount: '67211138', tipAmount: null }
+    expect(deriveFeePayment(events(receiver), PAYER, '560832600639', '0', new Set([receiver]))).toEqual(fee)
+    expect(deriveFeePayment(events(TREASURY), PAYER, '560832600639', '0', new Set([receiver]))).toEqual(fee)
+    expect(deriveFeePayment(events(receiver), PAYER, '560832600639', '0')).toBeNull()
+  })
+
+  it('takes only a treasury deposit for the XCM weight trader\'s', () => {
+    const receiver = '0x45544800' + 'ab'.repeat(20) + '0000000000000000'
+    const events = (to: string) => [withdrawn(5, PAYER, '100'), deposited(5, to, '100'), { name: 'PolkadotXcm.Attempted', args: {} }]
+    expect(deriveFeePayment(events(TREASURY), PAYER, null, null, new Set([receiver]))).toBeNull()
+    expect(deriveFeePayment(events(receiver), PAYER, null, null, new Set([receiver]))?.amount).toBe('100')
+  })
+
   // 13756091-3, Router.sell. Asset 1 IS an accepted fee currency, so an H2O
   // treasury deposit is a real fee — but only when the payer was debited in H2O.
   it('accepts H2O as a fee currency', () => {

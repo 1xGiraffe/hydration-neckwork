@@ -47,8 +47,8 @@
 --   event-time valuation (hourly ASOF close, 1e-12 USD integer semantics).
 --   `registry_fp` is the row's hour's fingerprint at computation (the registry
 --   valuation of the hour's assets, the money market's chain state per reserve
---   asset, the internal-payer tags and, on hours with v3 sources, the v3
---   inputs), compared every cycle to re-value exactly the hours a change touches.
+--   asset, the internal-payer tags, the fee receivers governance had set in it
+--   and, on hours with v3 sources, the v3 inputs), compared every cycle to re-value exactly the hours a change touches.
 --   Only CLOSED, PRICED hours are written (below the newest source hour and the
 --   price pipeline's head; each once at its close and again when its sources have
 --   settled), so readers split cold/tail at each stream's max

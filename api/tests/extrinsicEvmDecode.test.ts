@@ -214,6 +214,7 @@ function fakeClient(): ClickHouseClient {
               ts: '2026-08-04 10:00:00', event_name: 'EVM.Log', args_json: JSON.stringify(TRANSFER_LOG),
             }]
           }
+          if (q.includes('fee_receiver_changes')) return []
           throw new Error(`unexpected query: ${q}`)
         },
       }
@@ -283,7 +284,7 @@ describe('detail-surface decoding', () => {
     // had already fetched.
     expect(seen.filter(q => q.includes('contract_abis') && !q.includes('abi_present'))).toHaveLength(1)
     expect(seen.filter(q => q.includes('evm_logs_by_contract'))).toHaveLength(1)
-    const allowed = /contract_abis|contract_sources|raw_extrinsics|raw_events|evm_logs_by_contract/
+    const allowed = /contract_abis|contract_sources|raw_extrinsics|raw_events|evm_logs_by_contract|fee_receiver_changes/
     expect(seen.filter(q => !allowed.test(q))).toEqual([])
   })
 

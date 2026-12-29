@@ -82,6 +82,7 @@ import { bridgeLabel, xcmJourneySourcesFor, xcmJourneysByOriginTx, type XcmJourn
 import { queryLockBreakdowns, type AssetLockBreakdown, type BalanceLockComponent, type BalanceLockTranche, type BalanceUnlockSlice } from './lockBreakdownService.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
 import { candleClosesSql, loadOracleFillIds, oracleFillFor, oracleFillGeneration, oracleFillRowsSql } from './oracleFill.ts'
+import { loadFeeReceiverPeriods, setFeeReceivers } from './feeReceivers.ts'
 import { ICE_POT_ACCOUNT as ICE_SETTLEMENT_POT, readIceSettlements, type IceSettlementAmounts } from './iceSettlement.ts'
 import { FAST_RELAY_FILLED_TOPIC, FastRelayIndexStore, fastRelayFeeRaw, fastRelayLegExclusionSql, isFastRelayLeg, type FastRelayDeposit, type FastRelayFill, type FastRelayIndex, type FastRelayLeg } from './wormholeFastRelay.ts'
 import { ERC20_TRANSFER_TOPIC, buildNttManagers, decodeErc20Transfer, type Erc20Transfer, nttErc20ManagerOf, nttLegExclusionSql, nttLegPairsSql, nttManagerAccount, nttManagerH160, nttManagerOfLeg, resolveLockManagers, type NttLockObservation, type NttManagerRef, type ResolvedLockManager } from './wormholeNttManagers.ts'
@@ -3925,8 +3926,9 @@ function feePaymentOf(
   payer: string | null,
   fee: string | null,
   tip: string | null,
+  receivers: ReadonlySet<string>,
 ): FeePayment | undefined {
-  const derived = deriveFeePayment(events, payer, fee, tip)
+  const derived = deriveFeePayment(events, payer, fee, tip, receivers)
   if (!derived || (derived.assetId === 0 && !derived.gas && hasSubstrateFee(fee, tip))) return undefined
   return {
     asset: asset(derived.assetId), amount: derived.amount, tipAmount: derived.tipAmount,
@@ -3935,12 +3937,12 @@ function feePaymentOf(
 }
 
 async function hydrateExtrinsicDetail(row: ExtrinsicDetailRow): Promise<ExtrinsicDetail> {
-  const eventResult = await client.query({
+  const [receiverPeriods, eventResult] = await Promise.all([loadFeeReceiverPeriods(client), client.query({
     query: `SELECT event_index, event_name, args_json FROM price_data.raw_events
             WHERE block_height = {height:UInt32} AND extrinsic_index = {index:UInt32} ORDER BY event_index`,
     query_params: { height: row.block_height, index: row.extrinsic_index },
     format: 'JSONEachRow',
-  })
+  })])
   const eventRows = await eventResult.json<{ event_index: number; event_name: string; args_json: string }>()
   const seen = new Set<number>()
   const events: ExtrinsicDetail['events'] = []
@@ -3954,8 +3956,8 @@ async function hydrateExtrinsicDetail(row: ExtrinsicDetailRow): Promise<Extrinsi
   const callArgs = safeJson(row.call_args_json)
   const evmCalls = await decodeEvmCallSites(row.call_name, callArgs)
   const evmTx = evmTransactionFacts(events)
-  const feePayment = feePaymentOf(events, row.signer, row.fee, row.tip)
-  const iceSolution = row.call_name === 'ICE.submit_solution' ? await iceSolutionPanel(row.block_height, row.extrinsic_index, row.ts, events) : null
+  const feePayment = feePaymentOf(events, row.signer, row.fee, row.tip, setFeeReceivers(receiverPeriods, 'Transaction', row.block_height))
+  const iceSolution = row.call_name === 'ICE.submit_solution' ? await iceSolutionPanel(row.block_height, row.extrinsic_index, row.ts, events, setFeeReceivers(receiverPeriods, 'IceMatched', row.block_height)) : null
   const innerError = row.success === 1 ? wrappedDispatchError(events) : null
   const innerErrorReason = innerError ? dispatchErrorReason(innerError, row.spec_version, resolveModuleError) : null
 
@@ -13027,7 +13029,8 @@ export async function getTradeDetail(height: number, index: number, routeEvent?:
     // treasury deposit and its barrier), and the swap events are partitioned
     // straight back out of it — the route slicing below counts on `evRows`
     // holding swap events only.
-    const [evRes, extRes] = await Promise.all([
+    const [receiverPeriods, evRes, extRes] = await Promise.all([
+      loadFeeReceiverPeriods(client),
       client.query({
         query: `SELECT event_index, event_name, args_json, toString(block_timestamp) AS ts
                 FROM price_data.raw_events
@@ -13128,7 +13131,7 @@ export async function getTradeDetail(height: number, index: number, routeEvent?:
       // The fee is charged to whoever SIGNED — a proxy or multisig dispatch pays
       // it out of the signatory's fee currency, not `who`'s.
       ...(() => {
-        const payment = feePaymentOf(feeEvents, ext?.signer ?? ext?.effective_signer ?? null, ext?.fee ?? null, ext?.tip ?? null)
+        const payment = feePaymentOf(feeEvents, ext?.signer ?? ext?.effective_signer ?? null, ext?.fee ?? null, ext?.tip ?? null, setFeeReceivers(receiverPeriods, 'Transaction', height))
         return payment ? { feePayment: payment } : {}
       })(),
       route,
@@ -21373,7 +21376,7 @@ export interface IceSolutionPanel { intentsExecuted: number; tradesExecuted: num
 // Currencies.Transferred alone: the pallet emits a Tokens.Transfer/Balances.Transfer
 // for the same leg, and counting both doubled it. Null until the solution's
 // ICE.SolutionExecuted event is indexed — a failed solution settled nothing.
-async function iceSolutionPanel(height: number, index: number, ts: string, events: ExtrinsicDetail['events']): Promise<IceSolutionPanel | null> {
+async function iceSolutionPanel(height: number, index: number, ts: string, events: ExtrinsicDetail['events'], receivers: ReadonlySet<string>): Promise<IceSolutionPanel | null> {
   const executed = events.find(e => e.name === 'ICE.SolutionExecuted')
   if (!executed) return null
   const args = (executed.args != null && typeof executed.args === 'object' ? executed.args : {}) as Record<string, unknown>
@@ -21382,10 +21385,14 @@ async function iceSolutionPanel(height: number, index: number, ts: string, event
   const fills = activity.filter(r => r.type === 'intent')
   const potTrades = activity.filter(r => r.type === 'trade' && r.who?.accountId.toLowerCase() === ICE_POT_ACCOUNT)
   const feeSwept: IceSolutionPanel['feeSwept'] = []
-  for (const e of events) {
+  const lastSettled = events.map(e => INTENT_FILL_EVENTS.includes(e.name)).lastIndexOf(true)
+  for (const [i, e] of events.entries()) {
     if (e.name !== 'Currencies.Transferred') continue
     const a = (e.args != null && typeof e.args === 'object' ? e.args : {}) as Record<string, unknown>
-    if (argStr(a, 'from').toLowerCase() !== ICE_POT_ACCOUNT || argStr(a, 'to').toLowerCase() !== ICE_FEE_ACCOUNT) continue
+    if (argStr(a, 'from').toLowerCase() !== ICE_POT_ACCOUNT) continue
+    const to = argStr(a, 'to').toLowerCase()
+    // A set receiver can be an intent's owner too: only what follows the last payout is the fee.
+    if (to !== ICE_FEE_ACCOUNT && !(receivers.has(to) && lastSettled >= 0 && i > lastSettled)) continue
     const amount = argStr(a, 'amount')
     if (!/^\d+$/.test(amount)) continue
     const fee = asset(argInt(a, 'currencyId', 'currency_id', 'assetId', 'asset_id'))

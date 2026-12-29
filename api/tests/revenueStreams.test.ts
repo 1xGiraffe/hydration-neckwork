@@ -487,6 +487,12 @@ describe('ice_matched_fee', () => {
     expect(sql).not.toContain("'Balances.Transfer'")
   })
 
+  it('takes a set receiver\'s transfer for the fee only behind the solution\'s last settlement', () => {
+    expect(sql).toContain("(SELECT groupArray((receiver, from_block, to_block)) FROM (")
+    expect(sql).toContain("WHERE stream = 'IceMatched'")
+    expect(sql).toContain(`(s.receiver = '${ICE_FEE_ACCOUNT}' OR (e.last_settled > 0 AND s.event_index > e.last_settled))`)
+  })
+
   it('names two distinct pallet accounts', () => {
     expect(ICE_POT_ACCOUNT).not.toBe(ICE_FEE_ACCOUNT)
     for (const account of [ICE_POT_ACCOUNT, ICE_FEE_ACCOUNT]) {

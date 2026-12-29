@@ -321,6 +321,8 @@ export function createStatementFor(statements: readonly string[], name: string):
  *   hdx_large_deposits — every Balances.Deposit of at least 10M HDX, the HDX
  *   dashboard's allocation mints (017_narrow_event_tables.sql); the first is at block
  *   2,750,400.
+ *   fee_receiver_changes — every change of the account a fee stream pays
+ *   (033_fee_receivers.sql); the runtime that emits it is newer than block 18,700,000.
  *   lbp_activity — every LBP pool event, the HDX bonds' LBP sale source
  *   (020_lbp.sql); the first is at block 3,681,428.
  *   conviction_voting_state / account_vote_locks_state — every observed
@@ -572,6 +574,13 @@ export const DATA_UPGRADES: ReadonlyArray<DataUpgrade> = [
     where: "raw_evm_logs.topic0 = '0x2650c7785ae31a8c40f6045aea9d3b47c04ec29b96698e93579310b65a3622cf'",
     fromBlock: 16_000_000,
     select: "lower(raw_evm_logs.contract_address) AS contract_address, block_height, event_index, extrinsic_index, block_timestamp, ifNull(raw_evm_logs.topic0, '') AS topic0, topics, data, ingested_at",
+  },
+  {
+    table: 'price_data.fee_receiver_changes',
+    source: 'raw_events',
+    where: "raw_events.event_name = 'Parameters.FeeReceiverSet'",
+    fromBlock: 18_700_000,
+    select: "block_height, event_index, block_timestamp, JSONExtractString(args_json, 'stream', '__kind') AS stream, lower(JSONExtractString(args_json, 'receiver')) AS receiver, ingested_at",
   },
   {
     table: 'price_data.gigahdx_reward_records',

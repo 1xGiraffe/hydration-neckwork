@@ -1594,6 +1594,7 @@ import {
   type EventfulRevenueStream,
 } from '../services/revenueStreams.ts'
 import { DECIMAL_STRINGS } from '../services/valuation.ts'
+import { FEE_RECEIVER_INPUTS_CTE, feeReceiversFingerprintSql } from '../services/feeReceivers.ts'
 import { hourFingerprintSql } from '../services/volumeHourly.ts'
 
 export const REVENUE_HOUR_WATERMARKS_TABLE = 'price_data.revenue_hour_watermarks'
@@ -1707,6 +1708,7 @@ export function revenueEventsStaleHoursSql(table = REVENUE_EVENTS_TABLE): string
     ),
     ${revenueReserveInputsCte()},
     internal_payers AS (SELECT groupBitXor(cityHash64(lower(acct))) AS fp FROM (${internalPayerAccountsSql()})),
+    ${FEE_RECEIVER_INPUTS_CTE},
     ${revenueV3InputsCte()}`,
     derived: `SELECT toStartOfHour(block_timestamp) AS bucket, count() AS n, max(computed_at) AS der_computed,
              min(registry_fp) AS fp_min, max(registry_fp) AS fp_max
@@ -1715,7 +1717,7 @@ export function revenueEventsStaleHoursSql(table = REVENUE_EVENTS_TABLE): string
     valued: true,
     assetSources: [REVENUE_HOUR_WATERMARKS_TABLE, POOL_SWAP_HOUR_WATERMARKS_TABLE],
     assetInputs: 'reserve_inputs',
-    fingerprintExtra: 'bitXor((SELECT fp FROM internal_payers), if(src.v3 = 1, (SELECT fp FROM v3_revenue_inputs), toUInt64(0)))',
+    fingerprintExtra: `bitXor(bitXor((SELECT fp FROM internal_payers), if(src.v3 = 1, (SELECT fp FROM v3_revenue_inputs), toUInt64(0))), ${feeReceiversFingerprintSql('src.minb', 'src.maxb')})`,
     // A held hour waits until settled, so it is recomputed ONCE per change rather than once
     // while its rows land and again after: the hollar walk dominates an hour's cost.
     gate: `src.bucket < cut AND src.bucket >= floor

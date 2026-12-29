@@ -278,6 +278,23 @@ describe('blockCandidates', () => {
     expect(fee.estHdx).toBe(-(14_195n + 1_564n + 9_379n) * 10n ** 6n)
   })
 
+  it('reads a fee paid to the receiver governance set like one paid to the treasury', () => {
+    const fee = (to: string) => {
+      idx = 0
+      return [
+        ev('Tokens.Withdrawn', { currencyId: DOT, who: USER, amount: '14195' }),
+        ev('Tokens.Deposited', { currencyId: DOT, who: USER, amount: '1373' }),
+        ...tokens('Deposited', DOT, to, 12_822n),
+      ]
+    }
+    const redirected = { ...ctx, feeReceivers: new Set([OTHER]) }
+    const [paid] = blockCandidates(fee(TREASURY_ACCOUNT), ctx, 0)
+    expect(blockCandidates(fee(OTHER), redirected, 0)).toMatchObject([{ kind: 'fee', account: USER, estHdx: paid.estHdx }])
+    // The treasury stays the fallback while a receiver is set.
+    expect(blockCandidates(fee(TREASURY_ACCOUNT), redirected, 0)).toMatchObject([{ kind: 'fee', account: USER }])
+    expect(blockCandidates(fee(OTHER), ctx, 0)).not.toMatchObject([{ kind: 'fee' }])
+  })
+
   it('ignores the reserve receipts of an ERC-20-bound asset and counts its pallet-currencies moves', () => {
     idx = 0
     const events = [

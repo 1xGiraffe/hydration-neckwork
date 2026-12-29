@@ -37,6 +37,7 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
 import { chTimestamp } from './clickhouseTime.ts'
+import { isSetFeeReceiverSql, type FeeReceiverStream } from './feeReceivers.ts'
 // The Omnipool's hub asset (H2O) — its fee legs are the protocol fee, never an
 // asset fee — from the module that owns the Omnipool's own math.
 import { HUB_ASSET_ID } from './lpMath.ts'
@@ -277,6 +278,8 @@ export const ICE_POT_ACCOUNT = '0x6d6f646c6963655f696365230000000000000000000000
 // sends its fee share and where a pool's CollectProtocol would land.
 export const TREASURY_H160 = '0x6d6f646c70792f74727372790000000000000000'
 export const ICE_FEE_ACCOUNT = '0x6d6f646c6963655f666565230000000000000000000000000000000000000000'
+/** The events that settle an intent; the pot's payout sits directly before each. */
+const INTENT_SETTLEMENT_EVENTS = ['Intent.IntentResolved', 'Intent.IntentResovedPartially', 'Intent.DcaTradeExecuted', 'Intent.DcaCompleted'] as const
 
 
 /**
@@ -393,7 +396,7 @@ function iceSolutionOwnerSql(extra: string): string {
   FROM (
     SELECT intent_id, block_height, assumeNotNull(ie.extrinsic_index) AS extrinsic_index
     FROM price_data.intent_events AS ie FINAL
-    WHERE event_name IN ('Intent.IntentResolved', 'Intent.IntentResovedPartially', 'Intent.DcaTradeExecuted', 'Intent.DcaCompleted')
+    WHERE event_name IN (${INTENT_SETTLEMENT_EVENTS.map(n => `'${n}'`).join(', ')})
       AND ie.extrinsic_index IS NOT NULL AND ${WINDOW} AND (${extra})
   ) AS e
   INNER JOIN (SELECT intent_id, owner FROM price_data.intent_orders FINAL) AS o ON o.intent_id = e.intent_id
@@ -716,26 +719,46 @@ WHERE usd > 0`
  * is a u128 that serialises as a number or a string depending on magnitude,
  * hence the raw-then-unquote read. The zero guard mirrors network_fee's: a
  * solution with no matched volume sweeps nothing.
+ *
+ * While governance has the stream pay another account (feeReceivers.ts), that
+ * account is the sweep's destination. It may place intents of its own, and a
+ * payout of one is the same transfer, so only what the pot sends it after the
+ * solution's last settlement is the fee: the runtime pays every intent first,
+ * each with its settlement event directly behind it, and sweeps last.
  */
 function iceMatchedFeeRowsSql(extra: string): string {
   return `-- rev:ice_matched_fee
 WITH sweeps AS (
   SELECT block_height, event_index, min(block_timestamp) AS block_time,
          argMax(toUInt32(JSONExtractUInt(args_json, 'currencyId')), ingested_at) AS asset_id,
-         argMax(toUInt256OrZero(replaceAll(JSONExtractRaw(args_json, 'amount'), '"', '')), ingested_at) AS amount
+         argMax(toUInt256OrZero(replaceAll(JSONExtractRaw(args_json, 'amount'), '"', '')), ingested_at) AS amount,
+         any(assumeNotNull(extrinsic_index)) AS ext_index,
+         any(JSONExtractString(args_json, 'to')) AS receiver
   FROM price_data.raw_events
   WHERE event_name = 'Currencies.Transferred'
     AND ${WINDOW}
     AND (${extra})
     AND JSONExtractString(args_json, 'from') = '${ICE_POT_ACCOUNT}'
-    AND JSONExtractString(args_json, 'to') = '${ICE_FEE_ACCOUNT}'
+    AND (JSONExtractString(args_json, 'to') = '${ICE_FEE_ACCOUNT}'
+      OR ${isSetFeeReceiverSql('IceMatched', "JSONExtractString(args_json, 'to')")})
   GROUP BY block_height, event_index
 ),
+settled AS (
+  SELECT block_height, assumeNotNull(extrinsic_index) AS ext_index, max(event_index) AS last_settled
+  FROM price_data.intent_events
+  WHERE event_name IN (${INTENT_SETTLEMENT_EVENTS.map(n => `'${n}'`).join(', ')})
+    AND extrinsic_index IS NOT NULL
+    AND ${WINDOW}
+    AND (${extra})
+  GROUP BY block_height, ext_index
+),
 rows AS (
-  SELECT block_height, block_time, event_index, toUInt16(0) AS leg_index, '' AS dest, '' AS account,
-         asset_id, amount
-  FROM sweeps
-  WHERE amount > 0
+  SELECT s.block_height AS block_height, s.block_time AS block_time, s.event_index AS event_index,
+         toUInt16(0) AS leg_index, '' AS dest, '' AS account, s.asset_id AS asset_id, s.amount AS amount
+  FROM sweeps AS s
+  LEFT JOIN settled AS e ON e.block_height = s.block_height AND e.ext_index = s.ext_index
+  WHERE s.amount > 0
+    AND (s.receiver = '${ICE_FEE_ACCOUNT}' OR (e.last_settled > 0 AND s.event_index > e.last_settled))
 )
 ${valuedTailSql('ice_matched_fee')}`
 }
@@ -986,24 +1009,28 @@ export function evmAddressSql(accountExpr: string): string {
  * twin, an ERC-20 one is one row through the only record it has. The extrinsic
  * page's resolver applies the same rule event by event (extrinsicFeePayment.ts).
  * `ctxSql` computes the context and `ctxName` names its column; `scope` bounds
- * the read to the caller's own key set.
+ * the read to the caller's own key set. With a `stream`, the deposits of the
+ * receiver governance set for it (feeReceivers.ts) are read as well, and
+ * `to_treasury` tells the two apart.
  */
-function treasuryDepositsSql(ctxSql: string, ctxName: string, extra: string, scope: string): string {
+function treasuryDepositsSql(ctxSql: string, ctxName: string, extra: string, scope: string, stream?: FeeReceiverStream): string {
   const depositEvents = FEE_DEPOSIT_EVENTS.map(n => `'${n}'`).join(', ')
-  return `SELECT block_height, event_index, ${ctxName}, block_time, deposit_event, currency, amount
+  const who = "JSONExtractString(args_json, 'who')"
+  const toTreasury = `${who} = '${TREASURY_ACCOUNT}'`
+  return `SELECT block_height, event_index, ${ctxName}, block_time, deposit_event, currency, amount${stream ? ', to_treasury' : ''}
   FROM (
-    SELECT block_height, event_index, ${ctxName}, block_time, deposit_event, currency, amount,
+    SELECT block_height, event_index, ${ctxName}, block_time, deposit_event, currency, amount,${stream ? ' to_treasury,' : ''}
            lagInFrame(deposit_event, 1, '') OVER w AS prev_event,
            lagInFrame(currency, 1, toUInt32(0)) OVER w AS prev_currency,
            lagInFrame(amount, 1, toUInt256(0)) OVER w AS prev_amount
     FROM (
       SELECT block_height, event_index, ${ctxSql} AS ${ctxName},
-             min(block_timestamp) AS block_time, any(event_name) AS deposit_event,
+             min(block_timestamp) AS block_time, any(event_name) AS deposit_event,${stream ? `\n             any(${toTreasury}) AS to_treasury,` : ''}
              argMax(if(event_name = 'Balances.Deposit', toUInt32(0), toUInt32(JSONExtractUInt(args_json, 'currencyId'))), ingested_at) AS currency,
              argMax(toUInt256OrZero(replaceAll(JSONExtractRaw(args_json, 'amount'), '"', '')), ingested_at) AS amount
       FROM price_data.raw_events
       WHERE event_name IN (${depositEvents})
-        AND JSONExtractString(args_json, 'who') = '${TREASURY_ACCOUNT}'
+        AND ${stream ? `(${toTreasury} OR ${isSetFeeReceiverSql(stream, who)})` : toTreasury}
         AND ${WINDOW}
         AND (${extra})
         AND ${scope}
@@ -1015,7 +1042,9 @@ function treasuryDepositsSql(ctxSql: string, ctxName: string, extra: string, sco
 }
 
 /**
- * Network fees — everything the treasury is paid for executing an extrinsic.
+ * Network fees — everything the treasury, or the receiver governance set in its
+ * place (feeReceivers.ts), is paid for executing an extrinsic. The XCM weight
+ * trader pays the treasury alone. Below, "treasury deposit" means either.
  * Two arms, disjoint by construction:
  *
  *   * the substrate fee: `TransactionPayment.TransactionFeePaid.actualFee`,
@@ -1082,7 +1111,7 @@ function networkFeeRowsSql(extra: string): string {
   // otherwise vouch for as gas. Found by the definition the xcm_execution_fee
   // stream books them under, so the two arms are disjoint by construction.
   const xcmFeeCtes = xcmFeeRunCtesSql([XCM_EXECUTE_BARRIER_EVENT],
-    'SELECT block_height, event_index, ext_index AS ctx, block_time, currency, amount FROM gas_deposits', extra)
+    'SELECT block_height, event_index, ext_index AS ctx, block_time, currency, amount FROM gas_deposits WHERE to_treasury', extra)
   return `-- rev:network_fee
 WITH fee_events AS (
   SELECT block_height, event_index, min(block_timestamp) AS block_time,
@@ -1135,7 +1164,7 @@ dust_sweeps AS (
     AND ${scoped}
 ),
 gas_deposits AS (
-  ${treasuryDepositsSql('assumeNotNull(extrinsic_index)', 'ext_index', extra, `extrinsic_index IS NOT NULL AND ${scoped}`)}
+  ${treasuryDepositsSql('assumeNotNull(extrinsic_index)', 'ext_index', extra, `extrinsic_index IS NOT NULL AND ${scoped}`, 'Transaction')}
 ),
 gas_erc20_logs AS (
   SELECT block_height, assumeNotNull(extrinsic_index) AS ext_index, event_index,

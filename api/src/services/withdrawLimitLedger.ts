@@ -200,6 +200,8 @@ export interface AttributionContext {
   /** A registry `Erc20` asset: its balance lives in a contract, and its orml-tokens rows are reserve receipts. */
   boundErc20(assetId: number): boolean
   isEgress(accountId: string): boolean
+  /** The accounts governance has transaction fees paid to in the block, beside the treasury (feeReceivers.ts). */
+  feeReceivers?: ReadonlySet<string>
   /** HDX planck an `amount` of `assetId` was worth in the hour starting `hourSec`, or null when unpriced. */
   valueHdx(assetId: number, amount: bigint, hourSec: number): bigint | null
 }
@@ -415,12 +417,12 @@ function opRef(o: RawOp, sign: 1 | -1, ctx: AttributionContext, hourSec: number,
 // and the withdrawal does not. A fee is recognised by its arithmetic, which makes
 // nested calls (a permit dispatching several EVM calls, each charged on its own)
 // unambiguous: a withdrawal (asset, payer, x) followed by a treasury deposit of x,
-// or by a refund r to the payer and then a treasury deposit t with r + t = x. Each
-// treasury deposit is paired with the nearest unpaired withdrawal before it.
-export function feeLegs(ops: readonly { eventIndex: number; op: string; assetId: number; amount: bigint; who: string | null }[]): { withdrawals: Set<number>; deposits: Set<number>; payerOf: Map<number, string> } {
+// or by a refund r to the payer and then a treasury deposit t with r + t = x; a set
+// fee receiver's deposit reads as the treasury's. Each treasury deposit is paired with the nearest unpaired withdrawal before it.
+export function feeLegs(ops: readonly { eventIndex: number; op: string; assetId: number; amount: bigint; who: string | null }[], receivers?: ReadonlySet<string>): { withdrawals: Set<number>; deposits: Set<number>; payerOf: Map<number, string> } {
   const withdrawals = new Set<number>(), deposits = new Set<number>(), payerOf = new Map<number, string>()
   for (const t of ops) {
-    if (t.op !== 'deposit' || t.who !== TREASURY_ACCOUNT || deposits.has(t.eventIndex)) continue
+    if (t.op !== 'deposit' || !t.who || (t.who !== TREASURY_ACCOUNT && !receivers?.has(t.who)) || deposits.has(t.eventIndex)) continue
     const before = ops.filter(w => w.op === 'withdraw' && w.who && w.assetId === t.assetId && w.eventIndex < t.eventIndex && !withdrawals.has(w.eventIndex))
     for (let i = before.length - 1; i >= 0; i--) {
       const w = before[i]
@@ -449,7 +451,7 @@ export function blockCandidates(events: readonly LedgerEvent[], ctx: Attribution
     if (!ops.length) continue
     const names = new Set(c.events.map(e => e.name))
     const counted: { ref: OpRef; fee: boolean }[] = []
-    const fees = inMessage ? null : feeLegs(ops)
+    const fees = inMessage ? null : feeLegs(ops, ctx.feeReceivers)
     let feePayer: string | null = null
     for (const o of ops) {
       if (fees?.withdrawals.has(o.eventIndex)) continue

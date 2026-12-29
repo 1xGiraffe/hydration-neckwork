@@ -7,6 +7,7 @@ import { loadHourlyFlowPricer } from './eventTimeCloses.ts'
 import { accountRef, ensurePrices, getExtrinsicActivity, parachainName, type AccountRef, type ActivityRow, type AssetRef } from './explorerService.ts'
 import { displayDescriptor } from './explorerAssets.ts'
 import { assetIdFromBlakeKey, egressSinkChain, withdrawLimitChainState, type WithdrawLimitChainState } from './securityService.ts'
+import { loadFeeReceiverPeriods, setFeeReceivers } from './feeReceivers.ts'
 import { getWormholeManagers } from './wormholeNttService.ts'
 import {
   ATTRIBUTION_EVENT_NAMES, FACTOR_SCALE, PERBILL, RETENTION_FACTOR_PPB,
@@ -348,7 +349,7 @@ function attributionContext(chain: WithdrawLimitChainState, types: ReadonlyMap<n
 
 async function attributeChanges(changes: readonly RawChange[], chain: WithdrawLimitChainState, types: ReadonlyMap<number, number>): Promise<{ records: StepRecord[]; chReads: number }> {
   if (!changes.length) return { records: [], chReads: 0 }
-  const { events, reads } = await loadEvents(changes.map(c => c.block))
+  const [{ events, reads }, receiverPeriods] = await Promise.all([loadEvents(changes.map(c => c.block)), loadFeeReceiverPeriods(client)])
   const hourOf = (c: RawChange) => Math.floor(c.blockTs / 3_600_000) * 3600
   const flows: { assetId: number; hourSec: number }[] = []
   for (const c of changes) {
@@ -372,7 +373,7 @@ async function attributeChanges(changes: readonly RawChange[], chain: WithdrawLi
   const callKeys: { block: number; extrinsic: number }[] = []
   for (const change of changes) {
     const hourSec = hourOf(change)
-    const cands = blockCandidates(events.get(change.block) ?? [], ctx, hourSec)
+    const cands = blockCandidates(events.get(change.block) ?? [], { ...ctx, feeReceivers: setFeeReceivers(receiverPeriods, 'Transaction', change.block) }, hourSec)
     for (const c of cands) if (c.extrinsicIndex != null) callKeys.push({ block: change.block, extrinsic: c.extrinsicIndex })
     pending.push({ change, hourSec, cands })
   }
@@ -391,7 +392,7 @@ async function attributeChanges(changes: readonly RawChange[], chain: WithdrawLi
     for (const c of cands) if (c.extrinsicIndex != null) { const n = calls.get(`${change.block}:${c.extrinsicIndex}`); if (n) callNames.set(c.extrinsicIndex, n) }
     return { step, net, hourSec, hdxUsdAtHour: hdxUsd(hourSec), allocations: allocateNet(net.netRaw, cands), callNames }
   })
-  return { records, chReads: reads + 2 + Math.ceil(flows.length / 20_000) }
+  return { records, chReads: reads + 3 + Math.ceil(flows.length / 20_000) }
 }
 
 // ── the refresh ───────────────────────────────────────────────────────────────
