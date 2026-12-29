@@ -3497,7 +3497,7 @@ a.gov-moment:hover { border-bottom-color: currentColor; }
 .gov-allset { font-size: 14px; color: var(--green-text); margin: 4px 0 8px; }
 .gov-needs-empty p { margin: 0 0 10px; font-size: 13.5px; color: var(--text-medium); }
 .gov-discs { list-style: none; margin: 0; padding: 0; }
-.gov-disc-excerpt { margin: 4px 0 6px; font-size: 13px; line-height: 1.5; color: var(--text-medium); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 90ch; }
+.gov-disc-excerpt { overflow-wrap: anywhere; margin: 4px 0 6px; font-size: 13px; line-height: 1.5; color: var(--text-medium); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 90ch; }
 
 /* discussions */
 .gov-forum-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }

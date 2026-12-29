@@ -30,7 +30,8 @@
 .gov-after { font-size: 12.5px; }
 /* A delegation is a sentence ("4 members delegate 44.4B HDX to …"): it flows as text,
    not as flex items, which would put the row's gap between every word and figure. */
-.gov-activity { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 13px; }
+/* Forum text holds long unbroken addresses: the column never grows past the page, and they wrap. */
+.gov-activity { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 13px; overflow-wrap: anywhere; }
 .gov-activity-kind { color: var(--text-low); }
 
 /* /governance/me */
