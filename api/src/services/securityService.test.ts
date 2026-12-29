@@ -172,6 +172,13 @@ describe('classifyFuse', () => {
     const v = classifyFuse(limit, state, 9_000n, head, period)
     expect(v).toMatchObject({ usedRaw: 4_000n, headroomRaw: 0n, usagePct: 100 })
   })
+  it('adds the deposits that raised no issuance, inside the period only', () => {
+    const state: LockdownState = { kind: 'unlocked', periodStartBlock: head - 100, baselineRaw: 5_000n }
+    expect(classifyFuse(limit, state, 5_250n, head, period, 150n)).toMatchObject({ usedRaw: 400n, headroomRaw: 600n, usagePct: 40 })
+    // A net burn counts as zero before they are added; it does not make room for them.
+    expect(classifyFuse(limit, state, 4_000n, head, period, 150n)).toMatchObject({ usedRaw: 150n, headroomRaw: 850n })
+    expect(classifyFuse(limit, { ...state, periodStartBlock: head - 14_400 }, 5_250n, head, period, 150n)).toMatchObject({ status: 'expired', usedRaw: 0n })
+  })
   it('reports an elapsed period as idle', () => {
     const state: LockdownState = { kind: 'unlocked', periodStartBlock: head - 14_400, baselineRaw: 5_000n }
     expect(classifyFuse(limit, state, 9_000n, head, period).status).toBe('expired')

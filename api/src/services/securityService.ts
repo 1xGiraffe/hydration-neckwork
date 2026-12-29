@@ -251,9 +251,11 @@ export function assetIdFromBlakeKey(storageKey: string): number | null {
 }
 
 // One asset's fuse verdict, exactly as the pallet's `classify_state` would read
-// it at `headBlock`. `usedRaw` is the issuance minted since the period baseline;
-// the pallet saturates a net burn to zero, so headroom is never more than the
-// limit (a bug the reference dashboard has).
+// it at `headBlock`. `usedRaw` is the issuance minted since the period baseline
+// plus `nonIssuanceRaw`, the period's deposits that brought in existing supply
+// without raising issuance (`NonIssuanceDepositAmount`). The pallet saturates a
+// net burn to zero before adding the second part, so headroom is never more than
+// the limit (a bug the reference dashboard has).
 export interface FuseVerdict {
   status: 'locked' | 'frozen' | 'expired' | 'active' | 'unarmed'
   usedRaw: bigint
@@ -262,7 +264,7 @@ export interface FuseVerdict {
   untilBlock: number | null
   periodEndBlock: number | null
 }
-export function classifyFuse(limitRaw: bigint, state: LockdownState | undefined, issuanceRaw: bigint | undefined, headBlock: number, periodBlocks: number): FuseVerdict {
+export function classifyFuse(limitRaw: bigint, state: LockdownState | undefined, issuanceRaw: bigint | undefined, headBlock: number, periodBlocks: number, nonIssuanceRaw = 0n): FuseVerdict {
   if (state?.kind === 'locked' && state.untilBlock > headBlock) {
     return { status: 'locked', usedRaw: limitRaw, headroomRaw: 0n, usagePct: 100, untilBlock: state.untilBlock, periodEndBlock: null }
   }
@@ -284,7 +286,7 @@ export function classifyFuse(limitRaw: bigint, state: LockdownState | undefined,
   if (issuanceRaw == null) {
     return { status: 'active', usedRaw: 0n, headroomRaw: limitRaw, usagePct: 0, untilBlock: null, periodEndBlock }
   }
-  const used = issuanceRaw > state.baselineRaw ? issuanceRaw - state.baselineRaw : 0n
+  const used = (issuanceRaw > state.baselineRaw ? issuanceRaw - state.baselineRaw : 0n) + nonIssuanceRaw
   const capped = used > limitRaw ? limitRaw : used
   return {
     status: 'active',
@@ -317,6 +319,8 @@ interface ChainSnapshot {
   withdraw: { limitRaw: bigint; windowMs: number; accumulatorRaw: bigint; lastUpdateMs: number; lockdownUntilMs: number | null } | null
   lockdowns: Map<number, LockdownState>
   issuance: Map<number, bigint>
+  /** Deposits of the current period that raised no issuance; an asset without any has no entry. */
+  nonIssuance: Map<number, bigint>
   tradeLimits: Map<number, Rational>
   addLimits: Map<number, Rational | null>
   removeLimits: Map<number, Rational | null>
@@ -623,10 +627,11 @@ export async function refreshSecurityChainState(): Promise<void> {
       .filter(id => id !== 0)
       .map(id => issuancePrefix + u8aToHex(twox64Concat(u32Le(id))).slice(2))
 
-    const [plain, issuanceRaw, lockdowns, tradeLimits, addLimits, removeLimits, egressKeys, categories, pausedKeys] = await Promise.all([
+    const [plain, issuanceRaw, lockdowns, nonIssuance, tradeLimits, addLimits, removeLimits, egressKeys, categories, pausedKeys] = await Promise.all([
       substrateStorageBatch(plainKeys, at),
       substrateStorageBatch(issuanceKeys, at),
       readAssetMap(CB('AssetLockdownState'), decodeLockdownState, at),
+      readAssetMap(CB('NonIssuanceDepositAmount'), hex => u128At(hexToU8a(hex), 0), at),
       readAssetMap(CB('TradeVolumeLimitPerAsset'), decodeRational, at),
       readAssetMap<Rational | null>(CB('LiquidityAddLimitPerAsset'), decodeOptionalRational, at),
       readAssetMap<Rational | null>(CB('LiquidityRemoveLimitPerAsset'), decodeOptionalRational, at),
@@ -666,6 +671,7 @@ export async function refreshSecurityChainState(): Promise<void> {
       withdraw: config ? { ...config, accumulatorRaw: accumulator?.valueRaw ?? 0n, lastUpdateMs: accumulator?.lastUpdateMs ?? 0, lockdownUntilMs } : null,
       lockdowns,
       issuance,
+      nonIssuance,
       tradeLimits,
       addLimits,
       removeLimits,
@@ -1717,7 +1723,7 @@ function buildFuses(
   for (const [assetId, limitRaw] of registryLimits) {
     const descriptor = asset(assetId)
     const verdict = snap
-      ? classifyFuse(limitRaw, snap.lockdowns.get(assetId), snap.issuance.get(assetId), headBlock, period.blocks)
+      ? classifyFuse(limitRaw, snap.lockdowns.get(assetId), snap.issuance.get(assetId), headBlock, period.blocks, snap.nonIssuance.get(assetId))
       : null
     rows.push({
       asset: descriptor,
