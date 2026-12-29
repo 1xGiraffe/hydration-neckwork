@@ -3,13 +3,13 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import { z } from 'zod'
 import type { ClickHouseClient } from '../../db/client.ts'
 import { cached } from '../../services/cache.ts'
-import { badRequest, csv, feedPage, requirePositionCursor, zAssetId, zError, zFeedPage, zIsoTimestamp, zTimeParam, zWindowedFeedQuery } from '../schemas/common.ts'
+import { badRequest, csv, feedPage, requirePositionCursor, zAssetId, zError, zFeedPage, zIsoTimestamp, zLooperRef, zTimeParam, zWindowedFeedQuery } from '../schemas/common.ts'
 import { bucketWindowIsClosed, windowKey } from '../services/feed.ts'
 import { liveHeadTag } from '../services/head.ts'
 import {
-  accountDcaEvents, accountFees, accountLiquidations, accountLiquidity,
+  accountDcaEvents, accountFees, accountLiquidations, accountLiquidity, accountMoneyMarketPositions,
   accountOtcCalls, accountOtcFills, accountStaking, accountTrades, accountXcm,
-  moneyMarketActivity, moneyMarketPositions,
+  moneyMarketActivity,
 } from '../services/accountsDefi.ts'
 import { dcaSchedules } from '../services/dcaData.ts'
 import { intentOrders } from '../services/intentData.ts'
@@ -176,6 +176,7 @@ const zLiquidation = z.object({
   poolAddress: z.string(),
   assetAddress: z.string(),
   liquidatedCollateralAmount: z.string(),
+  looper: zLooperRef,
 })
 
 const zFeeRow = z.object({
@@ -473,7 +474,7 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
       summary: 'Trading volume per hour, day or week, netted per trade',
       description: [
         'The account\'s trading volume on a fixed bucket grid (`points`) and in total — the definition of the Hydration Explorer\'s "Trading" figure: every trade the account made counted ONCE at the larger of its netted in-side and out-side, a routed or DCA trade\'s intermediate hops cancelling (a DOT→USDT→HDX route is one trade, not two fills), valued at event time (the hourly candle closed by the trade). aToken wraps (money-market mints/redeems) and the ICE solver pot\'s own routes are not trading and are excluded. It is NOT /v1/stats/volume/usd\'s pool volume, which counts each fill in each pool it touched.',
-        'An address is ONE holder here: its own AccountId32 plus the ETH-truncated form (`0x45544800…`) its EVM-side swaps are filed under — the same key pair the runtime maps. The Explorer\'s account page sums the account\'s whole RELATED SET (proxies, a bound EVM address, multisigs) and a tag page sums its members, so their figure is larger whenever the account has relatives; this route never adds them. An OTC fill between two accounts is a trade of each.',
+        'An address is ONE holder here: its own AccountId32 plus the ETH-truncated form (`0x45544800…`) its EVM-side swaps are filed under — the same key pair the runtime maps. The Explorer\'s account page sums the account\'s whole RELATED SET (proxies, a bound EVM address, multisigs) and a tag page sums its members, so their figure is larger whenever the account has relatives; this route never adds them. The trades a Looper position (a leveraged position run by a contract of its own) made while the address held it ARE the address\'s and are included; asking for the position\'s own contract address states the same trades again, so do not add the two. An OTC fill between two accounts is a trade of each.',
         'Source and freshness: the per-trade model the derivations service keeps current by recomputing, every cycle (about every ten minutes), the block ranges whose trades changed, so it lags the indexed head by up to one derivations cycle; `asOfBlock` names the newest block it holds a trade for (any account). A bucket ending above `asOfBlock` can still gain trades. `totals.allTimeUsd`/`allTimeTrades` are every trade the model holds for the address, independent of the window; `windowUsd`/`windowTrades` sum `points`.',
         `Window: \`fromTime\`/\`toTime\` select whole buckets (default the newest ${BUCKET_HISTORY_DEFAULT_BUCKETS} ENDED buckets); a bucket still open is never returned, and "ended" is judged by the INDEX (/v1/status \`indexedHeadTime\`), exactly as on /liquidity/history. At most ${BUCKET_HISTORY_MAX_BUCKETS} buckets per request — a longer span is a 400 naming the maximum; the window is the page (no cursor). \`from\`/\`to\` echo the resolved window. A bucket covers the trades in blocks after the last block at or before its start, up to and including \`blockHeight\`, the last block at or before its end; every bucket is listed, zero ones included.`,
         'A valid address the index has never seen answers 200 with zero-volume points and zero totals (404 is reserved for single resources).',
@@ -552,14 +553,14 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
       summary: 'Money-market positions and activity',
       description: [
         'Aggregate position per pool (the chain\'s own getUserAccountData observation, newest indexed) and the account\'s money-market event feed. Base amounts are the pool\'s base-currency units as reported; `healthFactor` is 1e18-scaled.',
-        'The primary market and the isolated GIGAHDX/BIL markets are separate pools with separate positions — never blend their health factors or sum their totals.',
+        'The primary market and the isolated GIGAHDX/BIL markets are separate pools with separate positions — never blend their health factors or sum their totals. A Looper position the account holds is a position of its own here, named by `looper`, with its own health factor; its events are in its contract\'s activity feed, not in this one.',
         'Per-reserve supplied and borrowed amounts per market are /money-market/positions (current) and /money-market/history (per hour, day or week).',
         UNSEEN_IS_EMPTY,
       ].join('\n\n'),
       params: zAccountParams,
       querystring: zWindowedFeedQuery,
       response: {
-        200: z.object({ positions: z.array(zMmPosition), activity: zFeedPage(zMmActivity) }),
+        200: z.object({ positions: z.array(zMmPosition.extend({ looper: zLooperRef })), activity: zFeedPage(zMmActivity) }),
         400: zError,
       },
     },
@@ -569,7 +570,7 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
     const cursor = requirePositionCursor(request.query.cursor)
     const head = await liveHeadTag(opts.client)
     const [positions, activity] = await Promise.all([
-      cached(`data:accounts:mm-positions:${parsed.accountId}:${head}`, 5_000, () => moneyMarketPositions(opts.client, parsed)),
+      cached(`data:accounts:mm-positions:${parsed.accountId}:${head}`, 5_000, () => accountMoneyMarketPositions(opts.client, parsed)),
       cached(`data:accounts:mm-activity:${parsed.accountId}:${order}:${windowKey(request.query)}:${cursor?.b ?? ''}:${cursor?.i ?? ''}:${limit}:${head}`, 5_000,
         () => moneyMarketActivity(opts.client, parsed, { limit, order, cursor, fromBlock, toBlock, fromTime, toTime })),
     ])
@@ -584,6 +585,7 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
         'Every money market the account is in (the primary `core` market and the isolated ones — `gigahdx`, `bil` today; the set is per market, not a closed list), each with the account\'s reserves in it — what it supplies and what it owes, per underlying asset — beside the chain\'s own getUserAccountData for that market (`observation`: health factor, collateral/debt/available-borrows in the pool\'s base currency, LTV and liquidation threshold, as last indexed) and its E-mode category.',
         'Reserve amounts are the same rows /balances publishes as `atoken`/`vdebt`: the scaled principal (the chain\'s scaled balance at the anchor block B0 plus every indexed Mint/Burn/transfer since) times the reserve\'s LAST EMITTED index, truncating. They therefore trail the chain\'s balanceOf by the interest accrued since that reserve\'s last update — minutes on an active reserve, a tiny fraction of the amount; /money-market/history states amounts exact at each bucket\'s block instead. USD is at CURRENT prices (positions are holdings), null when the asset has no fresh price. `collateral` is the account\'s usage-as-collateral flag for the reserve (supplying is not collateralising); it is false while nothing is supplied.',
         'Markets are ISOLATED pools: each `observation` and each health factor belongs to its market alone — never blend, average or sum them. `totals` sums the priced reserve legs ACROSS markets for convenience only; it carries no health factor. `stakingBacked` marks a market (GIGAHDX) whose supplied collateral restates HDX locked in the owner\'s wallet: the Explorer leaves that side out of account value, and a client summing value should too.',
+        'A Looper position the account holds (a leveraged position run by a contract of its own) is an entry of its own, named by `looper`, after the account\'s own markets: its reserves, observation and health factor are that position\'s alone, and `totals` include it.',
         'The `observation` is the chain\'s figure at its own `observedAtBlock` (read after each of the account\'s money-market events, and periodically for every borrower), never recomputed for the head: its base amounts use the Aave oracle, not our prices, so it does not equal the reserve rows\' USD.',
         'Unclaimed lending incentives ride on each market (`unclaimedRewards`) and sum into `totals.unclaimedRewardsUsd`, SEPARATE from the reserve totals. The amount is the CLAIMABLE-NOW reward per reward asset and payer (`source`) — the chain\'s own RewardsController.getAllUserRewards at `rewardsAsOfBlock`, and for the main market\'s off-chain PRIME programme (HUSDC/HUSDT suppliers, since 2026-11-20) the rewards distributor\'s live-root claimable less what it has paid — read by a snapshot the explorer refreshes about every five minutes at the indexed head, so it trails the chain by that much. Beside it, `reconciled` says whether the indexed log arithmetic reproduces it to the unit, and `legs` gives that arithmetic\'s pending part per incentivized aToken. A claim (RewardsClaimed, or the distributor\'s Claimed) indexed after `rewardsAsOfBlock` is subtracted from the amount (floored at zero), so an incentive already moved into the wallet is not counted again. An amount below the reward asset\'s existential deposit is flagged `belowExistentialDeposit` (a claim including it reverts until the account holds that deposit) and still counted. A reward whose programmes span several markets is listed under each market with that market\'s own amount. A snapshot older than 15 minutes is not served: `rewardsAsOfBlock` is then null and every `unclaimedRewards` is [].',
         'Rewards stay out of every reserve\'s USD: they are a claim in a different asset, not part of the position. They ARE part of the account\'s value: the Explorer\'s account value, its directory ranking and the public `/v1/accounts/balances` `totalUsd` count them. A reward is not a balance until claimed; a claim moves what it pays into the wallet (`/balances`), so the two never double count.',
@@ -595,6 +597,7 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
           asOfBlock: z.number().int().describe('The indexed head the reserve rows were folded at: every Mint/Burn/transfer and every reserve index indexed at or before it.'),
           rewardsAsOfBlock: z.number().int().nullable().describe('The block the unclaimed-incentive snapshot was read at. null when no fresh snapshot is available (none published yet, older than 15 minutes, or unreadable): every `unclaimedRewards` is then [] and says nothing about the account\'s incentives.'),
           markets: z.array(zMmMarketRef.extend({
+            looper: zLooperRef,
             role: z.enum(['primary', 'supplemental']).describe('`primary` for the core market; every isolated market is `supplemental`.'),
             observation: zMmObservation.nullable().describe('The newest indexed getUserAccountData for this market; null when none is indexed.'),
             eModeCategoryId: z.number().int().nullable().describe('The E-mode category the account last set in this market (0 = none); null when it never set one in the indexed history (events from 2024-11, with the pre-B0 EVM-log gaps /money-market/history names).'),
@@ -631,6 +634,7 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
         '`reserveHistoryFrom` is the coverage floor B0 (the scaled anchor): indexed EVM logs before it are incomplete, so a bucket ending before it has NO reserve figures — its `suppliedUsd`/`borrowedUsd` are null, never zero — while the observations run from their own first row (2024-11). null when no anchor is published: every reserve figure is then null.',
         'Valuation: every leg at the newest candle that had fully CLOSED by the bucket end (hourly candles for `bucket=hour`, daily for `day`/`week`), carried forward at most 30 days, integer to the cent, NEVER back-filled from a later price. A leg without a close is null, left out of the sums and counted in `unpriced`, never valued at zero. A market point\'s `netUsd` (supplied − borrowed) is published only when every held leg is priced.',
         '`observation` is the chain\'s getUserAccountData for that market as of its own `observedAtBlock` at or before the bucket end — health factor, collateral/debt/available-borrows in the pool\'s base currency, LTV, liquidation threshold — carried forward between reads (event-driven, plus a periodic re-read every borrower gets, typically every ~9–10k blocks). It is NEVER recomputed or interpolated for the bucket end: its prices are the Aave oracle\'s, not our candles, so it does not equal the reserve legs\' USD. Markets are ISOLATED: a health factor belongs to its market alone; never blend, average or sum them. An address is ONE holder here: its reserve legs, incentives and observations are all that one EVM identity\'s (the explorer\'s twin serves an account\'s whole related set, summing the legs and incentives of every identity while each market\'s observation stays ONE identity\'s — the account\'s primary H160 where it has one in that market — so a health factor is never a blend of positions). The account `points` sum priced legs ACROSS markets and carry no health factor; `stakingBacked` marks a market (GIGAHDX) whose supplied side restates HDX locked in the owner\'s wallet, which a client summing value filters out (the Explorer\'s account-value rule).',
+        'A Looper position (a leveraged position run by a contract of its own) counts for the buckets at whose end the account held it: its markets are entries of their own, named by `looper`, with points for those buckets only, and the account `points` include them. A bucket a position changed hands in goes to its holder at the end, observations included.',
         '`collateral` is the reserve\'s usage-as-collateral flag as last observed at or before the bucket end (the pool\'s Enabled/Disabled events and the per-block getUserConfiguration read) — null when nothing had observed it by then, because the chain does not emit an event for every way the flag moves; false while nothing is supplied. `eModeCategoryId` is the last UserEModeSet at or before the end (0 = none), null before any. Both inherit the pre-B0 EVM-log gaps.',
         `Window: \`fromTime\`/\`toTime\` select whole buckets (default the newest ${BUCKET_HISTORY_DEFAULT_BUCKETS} ENDED buckets); a bucket still open is never returned, and "ended" is judged by the INDEX (/v1/status \`indexedHeadTime\`), exactly as on /liquidity/history. At most ${BUCKET_HISTORY_MAX_BUCKETS} buckets per request — a longer span is a 400 naming the maximum; the window is the page (no cursor). \`from\`/\`to\` echo the resolved window. \`market=\` narrows every figure to those markets. \`groupBy=market\` omits the per-reserve series, \`groupBy=account\` returns only \`points\`. A market carries a point only at buckets where it held a reserve, its observation showed collateral or debt, or it had unclaimed incentives; a reserve only where something was supplied or owed.`,
         'Unclaimed lending incentives are a SEPARATE figure (`unclaimedRewards` on market points, `unclaimedRewardsUsd` per account point), never inside suppliedUsd/borrowedUsd: what claimAllRewards would have paid at the bucket end, SETTLED — the RewardsController\'s stored accrual (its value at B0, read from the chain, plus every indexed Accrued less every RewardsClaimed) plus each incentivized aToken\'s pending accrual up to the programme\'s last on-chain index update at or before the end (every accrual, claim or transfer on the aToken updates it). An active programme\'s emission since that update is not yet in it, so the newest point can sit below /money-market/positions\' `unclaimedRewards` (the chain\'s own view at its snapshot block). Valued at the reward asset\'s closed candle like every leg. A reward the arithmetic cannot state — or one that does not reconcile with the chain in the current snapshot (an indexed log or balance gap for that account), or one without a price — is counted in `rewardsIncomplete`, never valued at zero. Before `reserveHistoryFrom` (B0, the incentive anchor\'s block too) `unclaimedRewardsUsd` is null.',
@@ -664,6 +668,7 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
             rewardsIncomplete: z.number().int().describe('(Holder, reward asset) incentive amounts owed at the bucket end but left out of unclaimedRewardsUsd: not statable, not reconciled with the chain now, or unpriced. Never valued at zero.'),
           })),
           markets: z.array(zMmMarketRef.extend({
+            looper: zLooperRef,
             points: z.array(z.object({
               bucket: zIsoTimestamp,
               blockHeight: z.number().int(),
@@ -721,7 +726,7 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
     schema: {
       tags: ['accounts'],
       summary: 'Liquidations of the account\'s positions',
-      description: 'Money-market LiquidationCall events where this account was the liquidated borrower. ' + UNSEEN_IS_EMPTY,
+      description: 'Money-market LiquidationCall events where this account was the liquidated borrower, or a Looper position it held at the time was (`looper` names it). ' + UNSEEN_IS_EMPTY,
       params: zAccountParams,
       querystring: zWindowedFeedQuery,
       response: { 200: zFeedPage(zLiquidation), 400: zError },
@@ -741,7 +746,7 @@ export const accountsDefiRoutes: FastifyPluginAsync<{ client: ClickHouseClient }
       tags: ['accounts'],
       summary: 'Protocol Revenue the account generated, by stream and month',
       description: [
-        'Monthly protocol-revenue attribution (trade fees, network fees, borrow interest, liquidation penalties, …) with the account as PAYER, in USD at event time. Rows under the account\'s native and ETH-mapped identities are combined.',
+        'Monthly protocol-revenue attribution (trade fees, network fees, borrow interest, liquidation penalties, …) with the account as PAYER, in USD at event time. Rows under the account\'s native and ETH-mapped identities are combined, and so is what a Looper position paid while the account held it (the month it changed hands in goes whole to its holder at the month\'s end).',
         'This is the protocol\'s revenue FROM the account — not the account\'s income. ' + UNSEEN_IS_EMPTY,
       ].join('\n\n'),
       params: zAccountParams,

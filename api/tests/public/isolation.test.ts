@@ -50,6 +50,9 @@ const ALLOWED_SHARED = new Set([
   'services/foreignCandles.ts',
   'services/valuation.ts',
   'services/strategySharePrice.ts',
+  // Whose a Looper position is, and since when: every surface that states an account's
+  // money counts the positions it holds by one rule. A leaf: the client type and the cache.
+  'services/looper.ts',
   // The price limit an ICE intent states, both directions, from the raw integer
   // amounts. A leaf (no imports at all); shared so the explorer, this surface and
   // the other API cannot quote one order's limit two ways.

@@ -308,6 +308,20 @@ describe('get_account', () => {
     expect(out2.markdown).toContain('the relationship and confidence the explorer observed')
   })
 
+  it('names a Looper position as a loan of its own, beside the account\'s position in the same market', async () => {
+    const own = addressDetail().moneyMarket[0]
+    const asset = (assetId: number, symbol: string) => ({ assetId, symbol, name: symbol, decimals: 6, parachainId: null })
+    const contract = { accountId: `0x45544800${'ab'.repeat(20)}${'0'.repeat(16)}`, address: `0x${'ab'.repeat(20)}`, emoji: '🦊' }
+    const detail = addressDetail({ moneyMarket: [own, { ...own, healthFactor: '1078909351464045056', looper: {
+      id: '9', contract, pair: { collateral: asset(23, 'USDT'), debt: asset(34, 'ETH'), side: 'short' as const }, targetLeverage: 3, state: { status: 'paused', work: 'closing', reason: 'tailUnfunded' },
+    } }] })
+    const out = await tool('get_account').handler({ address: ADDRESS }, ctxWith(fakeUpstream({ [DETAIL_PATH]: detail }).upstream))
+    expect(out.markdown).toContain('Looper position #9 (Money Market) (core, primary market) — health factor 1.0789')
+    expect(out.markdown).toContain('risk is 1.0789, in Looper position #9 (Money Market)')
+    expect(out.markdown).toContain('across 1 isolated market and 1 Looper position.')
+    expect(out.markdown).toMatch(/holds USDT and borrows ETH \(short ETH\); leverage [\d.]+x now, opened for 3\.00x; paused while closing \(tailUnfunded\): only its owner can continue it/)
+  })
+
   it('renders each isolated market separately, with its own 1e18 health factor and basis-point limits', async () => {
     const { upstream } = fakeUpstream({ [DETAIL_PATH]: addressDetail() })
     const out = await tool('get_account').handler({ address: ADDRESS }, ctxWith(upstream))

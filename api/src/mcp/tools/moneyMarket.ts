@@ -9,7 +9,7 @@ import {
 import { formatTime, relativeAge } from '../format/time.ts'
 import { accountLabel, accountUrl, assetLabelWithId, assetUrl, explorerLink } from '../format/refs.ts'
 import { bullets, h2, h3, joinBlocks, kv, note, table } from '../format/md.ts'
-import { PRICE_BEARING_TTL_MS, failure, fit, output, parseInput } from './shared.ts'
+import { PRICE_BEARING_TTL_MS, failure, fit, looperSummary, output, parseInput, positionCount, positionMarketName } from './shared.ts'
 
 /* ============ shapes this surface carries that types.ts does not mirror ============ */
 
@@ -140,9 +140,11 @@ const marketName = (label: string): string => (/market$/i.test(label.trim()) ? l
 
 function renderPosition(p: MoneyMarketPosition, ctx: ToolContext): string {
   return joinBlocks(
-    h3(`${marketName(p.market)} (\`${p.marketKey}\`, ${p.role})`),
+    h3(`${positionMarketName(p, marketName(p.market))} (\`${p.marketKey}\`, ${p.role})`),
     kv([
-      ['Health factor', `${formatHealthFactor(p.healthFactor)} — in the ${marketName(p.market)} only`],
+      ['Health factor', `${formatHealthFactor(p.healthFactor)} — in the ${positionMarketName(p, marketName(p.market))} only`],
+      ['Held through', p.looper ? `the position's own contract ${p.looper.contract.address}` : null],
+      ['The position', looperSummary(p)],
       ['Collateral', formatBase1e8(p.totalCollateralBase)],
       ['Supplied', p.totalSuppliedBase == null ? null : formatBase1e8(p.totalSuppliedBase)],
       ['Debt', formatBase1e8(p.totalDebtBase)],
@@ -312,14 +314,14 @@ async function handler(input: Record<string, unknown>, ctx: ToolContext): Promis
       accountBlock = joinBlocks(
         h2(`Position of ${who}`),
         bullets([
-          `${accountPositions.length} isolated market${accountPositions.length === 1 ? '' : 's'}${market ? ' in scope' : ''}: ${accountPositions.map(p => `${p.market} (\`${p.marketKey}\`)`).join(', ')}. Each is collateralised and liquidated on its own; the figures below are never combined.`,
+          `${positionCount(accountPositions)}${market ? ' in scope' : ''}: ${accountPositions.map(p => `${positionMarketName(p)} (\`${p.marketKey}\`)`).join(', ')}. Each is collateralised and liquidated on its own; the figures below are never combined.`,
           hidden > 0
             ? `\`market\` narrows this to ${market}: the account also holds ${formatCount(hidden)} position${hidden === 1 ? '' : 's'} in other isolated market${hidden === 1 ? '' : 's'}, which ${hidden === 1 ? 'is' : 'are'} not shown and ${hidden === 1 ? 'is' : 'are'} not ranked below. Drop \`market\` for the account's whole lending risk.`
             : null,
           worst
-            ? `${market ? 'Among the markets shown, the' : 'For this account, the'} LOWEST real health factor is **${formatHealthFactor(worst.healthFactor)}**, in the ${marketName(worst.market)}. A liquidation there is not affected by the other markets' collateral.${hidden > 0 ? ' This is NOT necessarily the account\'s overall risk — a market left out by the filter may be worse.' : ''}`
+            ? `${market ? 'Among the markets shown, the' : 'For this account, the'} LOWEST real health factor is **${formatHealthFactor(worst.healthFactor)}**, in the ${positionMarketName(worst, marketName(worst.market))}. A liquidation there is not affected by the other markets' collateral.${hidden > 0 ? ' This is NOT necessarily the account\'s overall risk — a market left out by the filter may be worse.' : ''}`
             : unrated.length
-              ? `No health factor here can be ranked: ${unrated.map(p => marketName(p.market)).join(', ')} read **unknown** — the position could be priced but not risk-rated, which is NOT the same as carrying no debt. Check the Debt line in each block below before treating this account as clear.`
+              ? `No health factor here can be ranked: ${unrated.map(p => positionMarketName(p, marketName(p.market))).join(', ')} read **unknown** — the position could be priced but not risk-rated, which is NOT the same as carrying no debt. Check the Debt line in each block below before treating this account as clear.`
               : 'No market here carries debt, so there is no health factor to rank — every position reads ∞ (no debt).',
         ]),
         ...accountPositions.map(p => renderPosition(p, ctx)),

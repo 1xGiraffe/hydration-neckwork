@@ -38,6 +38,8 @@ const zBalanceItem = z.object({
   moneyMarketRewardsUsd: z.string().nullable(),
   debtUsd: z.string().nullable(),
   totalUsd: z.string(),
+  // The leveraged positions whose holdings and debt the figures above include; absent when there are none.
+  looperPositions: z.array(z.object({ id: z.string(), contract: zHexAddress })).optional(),
   blockHeight: z.number().int(),
 })
 
@@ -94,6 +96,7 @@ export const accountsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = 
         'An account known only by its LP positions (Omnipool, Uniswap v3 or farmed XYK) or its farm or money-market rewards is included and reports `blockHeight` 0: none of those sources contributes a block height to it.',
         'An asset whose price feed has gone stale (no close within ~12 h of the price head) contributes nothing rather than being valued at an old price. Accounts with no indexed balances are absent from `items` — the response is never a 404.',
         'An EVM account and the AccountId32 it belongs to are ONE account, and both halves are always folded in. Two mappings are followed: the runtime\'s own AccountId32 → H160 truncation (its first 20 bytes), which is where every account\'s money-market state is filed whether or not it ever called `bind_evm_address`, and the explicit binding directory for an H160 whose trailing bytes the owner chose. Requesting both halves in one batch returns a row for each address, both carrying the same figures — index the response by `account`, and do not sum a batch\'s rows.',
+        'The Looper positions an account holds are part of it. A position is a leveraged position run by a contract of its own; its balances, supplied collateral, debt and unclaimed rewards are in the figures of the account holding its token now, and `looperPositions` names the ones counted (`id` and `contract`; absent when there are none). Requesting a position\'s contract address answers with that contract alone, so its figures are then in both rows: one more reason not to sum a batch.',
       ].join('\n\n'),
       querystring: z.object({
         accounts: z.string().describe('Comma-separated lowercase hex account ids, 1 to 50.'),
@@ -126,7 +129,7 @@ export const accountsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = 
         'Per-asset forward-fill of the hourly balance model, valued at each bucket\'s closed candle — never a future or current price (AGENTS.md). `timestamp` is the bucket CLOSE, and only fully closed buckets are emitted, so the series never ends on a partial figure.',
         'SCOPE — this series is NARROWER than GET /v1/accounts/balances and the two are not comparable. `transferableUsd` covers pallet-side balances only. Money-market supplied balances and the ERC-20-backed wallet pot are BOTH absent, because each exists only as a current-state snapshot with no per-bucket history; applying today\'s position to a past bucket would be the future-price mistake this endpoint otherwise avoids, so they are omitted rather than faked.',
         '`debtUsd` IS reconstructible per bucket and is reported, so for a leveraged account this series shows full debt against holdings that exclude the collateral backing it. `transferableUsd - debtUsd` is therefore NOT net worth. Debt is summed across the configured markets and is not netted out of `transferableUsd`: supplied aTokens are holdings, debt is a separate liability. LP and farm positions are omitted.',
-        '`lockedUsd` is always "0.00": the historical balance models store only the TOTAL balance, so the whole pallet-side valued amount rides in `transferableUsd`. GET /v1/accounts/balances carries the current free/reserved split. An asset with no candle within 30 days of a bucket is treated as unpriced for that bucket and contributes nothing.',
+        '`lockedUsd` is always "0.00": the historical balance models store only the TOTAL balance, so the whole pallet-side valued amount rides in `transferableUsd`. GET /v1/accounts/balances carries the current free/reserved split. The Looper positions the account held at a bucket\'s close (leveraged positions, each run by a contract of its own) are included, their debt as well; a position that changed hands counts for each holder while they held it. An asset with no candle within 30 days of a bucket is treated as unpriced for that bucket and contributes nothing.',
         `Defaults to the most recent 168 hourly (or 90 daily) buckets. At most ${HISTORY_MAX_POINTS} points per request; a wider window is a 400, never a silently truncated series.`,
       ].join('\n\n'),
       params: zAccountParams,

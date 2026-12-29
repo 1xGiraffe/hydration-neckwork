@@ -535,6 +535,35 @@ export interface PoolV3Detail {
   vault?: { address: string; account?: AccountRef; tvlUsd?: number | null; depositors?: number | null } | null
 }
 
+/* ============ money-market positions ============ */
+
+/** A position's market, naming the Looper position it is held through: two rows of one market are two loans. */
+export const positionMarketName = (p: Pick<MoneyMarketPosition, 'market' | 'looper'>, marketLabel = p.market): string =>
+  p.looper ? `Looper position #${p.looper.id} (${marketLabel})` : marketLabel
+
+/** What a Looper position holds, bets on and is doing, in one line; null for a position whose records say nothing. */
+export function looperSummary(p: Pick<MoneyMarketPosition, 'looper' | 'totalSuppliedBase' | 'totalCollateralBase' | 'totalDebtBase'>): string | null {
+  const { pair, targetLeverage, state } = p.looper ?? {}
+  const supplied = scaleBase1e8(p.totalSuppliedBase ?? p.totalCollateralBase) ?? 0, net = supplied - (scaleBase1e8(p.totalDebtBase) ?? 0)
+  const bet = pair?.side && `${pair.side} ${(pair.side === 'long' ? pair.collateral : pair.debt).symbol}`
+  const parts = [
+    pair && `holds ${pair.collateral.symbol} and borrows ${pair.debt.symbol}${bet ? ` (${bet})` : ''}`,
+    p.looper && net > 0 && `leverage ${(supplied / net).toFixed(2)}x now${targetLeverage ? `, opened for ${targetLeverage.toFixed(2)}x` : ''}`,
+    state && (state.status === 'paused' ? `paused${state.work ? ` while ${state.work}` : ''}${state.reason ? ` (${state.reason})` : ''}: only its owner can continue it` : state.status),
+  ].filter(Boolean)
+  return parts.length ? parts.join('; ') : null
+}
+
+/** "2 isolated markets and 3 Looper positions", in the words that keep the two apart. */
+export function positionCount(positions: readonly Pick<MoneyMarketPosition, 'looper'>[]): string {
+  const loopers = positions.filter(p => p.looper).length
+  const own = positions.length - loopers
+  return [
+    own || !loopers ? `${own} isolated market${own === 1 ? '' : 's'}` : null,
+    loopers ? `${loopers} Looper position${loopers === 1 ? '' : 's'}` : null,
+  ].filter(Boolean).join(' and ')
+}
+
 /* ============ what an account is worth ============ */
 
 export interface PortfolioValue {
@@ -544,8 +573,8 @@ export interface PortfolioValue {
   moneyMarketDebtUsd: number
   /** Holdings minus that debt: the figure the Explorer page prints. */
   valueUsd: number
-  /** How many isolated markets contributed to the debt. */
-  markets: number
+  /** What that debt is spread over, in words: isolated markets and Looper positions. */
+  markets: string
 }
 
 /**
@@ -576,7 +605,7 @@ export function portfolioValue(
   const holdingsUsd = Number.isFinite(portfolioUsd) ? Number(portfolioUsd) : 0
   const list = markets ?? []
   const moneyMarketDebtUsd = list.reduce((total, m) => total + (scaleBase1e8(m.totalDebtBase) ?? 0), 0)
-  return { holdingsUsd, moneyMarketDebtUsd, valueUsd: holdingsUsd - moneyMarketDebtUsd, markets: list.length }
+  return { holdingsUsd, moneyMarketDebtUsd, valueUsd: holdingsUsd - moneyMarketDebtUsd, markets: positionCount(list) }
 }
 
 /**
@@ -586,7 +615,7 @@ export function portfolioValue(
  */
 export function valueReconciliation(v: PortfolioValue): string | null {
   if (v.moneyMarketDebtUsd <= 0) return null
-  return `**Value** is what the Explorer page shows: holdings ${formatUsd(v.holdingsUsd)} minus ${formatUsd(v.moneyMarketDebtUsd)} of money-market debt across ${v.markets} isolated market${v.markets === 1 ? '' : 's'}. Holdings are GROSS and already include everything pledged as money-market collateral — an aToken is an ordinary balance — so do not subtract the collateral again. Quote Value when asked what this account is worth; quote Holdings only when the question is what it holds.`
+  return `**Value** is what the Explorer page shows: holdings ${formatUsd(v.holdingsUsd)} minus ${formatUsd(v.moneyMarketDebtUsd)} of money-market debt across ${v.markets}. Holdings are GROSS and already include everything pledged as money-market collateral — an aToken is an ordinary balance — so do not subtract the collateral again. Quote Value when asked what this account is worth; quote Holdings only when the question is what it holds.`
 }
 
 /**

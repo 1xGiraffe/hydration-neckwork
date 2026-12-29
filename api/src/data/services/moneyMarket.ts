@@ -2,16 +2,18 @@ import type { ClickHouseClient } from '../../db/client.ts'
 import { MM_MARKETS, UNDERLYING_TO_ATOKEN_ID, assetDescriptor, assetIdFromMmAddress, currentPriceOf } from '../../services/explorerAssets.ts'
 import {
   compareReserveExposure, loadCurrentCollateralFlags, loadCurrentEmode, loadMoneyMarketHistory, mmMarketCompare, mmMarketRole, mmMarketStakingBacked,
-  reserveExposureUsd, reserveKey, type MmObservation,
+  reserveExposureUsd, reserveKey, type MmObservation, type MoneyMarketHistoryPage,
 } from '../../services/moneyMarketHistory.ts'
 import { renderUsd } from '../../services/valuation.ts'
 import { loadMmIncentives, type MmIncentiveSnapshotView } from '../../services/mmIncentiveSnapshot.ts'
 import { iso } from '../schemas/common.ts'
 import { settledAmount } from '../../services/aaveMath.ts'
-import { accountScaledBalances, moneyMarketReserveState } from './accountsCore.ts'
+import { looperHeldAt, type LooperHolding } from '../../services/looper.ts'
+import { moneyMarketReserveState, scaledBalancesByHolder } from './accountsCore.ts'
 import { freshPriceMap } from './assetsData.ts'
 import { h160For, type ParsedAddress } from './address.ts'
 import { moneyMarketPositions } from './accountsDefi.ts'
+import { accountLoopers, currentHolders, looperRef, type LooperRef } from './loopers.ts'
 import { dataStatus } from './head.ts'
 import { windowBucketing, type HistoryBucket, type BucketHistoryWindow } from './lpHistory.ts'
 import type { BlockClock } from '../../services/blockClock.ts'
@@ -22,6 +24,9 @@ import type { BlockClock } from '../../services/blockClock.ts'
 // market's newest getUserAccountData observation. History is the twin of
 // /liquidity/history over services/moneyMarketHistory.ts, the definition the explorer
 // serves too; this module only renders the wire.
+
+/** Position histories loaded at once; each caps its own reads. */
+const LOOPER_HISTORIES = 2
 
 export type MmHistoryGroupBy = 'reserve' | 'market' | 'account'
 
@@ -73,6 +78,7 @@ export interface MmPositionsResponse {
   asOfBlock: number
   rewardsAsOfBlock: number | null
   markets: Array<{
+    looper?: LooperRef
     marketKey: string
     poolAddress: string
     stakingBacked: boolean
@@ -86,31 +92,22 @@ export interface MmPositionsResponse {
 }
 
 export async function moneyMarketCurrentPositions(client: ClickHouseClient, parsed: ParsedAddress): Promise<MmPositionsResponse> {
-  const h160 = h160For(parsed)
+  const holders = await currentHolders(client, parsed)
+  const h160s = holders.map(h => h.h160)
   const [state, prices, status, observations, flags, emode, incentives] = await Promise.all([
     moneyMarketReserveState(client),
     freshPriceMap(client),
     dataStatus(client),
-    moneyMarketPositions(client, parsed),
-    loadCurrentCollateralFlags(client, [h160]),
-    loadCurrentEmode(client, [h160]),
+    moneyMarketPositions(client, h160s),
+    loadCurrentCollateralFlags(client, h160s),
+    // Per holder: the read folds the holders it is given into one category per pool.
+    Promise.all(h160s.map(h => loadCurrentEmode(client, [h]))),
     // A failed snapshot read leaves the rewards unstated (rewardsAsOfBlock null), never the route failing.
-    loadMmIncentives(client, [h160]).catch((): MmIncentiveSnapshotView => ({ asOfBlock: null, rewards: [] })),
+    loadMmIncentives(client, h160s).catch((): MmIncentiveSnapshotView => ({ asOfBlock: null, rewards: [] })),
   ])
-  const scaled = state.anchorBlock ? await accountScaledBalances(client, h160, state.anchorBlock) : new Map<string, bigint>()
-  const flagOf = flags.get(h160) ?? new Map<string, boolean>()
+  const scaledByHolder = state.anchorBlock ? await scaledBalancesByHolder(client, h160s, state.anchorBlock) : new Map<string, Map<string, bigint>>()
 
   type Market = MmPositionsResponse['markets'][number]
-  const markets = new Map<string, Market>()
-  const marketFor = (marketKey: string, pool: string): Market => {
-    let m = markets.get(pool)
-    if (!m) {
-      m = { marketKey, poolAddress: pool, stakingBacked: mmMarketStakingBacked(marketKey), role: mmMarketRole(marketKey), observation: null, eModeCategoryId: emode.get(pool) ?? null, reserves: [], unclaimedRewards: [] }
-      markets.set(pool, m)
-    }
-    return m
-  }
-
   let suppliedTotal = 0n
   let borrowedTotal = 0n
   const usdOf = (assetId: number, amount: bigint): bigint | null => {
@@ -118,42 +115,6 @@ export async function moneyMarketCurrentPositions(client: ClickHouseClient, pars
     return price != null && price > 0n ? (amount * price) / 10n ** BigInt(assetDescriptor(assetId).decimals) : null
   }
   const exposureByReserve = new Map<object, bigint | null>()
-  for (const reserve of state.reserves) {
-    const index = state.indices.get(`${reserve.poolProxy}:${reserve.assetAddress}`)
-    if (!index) continue
-    const assetId = assetIdFromMmAddress(reserve.assetAddress)
-    if (assetId == null) continue
-    const supplied = settledAmount(scaled.get(reserve.atoken) ?? 0n, index.liq)
-    const borrowed = settledAmount(scaled.get(reserve.vdebt) ?? 0n, index.vbi)
-    if (supplied <= 0n && borrowed <= 0n) continue
-    const suppliedUsd = supplied > 0n ? usdOf(assetId, supplied) : 0n
-    const borrowedUsd = borrowed > 0n ? usdOf(assetId, borrowed) : 0n
-    if (suppliedUsd != null) suppliedTotal += suppliedUsd
-    if (borrowedUsd != null) borrowedTotal += borrowedUsd
-    const row = {
-      assetId: String(assetId), reserveAddress: reserve.assetAddress,
-      aTokenAssetId: UNDERLYING_TO_ATOKEN_ID[assetId] != null ? String(UNDERLYING_TO_ATOKEN_ID[assetId]) : null,
-      supplied: supplied.toString(), borrowed: borrowed.toString(),
-      suppliedUsd: suppliedUsd == null ? null : renderUsd(suppliedUsd),
-      borrowedUsd: borrowedUsd == null ? null : renderUsd(borrowedUsd),
-      collateral: supplied > 0n && (flagOf.get(reserveKey(reserve.poolProxy, reserve.assetAddress)) ?? false),
-    }
-    exposureByReserve.set(row, reserveExposureUsd({ supplied, borrowed, suppliedUsd, borrowedUsd }))
-    marketFor(reserve.marketKey, reserve.poolProxy).reserves.push(row)
-  }
-  for (const o of observations) {
-    const marketKey = o.marketKey ?? MM_MARKETS.find(m => m.poolProxy === o.poolAddress.toLowerCase())?.key
-    if (!marketKey) continue
-    marketFor(marketKey, o.poolAddress.toLowerCase()).observation = wireObservation({
-      block: o.blockHeight, totalCollateralBase: o.totalCollateralBase, totalDebtBase: o.totalDebtBase,
-      availableBorrowsBase: o.availableBorrowsBase, liquidationThreshold: o.liquidationThreshold, ltv: o.ltv, healthFactor: o.healthFactor,
-    }, o.timestamp)
-  }
-  // Claimable incentives, listed under the market the snapshot files each one in —
-  // its aTokens' market; a reward spanning markets once per market, with that
-  // market's own amount — at that market's pool: the reserve map's, else the
-  // declared MM_MARKETS entry's. A market neither names, or an amount a claim
-  // since the snapshot consumed, is left out.
   let rewardsTotal = 0n
   const poolOfMarket = (key: string): string | undefined =>
     state.reserves.find(r => r.marketKey === key)?.poolProxy ?? MM_MARKETS.find(m => m.key === key)?.poolProxy
@@ -163,25 +124,77 @@ export async function moneyMarketCurrentPositions(client: ClickHouseClient, pars
     const id = underlying != null ? UNDERLYING_TO_ATOKEN_ID[underlying] : undefined
     return id != null ? String(id) : null
   }
-  for (const r of incentives.rewards) {
-    if (r.claimable <= 0n) continue
-    const pool = poolOfMarket(r.marketKey)
-    if (!pool) continue
-    const valueUsd = usdOf(r.rewardAssetId, r.claimable)
-    if (valueUsd != null) rewardsTotal += valueUsd
-    marketFor(r.marketKey, pool).unclaimedRewards.push({
-      source: r.source, assetId: String(r.rewardAssetId), amount: r.claimable.toString(), valueUsd: valueUsd == null ? null : renderUsd(valueUsd),
-      reconciled: r.reconciled, belowExistentialDeposit: r.belowExistentialDeposit,
-      legs: r.legs.map(l => ({ aTokenAddress: l.assetAddress, aTokenAssetId: atokenAssetOf(l.assetAddress), pending: l.pending.toString() })),
-    })
+  // One holder at a time — the address, then each Looper position it holds — so every market
+  // entry, and its health factor, is one holder's alone.
+  const list: Market[] = []
+  for (const [i, holder] of holders.entries()) {
+    const scaled = scaledByHolder.get(holder.h160) ?? new Map<string, bigint>()
+    const flagOf = flags.get(holder.h160) ?? new Map<string, boolean>()
+    const markets = new Map<string, Market>()
+    const marketFor = (marketKey: string, pool: string): Market => {
+      let m = markets.get(pool)
+      if (!m) {
+        m = { ...(holder.looper ? { looper: holder.looper } : {}), marketKey, poolAddress: pool, stakingBacked: mmMarketStakingBacked(marketKey), role: mmMarketRole(marketKey), observation: null, eModeCategoryId: emode[i].get(pool) ?? null, reserves: [], unclaimedRewards: [] }
+        markets.set(pool, m)
+      }
+      return m
+    }
+    for (const reserve of state.reserves) {
+      const index = state.indices.get(`${reserve.poolProxy}:${reserve.assetAddress}`)
+      if (!index) continue
+      const assetId = assetIdFromMmAddress(reserve.assetAddress)
+      if (assetId == null) continue
+      const supplied = settledAmount(scaled.get(reserve.atoken) ?? 0n, index.liq)
+      const borrowed = settledAmount(scaled.get(reserve.vdebt) ?? 0n, index.vbi)
+      if (supplied <= 0n && borrowed <= 0n) continue
+      const suppliedUsd = supplied > 0n ? usdOf(assetId, supplied) : 0n
+      const borrowedUsd = borrowed > 0n ? usdOf(assetId, borrowed) : 0n
+      if (suppliedUsd != null) suppliedTotal += suppliedUsd
+      if (borrowedUsd != null) borrowedTotal += borrowedUsd
+      const row = {
+        assetId: String(assetId), reserveAddress: reserve.assetAddress,
+        aTokenAssetId: UNDERLYING_TO_ATOKEN_ID[assetId] != null ? String(UNDERLYING_TO_ATOKEN_ID[assetId]) : null,
+        supplied: supplied.toString(), borrowed: borrowed.toString(),
+        suppliedUsd: suppliedUsd == null ? null : renderUsd(suppliedUsd),
+        borrowedUsd: borrowedUsd == null ? null : renderUsd(borrowedUsd),
+        collateral: supplied > 0n && (flagOf.get(reserveKey(reserve.poolProxy, reserve.assetAddress)) ?? false),
+      }
+      exposureByReserve.set(row, reserveExposureUsd({ supplied, borrowed, suppliedUsd, borrowedUsd }))
+      marketFor(reserve.marketKey, reserve.poolProxy).reserves.push(row)
+    }
+    for (const o of observations.get(holder.h160) ?? []) {
+      const marketKey = o.marketKey ?? MM_MARKETS.find(m => m.poolProxy === o.poolAddress.toLowerCase())?.key
+      if (!marketKey) continue
+      marketFor(marketKey, o.poolAddress.toLowerCase()).observation = wireObservation({
+        block: o.blockHeight, totalCollateralBase: o.totalCollateralBase, totalDebtBase: o.totalDebtBase,
+        availableBorrowsBase: o.availableBorrowsBase, liquidationThreshold: o.liquidationThreshold, ltv: o.ltv, healthFactor: o.healthFactor,
+      }, o.timestamp)
+    }
+    // Claimable incentives, listed under the market the snapshot files each one in —
+    // its aTokens' market; a reward spanning markets once per market, with that
+    // market's own amount — at that market's pool: the reserve map's, else the
+    // declared MM_MARKETS entry's. A market neither names, or an amount a claim
+    // since the snapshot consumed, is left out.
+    for (const r of incentives.rewards) {
+      if (r.claimable <= 0n || r.holder.toLowerCase() !== holder.h160) continue
+      const pool = poolOfMarket(r.marketKey)
+      if (!pool) continue
+      const valueUsd = usdOf(r.rewardAssetId, r.claimable)
+      if (valueUsd != null) rewardsTotal += valueUsd
+      marketFor(r.marketKey, pool).unclaimedRewards.push({
+        source: r.source, assetId: String(r.rewardAssetId), amount: r.claimable.toString(), valueUsd: valueUsd == null ? null : renderUsd(valueUsd),
+        reconciled: r.reconciled, belowExistentialDeposit: r.belowExistentialDeposit,
+        legs: r.legs.map(l => ({ aTokenAddress: l.assetAddress, aTokenAssetId: atokenAssetOf(l.assetAddress), pending: l.pending.toString() })),
+      })
+    }
+    const own = [...markets.values()]
+    for (const m of own) {
+      m.reserves.sort((a, b) => compareReserveExposure(
+        { exposureUsd: exposureByReserve.get(a) ?? null, assetId: Number(a.assetId) },
+        { exposureUsd: exposureByReserve.get(b) ?? null, assetId: Number(b.assetId) }))
+    }
+    list.push(...own.sort((a, b) => mmMarketCompare(a.marketKey, b.marketKey)))
   }
-  const list = [...markets.values()]
-  for (const m of list) {
-    m.reserves.sort((a, b) => compareReserveExposure(
-      { exposureUsd: exposureByReserve.get(a) ?? null, assetId: Number(a.assetId) },
-      { exposureUsd: exposureByReserve.get(b) ?? null, assetId: Number(b.assetId) }))
-  }
-  list.sort((a, b) => mmMarketCompare(a.marketKey, b.marketKey))
   return {
     asOfBlock: status.indexedHead,
     rewardsAsOfBlock: incentives.asOfBlock,
@@ -201,6 +214,7 @@ export interface MmHistoryResponse {
   reserveHistoryFrom: { blockHeight: number; time: string | null } | null
   points: Array<{ bucket: string; blockHeight: number; suppliedUsd: string | null; borrowedUsd: string | null; unpriced: number; unclaimedRewardsUsd: string | null; rewardsIncomplete: number }>
   markets?: Array<{
+    looper?: LooperRef
     marketKey: string
     poolAddress: string
     stakingBacked: boolean
@@ -224,6 +238,11 @@ export interface MmHistoryResponse {
   }>
 }
 
+/** One holder's history and the buckets it counts for: every one of the address's own, a position's while it was held. */
+interface HeldHistory { looper: LooperRef | null; holds: (b: number) => boolean; history: MoneyMarketHistoryPage }
+
+const sumOf = (values: readonly (bigint | null)[]): bigint | null => values.reduce((a, v) => (v == null ? a : (a ?? 0n) + v), null)
+
 export async function moneyMarketHistory(
   client: ClickHouseClient,
   parsed: ParsedAddress,
@@ -231,42 +250,64 @@ export async function moneyMarketHistory(
 ): Promise<MmHistoryResponse> {
   const { window, bucket, clock } = opts
   const bk = windowBucketing(window, clock)
-  const history = await loadMoneyMarketHistory(client, { h160s: [h160For(parsed)] }, bk, { grain: bucket === 'hour' ? '1h' : '1d', markets: opts.markets })
+  const load = (h160: string) => loadMoneyMarketHistory(client, { h160s: [h160] }, bk, { grain: bucket === 'hour' ? '1h' : '1d', markets: opts.markets })
+  // The Looper positions held at the end of a bucket in this window, by contract.
+  const stretches = new Map<string, LooperHolding[]>()
+  for (const h of await accountLoopers(client, parsed)) stretches.set(h.contract, [...(stretches.get(h.contract) ?? []), h])
+  const ends = Array.from({ length: bk.N + 1 }, (_, b) => bk.endHeight(b))
+  const loopers = [...stretches.values()].filter(hs => ends.some(end => hs.some(h => looperHeldAt(h, end))))
+  const own = await load(h160For(parsed))
+  const held: HeldHistory[] = [{ looper: null, holds: () => true, history: own }]
+  for (let i = 0; i < loopers.length; i += LOOPER_HISTORIES) {
+    held.push(...await Promise.all(loopers.slice(i, i + LOOPER_HISTORIES).map(async hs => ({
+      looper: looperRef(hs[0]), holds: (b: number) => hs.some(h => looperHeldAt(h, ends[b])), history: await load(hs[0].contract),
+    }))))
+  }
+  const history = own
+  const pointsByBucket = held.map(h => new Map(h.history.points.filter(p => h.holds(p.b)).map(p => [p.b, p])))
   const startIso = (b: number) => iso((bk.endSec(b) - bk.step) * 1000)
   const usd = (v: bigint | null) => (v == null ? null : renderUsd(v))
-  const time = (h: number) => { const t = history.blockTimes.get(h); return t == null ? null : iso(t * 1000) }
+  const timeIn = (from: MoneyMarketHistoryPage) => (h: number) => { const t = from.blockTimes.get(h); return t == null ? null : iso(t * 1000) }
   const response: MmHistoryResponse = {
     bucket,
     from: iso(window.from * 1000),
     to: iso(window.to * 1000),
-    reserveHistoryFrom: history.reserveHistoryFrom ? { blockHeight: history.reserveHistoryFrom.blockHeight, time: time(history.reserveHistoryFrom.blockHeight) } : null,
-    points: history.points.map(p => ({
-      bucket: startIso(p.b), blockHeight: bk.endHeight(p.b), suppliedUsd: usd(p.suppliedUsd), borrowedUsd: usd(p.borrowedUsd), unpriced: p.unpriced,
-      unclaimedRewardsUsd: usd(p.unclaimedRewardsUsd), rewardsIncomplete: p.rewardsIncomplete,
-    })),
+    reserveHistoryFrom: history.reserveHistoryFrom ? { blockHeight: history.reserveHistoryFrom.blockHeight, time: timeIn(history)(history.reserveHistoryFrom.blockHeight) } : null,
+    points: history.points.map(({ b }) => {
+      // The address's point plus those of the positions it held at the bucket end.
+      const points = pointsByBucket.flatMap(byBucket => byBucket.get(b) ?? [])
+      return {
+        bucket: startIso(b), blockHeight: bk.endHeight(b),
+        suppliedUsd: usd(sumOf(points.map(p => p.suppliedUsd))), borrowedUsd: usd(sumOf(points.map(p => p.borrowedUsd))),
+        unpriced: points.reduce((n, p) => n + p.unpriced, 0),
+        unclaimedRewardsUsd: usd(sumOf(points.map(p => p.unclaimedRewardsUsd))),
+        rewardsIncomplete: points.reduce((n, p) => n + p.rewardsIncomplete, 0),
+      }
+    }),
   }
   if (opts.groupBy === 'account') return response
-  response.markets = history.markets.map(m => ({
+  response.markets = held.flatMap(({ looper, holds, history: page }) => page.markets.filter(m => m.points.some(p => holds(p.b))).map(m => ({
+    ...(looper ? { looper } : {}),
     marketKey: m.marketKey, poolAddress: m.poolAddress, stakingBacked: m.stakingBacked,
-    points: m.points.map(p => ({
+    points: m.points.filter(p => holds(p.b)).map(p => ({
       bucket: startIso(p.b), blockHeight: bk.endHeight(p.b),
       suppliedUsd: usd(p.suppliedUsd), borrowedUsd: usd(p.borrowedUsd), netUsd: usd(p.netUsd), unpriced: p.unpriced,
-      observation: p.observation ? wireHistoryObservation(p.observation, time(p.observation.block)) : null,
+      observation: p.observation ? wireHistoryObservation(p.observation, timeIn(page)(p.observation.block)) : null,
       eModeCategoryId: p.eModeCategoryId,
       unclaimedRewards: p.unclaimedRewards.map(r => ({ assetId: String(r.rewardAssetId), amount: r.amount.toString(), valueUsd: usd(r.valueUsd), settledAtBlock: r.settledAtBlock })),
     })),
     ...(opts.groupBy === 'reserve'
       ? {
-          reserves: m.reserves.map(r => ({
+          reserves: m.reserves.filter(r => r.points.some(p => holds(p.b))).map(r => ({
             assetId: String(r.assetId), reserveAddress: r.reserveAddress, aTokenAssetId: r.aTokenAssetId == null ? null : String(r.aTokenAssetId),
-            points: r.points.map(p => ({
+            points: r.points.filter(p => holds(p.b)).map(p => ({
               bucket: startIso(p.b), blockHeight: bk.endHeight(p.b), supplied: p.supplied.toString(), borrowed: p.borrowed.toString(),
               suppliedUsd: usd(p.suppliedUsd), borrowedUsd: usd(p.borrowedUsd), collateral: p.collateral,
             })),
           })),
         }
       : {}),
-  }))
+  })))
   return response
 }
 

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
+import { LOOPER_CREATED_TOPIC, LOOPER_FACTORIES, LOOPER_TRANSFER_TOPIC } from '../../src/services/looper.ts'
 
 // Contract tests for the three /v1/accounts endpoints. Template:
 // tests/indexerRoute.test.ts — a fake ClickHouse client dispatching on SQL
@@ -30,6 +31,23 @@ const BOUND_SUBSTRATE = `0x${'cd'.repeat(20)}${'ef'.repeat(12)}`
 // in this position, one of them under-reporting 46 % of its portfolio.
 const UNBOUND_SUBSTRATE = `0x${'33'.repeat(20)}${'99'.repeat(12)}`
 const UNBOUND_EVM_STORED = `0x45544800${'33'.repeat(20)}0000000000000000`
+
+// A Looper position: opened by a substrate account's EVM side on 2026-06-01, and in the
+// `sold` form passed on to another wallet at 2026-06-24T01:30Z.
+const LOOPER = `0x${'c7'.repeat(20)}`
+const LOOPER_OWNER = `0x${'a1'.repeat(20)}${'5e'.repeat(12)}`
+const LOOPER_BUYER = `0x${'b0'.repeat(20)}`
+const storedForm = (h160: string) => `0x45544800${h160.slice(2)}0000000000000000`
+function looperLogs(sold: boolean): Row[] {
+  const word = (h: string) => `0x${h.replace(/^0x/, '').padStart(64, '0')}`
+  const log = (block_height: number, event_index: number, time: number, topics: string[], data = '0x') => ({ block_height, event_index, contract_address: LOOPER_FACTORIES[0], topics, data, ts: time / 1000 })
+  const owner = LOOPER_OWNER.slice(0, 42), opened = Date.UTC(2026, 5, 1)
+  return [
+    log(100, 1, opened, [LOOPER_TRANSFER_TOPIC, word('0'), word(owner), word('c')]),
+    log(100, 2, opened, [LOOPER_CREATED_TOPIC, word('c')], word(LOOPER)),
+    ...(sold ? [log(200, 1, Date.UTC(2026, 5, 24, 1, 30), [LOOPER_TRANSFER_TOPIC, word(owner), word(LOOPER_BUYER), word('c')])] : []),
+  ]
+}
 
 const CORE_POOL = '0x1b02e051683b5cfac5929c25e84adb26ecf87b38'
 // Hydration's per-asset ERC-20 precompile: 0x…0001 + 4-byte big-endian asset id.
@@ -201,6 +219,7 @@ function fakeClient(overrides: {
   xyk?: { registry?: Row[]; state?: Row[]; totals?: Row[]; farmed?: Row[] }
   prices?: Row[]
   sharePools?: Row[]
+  looperLogs?: Row[]
 } = {}) {
   const seen: Seen[] = []
   // Published snapshot state, as ClickHouse actually holds it: a pointer naming the
@@ -234,6 +253,8 @@ function fakeClient(overrides: {
     query: vi.fn(({ query, query_params }: { query: string; query_params?: Record<string, unknown> }) => {
       const params = query_params ?? {}
       seen.push({ query, params })
+      // The Looper factory's logs (services/looper): no position unless a test opens one.
+      if (query.includes('price_data.evm_logs_by_contract')) return queryResult(query.includes('price_data.raw_evm_logs') ? overrides.looperLogs ?? [] : [{ m: String((overrides.looperLogs ?? []).length) }])
       // The current stableswap pool state share tokens are priced from: no pools
       // unless a test adds them.
       if (query.includes('-- stableswap:share-pools')) return queryResult(overrides.sharePools ?? [])
@@ -1005,6 +1026,37 @@ describe('GET /v1/accounts/balances', () => {
     expect(none.debtUsd).toBeNull()
   })
 
+  it('counts the Looper positions an account holds, and the position alone for its own address', async () => {
+    // 1 HDX of the owner's own; the position holds 2 HDX, supplies 3 DOT and owes 4 HOLLAR.
+    const fixture = (sold: boolean) => fakeClient({
+      looperLogs: looperLogs(sold),
+      latest: [
+        { account_id: LOOPER_OWNER, asset_id: '0', free: '1000000000000', reserved: '0', last_block: 1200 },
+        { account_id: storedForm(LOOPER), asset_id: '0', free: '2000000000000', reserved: '0', last_block: 1300 },
+      ],
+      erc20: [],
+      snapshot: [
+        { account_id: storedForm(LOOPER), asset_id: 5, supplied_raw: '30000000000', debt_raw: '0' },
+        { account_id: storedForm(LOOPER), asset_id: 222, supplied_raw: '0', debt_raw: '4000000000000000000' },
+      ],
+    })
+    const read = async (sold: boolean, accounts: string[]) => {
+      const services = await freshBalances(fixture(sold))
+      const rows = await services.queryLatestBalances(fixture(sold) as never, accounts)
+      services.stopAssets()
+      return rows.map(r => [r.account, r.totalUsd, r.debtUsd, r.looperPositions])
+    }
+    // One batch may ask for both: each row states its own answer.
+    expect(await read(false, [LOOPER_OWNER, LOOPER])).toEqual([
+      [LOOPER_OWNER, '13.56', '4.00', [{ id: '12', contract: LOOPER }]],
+      [LOOPER, '13.54', '4.00', undefined],
+    ])
+    expect(await read(true, [LOOPER_OWNER, LOOPER_BUYER])).toEqual([
+      [LOOPER_OWNER, '0.02', '0.00', undefined],
+      [LOOPER_BUYER, '13.54', '4.00', [{ id: '12', contract: LOOPER }]],
+    ])
+  })
+
   it('answers an account with no indexed balances with empty items, not 404', async () => {
     const res = await app.inject(`/v1/accounts/balances?accounts=${ACCOUNT_B}`)
     expect(res.statusCode).toBe(200)
@@ -1445,6 +1497,25 @@ describe('GET /v1/accounts/:account/balance-history', () => {
     } finally {
       await app2.close()
     }
+  })
+
+  it('charts a Looper position for each holder at the closes it was theirs', async () => {
+    // The position holds 1 DOT and owes $1 throughout; it passes on at 01:30.
+    const rows = {
+      looperLogs: looperLogs(true),
+      hourly: [], hourlySeed: [{ account_id: storedForm(LOOPER), asset_id: '5', balance: '10000000000' }],
+      candles: [], candleSeed: [{ asset_id: 5, close: '4.000000000000', ts: Date.UTC(2026, 5, 23, 23) / 1000 }],
+      positions: [{ account_id: storedForm(LOOPER), pool_address: CORE_POOL, seed_debt: '100000000', in_window: 0 }],
+    }
+    const read = async (account: string) => {
+      const services = await freshBalances(fakeClient(rows))
+      const points = await services.queryBalanceHistory(fakeClient(rows) as never, account, { fromIso: '2026-06-24T00:00:00Z', toIso: '2026-06-24T03:00:00Z', bucket: '1h' })
+      services.stopAssets()
+      return points.map(p => [p.transferableUsd, p.debtUsd])
+    }
+    expect(await read(LOOPER)).toEqual([['4.00', '1.00'], ['4.00', '1.00'], ['4.00', '1.00']])
+    expect(await read(LOOPER_OWNER)).toEqual([['4.00', '1.00'], ['0.00', '0.00'], ['0.00', '0.00']])
+    expect(await read(LOOPER_BUYER)).toEqual([['0.00', '0.00'], ['4.00', '1.00'], ['4.00', '1.00']])
   })
 
   it('answers an account with no history with empty items, not 404', async () => {

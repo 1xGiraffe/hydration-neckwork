@@ -27,8 +27,9 @@ export const API_CLICKHOUSE_SETTINGS = {
   result_overflow_mode: 'throw',
   // A tag page interpolates its members' account list into SQL, 68 bytes each and
   // several copies per statement; the 730-member xyk-pools tag ran past the 256 KiB
-  // default and answered 500. The ceiling only sizes the parser buffer.
-  max_query_size: '1048576',
+  // default and answered 500. The accounts ranking names every Looper position with its
+  // owner, some 250 bytes each. The ceiling only sizes the parser buffer.
+  max_query_size: '16777216',
   ...INSERT_SETTINGS,
 } as const
 

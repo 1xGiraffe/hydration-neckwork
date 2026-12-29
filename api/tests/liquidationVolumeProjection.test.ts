@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { looperRowsSql } from '../src/services/looper.ts'
 
 const explorerService = readFileSync(new URL('../src/services/explorerService.ts', import.meta.url), 'utf8')
 const tables = readFileSync(new URL('../../clickhouse/schema/001_tables.sql', import.meta.url), 'utf8')
@@ -34,14 +35,14 @@ describe('liquidation volume reads the LiquidationCall projection', () => {
     // reader may appear without deciding which of them it belongs with. The remaining
     // site only asks whether an account set has a leg at all (scopeHasLiquidations).
     expect(occurrences(explorerService, 'FROM price_data.money_market_liquidation_calls')).toBe(3)
-    expect(functionBody('liquidationVolumeCtes')).toContain('FROM price_data.money_market_liquidation_calls FINAL')
+    expect(functionBody('liquidationVolumeCtes')).toContain('FROM price_data.money_market_liquidation_calls AS calls FINAL')
     // The definition plus the two callers: the account/tag volume query and the
     // accounts-directory `sort=liquidation` CTE. One builder, so the account page, both
     // tag sites and the directory ordering can never value a liquidation differently.
     // Counted with the paren so a prose cross-reference (the asset-detail reader
     // cites this builder's rationale) can't pass for a fourth call site.
     expect(occurrences(explorerService, 'liquidationVolumeCtes(')).toBe(3)
-    expect(functionBody('liquidationVolumeByAccount')).toContain('${liquidationVolumeCtes(list)}')
+    expect(functionBody('liquidationVolumeByAccount')).toContain('${liquidationVolumeCtes(list, loopers)}')
   })
 
   // Valuing legs folds the closes of every asset, which an account set without a leg has
@@ -49,11 +50,11 @@ describe('liquidation volume reads the LiquidationCall projection', () => {
   // same column, and unfiltered otherwise, so it can only ever be true too often.
   it('asks first whether the accounts have a leg, by the legs\' own account filter', () => {
     const probe = functionBody('scopeHasLiquidations')
-    expect(probe).toContain('WHERE account_id IN (${list})\n            LIMIT 1`')
+    expect(probe).toContain("WHERE ${looperFlowSql('account_id', list, 'block_height', 'block', loopers).rows}\n            LIMIT 1`")
     const body = functionBody('liquidationVolumeByAccount')
-    const skip = body.indexOf('if (!await scopeHasLiquidations(list)) return new Map()')
+    const skip = body.indexOf('if (!await scopeHasLiquidations(list, loopers)) return new Map()')
     expect(skip).toBeGreaterThan(-1)
-    expect(skip).toBeLessThan(body.indexOf('${liquidationVolumeCtes(list)}'))
+    expect(skip).toBeLessThan(body.indexOf('${liquidationVolumeCtes(list, loopers)}'))
   })
 
   // Unlike the set-semantic dust/liquidation-extrinsic projections, this one is summed,
@@ -61,7 +62,7 @@ describe('liquidation volume reads the LiquidationCall projection', () => {
   it('deduplicates with FINAL because the legs are summed', () => {
     // Both readers sum legs, so both need it — a bare read would double a leg whose
     // replay duplicate has not merged yet.
-    expect(occurrences(explorerService, 'money_market_liquidation_calls FINAL')).toBe(2)
+    expect(explorerService.match(/money_market_liquidation_calls (?:AS calls )?FINAL/g)).toHaveLength(2)
   })
 
   it('touches neither raw_money_market_events nor decoded_args_json for the legs', () => {
@@ -102,7 +103,8 @@ describe('liquidation volume reads the LiquidationCall projection', () => {
   // account_id is stored folded, so the read matches the raw column rather than folding
   // it again — which is only safe while the view is the one doing the folding.
   it('matches the account list against the stored folded id', () => {
-    expect(functionBody('liquidationVolumeCtes')).toContain('AND account_id IN (${accountFilter})')
+    expect(functionBody('liquidationVolumeCtes')).toContain("looperFlowSql('calls.account_id', accountFilter, 'calls.block_height', 'block', loopers)")
+    expect(looperRowsSql('calls.account_id', `'0x01'`, 'calls.block_height', 'block')).toBe("calls.account_id IN ('0x01')")
     expect(views).toContain(`SELECT lower(ifNull(account_id, '')) AS account_id, block_height, event_index, block_timestamp, lower(ifNull(pool_address, '')) AS pool_address, lower(ifNull(asset_address, '')) AS asset_address`)
   })
 })

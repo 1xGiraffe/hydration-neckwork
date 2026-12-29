@@ -27,7 +27,8 @@ describe('sparkline account sets', () => {
     // The row's account set is built once (directoryRowAccounts) for the sparkline
     // and its store alike.
     const body = fn('directoryRowAccounts')
-    expect(fn('enrichAccountSparklines')).toContain('directoryRowAccounts(raw, foldMembersByKey)')
+    expect(fn('enrichAccountSparklines')).toContain('directoryRowSets(raw, foldMembersByKey)')
+    expect(fn('directoryRowSets')).toContain('directoryRowAccounts(raw, foldMembersByKey)')
 
     expect(body).toContain('members.filter(m => ACCOUNT_RE.test(m))')
     expect(body).not.toContain('!isModuleAccount(m)')
@@ -48,9 +49,9 @@ describe('sparkline account sets', () => {
   it('sums the flow columns over every member, the set the account and tag pages sum', () => {
     const body = fn('enrichAccountRows')
 
-    expect(body).toContain('rowMembers.map(tradingVolumeAccountSet)')
+    expect(body).toContain('tradingVolumeAccountSet([...members, ...rowLoopers[i]])')
     for (const read of ['tradingVolumeByAccount', 'liquidationVolumeByAccount', 'revenueByAccount']) {
-      expect(body).toContain(`${read}(flowAccounts)`)
+      expect(body).toContain(`${read}(flowAccounts, loopers)`)
     }
     expect(body).not.toMatch(/accs\.reduce\(\(s, a\) => s \+ \((volume|liquidation|revenue)/)
   })

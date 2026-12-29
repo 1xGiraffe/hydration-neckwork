@@ -16,6 +16,7 @@ import { PortfolioChart, VolumeSection, ProfileStats, moneyMarketDebtUsd, profil
 import { SectionBoundary } from '../components/SectionBoundary'
 import { ProfileTabs } from '../components/ProfileTabs'
 import { usePreloadedTab, OrdersTab, LiquidityTab, BorrowTab, BalancesTreemap, ScopedActivity, RevenueBreakdownTab, UserRevenueTab } from '../components/profileTabViews'
+import { holderBorrowAreas } from '../components/positions/borrowAreas'
 import { accountTabCode, StrategyPositions, ContractTab, AccountGovernance } from '../components/accountTabViews'
 import { usePositionsPresence } from '../hooks/usePositions'
 import { CloseAccountsSection } from '../components/CloseAccountsSection'
@@ -347,7 +348,7 @@ export function Account({ address }: { address: string }) {
                 )}
 
                 {activeView === 'borrow' && (
-                  <BorrowTab areas={[{ address: canonicalAddress ?? address, markets: mmList, defisimAddress: data.evmAddress ?? explicitEvmBinding ?? data.accountId, rewardsProgram: data.rewardsProgram }]} />
+                  <BorrowTab areas={holderBorrowAreas({ address: canonicalAddress ?? address, looper: data.looper && { ...data.looper, contract: { accountId: data.accountId, address: canonicalAddress ?? address, emoji: data.emoji, tag: null } }, markets: mmList, defisimAddress: data.evmAddress ?? explicitEvmBinding ?? data.accountId, rewardsProgram: data.rewardsProgram })} />
                 )}
 
                 {activeView === 'strategies' && (

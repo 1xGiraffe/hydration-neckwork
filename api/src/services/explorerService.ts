@@ -108,7 +108,7 @@ import { loadForeignCandles } from './foreignCandles.ts'
 import { intentLimitPrice } from './intentLimitPrice.ts'
 import { loadStrategyShareRates, withDerivedSharePrices, type StrategyShareRate } from './strategySharePrice.ts'
 import { BONDS_POT_ACCOUNT, BOND_WAD, bondValueFactorWad, fillPaidFace, fillYield, netPriceWad, paysInFaceUnits, primaryOtcSaleKind, wadNumber, type BondSale, type BondSaleKind, type BondSaleVenue, type BondTerms } from './bonds.ts'
-import { knownLooperPositions, looperHolderAt, looperPositions, type LooperPosition } from './looper.ts'
+import { heldLoopers, knownLooperPositions, looperAccountId, looperEarlierHolderSql, looperHeldAt, looperHolderAt, looperHoldings, looperHoldingsKey, looperOwnerPairs, looperPositions, looperPairsSql, looperRowsSql, looperStates, looperTerms, partLooperHoldings, positionsOfHoldings, wholeLooperAccounts, type LooperGrain, type LooperHolding, type LooperPosition, type LooperState } from './looper.ts'
 import { BIL_ACTIONS, BIL_ACTION_SLUGS, BIL_ASSET_ID, BIL_CONTRACTS, BIL_HOLLAR_ASSET_ID, BIL_MM_POOL, BIL_TOPIC, BIL_VAULT, DECENTRAL_POOL, UBIL_ASSET_ID, UBIL_RESERVE, BIL_ACTION_ASSETS, bilActionOf, bilActionRowSql, bilEventKey, bilFirstInvestmentBlock, bilReinvestPieces, bilRowAssets, decentralBorrowers, decodeBilLog, type BilAction, type BilEvent, type BilLogRow } from './bil.ts'
 import { resolveBridgeMarkers } from './valueEventBridges.ts'
 import { TREASURY_POT, XYK_PAIR_EVENTS, isAmountlessLiquidityEvent, liquidityLegAssetIds, matchLiquidityAmounts, missingLiquidityAmounts, type LiquidityAmountCandidate, type LiquidityTransferLeg } from './liquidityLegs.ts'
@@ -1286,9 +1286,10 @@ const MM_ETH_FORM_SQL = (expr: string): string => `if(
 // thousands of nodes) that the analyzer walks again at every reference of the
 // CTE, which cost the accounts directory query ~0.5 s of PLANNING alone —
 // about half its wall time. An array literal is one node however long it is.
-export function bindCteSql(): string {
-  const pairs = taggedTruncationPairs()
-    .map(([h160, owner]) => [`'0x45544800${h160.slice(2).toLowerCase()}0000000000000000'`, `'${owner.toLowerCase()}'`])
+// `foldLoopers` adds the pairs the statement names as looper_from and looper_to (looperFold):
+// the accounts directory folds a Looper position's contract into its owner.
+export function bindCteSql(foldLoopers = false): string {
+  const pairs = taggedTruncationPairs().map(([h160, owner]) => [`'0x45544800${h160.slice(2).toLowerCase()}0000000000000000'`, `'${owner.toLowerCase()}'`])
   return `SELECT eth_id, owner FROM (
               SELECT DISTINCT concat('0x45544800', substring(evm_address, 3, 40), '0000000000000000') AS eth_id,
                      account_id AS owner
@@ -1297,7 +1298,10 @@ export function bindCteSql(): string {
                 AND account_id != '' AND evm_address != ''${pairs.length ? `
               UNION DISTINCT
               SELECT tupleElement(p, 1) AS eth_id, tupleElement(p, 2) AS owner
-              FROM (SELECT arrayJoin(arrayZip([${pairs.map(([e]) => e).join(',')}], [${pairs.map(([, o]) => o).join(',')}])) AS p)` : ''}
+              FROM (SELECT arrayJoin(arrayZip([${pairs.map(([e]) => e).join(',')}], [${pairs.map(([, o]) => o).join(',')}])) AS p)` : ''}${foldLoopers ? `
+              UNION DISTINCT
+              SELECT tupleElement(p, 1) AS eth_id, tupleElement(p, 2) AS owner
+              FROM (SELECT arrayJoin(arrayZip(looper_from, looper_to)) AS p)` : ''}
             ) ORDER BY eth_id LIMIT 1 BY eth_id`
 }
 
@@ -4952,6 +4956,9 @@ export interface MoneyMarketPosition {
   // detail's moneyMarketRewards items). Display only: the value counts them once,
   // through moneyMarketRewards — never inside this position's collateral.
   unclaimedRewards?: MoneyMarketRewardItem[]
+  // Set on the market of a Looper position the account owns: the contract holds and owes
+  // it, with a health factor of its own, and the owner's value carries it once.
+  looper?: LooperPositionRef
 }
 // Proxy & multisig relations resolved to displayable account refs.
 export interface ProxyRelationDisplay { account: AccountRef; proxyType: string; delay: number }
@@ -5319,7 +5326,7 @@ export interface AddressDetail {
   identity: AccountIdentity | null
   profile: { name: string; avatarVersion: number } | null
   /** Set when the account is a Looper position's contract: the position and who owns it now. */
-  looper?: { id: string; owner: AccountRef }
+  looper?: { id: string; owner: AccountRef } & Omit<LooperPositionRef, 'id' | 'contract'>
   relatedAccountIds: string[]
   aliases: { accountId: string | null; evmAddress: string | null; primaryProfile: string; relationship: string; confidence: number }[]
   balances: AddressBalance[]
@@ -5347,7 +5354,9 @@ export interface AddressDetail {
   userRevenueUsd: number | null
   // The User Revenue holder class of the account (userRevenueHolders.ts); absent when it could not be read.
   holderClass?: HolderClass
-  moneyMarket: MoneyMarketPosition[]          // one entry per isolated market the account has a position in
+  // One entry per isolated market the account has a position in, then one per market of
+  // each Looper position it owns (`looper`), never blended with its own.
+  moneyMarket: MoneyMarketPosition[]
   liquidityPositions?: LpPosition[]
   // Unclaimed liquidity-mining rewards of the account's farm deposits, from the
   // lm-rewards snapshot (see FarmRewards). `totalUsd` (the priced, claimable-now
@@ -5568,7 +5577,9 @@ async function newestStoredPositions(accountList: string): Promise<StoredMmPosit
 export async function getAddress(addressInput: string, opts: { summary?: boolean } = {}): Promise<AddressDetail | null> {
   const detail = await addressDetail(addressInput, opts)
   const position = detail && looperPositionOf(detail.accountId, await looperPositions(client))
-  return position ? { ...detail, looper: { id: position.id, owner: accountRef(h160AccountId(looperHolderAt(position))) } } : detail
+  if (!detail || !position) return detail
+  const [info] = opts.summary ? [] : await looperPositionRefs([position])
+  return { ...detail, looper: { id: position.id, owner: accountRef(h160AccountId(looperHolderAt(position))), pair: info?.pair, targetLeverage: info?.targetLeverage, state: info?.state } }
 }
 async function addressDetail(addressInput: string, opts: { summary?: boolean }): Promise<AddressDetail | null> {
   const resolved = await resolveRelatedAccounts(addressInput)
@@ -5587,11 +5598,14 @@ async function addressDetail(addressInput: string, opts: { summary?: boolean }):
   // at once and a payload whose inputs moved — a price, a refresher cycle, a new event
   // for the account — is rebuilt in the background on the revalidation lane, the next
   // poll carrying it. An unchanged account is rebuilt at most once a minute.
-  const mark = await accountActivityWatermark(resolved.related)
+  // The Looper positions the account holds count as its own money (looperScope).
+  const loopers = await looperScope(resolved.related)
+  const held = heldLoopers(loopers.holdings)
+  const mark = await accountActivityWatermark([...resolved.related, ...held.map(h => h.account)])
   return withAccountValuePrices(pricing => cachedSwr(`explorer:address:${norm.accountId}${summary ? ':summary' : ''}`, ADDRESS_FRESH_MS, ADDRESS_STALE_MS, () => withReadsCapped(ACCOUNT_PAGE_READS, async () => {
     // 1. Aliases — discover all account_ids belonging to the same entity.
     const related = new Set<string>(resolved.related)
-    const list = sqlAccountList([...related])
+    const list = sqlAccountList([...related, ...held.map(h => h.account)])
     // MM positions are stored under each account's truncated-H160 (EVM) form, not
     // its full AccountId, so the stored-position fallback must look them up there.
     const mmList = sqlAccountList([...new Set([...related].map(evmAccountForm).filter(Boolean) as string[])])
@@ -5606,15 +5620,16 @@ async function addressDetail(addressInput: string, opts: { summary?: boolean }):
     // generation this build is pinned to, and is awaited where its rows are used.
     const mmH160 = norm.evmAddress ?? '0x' + norm.accountId.slice(2, 42)
     const mmH160s = moneyMarketIdentities([...related], norm).h160s
-    const volumeAccounts = tradingVolumeAccountSet([...related])
+    const volumeAccounts = tradingVolumeAccountSet([...related, ...wholeLooperAccounts(loopers.holdings)])
+    const looperReads = ahead(looperMoneyMarkets(held))
     const positionReads = ahead(getMoneyMarketPositions(mmH160))
     const reserveReads = ahead(Promise.all([getMoneyMarketReserves(mmH160), getMoneyMarketUnstatedReserves(mmH160)]))
-    const erc20Reads = ahead(erc20WalletHoldings(mmH160))
+    const erc20Reads = ahead(held.length ? erc20WalletHoldingsForAccounts([mmH160, ...held.map(h => h.contract)]) : erc20WalletHoldings(mmH160))
     const figureReads = ahead(Promise.all([
-      tradingVolumeUsdOf(volumeAccounts),
-      liquidationVolumeByAccount(volumeAccounts).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
-      revenueByAccount(volumeAccounts).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
-      userRevenueStatOf(volumeAccounts, [norm.accountId]),
+      tradingVolumeUsdOf(volumeAccounts, loopers.holdings),
+      liquidationVolumeByAccount(volumeAccounts, loopers).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
+      revenueByAccount(volumeAccounts, loopers).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
+      userRevenueStatOf(volumeAccounts, [norm.accountId], loopers),
     ]))
     const lpReads = ahead(Promise.all([
       getOmnipoolPositions([...related]),
@@ -5624,8 +5639,9 @@ async function addressDetail(addressInput: string, opts: { summary?: boolean }):
       summary ? Promise.resolve([]) : getOpenLimitOrders([...related]),
     ]))
     // getUnclaimedRewards below reads both snapshots through the same entries.
+    const rewardH160s = [...mmH160s, ...held.map(h => h.contract)]
     void ahead(farmRewardSnapshot([...related]))
-    void ahead(mmIncentiveSnapshot(mmH160s))
+    void ahead(mmIncentiveSnapshot(rewardH160s))
 
     const [balanceRows, lockBreakdowns, mmRows, prices] = await openingReads
     const rawBalances = valueAccountBalances(balanceRows, prices)
@@ -5686,7 +5702,10 @@ async function addressDetail(addressInput: string, opts: { summary?: boolean }):
     // token's holders are valued for: shown, folded into no balance, netted nowhere.
     const custodyAccount = isCustodyAccount(norm.accountId)
     if (custodyAccount) moneyMarket = moneyMarket.map(p => ({ ...p, custody: true }))
-    const countedPositions = custodyAccount ? [] : moneyMarket.filter(p => !p.stakingBacked)
+    // The Looper positions' markets follow the account's own: an owner's collateral in one
+    // market is folded as one sum, while each position keeps its own card and health factor.
+    moneyMarket = [...moneyMarket, ...await looperReads]
+    const countedPositions = custodyAccount ? [] : summedMarkets(moneyMarket.filter(p => !p.stakingBacked))
     const unstatedMmUsd = countedPositions.reduce((s, p) => s + mmUnstatedCollateralUsd(p, applyMmCollateralToBalances(balances, p, prices)), 0)
     // MM collateral is added under the reserve's own asset id (Hydration's money
     // market uses the pool tokens, e.g. the 2-Pool-GETH reserve), so re-fold to
@@ -5760,7 +5779,7 @@ async function addressDetail(addressInput: string, opts: { summary?: boolean }):
     // the related set (moneyMarketIdentities — the holders the value chart's
     // incentive series sums, so its pinned last point and its interior agree).
     const [{ farmRewards, moneyMarketRewards, lpPositions: lpShown }, rewardsProgram] = await Promise.all([
-      getUnclaimedRewards([...related], mmH160s, lpPositions),
+      getUnclaimedRewards([...related], rewardH160s, lpPositions),
       getAccountRewardsProgram(mmH160s).catch(err => {
         console.error('[rewards-program] account state failed', err)
         return undefined
@@ -5803,7 +5822,7 @@ async function addressDetail(addressInput: string, opts: { summary?: boolean }):
       multisigMemberships,
       contract,
     }
-  }), addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark, resolved.norm.evmAddress ? contractRevision(resolved.norm.evmAddress) : 0)))
+  }), addressPayloadGeneration(accountValueGenerationEpoch, pricing.gen, mark, looperHoldingsKey(loopers.holdings), resolved.norm.evmAddress ? contractRevision(resolved.norm.evmAddress) : 0)))
 }
 
 // Freshness budget: an account payload may be served up to about a minute behind
@@ -5811,7 +5830,7 @@ async function addressDetail(addressInput: string, opts: { summary?: boolean }):
 const ADDRESS_FRESH_MS = 60_000
 const ADDRESS_STALE_MS = 120_000
 /** One number naming every input generation of an address payload (FNV-1a over the parts). */
-export function addressPayloadGeneration(...parts: number[]): number {
+export function addressPayloadGeneration(...parts: (number | string)[]): number {
   let h = 0x811c9dc5
   for (const ch of parts.join(':')) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0 }
   return h
@@ -6155,7 +6174,10 @@ export interface AddressMoneyMarketHistory {
   unclaimedRewardsUsd: Array<number | null>
   /** Incentive amounts owed but left out of unclaimedRewardsUsd (not statable, not reconciled with the chain, unpriced). */
   rewardsIncomplete: number[]
+  /** The account's own markets; a Looper position's are read at the position's contract (`loopers`). */
   markets: MoneyMarketHistoryMarketView[]
+  /** The Looper positions the account owns, closed ones included: each has a history, and a health factor, of its own. */
+  loopers?: LooperPositionRef[]
 }
 
 const EMPTY_MONEY_MARKET_HISTORY: AddressMoneyMarketHistory = { stepSec: 0, priceGrain: CHART_PRICE_GRAIN, dates: [], blocks: [], reserveHistoryFrom: null, suppliedUsd: [], borrowedUsd: [], unpriced: [], unclaimedRewardsUsd: [], rewardsIncomplete: [], markets: [] }
@@ -6258,8 +6280,11 @@ export async function getAddressMoneyMarketHistory(addressInput: string, window?
   const accounts = detail.relatedAccountIds
   const key = `explorer:mm-history:addr:${detail.accountId}:${window ? `w:${window.fromBlock}-${window.toBlock}` : 'all'}:${accountSetFingerprint(accounts)}`
   const owner = { accountId: detail.accountId, evmAddress: detail.evmAddress }
-  if (!window) return cachedSwr(key, UNWINDOWED_HISTORY_FRESH_MS, ACCOUNT_HISTORY_TTL_MS, () => buildMoneyMarketHistory(accounts, undefined, owner))
-  return cached(key, await windowedHistoryTtlMs(window.toBlock), () => buildMoneyMarketHistory(accounts, window, owner))
+  const history = await (window
+    ? cached(key, await windowedHistoryTtlMs(window.toBlock), () => buildMoneyMarketHistory(accounts, window, owner))
+    : cachedSwr(key, UNWINDOWED_HISTORY_FRESH_MS, ACCOUNT_HISTORY_TTL_MS, () => buildMoneyMarketHistory(accounts, undefined, owner)))
+  const loopers = await looperPositionRefs(heldLoopers((await looperScope(accounts)).holdings))
+  return loopers.length ? { ...history, loopers } : history
 }
 
 /**
@@ -6306,8 +6331,8 @@ function tradingVolumeList(accounts: string[]): string {
 }
 
 /** The header's "Trading" figure: all-time volume over the set (tradingVolumeTotals, no windows). */
-async function tradingVolumeUsdOf(volumeAccounts: string[]): Promise<number> {
-  return (await tradingVolumeTotals(client, tradingVolumeList(volumeAccounts))).all
+async function tradingVolumeUsdOf(volumeAccounts: string[], holdings: readonly LooperHolding[] = []): Promise<number> {
+  return (await tradingVolumeTotals(client, tradingVolumeList(volumeAccounts), null, holdings)).all
 }
 
 // Chain-wide inputs every volume history shares, each one key for the whole instance.
@@ -6322,26 +6347,26 @@ function sharedVolumeAsOfBlock(): Promise<number | null> {
   })
 }
 
-export async function buildVolumeHistory(gridAccounts: string[], volumeAccounts: string[], window?: { fromBlock: number; toBlock: number }): Promise<AccountVolumeHistory> {
+export async function buildVolumeHistory(gridAccounts: string[], volumeAccounts: string[], window?: { fromBlock: number; toBlock: number }, holdings: readonly LooperHolding[] = []): Promise<AccountVolumeHistory> {
   const list = tradingVolumeList(volumeAccounts)
   const [cuts, asOfBlock] = await Promise.all([sharedVolumeCutHeights(), sharedVolumeAsOfBlock()])
-  const totals = await tradingVolumeTotals(client, list, cuts)
+  const totals = await tradingVolumeTotals(client, list, cuts, holdings)
   if (!(totals.all > 0)) return { stepSec: 0, buckets: [], totals, asOfBlock }
   // Without a balance history (an account seen only through its EVM form) the grid
   // opens at the set's first trade instead.
-  const grid = await accountBucketing(gridAccounts.length ? gridAccounts : volumeAccounts, window, { exactHeights: true, fallbackStart: () => firstTradeOf(client, list) })
+  const grid = await accountBucketing(gridAccounts.length ? gridAccounts : volumeAccounts, window, { exactHeights: true, fallbackStart: () => firstTradeOf(client, list, holdings) })
   if (!grid) return { stepSec: 0, buckets: [], totals, asOfBlock }
-  const buckets = await loadVolumeBuckets(client, list, grid.bk, window ? { fromBlock: window.fromBlock, toBlock: grid.rng.maxb } : undefined)
+  const buckets = await loadVolumeBuckets(client, list, grid.bk, window ? { fromBlock: window.fromBlock, toBlock: grid.rng.maxb } : undefined, holdings)
   return { stepSec: grid.bk.step, buckets, totals, asOfBlock }
 }
 
 /**
  * The cache key of a volume history: scope, window (`all` for the whole range) and
- * the fingerprint of the summed set, so a related-set or membership change never
- * reads another set's entry.
+ * the fingerprint of the summed set, so a related-set or membership change, or a Looper
+ * position passed on, never reads another set's entry.
  */
-export function volumeHistoryKey(scope: string, accounts: string[], window?: { fromBlock: number; toBlock: number }): string {
-  return `explorer:volume-history:${scope}:${window ? `w:${window.fromBlock}-${window.toBlock}` : 'all'}:${accountSetFingerprint(accounts)}`
+export function volumeHistoryKey(scope: string, accounts: string[], window?: { fromBlock: number; toBlock: number }, holdings: readonly LooperHolding[] = []): string {
+  return `explorer:volume-history:${scope}:${window ? `w:${window.fromBlock}-${window.toBlock}` : 'all'}:${accountSetFingerprint(accounts, holdings)}`
 }
 
 /**
@@ -6350,10 +6375,12 @@ export function volumeHistoryKey(scope: string, accounts: string[], window?: { f
  * finality rule (windowedHistoryTtlMs) — whose one-hour margin also covers the
  * derivations cycle the model's newest buckets lag by.
  */
-async function cachedVolumeHistory(scope: string, gridAccounts: string[], volumeAccounts: string[], window?: { fromBlock: number; toBlock: number }): Promise<AccountVolumeHistory> {
-  const key = volumeHistoryKey(scope, volumeAccounts, window)
-  if (!window) return cachedSwr(key, UNWINDOWED_HISTORY_FRESH_MS, ACCOUNT_HISTORY_TTL_MS, () => buildVolumeHistory(gridAccounts, volumeAccounts))
-  return cached(key, await windowedHistoryTtlMs(window.toBlock), () => buildVolumeHistory(gridAccounts, volumeAccounts, window))
+async function cachedVolumeHistory(scope: string, gridAccounts: string[], owners: string[], window?: { fromBlock: number; toBlock: number }): Promise<AccountVolumeHistory> {
+  const { accounts, holdings } = await looperScope(owners)
+  const volumeAccounts = tradingVolumeAccountSet(accounts)
+  const key = volumeHistoryKey(scope, volumeAccounts, window, holdings)
+  if (!window) return cachedSwr(key, UNWINDOWED_HISTORY_FRESH_MS, ACCOUNT_HISTORY_TTL_MS, () => buildVolumeHistory(gridAccounts, volumeAccounts, undefined, holdings))
+  return cached(key, await windowedHistoryTtlMs(window.toBlock), () => buildVolumeHistory(gridAccounts, volumeAccounts, window, holdings))
 }
 
 /** An account's trading volume per bucket of its value chart's grid (see buildVolumeHistory). */
@@ -6362,7 +6389,7 @@ export async function getAddressVolumeHistory(addressInput: string, window?: { f
   const resolved = await resolveRelatedAccounts(addressInput)
   if (!resolved) return null
   const related = [...new Set<string>(resolved.related)]
-  return cachedVolumeHistory(`addr:${resolved.norm.accountId}`, related, tradingVolumeAccountSet(related), window)
+  return cachedVolumeHistory(`addr:${resolved.norm.accountId}`, related, related, window)
 }
 
 /** The tag twin: the members' summed volume — a trade between two members counts for both. */
@@ -6370,7 +6397,7 @@ export async function getTagVolumeHistory(tagId: string, window?: { fromBlock: n
   const tag = getTagRecord(tagId)
   if (!tag || !tag.members.length) return null
   const accounts = tagHistoryAccountSet(tag.members)
-  return cachedVolumeHistory(`tag:${tagId}`, accounts, tradingVolumeAccountSet(tag.members), window)
+  return cachedVolumeHistory(`tag:${tagId}`, accounts, tag.members, window)
 }
 
 /** The tag twin of getAddressHistoryWindow, over the tag's member set + EVM twins. */
@@ -8328,6 +8355,34 @@ export function applyMmCollateralToBalances(balances: AddressBalance[], moneyMar
   return foldedUsd
 }
 
+/**
+ * A holder's positions with one entry per market, for the balances fold: a fold REPLACES a
+ * balance row's free side, so two positions in one market (the holder's own and a Looper
+ * position's) must reach it as one sum. Reserves, collateral and what a fold cannot state
+ * are summed; nothing else of the result is meant to be read.
+ */
+export function summedMarkets(positions: readonly MoneyMarketPosition[]): MoneyMarketPosition[] {
+  const byMarket = new Map<string, MoneyMarketPosition>()
+  for (const p of positions) {
+    const sum = byMarket.get(p.marketKey)
+    if (!sum) { byMarket.set(p.marketKey, p); continue }
+    const reserves = new Map((sum.reserves ?? []).map(r => [r.assetId, r]))
+    for (const r of p.reserves ?? []) {
+      const have = reserves.get(r.assetId)
+      reserves.set(r.assetId, have ? { ...have, supplied: (BigInt(have.supplied) + BigInt(r.supplied)).toString() } : r)
+    }
+    const unstated = [...sum.unstatedCollateral ?? [], ...p.unstatedCollateral ?? []]
+    byMarket.set(p.marketKey, {
+      ...sum,
+      blockHeight: Math.max(sum.blockHeight, p.blockHeight),
+      totalCollateralBase: (BigInt(sum.totalCollateralBase || '0') + BigInt(p.totalCollateralBase || '0')).toString(),
+      reserves: [...reserves.values()],
+      ...(unstated.length ? { unstatedCollateral: unstated } : {}),
+    })
+  }
+  return [...byMarket.values()]
+}
+
 // The collateral USD a counted market adds to a portfolio total ON TOP of the
 // folded balances: the market's own aggregate (totalCollateralBase, already USD
 // base-8 — the chain's collateral figure at its oracle's prices as of its
@@ -9040,11 +9095,18 @@ export function assembleMoneyMarketRewards(
   return { asOfBlock: snapshot.asOfBlock, items, totalUsd: items.reduce((s, i) => s + (i.claimableUsd ?? 0), 0) }
 }
 
-/** Each market's incentives beside its position (display only; see MoneyMarketPosition.unclaimedRewards). */
+/**
+ * Each market's incentives beside its position (display only; see
+ * MoneyMarketPosition.unclaimedRewards): a Looper position's beside that position, the
+ * others beside the set's own.
+ */
 export function withMarketRewards(positions: MoneyMarketPosition[], rewards: MoneyMarketRewards | undefined): MoneyMarketPosition[] {
   if (!rewards) return positions
+  const contractOf = (p: MoneyMarketPosition) => (p.looper ? evmFromAccountId(p.looper.contract.accountId) : null)
+  const contracts = new Set(positions.map(contractOf).filter(Boolean))
   return positions.map(p => {
-    const items = rewards.items.filter(i => i.marketKey === p.marketKey)
+    const contract = contractOf(p)
+    const items = rewards.items.filter(i => i.marketKey === p.marketKey && (contract ? i.holder.toLowerCase() === contract : !contracts.has(i.holder.toLowerCase())))
     return items.length ? { ...p, unclaimedRewards: items } : p
   })
 }
@@ -11435,16 +11497,17 @@ function positiveAccountVolumes(rows: Array<{ account_id: string; volume_usd: nu
   return volumes
 }
 
-async function tradingVolumeByAccount(accounts: string[]): Promise<Map<string, number>> {
+async function tradingVolumeByAccount(accounts: string[], loopers: LooperFlows = {}): Promise<Map<string, number>> {
   const safe = [...new Set(accounts.map(a => a.toLowerCase()).filter(a => ACCOUNT_RE.test(a)))]
   if (!safe.length) return new Map()
   const list = sqlAccountList(safe)
   const src = accountVolumeSource()
+  const own = looperFlowSql('account', list, 'block_height', 'block', loopers)
   const res = await client.query({
     query: `
-      SELECT account AS account_id, toFloat64(sum(${src.col})) AS volume_usd
+      SELECT ${own.account} AS account_id, toFloat64(sum(${src.col})) AS volume_usd
       FROM ${src.table}
-      WHERE account IN (${list})
+      WHERE ${own.rows}
       GROUP BY account_id`,
     format: 'JSONEachRow',
   })
@@ -11467,17 +11530,20 @@ async function tradingVolumeByAccount(accounts: string[]): Promise<Map<string, n
 // the account prefix when scoped and by the table's own size (8,842 rows) when not.
 // The configured-market and known-asset filters stay here rather than in the view —
 // MM_MARKETS is runtime-extensible and the asset registry is runtime state.
-function liquidationVolumeCtes(accountFilter = ''): string {
-  const accountWhere = accountFilter ? `AND account_id IN (${accountFilter})` : ''
+// `loopers` reaches the stretches a Looper position was held for and names the holder a
+// leg counts for.
+function liquidationVolumeCtes(accountFilter = '', loopers: LooperFlows = {}): string {
+  const own = looperFlowSql('calls.account_id', accountFilter, 'calls.block_height', 'block', loopers)
+  const accountWhere = accountFilter ? `AND ${own.rows}` : ''
   const assetExpr = mmAssetIdSql('asset_address')
   return `
             liquidation_legs AS (
               SELECT
-                account_id,
+                ${own.account} AS account_id,
                 ${assetExpr} AS asset_id,
                 block_timestamp AS block_time,
                 liquidated_collateral_amount AS amount
-              FROM price_data.money_market_liquidation_calls FINAL
+              FROM price_data.money_market_liquidation_calls AS calls FINAL
               WHERE lower(pool_address) IN (${configuredMmPoolsSql()})
                 AND ${mmAssetKnownSql('asset_address')}
                 ${accountWhere}
@@ -11486,26 +11552,26 @@ function liquidationVolumeCtes(accountFilter = ''): string {
 }
 // Whether any of `list` was ever liquidated: a key-prefix read of the table every leg of
 // liquidationVolumeCtes comes from.
-async function scopeHasLiquidations(list: string): Promise<boolean> {
+async function scopeHasLiquidations(list: string, loopers: LooperFlows): Promise<boolean> {
   const res = await client.query({
     query: `SELECT 1 AS found FROM price_data.money_market_liquidation_calls
-            WHERE account_id IN (${list})
+            WHERE ${looperFlowSql('account_id', list, 'block_height', 'block', loopers).rows}
             LIMIT 1`,
     format: 'JSONEachRow',
   })
   return (await res.json<{ found: number }>()).length > 0
 }
-async function liquidationVolumeByAccount(accounts: string[]): Promise<Map<string, number>> {
+async function liquidationVolumeByAccount(accounts: string[], loopers: LooperFlows = {}): Promise<Map<string, number>> {
   const safe = [...new Set(accounts.map(a => a.toLowerCase()).filter(a => ACCOUNT_RE.test(a)))]
   if (!safe.length) return new Map()
   const list = sqlAccountList(safe)
   // Most accounts have no liquidation, and without a leg the sum below has no row: the
   // closes it would fold to value none are not read.
-  if (!await scopeHasLiquidations(list)) return new Map()
+  if (!await scopeHasLiquidations(list, loopers)) return new Map()
   const res = await client.query({
     query: `
       WITH
-        ${liquidationVolumeCtes(list)}
+        ${liquidationVolumeCtes(list, loopers)}
       SELECT account_id, toFloat64(sum(volume_usd)) AS volume_usd
       FROM liquidation_volume_raw
       GROUP BY account_id`,
@@ -11518,15 +11584,16 @@ async function liquidationVolumeByAccount(accounts: string[]): Promise<Map<strin
 // grain of price_data.account_revenue (clickhouse/schema/008_revenue.sql),
 // summed across streams. Same freshness contract as the derived table: the
 // live tail (up to ~2h) surfaces on the /revenue dashboard, not here.
-async function revenueByAccount(accounts: string[]): Promise<Map<string, number>> {
+async function revenueByAccount(accounts: string[], loopers: LooperFlows = {}): Promise<Map<string, number>> {
   const safe = [...new Set(accounts.map(a => a.toLowerCase()).filter(a => ACCOUNT_RE.test(a)))]
   if (!safe.length) return new Map()
   const list = sqlAccountList(safe)
+  const own = looperFlowSql('account', list, 'month', 'month', loopers)
   const res = await client.query({
     query: `
-      SELECT account AS account_id, toFloat64(sum(revenue_usd)) AS volume_usd
+      SELECT ${own.account} AS account_id, toFloat64(sum(revenue_usd)) AS volume_usd
       FROM price_data.account_revenue
-      WHERE account IN (${list})
+      WHERE ${own.rows}
       GROUP BY account_id`,
     format: 'JSONEachRow',
   })
@@ -11539,11 +11606,12 @@ async function revenueByAccount(accounts: string[]): Promise<Map<string, number>
 // market's holders are booked). Null while the account fold's coverage is
 // incomplete: an account the facts never name reads 0 only once every month is
 // published.
-async function userRevenueTotalOf(accounts: string[]): Promise<number | null> {
-  const { complete, byAccount } = await userRevenueNetByAccount(client, accounts)
+async function userRevenueTotalOf(accounts: string[], loopers: LooperFlows): Promise<number | null> {
+  const { complete, byAccount } = await userRevenueNetByAccount(client, accounts, loopers)
   if (!complete) return null
   // Summed exactly over the set, dust snapped once (the tab's total is the same sum).
-  return userRevenueUsdOf(byAccount, accounts)
+  // Every booked account is the set's: a stretch's rows are keyed by the position's contract.
+  return userRevenueUsdOf(byAccount, byAccount.keys())
 }
 
 /**
@@ -11552,9 +11620,9 @@ async function userRevenueTotalOf(accounts: string[]): Promise<number | null> {
  * pool, the Treasury, a sovereign — carries `holderClass` and no figure (null),
  * never a "$0 earned". A failed class read leaves the class out and the figure as is.
  */
-async function userRevenueStatOf(accounts: string[], members: string[]): Promise<{ userRevenueUsd: number | null; holderClass?: HolderClass }> {
+async function userRevenueStatOf(accounts: string[], members: string[], loopers: LooperFlows = {}): Promise<{ userRevenueUsd: number | null; holderClass?: HolderClass }> {
   const [usd, classifier] = await Promise.all([
-    userRevenueTotalOf(accounts),
+    userRevenueTotalOf(accounts, loopers),
     loadHolderClassifier(client).catch(() => null),
   ])
   const holderClass = classifier ? rowHolderClass(members, classifier) : undefined
@@ -11960,17 +12028,18 @@ export function foldRevenueBreakdown(
 // the two sources and why). Same up-to-~2h derived-table freshness as the
 // header stat. ~0.34s cold on the heaviest account (1.5M revenue rows), held
 // for five minutes.
-async function scopedRevenueBreakdown(accounts: string[], cacheKey: string): Promise<RevenueBreakdown> {
-  const safe = [...new Set(accounts.map(a => a.toLowerCase()).filter(a => ACCOUNT_RE.test(a)))]
+async function scopedRevenueBreakdown(owners: string[], cacheKey: string): Promise<RevenueBreakdown> {
+  const { accounts, holdings } = await looperScope(owners)
+  const safe = [...new Set(withEthTwins(accounts).map(a => a.toLowerCase()).filter(a => ACCOUNT_RE.test(a)))]
   if (!safe.length) return { totalUsd: 0, streams: [] }
-  return cached(`explorer:${cacheKey}`, 5 * 60_000, async () => {
+  return cached(`explorer:${cacheKey}:${accountSetFingerprint(safe, holdings)}`, 5 * 60_000, async () => {
     const list = sqlAccountList(safe)
     const [totalsRes, rowsRes] = await Promise.all([
       client.query({
         query: `
           SELECT stream, toFloat64(sum(revenue_usd)) AS usd
           FROM price_data.account_revenue
-          WHERE account IN (${list})
+          WHERE ${looperRowsSql('account', list, 'month', 'month', holdings)}
           GROUP BY stream`,
         format: 'JSONEachRow',
       }),
@@ -11978,7 +12047,7 @@ async function scopedRevenueBreakdown(accounts: string[], cacheKey: string): Pro
         query: `
           SELECT stream, asset_id, toFloat64(sum(amount_usd)) AS usd
           FROM price_data.revenue_events FINAL
-          WHERE account IN (${list}) AND ${PROTOCOL_REVENUE_PREDICATE_SQL}
+          WHERE ${looperRowsSql('account', list, 'toYYYYMM(block_timestamp)', 'month', holdings)} AND ${PROTOCOL_REVENUE_PREDICATE_SQL}
           GROUP BY stream, asset_id
           HAVING usd > 0`,
         format: 'JSONEachRow',
@@ -11995,22 +12064,20 @@ export async function getAddressRevenueBreakdown(addressInput: string): Promise<
   if (!resolved) return null
   // Same account set as the header stat (revenueByAccount via getAddress):
   // the related substrate accounts plus each one's truncated-H160 alias.
-  const accounts = [...resolved.related, ...[...resolved.related].map(evmAccountForm).filter((a): a is string => a != null)]
-  return scopedRevenueBreakdown(accounts, `account-revbd:${resolved.norm.accountId}`)
+  // and the Looper positions held.
+  return scopedRevenueBreakdown([...resolved.related], `account-revbd:${resolved.norm.accountId}`)
 }
 
 export async function getTagRevenueBreakdown(tagId: string): Promise<RevenueBreakdown | null> {
   const members = tagMembers(tagId)
   if (!members) return null
-  const accounts = [...members, ...members.map(evmAccountForm).filter((a): a is string => a != null)]
-  return scopedRevenueBreakdown(accounts, `tag-revbd:${tagId}`)
+  return scopedRevenueBreakdown(members, `tag-revbd:${tagId}`)
 }
 
 export async function getListTagRevenueBreakdown(listId: string, tagId: string, members: string[]): Promise<RevenueBreakdown> {
   const valid = listTagMembers(members)
   if (!valid.length) return { totalUsd: 0, streams: [] }
-  const accounts = [...valid, ...valid.map(evmAccountForm).filter((a): a is string => a != null)]
-  return scopedRevenueBreakdown(accounts, `list-tag-revbd:${listTagScope(listId, tagId, valid)}`)
+  return scopedRevenueBreakdown(valid, `list-tag-revbd:${listTagScope(listId, tagId, valid)}`)
 }
 
 // ─── User Revenue tab ──────────────────────────────────────────────────────────
@@ -12166,7 +12233,9 @@ export function foldUserRevenueBreakdown(
   }
 }
 
-async function scopedUserRevenueBreakdown(accounts: string[], cacheKey: string, range: UserRevenueRange): Promise<UserRevenueBreakdown> {
+async function scopedUserRevenueBreakdown(owners: string[], cacheKey: string, range: UserRevenueRange): Promise<UserRevenueBreakdown> {
+  const scope = await looperScope(owners)
+  const accounts = withEthTwins(scope.accounts)
   const coverage = await accountFoldCoverage(client)
   const days = USER_REVENUE_RANGE_DAYS[range]
   // Day windows end on the day holding the account fold's own cut, so a
@@ -12177,9 +12246,9 @@ async function scopedUserRevenueBreakdown(accounts: string[], cacheKey: string, 
   // publication generation of the months the window reads, so a republished month
   // or an advanced cut is never served from the previous publication for the TTL,
   // and the account set (a related account or twin joining changes the facts read).
-  const key = `explorer:${cacheKey}:${range}:${through}:${publicationGeneration(coverage, fromDay)}:${accountSetFingerprint(accounts)}`
+  const key = `explorer:${cacheKey}:${range}:${through}:${publicationGeneration(coverage, fromDay)}:${accountSetFingerprint(accounts, scope.holdings)}`
   return cached(key, 5 * 60_000, async () => {
-    const detail = await accountUserRevenueDetail(client, accounts, fromDay ?? '1970-01-01', { display: true })
+    const detail = await accountUserRevenueDetail(client, accounts, fromDay ?? '1970-01-01', { display: true, holdings: scope.holdings })
     return foldUserRevenueBreakdown(range, fromDay, coverage, detail.rows, detail.days)
   })
 }
@@ -12189,18 +12258,18 @@ const withEthTwins = (accounts: string[]): string[] => [...accounts, ...accounts
 export async function getAddressUserRevenue(addressInput: string, range: UserRevenueRange): Promise<UserRevenueBreakdown | null> {
   const resolved = await resolveRelatedAccounts(addressInput)
   if (!resolved) return null
-  return scopedUserRevenueBreakdown(withEthTwins([...resolved.related]), `account-urev:${resolved.norm.accountId}`, range)
+  return scopedUserRevenueBreakdown([...resolved.related], `account-urev:${resolved.norm.accountId}`, range)
 }
 
 export async function getTagUserRevenue(tagId: string, range: UserRevenueRange): Promise<UserRevenueBreakdown | null> {
   const members = tagMembers(tagId)
   if (!members) return null
-  return scopedUserRevenueBreakdown(withEthTwins(members), `tag-urev:${tagId}`, range)
+  return scopedUserRevenueBreakdown(members, `tag-urev:${tagId}`, range)
 }
 
 export async function getListTagUserRevenue(listId: string, tagId: string, members: string[], range: UserRevenueRange): Promise<UserRevenueBreakdown> {
   const valid = listTagMembers(members)
-  return scopedUserRevenueBreakdown(withEthTwins(valid), `list-tag-urev:${listTagScope(listId, tagId, valid)}`, range)
+  return scopedUserRevenueBreakdown(valid, `list-tag-urev:${listTagScope(listId, tagId, valid)}`, range)
 }
 
 // ─── Borrow tab: per-market Earned / Interest paid ─────────────────────────────
@@ -13478,6 +13547,14 @@ export interface OnwardLeg {
 const WORMHOLE_CHAIN: unique symbol = Symbol('wormhole chain')
 // unified activity
 export interface LooperRef { id: string; contract: AccountRef }
+/** A Looper position with what it is: absent where its opening call or its logs do not say. */
+export interface LooperPositionRef extends LooperRef {
+  /** The assets it holds and owes. `side`: long or short the one that is no dollar; absent when both or neither is one. */
+  pair?: { collateral: AssetRef; debt: AssetRef; side?: 'long' | 'short' }
+  /** The leverage it was opened to reach. */
+  targetLeverage?: number
+  state?: LooperState
+}
 export interface ActivityRow {
   type: 'transfer' | 'trade' | 'xcm' | 'liquidity' | 'mm' | 'dca' | 'staking' | 'vote' | 'otc' | 'bond' | 'intent' | 'xcswap' | 'juicer' | 'bil'
   blockHeight: number
@@ -19303,9 +19380,136 @@ async function withLooperOwners<T extends ActivityRow>(rows: T[]): Promise<T[]> 
   return rows.map(row => { const act = looperAct(row, positions); return act ? { ...row, ...act } : row })
 }
 /**
+ * An account set's money: its own accounts, those of the Looper positions it has held since
+ * they opened (`accounts` lists both), and the stretch it held each position for
+ * (LooperHolding), which every read of a position that changed hands is limited to. A
+ * position whose contract is in the set itself is read as that account and is no holding,
+ * so a set naming both counts it once.
+ */
+export interface LooperScope { accounts: string[]; holdings: LooperHolding[] }
+export async function looperScope(own: readonly string[]): Promise<LooperScope> {
+  const known = new Set(own.map(a => a.toLowerCase()))
+  const holdings = (await looperHoldings(client, strategyScopeH160s(own))).filter(h => !known.has(h.account))
+  return { accounts: [...own, ...wholeLooperAccounts(holdings)], holdings }
+}
+/** The Looper positions each of some addresses holds now, for a reader that watches loans: each is one of its own. */
+export async function heldLoopersByAddress(addresses: readonly string[]): Promise<Map<string, LooperHolding[]>> {
+  const out = new Map<string, LooperHolding[]>()
+  if (!(await looperPositions(client)).size) return out
+  for (const address of new Set(addresses)) {
+    const account = normalizeAddress(address)?.accountId
+    const held = account ? heldLoopers((await looperScope([account])).holdings) : []
+    if (held.length) out.set(address, held)
+  }
+  return out
+}
+/** What a by-account flow read covers beside its accounts: a set's stretches, and the owners to book them to. */
+interface LooperFlows { holdings?: readonly LooperHolding[]; positions?: ReadonlyMap<string, LooperPosition> }
+/** The rows such a read takes, and the account each counts for. */
+const looperFlowSql = (column: string, list: string, at: string, grain: LooperGrain, loopers: LooperFlows): { rows: string; account: string } => ({
+  rows: looperRowsSql(column, list, at, grain, loopers.holdings),
+  account: loopers.positions ? looperEarlierHolderSql(column, at, grain, positionsOfHoldings(loopers.positions, loopers.holdings)) : column,
+})
+/** The account an owner is displayed and ranked as, for the relations that fold a position into it. */
+const ownerAccountOf = (h160: string): string => resolveDisplayAccountId(h160AccountId(h160)).toLowerCase()
+/**
+ * The one rule by which a table that ranks or lists accounts counts a Looper position's
+ * money: on the row of the account its owner is displayed as, and on no row of the
+ * contract's own. `earlierSql` books a row from before a position passed on to its holder
+ * then (the bare column while none did), `ownerSql` folds what is left on a contract into
+ * the holder now. A statement with an `ownerSql` in it opens with `withSql`, which names the
+ * folded pairs once however often they are used. `keep` names contracts that are listed for
+ * themselves.
+ */
+export interface LooperFold {
+  positions: ReadonlyMap<string, LooperPosition>
+  pairs: [contract: string, owner: string][]
+  earlierSql(column: string, at: string, grain: LooperGrain): string
+  /** The pairs' own terms of a WITH list, '' when there are none. */
+  pairsSql: string
+  /** The same as a whole WITH clause. */
+  withSql: string
+  ownerSql(column: string): string
+  ownerOf(account: string): string
+  /** Every contract some of whose rows count for an account. */
+  contractsOf(account: string): readonly string[]
+  /** The same fold for a statement that reads a few accounts: only the positions some of whose rows count for one. */
+  forAccounts(accounts: readonly string[]): LooperFold
+}
+export async function looperFold(keep: readonly string[] = []): Promise<LooperFold> {
+  return foldOf(await looperPositions(client), new Set(keep))
+}
+function foldOf(positions: ReadonlyMap<string, LooperPosition>, kept: ReadonlySet<string>): LooperFold {
+  const pairs = looperOwnerPairs(positions, ownerAccountOf).filter(([contract]) => !kept.has(contract))
+  const owners = new Map(pairs), pairsSql = pairs.length ? looperPairsSql(pairs) : ''
+  let held: Map<string, string[]> | null = null
+  const contractsOf = (account: string): readonly string[] => {
+    if (!held) {
+      held = new Map()
+      for (const p of positions.values()) {
+        for (const holder of new Set(p.holders.map(h => ownerAccountOf(h.holder)))) {
+          const list = held.get(holder)
+          if (list) list.push(looperAccountId(p.contract)); else held.set(holder, [looperAccountId(p.contract)])
+        }
+      }
+    }
+    return held.get(account) ?? []
+  }
+  return {
+    positions, pairs, pairsSql, withSql: pairsSql && `WITH ${pairsSql}`,
+    earlierSql: (column, at, grain) => looperEarlierHolderSql(column, at, grain, positions, ownerAccountOf),
+    ownerSql: column => (pairs.length ? `transform(${column}, looper_from, looper_to, ${column})` : column),
+    ownerOf: account => owners.get(account) ?? account,
+    contractsOf,
+    forAccounts: accounts => {
+      const named = new Set(accounts.flatMap(contractsOf))
+      return foldOf(new Map([...positions].filter(([contract]) => named.has(looperAccountId(contract)))), kept)
+    },
+  }
+}
+/** MM_ETH_FORM_SQL of a known id: the money-market holder key of an account. */
+const ethFormOf = (id: string): string => (/^0x45544800[0-9a-f]{40}0{16}$/.test(id) ? id : `0x45544800${id.slice(2, 42)}0000000000000000`)
+// Money held to its currency's worth, or earning on it: borrowing one against another loops a
+// yield and bets on no price.
+const DOLLAR_LIKE = /USD|EUR|HOLLAR|DAI|PRIME|BIL/
+/** The two assets of a position, and which way it bets: on the one of them that is no dollar. */
+export function looperPair(collateral: AssetRef, debt: AssetRef): NonNullable<LooperPositionRef['pair']> {
+  const held = DOLLAR_LIKE.test(collateral.symbol), owed = DOLLAR_LIKE.test(debt.symbol)
+  return { collateral, debt, ...(held === owed ? {} : { side: held ? 'short' as const : 'long' as const }) }
+}
+/** Held Looper positions as their cards state them. What a position is doing is read beside its figures and fails apart from them. */
+async function looperPositionRefs(held: readonly Pick<LooperHolding, 'id' | 'contract'>[]): Promise<LooperPositionRef[]> {
+  if (!held.length) return []
+  const contracts = held.map(h => h.contract)
+  const unread = (what: string) => (error: Error) => { console.warn(`[explorer] looper ${what} unavailable`, error.message); return new Map() }
+  const [terms, states] = await Promise.all([looperTerms(client, contracts).catch(unread('terms')), looperStates(client, contracts).catch(unread('states'))])
+  return held.map(h => {
+    const opened = terms.get(h.contract), state = states.get(h.contract)
+    const collateralId = opened ? assetIdFromMmAddress(opened.collateral) : null
+    return {
+      id: h.id, contract: accountRef(looperAccountId(h.contract)),
+      ...(opened && collateralId != null ? { pair: looperPair(assetDescriptor(collateralId), assetDescriptor(opened.debtAssetId)) } : {}),
+      ...(opened ? { targetLeverage: opened.leverage } : {}),
+      ...(state ? { state } : {}),
+    }
+  })
+}
+/** The markets of the Looper positions a set holds now, each with its own reserves and health factor. */
+async function looperMoneyMarkets(held: readonly LooperHolding[]): Promise<MoneyMarketPosition[]> {
+  if (!held.length) return []
+  const [prices, refs] = await Promise.all([ensureAccountValuePrices(), looperPositionRefs(held)])
+  const perPosition = await Promise.all(held.map(async (h, i) => {
+    const [positions, reserves, unstated] = await Promise.all([getMoneyMarketPositions(h.contract), getMoneyMarketReserves(h.contract), getMoneyMarketUnstatedReserves(h.contract)])
+    return memberMoneyMarket(h.account, positions, reserves, unstated, prices).map(p => ({ ...p, looper: refs[i] }))
+  }))
+  // The biggest position leads.
+  return perPosition.sort((x, y) => mmPositionValueUsd(y) - mmPositionValueUsd(x)).flat()
+}
+
+/**
  * An account set and the Looper positions it owns now: whose activity its feed lists. A
  * position's acts carry its owner's name, so the owner's own feed holds them; the
- * account's balances, extrinsics and events stay the account's own.
+ * account's extrinsics and events stay the account's own.
  */
 async function withOwnedLoopers(accounts: string[]): Promise<string[]> {
   const positions = await looperPositions(client)
@@ -22949,7 +23153,7 @@ function activityReadFailure(error: unknown): Error {
 export interface SettleBudget { leftMs: number }
 // `ownedPositions: false` leaves out the acts of the Looper positions the accounts own
 // (withOwnedLoopers): a position takes a dozen steps in a minute, which a page groups by
-// eye and a notification would send one by one.
+// eye and an account-activity notification would send one by one.
 export interface ActivityPageOptions { ownedPositions?: boolean; revenue?: boolean; forwardOnly?: boolean; finalizedOnly?: boolean; settle?: SettleBudget; onUnfinished?: (wholeTo: number) => void }
 
 // The part of a page's cache key the options decide. Every option that changes what
@@ -28116,13 +28320,27 @@ async function historySupplies(
 // portfolioSeriesExHdx. The current value
 // (portfolioUsd) carries rewards too, so the pinned last point and the history
 // behind it measure the same thing.
-async function getAccountHistory(accounts: string[], window?: { fromBlock: number; toBlock: number }): Promise<{ portfolioSeries: number[]; portfolioSeriesExHdx: number[]; portfolioDates: string[]; portfolioBlocks: number[]; balanceHistory: AssetBalanceHistory[] }> {
-  if (sqlAccountList(accounts) === "''") return { portfolioSeries: [], portfolioSeriesExHdx: [], portfolioDates: [], portfolioBlocks: [], balanceHistory: [] }
+//
+// A Looper position's balances and lending are the owner's for the buckets that end while
+// they held it: its rows are read whole, carried forward like any account's, and added only
+// there. Its LP, farm and incentive principal joins where the set held it throughout. The
+// grid is the owner's own.
+async function getAccountHistory(owners: string[], window?: { fromBlock: number; toBlock: number }, holdings: readonly LooperHolding[] = []): Promise<{ portfolioSeries: number[]; portfolioSeriesExHdx: number[]; portfolioDates: string[]; portfolioBlocks: number[]; balanceHistory: AssetBalanceHistory[] }> {
+  if (sqlAccountList(owners) === "''") return { portfolioSeries: [], portfolioSeriesExHdx: [], portfolioDates: [], portfolioBlocks: [], balanceHistory: [] }
   const prices = await ensurePrices()
-  const grid = await accountBucketing(accounts, window)
+  const first = holdings.reduce<LooperHolding | null>((a, h) => (!a || h.from < a.from ? h : a), null)
+  const grid = await accountBucketing(owners, window, first ? { fallbackStart: async () => ({ minb: first.from, mint: first.fromTime }) } : {})
   if (!grid) return { portfolioSeries: [], portfolioSeriesExHdx: [], portfolioDates: [], portfolioBlocks: [], balanceHistory: [] }
-  const { list, rng, clock, bk, whole } = grid
+  const { rng, clock, bk, whole } = grid
   const N = bk.N
+  const accounts = [...owners, ...wholeLooperAccounts(holdings)]
+  const parts = partLooperHoldings(holdings)
+  const list = sqlAccountList([...accounts, ...new Set(parts.map(h => h.account))])
+  // Whether a series' holder (an account id, or the H160 in it) is the set's at a bucket's end.
+  const heldAt = (holder: string): ((b: number) => boolean) => {
+    const stretches = parts.filter(h => holder.includes(h.contract.slice(2)))
+    return stretches.length ? b => stretches.some(h => looperHeldAt(h, bk.endHeight(b))) : () => true
+  }
   // A bucket is dated by its END — the value it carries is the balance as at that
   // instant — and the last bucket closes at the range end rather than past it.
   const tsAt = (b: number) => formatUtcSeconds(bk.endSec(b))
@@ -28130,7 +28348,8 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   const bucketOfTs = (tsExpr: string) => bk.ofTs(tsExpr)
   // Money-market identities, and the ONE scaled read the balance tabs and the
   // settled incentives share (loadHistoryScaledRead).
-  const historyH160s = moneyMarketIdentities(accounts).h160s
+  const wholeH160s = moneyMarketIdentities(accounts).h160s
+  const historyH160s = [...new Set([...wholeH160s, ...parts.map(h => h.contract)])].sort()
 
   // Bucket per (account, asset): for a multi-account tag each account's balance
   // must be forward-filled INDEPENDENTLY and only THEN summed per bucket. A single
@@ -28157,7 +28376,7 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   // The accounts' settled money-market incentives per bucket (mmIncentiveHistory),
   // folded into both curves beside the farm rewards.
   const incentiveReads = ahead(Promise.all([scaledReads, loadMmReserveMap(client)]).then(([scaledRead, map]) =>
-    loadMmIncentiveHistory(client, historyH160s, bk, map.reserves,
+    loadMmIncentiveHistory(client, wholeH160s, bk, map.reserves,
       scaledRead ? { scaled: incentiveScaledSeries(scaledRead, bk), scaledAnchorBlock: scaledRead.anchorBlock } : {})))
   // Historical concentrated-liquidity principal, folded per bucket before the price
   // query so both sides of every pair — a since-closed position's included — are priced.
@@ -28169,7 +28388,7 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
   const erc20Reads = ahead((async () => {
     const walletAssets = await ensureErc20WalletAssets()
     const h160For = new Map<string, string>()
-    for (const a of accounts) {
+    for (const a of [...accounts, ...parts.map(h => h.account)]) {
       const h160 = historyH160(a)
       if (h160) h160For.set(h160, a)
     }
@@ -28376,9 +28595,13 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
       // the balance it is, in no bucket's value — the current-value twin is
       // AddressBalance.uncounted, and the live-pinned last point agrees with it.
       const valued = !accountId.includes('#mm:') && !isUncountedHolding(accountId, Number(id))
+      const held = heldAt(accountId)
       let lastBal = 0
       for (let b = 0; b <= N; b++) {
-        if (balMap.has(b)) { lastBal = Number(balMap.get(b)) / 10 ** a.decimals; observedBucket[b] = true }
+        if (balMap.has(b)) lastBal = Number(balMap.get(b)) / 10 ** a.decimals
+        // A position passed on leaves the balance: a bucket on either side of it is a point.
+        if (held(b) ? balMap.has(b) || !held(b - 1) : b > 0 && held(b - 1)) observedBucket[b] = true
+        if (!held(b)) continue
         combined[b] += lastBal
         if (valued) portfolioCombined[b] += lastBal
       }
@@ -28440,8 +28663,9 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
       const directRaw = new Array<bigint>(N + 1).fill(0n)
       for (const [accountId, balMap] of balByAcctAsset.get(String(lp)) ?? new Map<string, Map<number, string>>()) {
         if (accountId.includes('#mm:')) continue
+        const held = heldAt(accountId)
         let last = 0n
-        for (let b = 0; b <= N; b++) { const v = balMap.get(b); if (v !== undefined) last = BigInt(v); directRaw[b] += last }
+        for (let b = 0; b <= N; b++) { const v = balMap.get(b); if (v !== undefined) last = BigInt(v); if (held(b)) directRaw[b] += last }
       }
       directSharesByLp.set(lp, directRaw)
     }
@@ -28481,11 +28705,12 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
       const byBucket = mmByPosition.get(key) ?? new Map<number, { collat: number; debt: number }>()
       const carry = carryByPosition.get(key)
       const pool = carry?.pool ?? key.slice(key.lastIndexOf(':') + 1)
+      const held = heldAt(key)
       let lastCollat = carry?.collat ?? 0, lastDebt = carry?.debt ?? 0
       for (let b = 0; b <= N; b++) {
         const v = byBucket.get(b)
         if (v) { lastCollat = v.collat; lastDebt = v.debt }
-        mmNet[b] += (countedPools.has(pool) ? lastCollat : 0) - lastDebt
+        if (held(b)) mmNet[b] += (countedPools.has(pool) ? lastCollat : 0) - lastDebt
       }
     }
     // Money lent out that is not used as collateral is in no pool total; see
@@ -28503,7 +28728,9 @@ async function getAccountHistory(accounts: string[], window?: { fromBlock: numbe
     }
     const supplies = await historySupplies(balByAcctAsset, historyH160s, bk, (id, b) => bucketPriceWithLeadingFill(pxByAsset.get(id) ?? new Map(), b, earliestBucketPrice))
     uncollateralisedValue(supplies, collateralUsd, N).forEach((usd, i) => {
+      const held = heldAt(supplies[i].position)
       for (let b = 0; b <= N; b++) {
+        if (!held(b)) continue
         portfolio[b] += usd[b]
         if (Number(supplies[i].assetId) !== HDX_ASSET_ID) portfolioExHdx[b] += usd[b]
       }
@@ -28718,8 +28945,10 @@ const ACCOUNT_HISTORY_TTL_MS = 30 * 60_000
 // The account set is part of the key, not just the scope: the directory sparkline
 // covers a row's members without their module/sovereign forms while the detail page
 // covers every related account, and the two must never be served each other's series.
-function accountSetFingerprint(accounts: string[]): string {
-  return createHash('sha1').update([...accounts].map(a => a.toLowerCase()).sort().join(',')).digest('hex').slice(0, 12)
+// So are the stretches the set held a Looper position for.
+function accountSetFingerprint(accounts: string[], holdings: readonly LooperHolding[] = []): string {
+  const set = [...accounts].map(a => a.toLowerCase()).sort().join(',')
+  return createHash('sha1').update(holdings.length ? `${set}|${looperHoldingsKey(holdings)}` : set).digest('hex').slice(0, 12)
 }
 
 /**
@@ -28748,12 +28977,13 @@ export async function windowedHistoryTtlMs(toBlock: number): Promise<number> {
  * (windowedHistoryTtlMs).
  */
 async function getAccountHistoryWindowed(accounts: string[], scopeKey: string, fromBlock: number, toBlock: number): Promise<Awaited<ReturnType<typeof getAccountHistory>>> {
-  const key = `explorer:account-history:${scopeKey}:w:${fromBlock}-${toBlock}:${accountSetFingerprint(accounts)}`
-  return cached(key, await windowedHistoryTtlMs(toBlock), () => withReadsCapped(ACCOUNT_PAGE_READS, () => getAccountHistory(accounts, { fromBlock, toBlock })))
+  const { holdings } = await looperScope(accounts)
+  const key = `explorer:account-history:${scopeKey}:w:${fromBlock}-${toBlock}:${accountSetFingerprint(accounts, holdings)}`
+  return cached(key, await windowedHistoryTtlMs(toBlock), () => withReadsCapped(ACCOUNT_PAGE_READS, () => getAccountHistory(accounts, { fromBlock, toBlock }, holdings)))
 }
 
-const accountHistorySharedKey = (accounts: string[], scopeKey: string): string =>
-  `explorer:account-history:${scopeKey}:${accountSetFingerprint(accounts)}`
+const accountHistorySharedKey = (accounts: string[], scopeKey: string, holdings: readonly LooperHolding[]): string =>
+  `explorer:account-history:${scopeKey}:${accountSetFingerprint(accounts, holdings)}`
 
 // Each entry lives ACCOUNT_HISTORY_TTL_MS plus up to half again, drawn per entry.
 // A directory prewarm fills a whole page's rows within seconds; on one fixed TTL
@@ -28765,8 +28995,9 @@ export function jitteredAccountHistoryTtlMs(random: () => number = Math.random):
   return Math.round(ACCOUNT_HISTORY_TTL_MS * (1 + ACCOUNT_HISTORY_TTL_JITTER * random()))
 }
 
-function getAccountHistoryShared(accounts: string[], scopeKey: string): Promise<Awaited<ReturnType<typeof getAccountHistory>>> {
-  return cached(accountHistorySharedKey(accounts, scopeKey), jitteredAccountHistoryTtlMs(), () => withReadsCapped(ACCOUNT_PAGE_READS, () => getAccountHistory(accounts)))
+async function getAccountHistoryShared(accounts: string[], scopeKey: string): Promise<Awaited<ReturnType<typeof getAccountHistory>>> {
+  const { holdings } = await looperScope(accounts)
+  return cached(accountHistorySharedKey(accounts, scopeKey, holdings), jitteredAccountHistoryTtlMs(), () => withReadsCapped(ACCOUNT_PAGE_READS, () => getAccountHistory(accounts, undefined, holdings)))
 }
 
 // Per-asset analogue of downsampleDaily: one balance point per calendar day (the
@@ -29347,7 +29578,8 @@ function accountMoneyMarketArm(evmList: string, eventNames: readonly string[], b
 // account forms, module-account exclusion, event names, configured pools and staking
 // plumbing exclusion as accountMoneyMarketArm), so a market offered here has rows
 // and one left out has none. Account-first: the twin is keyed (account_id, …).
-export async function mmActivityMarketKeys(accounts: string[]): Promise<string[]> {
+export async function mmActivityMarketKeys(owners: string[]): Promise<string[]> {
+  const accounts = await withOwnedLoopers(owners)
   const forms = [...new Set(accounts.map(evmAccountForm).filter((form): form is string => !!form))]
     .filter(form => !isModuleAcct(accountRef(form)))
   if (!forms.length) return []
@@ -33759,10 +33991,14 @@ async function activityPriceIds(list: string): Promise<string> {
 // account) valued via the ASOF hourly-close join the value filters use, plus
 // one LiquidationCall read of the MM read model — liquidations are EVM-side
 // and never hit the substrate event index.
-async function getAccountValueEvents(accounts: string[], cacheKey: string, from?: string, to?: string, limit = VALUE_EVENT_DEFAULT_LIMIT, historyAccounts: string[] = accounts): Promise<ValueEvent[]> {
+//
+// The acts of a Looper position the set has held since it opened are the set's. One that
+// changed hands is in the series for the stretch it was held and marks no event here.
+async function getAccountValueEvents(owners: string[], cacheKey: string, from?: string, to?: string, limit = VALUE_EVENT_DEFAULT_LIMIT, historyAccounts: string[] = owners): Promise<ValueEvent[]> {
+  const { accounts, holdings } = await looperScope(owners)
   const list = sqlAccountList(accounts)
   if (list === "''") return []
-  return cached(`explorer:value-events:${cacheKey}:${from ?? ''}:${to ?? ''}:${limit}`, 600_000, async () => {
+  return cached(`explorer:value-events:${cacheKey}:${from ?? ''}:${to ?? ''}:${limit}:${accountSetFingerprint(accounts, holdings)}`, 600_000, async () => {
     const bound = timeWindow(from, to) ?? '1'
     // The value series the chart draws (cache shared with getAddressHistory/
     // getTag): its biggest deltas are the jumps that must end up annotated. It
@@ -36706,12 +36942,12 @@ async function loadAccountDirectorySnapshot(
 // positions out; `-r8` leaves the Bonds pot out too (a custody account); `-r9` values a
 // bond by the bond rule (bonds.ts: an open sale's price, then accreting to face); `-r10`
 // leaves the currency reserve out (a custody account: its reserved tokens are their
-// owners' receipts). Part
+// owners' receipts); `-r11` states a Looper position on its owner's row. Part
 // of every page and tag-detail key, so a payload persisted under an earlier value
 // definition is never served as this one.
 function accountDirectoryModelVersion(): string {
-  if (omnipoolAccountClaimsReady && moneyMarketAccountValuesReady) return 'v3-r10'
-  return omnipoolAccountClaimsReady ? 'v2-r10' : 'v1-r10'
+  if (omnipoolAccountClaimsReady && moneyMarketAccountValuesReady) return 'v3-r11'
+  return omnipoolAccountClaimsReady ? 'v2-r11' : 'v1-r11'
 }
 
 // The snapshot's counted collateral for one (account, pool) group, base-8 USD:
@@ -37404,6 +37640,14 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     }
     const prices = await ensureAccountValuePrices()
     const { idsSql, unitsSql } = priceTransformArrays(prices)
+    // A Looper position's money ranks on its owner's row and nowhere else: its contract is
+    // folded into the account the owner displays as, on the balance side (`bind`), on the
+    // money-market side (keyed by ETH form) and in every flow, where an earlier holder's
+    // rows stay that holder's. A member page that lists the contract itself keeps its row.
+    const loopers = await looperFold(members)
+    const looperWithSql = loopers.pairs.length ? `${loopers.pairsSql}, [${loopers.pairs.map(([, owner]) => `'${ethFormOf(owner)}'`).join(',')}] AS looper_holder,
+            ` : ''
+    const mmHolderSql = (column: string): string => (loopers.pairs.length ? `transform(${column}, looper_from, looper_holder, ${column})` : column)
     const orderBy = ACCOUNT_SORT_SQL[sort] ?? ACCOUNT_SORT_SQL.value
     const includeActivitySort = sort === 'activity'
     // A joint build serves several sorts, the two with a source of their own included.
@@ -37489,7 +37733,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     const activityCompleteSelect = `if(${foldTotal} > 0, ${foldComplete}, ifNull(act.complete, 0))`
     const volumeCte = includeVolumeSort ? `,
             trade_volume_raw AS (
-              SELECT account AS account_id, toFloat64(sum(${accountVolumeSource().col})) AS volume_usd
+              SELECT ${loopers.earlierSql('account', 'block_height', 'block')} AS account_id, toFloat64(sum(${accountVolumeSource().col})) AS volume_usd
               FROM ${accountVolumeSource().table}
               WHERE match(account, '^0x[0-9a-f]{64}$')
               GROUP BY account_id
@@ -37510,7 +37754,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     const volumeJoin = includeVolumeSort ? 'LEFT JOIN trade_volume tv ON tv.gkey = g.gkey' : ''
     const volumeSelect = includeVolumeSort ? 'ifNull(tv.volume_usd, 0.)' : '0.'
     const liquidationCte = includeLiquidationSort ? `,
-            ${liquidationVolumeCtes()},
+            ${liquidationVolumeCtes('', { positions: loopers.positions })},
             liquidation_volume AS (
               SELECT ${gkeySql('v.account_id')} AS gkey, sum(v.volume_usd) AS volume_usd
               FROM (
@@ -37530,7 +37774,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     // the SAME gkey/fold rules, EVM twins folded through the bind map.
     const revenueCte = includeRevenueSort ? `,
             account_revenue_raw AS (
-              SELECT account AS account_id, toFloat64(sum(revenue_usd)) AS volume_usd
+              SELECT ${loopers.earlierSql('account', 'month', 'month')} AS account_id, toFloat64(sum(revenue_usd)) AS volume_usd
               FROM price_data.account_revenue
               WHERE match(account, '^0x[0-9a-f]{64}$')
               GROUP BY account_id
@@ -37559,9 +37803,9 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
     // The twin → owner relation is computed inside the statement (userRevenueOwnerKeySql), never bound as parameters.
     const userRevenueCte = includeUserRevenueSort && userRevenuePublished ? `,
             user_revenue_raw AS (
-              SELECT ${userRevenueOwnerKeySql('fact_account')} AS account_id, sum(usd) AS volume_usd
+              SELECT ${userRevenueOwnerKeySql(loopers.ownerSql('fact_account'))} AS account_id, sum(usd) AS volume_usd
               FROM (
-                SELECT account AS fact_account, toFloat64(sum(amount_usd)) AS usd
+                SELECT ${loopers.earlierSql('account', 'day', 'day')} AS fact_account, toFloat64(sum(amount_usd)) AS usd
                 FROM price_data.account_user_revenue_daily
                 WHERE holder_class = 'user' AND stream != '' AND match(account, '^0x[0-9a-f]{64}$')
                 GROUP BY fact_account
@@ -37634,7 +37878,7 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
               HAVING usd != 0
             ),
             mmr_acct AS (
-              SELECT i.account_id AS account_id,
+              SELECT ${mmHolderSql('i.account_id')} AS account_id,
                 sum(toFloat64(i.counted_raw) * transform(toString(i.reward_asset_id), ${idsSql}, ${unitsSql}, 0.)) AS usd
               FROM (${mmCountedIncentiveRowsSql(currentMmIncentiveGenerationSql())}) i
               GROUP BY account_id
@@ -37694,13 +37938,13 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
       const pageKeysFilterSql = mode === 'keys' ? `WHERE ${gkeySql('latest.account_id')} IN {pageKeys:Array(String)}` : ''
       const text = `
           WITH
-            ${viewerFoldWithSql(viewerFold)}tags AS (SELECT account_id, any(label_id) AS lid, any(label_name) AS lname, any(color) AS c, any(icon) AS ic
+            ${viewerFoldWithSql(viewerFold)}${looperWithSql}tags AS (SELECT account_id, any(label_id) AS lid, any(label_name) AS lname, any(color) AS c, any(icon) AS ic
                        FROM price_data.account_tags FINAL WHERE deleted = 0 GROUP BY account_id),
             -- H160 → bound substrate owner (EVMAccounts.Bound; the bound H160 is
             -- the owner's first 20 bytes, so the ETH-prefixed row is the same
             -- entity's EVM-side pot).
             bind AS (
-              ${bindCteSql()}
+              ${bindCteSql(loopers.pairs.length > 0)}
             )
             ${lpClaimsCte},
             latest AS (
@@ -37745,13 +37989,15 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
             -- re-aggregated every balance state (~760k rows) on each cold build.
             mm_acct AS (
               SELECT
-                lower(m.account_id) AS holder,
+                ${mmHolderSql('lower(m.account_id)')} AS holder,
                 sumIf(toFloat64(m.col), m.pool_address = '${CORE_MM_MARKET.poolProxy}') AS col,
                 sumIf(toFloat64(m.debt), m.pool_address = '${CORE_MM_MARKET.poolProxy}') AS debt,
                 sumIf(toFloat64(m.risk_debt), m.pool_address = '${CORE_MM_MARKET.poolProxy}') AS risk_debt,
                 countIf(m.pool_address = '${CORE_MM_MARKET.poolProxy}' AND toFloat64(m.risk_debt) > 0) AS hf_n,
                 minIf(toFloat64(m.risk_col) * toFloat64(m.liqthr) / 10000. / toFloat64(m.risk_debt),
-                  m.pool_address = '${CORE_MM_MARKET.poolProxy}' AND toFloat64(m.risk_debt) > 0) AS worst_hf,
+                  m.pool_address = '${CORE_MM_MARKET.poolProxy}' AND toFloat64(m.risk_debt) > 0) AS worst_hf,${loopers.pairs.length ? `
+                argMinIf(lower(m.account_id), toFloat64(m.risk_col) * toFloat64(m.liqthr) / 10000. / toFloat64(m.risk_debt),
+                  m.pool_address = '${CORE_MM_MARKET.poolProxy}' AND toFloat64(m.risk_debt) > 0) AS worst_holder,` : ''}
                 sum(if(m.pool_address IN (${countedMmPoolsSql()}), toFloat64(m.col), 0.)) - sum(toFloat64(m.debt)) AS value_delta,
                 countIf(m.pool_address IN (${supplementalMmPoolsSql()})) AS supplemental_positions,
                 sumIf(toFloat64(m.debt), m.pool_address IN (${supplementalMmPoolsSql()})) AS supplemental_debt,
@@ -37812,7 +38058,8 @@ async function accountsPage(offset: number, limit: number, sort: AccountSort, re
                 arraySum(x -> tupleElement(x, 6), mm_parts) AS mmg_supplemental_positions,
                 arraySum(x -> tupleElement(x, 7), mm_parts) AS mmg_supplemental_debt,
                 minIf(mma.worst_hf, mma.hf_n > 0) AS mmg_worst_hf,
-                argMinIf(latest.account_id, mma.worst_hf, mma.hf_n > 0) AS mmg_worst_acct,
+                -- The worst position itself: a Looper position is its contract's, whoever owns it.
+                argMinIf(${loopers.pairs.length ? `if(transform(mma.worst_holder, looper_from, looper_to, '') != '', mma.worst_holder, latest.account_id)` : 'latest.account_id'}, mma.worst_hf, mma.hf_n > 0) AS mmg_worst_acct,
                 minIf(mma.supplemental_worst_hf, mma.supplemental_hf_n > 0) AS mmg_supplemental_worst_hf
               FROM latest LEFT JOIN tags t ON t.account_id = latest.account_id
               LEFT JOIN lm_acct lm ON lm.account_id = latest.account_id
@@ -38235,6 +38482,19 @@ function rowMemberAccounts(r: { label_id: string; sample: string; gkey?: string 
 // EVM twins, i.e. exactly the relatedAccountIds the detail page feeds
 // getAccountHistory. Pallet/sovereign members (modl/sibl/para) are kept — see
 // enrichAccountSparklines for why.
+interface DirectoryRowSet {
+  /** The row's own accounts, as getAccountHistory is asked for them (it adds the positions itself). */
+  accounts: string[]
+  holdings: LooperHolding[]
+  /** Whose current holdings the row shows: the accounts and the positions held now. */
+  holders: string[]
+}
+async function directoryRowSets(raw: { label_id: string; sample: string; gkey?: string }[], foldMembersByKey: Map<string, string[]> | null): Promise<DirectoryRowSet[]> {
+  return Promise.all(directoryRowAccounts(raw, foldMembersByKey).map(async accounts => {
+    const { holdings } = await looperScope(accounts)
+    return { accounts, holdings, holders: [...accounts, ...heldLoopers(holdings).map(h => h.account)] }
+  }))
+}
 function directoryRowAccounts(raw: { label_id: string; sample: string; gkey?: string }[], foldMembersByKey: Map<string, string[]> | null): string[][] {
   return raw.map(r => {
     const members = rowMemberAccounts(r, foldMembersByKey)
@@ -38301,7 +38561,7 @@ export interface StoredDirectoryRow {
 
 export interface DirectoryRowStore {
   keys: (string | null)[]      // per page row: its store key, null when never stored
-  accounts: string[][]
+  sets: DirectoryRowSet[]
   fps: string[]
   stored: Map<string, StoredDirectoryRow>
   write: boolean
@@ -38344,10 +38604,10 @@ async function openDirectoryRowStore(
   foldMembersByKey: Map<string, string[]> | null,
   write: boolean,
 ): Promise<DirectoryRowStore> {
-  const accounts = directoryRowAccounts(raw, foldMembersByKey)
+  const sets = await directoryRowSets(raw, foldMembersByKey)
   const keys = raw.map((r, i) => {
     const scope = directoryRowScope(r, foldMembersByKey)
-    return scope.storable && accounts[i].length ? scope.scopeKey : null
+    return scope.storable && sets[i].accounts.length ? scope.scopeKey : null
   })
   const [stored, priceHead] = await Promise.all([
     loadDirectoryRows([...new Set(keys.filter((k): k is string => k != null))]).catch(error => {
@@ -38356,7 +38616,7 @@ async function openDirectoryRowStore(
     }),
     write ? accountValuePriceState().then(s => s.head, () => 0) : Promise.resolve(0),
   ])
-  return { keys, accounts, fps: accounts.map(accountSetFingerprint), stored, write, priceHead, spark: new Map(), top: new Map() }
+  return { keys, sets, fps: sets.map(x => accountSetFingerprint(x.accounts, x.holdings)), stored, write, priceHead, spark: new Map(), top: new Map() }
 }
 
 // The stored row for page row `i`, when it covers the same account set.
@@ -38497,8 +38757,8 @@ async function enrichTopAssets(
   store: DirectoryRowStore | null = null,
 ): Promise<void> {
   // Account set per row (tag → members, else the single sample) plus each account's
-  // ETH-prefixed twin, where its EVM-side wallet balances live.
-  const rowAccounts: string[][] = store?.accounts ?? directoryRowAccounts(raw, foldMembersByKey)
+  // ETH-prefixed twin, where its EVM-side wallet balances live, and the Looper positions held.
+  const rowAccounts: string[][] = (store?.sets ?? await directoryRowSets(raw, foldMembersByKey)).map(x => x.holders)
   // The same derivation the detail page uses: an EVM-form account id carries its
   // H160 after the 0x45544800 prefix, so truncating the id's first 20 bytes would
   // produce a holder that matches nothing and drop the row's supplied collateral.
@@ -38674,7 +38934,12 @@ async function enrichAccountRows(
   // sovereign ones too (the Treasury's pots trade, a foreign treasury's sovereign is a
   // `user`), and their twins: the set the account and tag pages sum
   // (tradingVolumeAccountSet) and the sorts rank by.
-  const rowFlowAccounts: string[][] = rowMembers.map(tradingVolumeAccountSet)
+  // The Looper positions a row's accounts own count on that row: one that changed hands is
+  // read by its contract and booked per holder (looperEarlierHolderSql).
+  const scopes = await Promise.all(rowMembers.map(looperScope))
+  const rowLoopers = scopes.map(x => heldLoopers(x.holdings).map(h => h.account))
+  const rowFlowAccounts: string[][] = rowMembers.map((members, i) => tradingVolumeAccountSet([...members, ...rowLoopers[i]]))
+  const loopers: LooperFlows = { holdings: scopes.flatMap(x => x.holdings), positions: await looperPositions(client) }
   const flowAccounts = [...new Set(rowFlowAccounts.flat())]
 
   if (!flowAccounts.length) return
@@ -38684,10 +38949,10 @@ async function enrichAccountRows(
   const optionalSource = <T,>(label: string, read: Promise<T>, fallback: T): Promise<T> =>
     read.catch(error => { console.warn(`[accounts] ${label} enrichment unavailable:`, error instanceof Error ? error.message : error); return fallback })
   const [volumeByAccount, liquidationByAccount, revenueByAccountAll, userRevenueAll, userRevenueOwners, holderClasses] = await Promise.all([
-    optionalSource('trading volume', tradingVolumeByAccount(flowAccounts), new Map<string, number>()),
-    optionalSource('liquidation volume', liquidationVolumeByAccount(flowAccounts), new Map<string, number>()),
-    optionalSource('revenue', revenueByAccount(flowAccounts), new Map<string, number>()),
-    optionalSource('user revenue', userRevenueNetByAccount(client, flowAccounts), { complete: false, byAccount: new Map<string, bigint>() }),
+    optionalSource('trading volume', tradingVolumeByAccount(flowAccounts, loopers), new Map<string, number>()),
+    optionalSource('liquidation volume', liquidationVolumeByAccount(flowAccounts, loopers), new Map<string, number>()),
+    optionalSource('revenue', revenueByAccount(flowAccounts, loopers), new Map<string, number>()),
+    optionalSource('user revenue', userRevenueNetByAccount(client, flowAccounts, loopers), { complete: false, byAccount: new Map<string, bigint>() }),
     optionalSource('user revenue identities', userRevenueTwinOwners(client), new Map<string, string>()),
     // Without it a row simply carries no class and renders as before.
     optionalSource('holder class', loadHolderClassifier(client), null),
@@ -38710,7 +38975,7 @@ async function enrichAccountRows(
     const holderClass = holderClasses ? rowHolderClass(rowMembers[i], holderClasses) : undefined
     if (holderClass) row.holderClass = holderClass
     row.userRevenueUsd = userRevenueAll.complete && (holderClass == null || holderClass === 'user')
-      ? userRevenueUsdOf(userRevenueAll.byAccount, userRevenueRowAccounts(rowMembers[i], userRevenueOwners))
+      ? userRevenueUsdOf(userRevenueAll.byAccount, [...userRevenueRowAccounts(rowMembers[i], userRevenueOwners), ...rowLoopers[i]])
       : null
   })
 }
@@ -39065,7 +39330,7 @@ async function enrichAccountSparklines(
   // the sparkline disagree with the Value column beside it, which sums every member —
   // Treasury, Omnipool, HOLLAR Stability Module, Liquidity Mining, Parachain Sovereign,
   // Staking Pot and Pallet Pots would each show a value with no series at all.
-  const rowAccounts: string[][] = store?.accounts ?? directoryRowAccounts(raw, foldMembersByKey)
+  const rowSets = store?.sets ?? await directoryRowSets(raw, foldMembersByKey)
   // One grid for the whole page, so every row resamples onto the same weeks.
   const now = new Date()
   // Each row is an independent multi-query getAccountHistory; bound the fan-out the
@@ -39075,7 +39340,7 @@ async function enrichAccountSparklines(
   const worker = async (): Promise<void> => {
     while (next < rows.length) {
       const i = next++
-      const accounts = rowAccounts[i]
+      const { accounts, holdings } = rowSets[i]
       if (!accounts.length) continue   // no usable account set → the wallet-only fallback
       try {
         const { scopeKey } = directoryRowScope(raw[i], foldMembersByKey)
@@ -39085,7 +39350,7 @@ async function enrichAccountSparklines(
         // reconstructs, and a deferred one (a cold page build) serves the stored
         // series or nothing — never the wallet-only stand-in — marked pending, while
         // the background lane reconstructs it and the page is rebuilt.
-        let history: Awaited<ReturnType<typeof getAccountHistory>> | undefined = peekCached(accountHistorySharedKey(accounts, scopeKey))
+        let history: Awaited<ReturnType<typeof getAccountHistory>> | undefined = peekCached(accountHistorySharedKey(accounts, scopeKey, holdings))
         // A stored series that cannot be placed on today's grid counts as absent.
         const held = history ? undefined : storedDirectoryRow(store, i)
         const fromStore = held ? storedDirectorySparkline(held.sparkline, held.sparkFrom, usdTotal, now) : undefined
@@ -39099,7 +39364,7 @@ async function enrichAccountSparklines(
         if ((plan === 'stale' || plan === 'none') && deferred) {
           if (plan === 'none') walletOnly.delete(i)
           markRowPending(rows[i], 'sparkline')
-          deferRowFill(directoryRowFills, deferred, accountHistorySharedKey(accounts, scopeKey), () => getAccountHistoryShared(accounts, scopeKey))
+          deferRowFill(directoryRowFills, deferred, accountHistorySharedKey(accounts, scopeKey, holdings), () => getAccountHistoryShared(accounts, scopeKey))
           continue
         }
         if (!history) history = await getAccountHistoryShared(accounts, scopeKey)
@@ -39603,7 +39868,10 @@ async function buildTagDetailForMembers(
       const snapshot = await loadTagDetailSnapshot(opts.snapshot.tagId, opts.snapshot.membershipKey).catch(() => null)
       if (snapshot) return withTagPresentation(snapshot, presentation)
     }
-    const list = sqlAccountList(members)
+    // The members' Looper positions count with them (looperScope); the member list stays theirs.
+    const { holdings } = await looperScope(members)
+    const held = heldLoopers(holdings)
+    const list = sqlAccountList([...members, ...held.map(h => h.account)])
     const [balanceRows, lockBreakdowns, prices] = await Promise.all([
       queryAggregatedBalances(list),
       summary ? Promise.resolve(new Map<number, AssetLockBreakdown>()) : queryLockBreakdownsSafe(list),
@@ -39625,12 +39893,18 @@ async function buildTagDetailForMembers(
     const mmMembers = members.filter(m => !isCustodyAccount(m) && !isCustodyAccount(evmAccountForm(m) ?? m)).flatMap(simAccount => {
       const h160 = mmH160ForAccount(simAccount)
       return h160 && !isCustodyH160(h160) ? [{ h160, simAccount }] : []
-    })
+    }).concat(held.map(h => ({ h160: h.contract, simAccount: h.account })))
     const tagHistoryAccounts = [...new Set([
       ...members,
       ...members.map(evmAccountForm).filter(Boolean) as string[],
     ])]
     const mmAll = await aggregateMoneyMarket(mmMembers)
+    // A position's row names it: its markets are the contract's, not a member's.
+    const looperOf = new Map(held.map(h => [h.account, h.id]))
+    const moneyMarketByAccount = mmAll.byAccount.map(e => {
+      const id = looperOf.get(e.account.accountId)
+      return id == null ? e : { ...e, markets: e.markets.map(m => ({ ...m, looper: { id, contract: e.account } })) }
+    })
     let moneyMarket = mmAll.markets
     // LP stays (it feeds the displayed value); only the heavy portfolio-history walk
     // and DCA — neither shown on the card — are skipped in summary.
@@ -39675,12 +39949,13 @@ async function buildTagDetailForMembers(
     if (portfolioSeries.length) portfolioSeries[portfolioSeries.length - 1] = +(portfolioUsd - debtUsd).toFixed(2)
     const portfolioSeriesExHdx = opts.exHdx ? history.portfolioSeriesExHdx.slice() : []
     if (portfolioSeriesExHdx.length) portfolioSeriesExHdx[portfolioSeriesExHdx.length - 1] = +(portfolioExHdxUsd - debtUsd).toFixed(2)
-    const volumeAccounts = tradingVolumeAccountSet(members)
+    const loopers: LooperFlows = { holdings }
+    const volumeAccounts = tradingVolumeAccountSet([...members, ...wholeLooperAccounts(holdings)])
     const [tradingVolumeUsd, liquidationVolumeUsd, revenueUsd, userRevenueStat] = await Promise.all([
-      tradingVolumeUsdOf(volumeAccounts),
-      liquidationVolumeByAccount(volumeAccounts).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
-      revenueByAccount(volumeAccounts).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
-      userRevenueStatOf(volumeAccounts, members),
+      tradingVolumeUsdOf(volumeAccounts, holdings),
+      liquidationVolumeByAccount(volumeAccounts, loopers).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
+      revenueByAccount(volumeAccounts, loopers).then(m => [...m.values()].reduce((s, v) => s + v, 0)),
+      userRevenueStatOf(volumeAccounts, members, loopers),
     ])
     const detail: TagDetail = {
       tagId: presentation.tagId, name: presentation.name, color: presentation.color, note: presentation.note, icon: presentation.icon,
@@ -39690,7 +39965,7 @@ async function buildTagDetailForMembers(
       ...(liquidationVolumeUsd > 0 ? { liquidationVolumeUsd } : {}),
       ...(revenueUsd > 0 ? { revenueUsd } : {}),
       ...userRevenueStat,
-      moneyMarket, moneyMarketByAccount: mmAll.byAccount,
+      moneyMarket, moneyMarketByAccount,
       liquidityPositions: [...lpPositions, ...stableLp].sort((x, y) => (y.valueUsd ?? 0) - (x.valueUsd ?? 0)), activeDcas, openLimitOrders,
       portfolioSeries, portfolioSeriesExHdx, portfolioDates: history.portfolioDates, portfolioBlocks: history.portfolioBlocks,
       // Holdings without indexed historical observations remain absent rather
@@ -39718,7 +39993,7 @@ async function buildTagDetailForMembers(
   // cached/persisted build, so the blob stays reward-free and an overlay can never
   // count them twice (see withUnclaimedRewardsInValue). The hover card (summary)
   // shows the value, so it takes them too; it still skips the resting orders.
-  const rewardH160s = moneyMarketIdentities(members).h160s
+  const rewardH160s = [...moneyMarketIdentities(members).h160s, ...heldLoopers((await looperScope(members)).holdings).map(h => h.contract)]
   if (summary) {
     const rewards = await getUnclaimedRewards(members, rewardH160s, detail.liquidityPositions ?? [])
     return withUnclaimedRewardsInValue(detail, rewards)
@@ -39878,7 +40153,7 @@ export async function getListTagLiquidityHistory(listId: string, tagId: string, 
 export async function getListTagVolumeHistory(listId: string, tagId: string, members: string[], window?: { fromBlock: number; toBlock: number }): Promise<AccountVolumeHistory | null> {
   const valid = listTagMembers(members)
   if (!valid.length) return null
-  return cachedVolumeHistory(listTagScope(listId, tagId, valid), tagHistoryAccountSet(valid), tradingVolumeAccountSet(valid), window)
+  return cachedVolumeHistory(listTagScope(listId, tagId, valid), tagHistoryAccountSet(valid), valid, window)
 }
 
 async function getListTagActivityUnmarked(listId: string, tagId: string, members: string[], type = 'all', limit = 40, offset = 0, action?: string, filters: ValueListFilters = {}, from?: string, to?: string, opts: ActivityPageOptions = {}): Promise<ActivityRow[]> {

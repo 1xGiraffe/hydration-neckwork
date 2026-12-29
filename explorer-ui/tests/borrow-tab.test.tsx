@@ -3,9 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BorrowTab } from '../src/components/positions/BorrowTab'
 import { BorrowHistoryCharts } from '../src/components/positions/BorrowHistory'
+import { closedLoopers, holderBorrowAreas, tagBorrowAreas } from '../src/components/positions/borrowAreas'
+import { looperStatus } from '../src/components/positions/looperState'
 import { HF_CAP, programmeNotice, yieldsWithoutProgramme, borrowCards, earnedRows, exposureLines, healthFactorLines, marketEarned, marketSeries, netApy, netEarnedRows, netEarnedUsd, paidRows, parseHealthFactor, reserveBorrowPct, reserveEarnedIndex, reserveRows, reserveSupplyPct, windowedMarketSeries } from '../src/components/positions/borrowMath'
 import { MM_DIP, mockMoneyMarketEarned, mockMoneyMarketHistory, mockMoneyMarketYields } from './fixtures/positionsMock'
-import type { MmReserve, MoneyMarketHistoryMarket, MoneyMarketHistoryReserve, MoneyMarketPosition, ReserveYield } from '../src/types'
+import type { LooperPositionRef, MmReserve, MoneyMarketHistoryMarket, MoneyMarketHistoryReserve, MoneyMarketPosition, ReserveYield } from '../src/types'
 
 const HDX = { assetId: 0, symbol: 'HDX', name: 'Hydration', decimals: 12, parachainId: null }
 const FOX = '1L53bUTBopXqDXSXjBdQXFV7jZ8FtdRZS5JoMjGq5z3Cv2zr'
@@ -256,6 +258,75 @@ describe('borrowCards', () => {
     expect(cards.map(c => [c.marketKey, c.current])).toEqual([['core', null], ['gigahdx', null]])
     expect(cards[1].stakingBacked).toBe(true)
     expect(borrowCards([], undefined)).toEqual([])
+  })
+})
+
+describe('Looper positions', () => {
+  const contract = (id: string) => ({ accountId: `0x${id}`, address: `0x${id.padStart(40, '0')}`, emoji: '🦊' })
+  const looper = (id: string) => ({ id, contract: contract(id) })
+  const own = position()
+  const held = [position({ looper: looper('9') }), position({ looper: looper('12') })]
+
+  it('gives each held position its own area, at its contract, after the account\'s own markets', () => {
+    const areas = holderBorrowAreas({ address: FOX, markets: [own, ...held], defisimAddress: '0xf0' })
+    expect(areas.map(a => [a.address, a.looper?.id, a.markets.length, a.defisimAddress])).toEqual([
+      [FOX, undefined, 1, '0xf0'],
+      [contract('9').address, '9', 1, contract('9').address],
+      [contract('12').address, '12', 1, contract('12').address],
+    ])
+  })
+
+  it('leaves a tag member\'s empty own area out and keeps the member on the position\'s card', () => {
+    const member = { accountId: '0x01', address: FOX, emoji: '🦊' }
+    const areas = tagBorrowAreas([{ account: member, markets: held }], [])
+    expect(areas.map(a => [a.account?.address, a.looper?.id])).toEqual([[FOX, '9'], [FOX, '12']])
+  })
+
+  it('counts as closed the held positions no area shows', () => {
+    const areas = holderBorrowAreas({ address: FOX, markets: held })
+    expect(closedLoopers([looper('1'), looper('9'), looper('12')], areas).map(l => l.id)).toEqual(['1'])
+    expect(closedLoopers(undefined, areas)).toEqual([])
+  })
+
+  it('names a position\'s card and links it to its contract', () => {
+    const html = renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}><BorrowTab areas={holderBorrowAreas({ address: FOX, markets: [own, ...held] })} /></QueryClientProvider>)
+    expect(html).toContain('Looper position #9</a>')
+    expect(html).toContain(`href="/account/${contract('12').address}"`)
+    expect(html.match(/data-market-key="core"/g)).toHaveLength(3)
+  })
+
+  const asset = (assetId: number, symbol: string) => ({ assetId, symbol, name: symbol, decimals: 12, parachainId: null, origin: null })
+  const card = (extra: Partial<LooperPositionRef>, mm: Partial<MoneyMarketPosition> = {}) => renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}><BorrowTab areas={holderBorrowAreas({ address: FOX, markets: [own, position({ ...mm, looper: { ...looper('9'), ...extra } })] })} /></QueryClientProvider>)
+
+  it('states the pair, the way it bets and the leverage', () => {
+    const html = card({ pair: { collateral: asset(23, 'USDT'), debt: asset(34, 'ETH'), side: 'short' }, targetLeverage: 3 }, { totalSuppliedBase: '30000000000', totalCollateralBase: '30000000000', totalDebtBase: '20000000000' })
+    expect(html).toContain('title="Holds USDT, borrows ETH"')
+    expect(html).toContain('short ETH')
+    expect(html).toMatch(/Leverage<\/span><span class="v">3×<\/span>/)
+    expect(html).toContain('opened for 3×')
+    // The account's own market is no leveraged position.
+    expect(html.match(/>Leverage</g)).toHaveLength(1)
+  })
+
+  it('says what a position is in the middle of, and why it stopped', () => {
+    expect(card({ state: { status: 'active' } })).not.toMatch(/badge (pending|fail)/)
+    expect(card({ state: { status: 'building' }, targetLeverage: 4 })).toMatch(/badge pending">building<[\s\S]*of 4×/)
+    const html = card({ state: { status: 'paused', work: 'closing', reason: 'tailUnfunded' } })
+    expect(html).toContain('badge fail">paused<')
+    expect(html).toContain('Paused while closing: there is still debt to repay. Only its owner can continue it.')
+  })
+
+  it('takes a step that is long past its time for a stop', () => {
+    const state = { status: 'building', stepBy: 1_000 } as const
+    expect(looperStatus(state, 1_060)).toEqual({ label: 'building', paused: false })
+    expect(looperStatus(state, 2_000)).toMatchObject({ paused: true, note: 'Paused while building up: a swap took too long. Only its owner can continue it.' })
+    // A reason newer than this list still reads as a stop.
+    expect(looperStatus({ status: 'paused' }, 0)?.note).toBe('Paused. Only its owner can continue it.')
+  })
+
+  it('tells two factories\' positions of one number apart', () => {
+    const other = position({ looper: { id: '9', contract: contract('77') } })
+    expect(holderBorrowAreas({ address: FOX, markets: [...held, other] }).filter(a => a.looper?.id === '9')).toHaveLength(2)
   })
 })
 

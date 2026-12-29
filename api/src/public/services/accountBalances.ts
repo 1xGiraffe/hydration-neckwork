@@ -6,6 +6,7 @@ import { lmCountedClaimable, loadLmRewards } from '../../services/lmRewardSnapsh
 import { xykReserveAssets, xykShareLegs } from '../../services/lpMath.ts'
 import { loadStrategyShareRates, withDerivedSharePrices } from '../../services/strategySharePrice.ts'
 import { loadMmIncentives } from '../../services/mmIncentiveSnapshot.ts'
+import { heldLoopers, looperHoldings, type LooperHolding } from '../../services/looper.ts'
 import { currentStableswapSharePools } from '../../services/stableswapSharePools.ts'
 import { loadV3AccountHistory, v3AccountPositions, v3AccountPositionsRawAt } from '../../services/uniswapV3Positions.ts'
 import { PRICE_LOOKBACK_SEC, isCustodyAccount, isPoolOwnHubHolding, priceIsFresh, scaledDecimal } from '../../services/valuation.ts'
@@ -272,6 +273,16 @@ export async function resolveSingleAccountForms(client: ClickHouseClient, accoun
   return (await resolveAccountForms(client, [account])).get(account) ?? [account]
 }
 
+/**
+ * The Looper positions an account's forms hold or held (services/looper.ts): leveraged
+ * positions, each a contract of its own under which it holds and owes. The valuation counts
+ * them in; resolveAccountForms does not, so an account's trades, orders and events stay its
+ * own. A position asked for by its contract's address holds no other, so it states itself.
+ */
+function loopersOf(client: ClickHouseClient, forms: readonly string[]): Promise<LooperHolding[]> {
+  return looperHoldings(client, new Set(forms.map(h160Of).filter((x): x is string => x != null)))
+}
+
 /** The distinct stored forms across a whole batch, for one bounded IN list. */
 function allForms(formsByAccount: Map<string, string[]>): string[] {
   return [...new Set([...formsByAccount.values()].flat())]
@@ -294,6 +305,8 @@ export interface AccountBalanceRow {
   /** Money-market debt, or null when the value snapshot is stale/missing. */
   debtUsd: string | null
   totalUsd: string
+  /** The Looper positions whose holdings and debt the figures above include; absent when none. */
+  looperPositions?: Array<{ id: string; contract: string }>
   blockHeight: number
 }
 
@@ -950,7 +963,14 @@ export async function queryLatestBalances(client: ClickHouseClient, accounts: st
   if (!accounts.length) return []
   // Per requested address, every storage form its balances can appear under. Two
   // addresses that are halves of one binding share a form set and so share figures.
+  // The Looper positions it holds are forms too: what they hold and owe is its own.
   const formsByAccount = await resolveAccountForms(client, accounts)
+  const loopers = new Map<string, LooperHolding[]>()
+  for (const [account, own] of formsByAccount) {
+    const held = heldLoopers(await loopersOf(client, own))
+    loopers.set(account, held)
+    if (held.length) formsByAccount.set(account, [...new Set([...own, ...held.map(h => h.account)])])
+  }
   const forms = allForms(formsByAccount)
 
   const [substrateRes, erc20Res, prices, mm, claims, v3, rewards, mmRewards, xyk, xykFarmed, xykLpIds] = await Promise.all([
@@ -1146,6 +1166,7 @@ export async function queryLatestBalances(client: ClickHouseClient, accounts: st
       moneyMarketRewardsUsd: mmRewards ? formatUsd(lending) : null,
       debtUsd: mm ? formatUsd(debt) : null,
       totalUsd: formatUsd(transferable + locked + lp + v3Usd + xykUsd + farm + lending),
+      ...(loopers.get(account)?.length ? { looperPositions: loopers.get(account)!.map(h => ({ id: h.id, contract: h.contract })) } : {}),
       blockHeight,
     })
   }
@@ -1254,7 +1275,19 @@ export async function queryBalanceHistory(
 ): Promise<BalanceHistoryPoint[]> {
   const grid = resolveHistoryGrid(options)
   if (grid.points < 1) return []
-  const forms = await resolveSingleAccountForms(client, account)
+  const own = await resolveSingleAccountForms(client, account)
+  // A Looper position counts at the bucket closes at which the account held it, so its rows
+  // are read like any form's and masked per bucket (heldAt).
+  const stretches = new Map<string, LooperHolding[]>()
+  for (const h of await loopersOf(client, own)) {
+    if (own.includes(h.account) || h.fromTime > grid.toSeconds || (h.toTime != null && h.toTime <= grid.fromSeconds)) continue
+    stretches.set(h.account, [...(stretches.get(h.account) ?? []), h])
+  }
+  const forms = [...own, ...stretches.keys()]
+  const heldAt = (key: string, time: number): boolean => {
+    const held = stretches.get(key.slice(0, key.indexOf(':')))
+    return !held || held.some(h => h.fromTime <= time && (h.toTime == null || h.toTime > time))
+  }
 
   const [bucketedRes, seedRes, positionRes, pools] = await Promise.all([
     client.query({
@@ -1576,7 +1609,7 @@ export async function queryBalanceHistory(
 
     let valued = 0n
     for (const [key, balance] of lastBalance) {
-      if (balance === 0n) continue
+      if (balance === 0n || !heldAt(key, bucketEnd)) continue
       const assetId = Number(key.slice(key.lastIndexOf(':') + 1))
       const priceId = priceAssetId(assetId)
       const closeTs = lastCloseTs.get(priceId)
@@ -1590,7 +1623,7 @@ export async function queryBalanceHistory(
     // number even though the markets are isolated, and one identity may hold a position
     // under more than one storage form.
     let debt = 0n
-    for (const value of lastDebt.values()) debt += value
+    for (const [key, value] of lastDebt) if (heldAt(key, bucketEnd)) debt += value
 
     items.push({
       timestamp: iso(bucketEnd * 1000),

@@ -3,7 +3,7 @@ import { blockClock, heightAtOrBefore } from './blockClock.ts'
 import { cached, cachedSwr } from './cache.ts'
 import { serveChartWindow, type ChartGrid, type ChartWindowRequest, type ChartWindowResponse } from './chartWindow.ts'
 import { allExplorerAssets, displayAssetId, displayDescriptor, H2O_ASSET_ID, idsDisplayedAs, UNDERLYING_TO_ATOKEN_ID } from './explorerAssets.ts'
-import { accountRef, type AccountRef, type AssetRef } from './explorerService.ts'
+import { accountRef, looperFold, type AccountRef, type AssetRef } from './explorerService.ts'
 import { keySeconds } from './historyGrain.ts'
 import { moverAccountFilterSql } from './hdxService.ts'
 import { iso } from './isoTimestamp.ts'
@@ -1064,7 +1064,8 @@ const TOP_TRADER_PLUMBING_TAG_IDS: ReadonlySet<string> = new Set([...SYSTEM_TAG_
  * money-market contracts — plus the HOLLAR Stability Module and the referrals fee
  * pot, which trade as protocol machinery, not as actors). The exclusion is in the
  * SQL, so the LIMIT fills the table. The ICE pot's routes are already outside the
- * model. The window is block-bounded: the trades in
+ * model. A Looper position's trades are its holder's (looperFold). The window is
+ * block-bounded: the trades in
  * (last block before cut − 7 d, last block before the cut].
  */
 async function topTraders(cut: VolumeCut): Promise<{ rows: PlatformTopTrader[]; window: PlatformVolumeResponse['tradersWindow'] }> {
@@ -1076,10 +1077,12 @@ async function topTraders(cut: VolumeCut): Promise<{ rows: PlatformTopTrader[]; 
   const plumbing = new Set(tags.filter(t => TOP_TRADER_PLUMBING_TAG_IDS.has(t.tagId)).flatMap(t => t.members))
   // A plumbing tag's modl member (the HSM's py/hsmod pot) must not ride back in as an economic module.
   const economicModl = economicModuleAccounts(tags).filter(m => !plumbing.has(m))
+  const loopers = await looperFold()
   const [rows, asOfBlock] = await Promise.all([
     client.query({
       query: `-- explorer:vol:top-traders
-SELECT account, sum(tv) AS total, toString(total) AS v, sum(tc) AS c
+${loopers.withSql}
+SELECT ${loopers.ownerSql(loopers.earlierSql('account', 'block_height', 'block'))} AS trader, sum(tv) AS total, toString(total) AS v, sum(tc) AS c
 FROM (
   SELECT account, block_height, trade_key, argMax(volume_usd, computed_at) AS tv, argMax(trade_count, computed_at) AS tc
   FROM price_data.account_trade_volume
@@ -1087,14 +1090,14 @@ FROM (
     AND account NOT IN {plumbing:Array(String)}
   GROUP BY account, block_height, trade_key
 )
-GROUP BY account ORDER BY total DESC LIMIT {n:UInt32}`,
+GROUP BY trader ORDER BY total DESC LIMIT {n:UInt32}`,
       query_params: { from: fromBlock, to: toBlock, plumbing: [...plumbing], n: TOP_N },
       format: 'JSONEachRow',
-    }).then(res => res.json<{ account: string; v: string; c: string }>()),
+    }).then(res => res.json<{ trader: string; v: string; c: string }>()),
     tradingVolumeAsOfBlock(client, clock.heights.length ? clock.heights[clock.heights.length - 1] : 0),
   ])
   return {
-    rows: rows.map(r => ({ account: accountRef(r.account), volume7dUsd: num(r.v), trades: num(r.c) })),
+    rows: rows.map(r => ({ account: accountRef(r.trader), volume7dUsd: num(r.v), trades: num(r.c) })),
     window: { fromBlock: fromBlock + 1, toBlock, asOfBlock },
   }
 }

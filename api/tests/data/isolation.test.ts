@@ -26,6 +26,9 @@ const ALLOWED_SHARED = new Set([
   'services/oracleFill.ts',
   'services/strategySharePrice.ts',
   'services/lpMath.ts',
+  // Whose a Looper position is, and since when: every surface that states an account's
+  // money counts the positions it holds by one rule. A leaf: the client type and the cache.
+  'services/looper.ts',
   // The nested-liquidity rule /v1/stats/tvl's total shares with the explorer's
   // pools index and the public /v1/stats/platform. A leaf over explorerAssets.
   'services/poolNesting.ts',

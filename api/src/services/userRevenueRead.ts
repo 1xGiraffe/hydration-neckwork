@@ -20,6 +20,7 @@ import { withQueryLogComment, type ClickHouseClient } from '../db/client.ts'
 import { mapParamChunks } from '../db/queryParams.ts'
 import { cacheExpiry, cacheInstall, cachedSwr } from './cache.ts'
 import { assetDescriptor } from './explorerAssets.ts'
+import { looperEarlierHolderSql, looperStretchesSql, positionsOfHoldings, type LooperHolding, type LooperPosition } from './looper.ts'
 import { scaledUsd } from './valuation.ts'
 import {
   HOLDER_CLASSES, USER_REVENUE_UNMEASURED, hollarInterestFactSql, userRevenueDisplayStream, userRevenueDisplayStreamSql,
@@ -545,12 +546,25 @@ export function accountCoverageFromMonths(months: { m: number; computed: number;
 }
 
 /**
+ * The Looper positions a read also covers: the stretches the asked set held one that changed
+ * hands (a wholly held one is among the accounts), and `positions` where the caller ranks
+ * rows, so that an earlier holder's days are booked to that holder (looperEarlierHolderSql).
+ */
+export interface LooperFacts { holdings?: readonly LooperHolding[]; positions?: ReadonlyMap<string, LooperPosition> }
+/** The facts of one chunk of accounts; the first chunk also takes the stretches, so each is read once. */
+const factsOfSql = (chunk: readonly string[], all: readonly string[], loopers: LooperFacts): string => {
+  const own = 'account IN {accounts:Array(String)}'
+  const stretches = chunk[0] === all[0] ? looperStretchesSql('account', 'day', 'day', loopers.holdings) : ''
+  return stretches ? `(${own} OR ${stretches})` : own
+}
+
+/**
  * Net User Revenue (holder class `user`) per account, all time, EXACT (1e-12 USD, never dust-snapped: a row or a
  * group sums its accounts first and snaps once, `userRevenueUsdOf`). An account the facts never name is 0 while
  * the account fold's coverage is complete, and absent from the map otherwise — the caller renders "not published",
  * never 0.
  */
-export async function userRevenueNetByAccount(client: ClickHouseClient, accounts: string[]): Promise<{ complete: boolean; byAccount: Map<string, bigint> }> {
+export async function userRevenueNetByAccount(client: ClickHouseClient, accounts: string[], loopers: LooperFacts = {}): Promise<{ complete: boolean; byAccount: Map<string, bigint> }> {
   const coverage = await accountFoldCoverage(client)
   const safe = safeAccounts(accounts)
   const byAccount = new Map<string, bigint>()
@@ -558,20 +572,22 @@ export async function userRevenueNetByAccount(client: ClickHouseClient, accounts
   // A directory page's members plus their ETH twins pass the server's
   // bound-parameter ceiling, so the list is asked in byte-bounded chunks
   // (db/queryParams.ts); grouped per account, the chunks are exact.
+  const owner = loopers.positions ? looperEarlierHolderSql('account', 'day', 'day', positionsOfHoldings(loopers.positions, loopers.holdings)) : 'account'
   const chunks = await mapParamChunks(safe, async accounts => {
     const res = await client.query({
       query: `-- ur:net-by-account
-SELECT account, toString(sum(amount_usd)) AS usd
+SELECT ${owner} AS booked, toString(sum(amount_usd)) AS usd
 FROM ${USER_REVENUE_DAILY_TABLE}
-WHERE account IN {accounts:Array(String)} AND stream != '' AND holder_class = 'user'
-GROUP BY account`,
+WHERE ${factsOfSql(accounts, safe, loopers)} AND stream != '' AND holder_class = 'user'
+GROUP BY booked`,
       query_params: { accounts },
       format: 'JSONEachRow',
     })
-    return res.json<{ account: string; usd: string }>()
+    return res.json<{ booked: string; usd: string }>()
   })
   for (const a of safe) byAccount.set(a, 0n)
-  for (const r of chunks.flat()) byAccount.set(r.account, scaledUsd(r.usd))
+  // Several chunks may name one owner of a position that changed hands.
+  for (const r of chunks.flat()) byAccount.set(r.booked, (byAccount.get(r.booked) ?? 0n) + scaledUsd(r.usd))
   return { complete: true, byAccount }
 }
 
@@ -713,6 +729,8 @@ export async function accountUserRevenueDetail(client: ClickHouseClient, account
   days?: boolean
   /** Rows and days under the explorer's display streams (HOLLAR interest apart); the Borrow tab's slice reads the fold's. */
   display?: boolean
+  /** The stretches the set held a Looper position that changed hands. */
+  holdings?: readonly LooperHolding[]
 } = {}): Promise<{ rows: AccountUserRevenueRow[]; days: AccountUserRevenueDay[] }> {
   const withDays = opts.days ?? true
   const safe = safeAccounts(accounts)
@@ -721,6 +739,7 @@ export async function accountUserRevenueDetail(client: ClickHouseClient, account
   type DayRaw = { d: string; ds: string; holder_class: HolderClass; net: string; earned: string; paid: string }
   const parts = await mapParamChunks(safe, async chunk => {
     const params = { accounts: chunk, from: fromDay }
+    const facts = factsOfSql(chunk, safe, { holdings: opts.holdings })
     // The per-day series feeds a chart only; a reader that needs the items alone (the Borrow tab's per-market slice) skips it.
     const [rowsRes, daysRes] = await Promise.all([
       client.query({
@@ -730,7 +749,7 @@ SELECT stream, pot, via, asset_id, holder_class,
        toString(sumIf(amount_usd, amount_usd < 0)) AS paid,
        toString(sum(amount_usd)) AS net, sum(unpriced) AS unpriced
 FROM ${USER_REVENUE_DAILY_TABLE}
-WHERE account IN {accounts:Array(String)} AND day >= toDate({from:String}) AND ${FACT_SQL}
+WHERE ${facts} AND day >= toDate({from:String}) AND ${FACT_SQL}
 GROUP BY stream, pot, via, asset_id, holder_class`,
         query_params: params,
         format: 'JSONEachRow',
@@ -742,7 +761,7 @@ SELECT toString(day) AS d, ${streamSelectSql(opts.display)}, holder_class,
        toString(sumIf(amount_usd, amount_usd > 0)) AS earned,
        toString(sumIf(amount_usd, amount_usd < 0)) AS paid
 FROM ${USER_REVENUE_DAILY_TABLE}
-WHERE account IN {accounts:Array(String)} AND day >= toDate({from:String}) AND ${FACT_SQL}
+WHERE ${facts} AND day >= toDate({from:String}) AND ${FACT_SQL}
 GROUP BY d, ds, holder_class
 ORDER BY d`,
         query_params: params,

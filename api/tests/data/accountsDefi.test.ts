@@ -460,8 +460,8 @@ describe('GET /v1/accounts/:address/money-market', () => {
     const client = fakeDataClient(
       query => (query.includes('-- data:accounts:mm-positions')
         ? [
-          { pool_address: POOL, total_collateral_base: '5000000000', total_debt_base: '1000000000', available_borrows_base: '2000000000', liquidation_threshold: '8000', ltv: '7500', health_factor: '2500000000000000000', block_height: 8_900_000, ts: '2026-08-01 00:00:00' },
-          { pool_address: `0x${'2c'.repeat(20)}`, total_collateral_base: '0', total_debt_base: '0', available_borrows_base: '0', liquidation_threshold: '0', ltv: '0', health_factor: '0', block_height: 8_900_000, ts: '2026-08-01 00:00:00' },
+          { user_address: `0x${ACC.slice(2, 42)}`, pool_address: POOL, total_collateral_base: '5000000000', total_debt_base: '1000000000', available_borrows_base: '2000000000', liquidation_threshold: '8000', ltv: '7500', health_factor: '2500000000000000000', block_height: 8_900_000, ts: '2026-08-01 00:00:00' },
+          { user_address: `0x${ACC.slice(2, 42)}`, pool_address: `0x${'2c'.repeat(20)}`, total_collateral_base: '0', total_debt_base: '0', available_borrows_base: '0', liquidation_threshold: '0', ltv: '0', health_factor: '0', block_height: 8_900_000, ts: '2026-08-01 00:00:00' },
         ]
         : undefined),
       query => (query.includes('-- data:accounts:atoken-anchor-block') ? [{ b0: 8_200_000 }] : undefined),

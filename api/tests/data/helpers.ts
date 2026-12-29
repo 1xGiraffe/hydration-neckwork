@@ -4,6 +4,7 @@ import type { ClickHouseClient } from '../../src/db/client.ts'
 import { resetDataAuthForTests } from '../../src/data/services/auth.ts'
 import { resetPoolSnapshotForTests } from '../../src/data/services/poolSnapshot.ts'
 import { resetCacheForTests } from '../../src/services/cache.ts'
+import { LOOPER_CREATED_TOPIC, LOOPER_FACTORIES, LOOPER_TRANSFER_TOPIC } from '../../src/services/looper.ts'
 import { assertNoShadowedAlias } from './sqlGuard.ts'
 
 // Shared fixtures for the data-API contract tests: a fake ClickHouse client
@@ -41,6 +42,9 @@ export function fakeDataClient(...handlers: QueryHandler[]): FakeDataClient {
   const seen: Seen[] = []
   const inserted: Array<{ table: string; values: Row[] }> = []
   const builtins: QueryHandler[] = [
+    // The Looper factory's logs (services/looper): no position exists unless a test opens
+    // one (looperLogs).
+    query => (query.includes('price_data.evm_logs_by_contract') ? [] : undefined),
     // The page-scoped extrinsic-hash enrichment every event/leg feed runs. The
     // default answers nothing (items render extrinsicHash: null); a test that
     // asserts the join passes its own handler for this marker.
@@ -82,6 +86,22 @@ export function fakeDataClient(...handlers: QueryHandler[]): FakeDataClient {
     command: vi.fn(async () => ({})),
     insert: vi.fn(async ({ table, values }: { table: string; values: Row[] }) => { inserted.push({ table, values }) }),
   }
+}
+
+/**
+ * Answers the Looper factory's reads with one position: opened for `holders[0]` and passed
+ * on to each next holder, at the given blocks and times.
+ */
+export function looperLogs(id: number, contract: string, holders: Array<{ holder: string; block: number; time: string }>): QueryHandler {
+  const word = (h: string) => `0x${h.replace(/^0x/, '').padStart(64, '0')}`
+  const factory = LOOPER_FACTORIES[0]
+  const log = (block: number, event_index: number, time: string, topics: string[], data = '0x') => ({ block_height: block, event_index, contract_address: factory, topics, data, ts: Date.parse(time) / 1000 })
+  const logs = holders.flatMap(({ holder, block, time }, i) => [
+    log(block, 5, time, [LOOPER_TRANSFER_TOPIC, word(holders[i - 1]?.holder ?? '0x0'), word(holder), word(id.toString(16))]),
+    ...(i === 0 ? [log(block, 6, time, [LOOPER_CREATED_TOPIC, word(id.toString(16))], word(contract))] : []),
+  ])
+  return query => (!query.includes('price_data.evm_logs_by_contract') ? undefined
+    : query.includes('price_data.raw_evm_logs') ? logs : [{ m: `${contract}:${logs.length}` }])
 }
 
 import { createHash } from 'node:crypto'

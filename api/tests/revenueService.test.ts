@@ -73,7 +73,7 @@ describe('getRevenueDashboard', () => {
       'toString(max(block_timestamp)) AS mark': [{ stream: 'network_fee', mark: '2026-08-14 10:00:00' }],
       '-- rev:protocol-revenue-windows': [{ stream: 'network_fee', day: '1.5', week: '1.5', month: '1.5', all_time: '1.5' }],
       '-- rev:dashboard:buckets': [{ stream: 'network_fee', t: Math.floor(NOW / 1000 / 86_400) * 86_400, usd: '1.5' }],
-      '-- rev:dashboard:top-accounts': [{ account: ACCOUNT_A, usd: '1.5' }],
+      '-- rev:dashboard:top-accounts': [{ payer: ACCOUNT_A, usd: '1.5' }],
       '-- rev:network_fee': [
         tailRow({}),
         // An lp-destination asset-fee leg in the tail: NOT protocol revenue.
@@ -109,7 +109,7 @@ describe('getRevenueDashboard', () => {
       'toString(max(block_timestamp)) AS mark': [{ stream: 'hollar_borrow', mark: '2026-08-14 10:00:00' }],
       '-- rev:protocol-revenue-windows': [{ stream: 'hollar_borrow', day: '10', week: '10', month: '10', all_time: '10' }],
       '-- rev:dashboard:buckets': [{ stream: 'hollar_borrow', t: dayStart, usd: '10' }],
-      '-- rev:dashboard:top-accounts': [{ account: ACCOUNT_A, usd: '4' }],
+      '-- rev:dashboard:top-accounts': [{ payer: ACCOUNT_A, usd: '4' }],
       '-- rev:borrow-weights': [
         { w: 1, account: ACCOUNT_B, interest: '3000000000000000000' },
         { w: 1, account: ACCOUNT_A, interest: '1000000000000000000' },
@@ -355,10 +355,10 @@ describe('top payer ranking completeness', () => {
       'toString(max(block_timestamp)) AS mark': [{ stream: 'hollar_borrow', mark: '2026-08-14 10:00:00' }],
       '-- rev:protocol-revenue-windows': [{ stream: 'hollar_borrow', day: '10', week: '10', month: '10', all_time: '10' }],
       '-- rev:dashboard:buckets': [{ stream: 'hollar_borrow', t: dayStart, usd: '10' }],
-      '-- rev:dashboard:top-accounts': [{ account: ACCOUNT_A, usd: '4' }],
+      '-- rev:dashboard:top-accounts': [{ payer: ACCOUNT_A, usd: '4' }],
       '-- rev:borrow-weights': [{ w: 1, account: ACCOUNT_B, interest: '1000000000000000000' }],
       // ACCOUNT_B's cold eventful revenue: real, but outside the cold top 10.
-      '-- rev:dashboard:top-account-sums': [{ account: ACCOUNT_B, usd: '9' }],
+      '-- rev:dashboard:top-account-sums': [{ payer: ACCOUNT_B, usd: '9' }],
     })
     initRevenueService(client)
     const dash = await getRevenueDashboard('30d')
@@ -503,7 +503,7 @@ describe('uniswap v3 realization shares in the payer ranking', () => {
       '-- rev:protocol-revenue-windows': [{ stream: 'uniswap_v3_fee', day: '5', week: '5', month: '5', all_time: '5' }],
       '-- rev:dashboard:buckets': [{ stream: 'uniswap_v3_fee', t: monthStart, usd: '5' }],
       // The accrued half names its swapper; the realization rows carry none.
-      '-- rev:dashboard:top-accounts': [{ account: ACCOUNT_A, usd: '1' }],
+      '-- rev:dashboard:top-accounts': [{ payer: ACCOUNT_A, usd: '1' }],
       '-- rev:dashboard:v3-realization-payers': [
         { account: ACCOUNT_A, usd: '1.5' },
         { account: ACCOUNT_B, usd: '2.5' },
@@ -524,7 +524,7 @@ describe('uniswap v3 realization shares in the payer ranking', () => {
     const { uniswapV3RealizationPayersSql, firstMonthInside } = await service()
     const sql = uniswapV3RealizationPayersSql(202609)
     expect(sql).toContain("FROM price_data.account_revenue\n  WHERE stream = 'uniswap_v3_fee' AND account != ''")
-    expect(sql).toContain("SELECT account, -sum(amount_usd) AS part")
+    expect(sql).toContain("SELECT account AS account, -sum(amount_usd) AS part")
     expect(sql).toContain("stream = 'uniswap_v3_fee' AND dest = 'accrued'")
     expect(sql).toContain('WHERE a.built >= r.published')
     // Read through the per-hour computed_by_hour projection's shape.

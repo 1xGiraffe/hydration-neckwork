@@ -1,8 +1,9 @@
 import type { ClickHouseClient } from '../db/client.ts'
 import { cached } from './cache.ts'
-import { historyH160, listTagMembers, mmActivityMarketKeys, moneyMarketIdentities, resolveRelatedAccounts, tagHistoryAccountSet } from './explorerService.ts'
+import { historyH160, listTagMembers, looperScope, mmActivityMarketKeys, moneyMarketIdentities, resolveRelatedAccounts, tagHistoryAccountSet } from './explorerService.ts'
 import { stableswapPoolIdList, xykLpAssetIdList } from './lpHistory.ts'
 import { accountSetKey, cachedLiquidityRewardsClaimed, type LiquidityRewardsClaimed } from './lpRewardClaims.ts'
+import { heldLoopers } from './looper.ts'
 import { mmHistoryStart } from './moneyMarketHistory.ts'
 import { orderHistoryCount, orderHistoryPage, type OrderHistoryKindFilter, type OrderHistoryPage } from './orderHistory.ts'
 import { tagged } from './queryTag.ts'
@@ -18,7 +19,8 @@ import { getTag as getTagRecord } from './tagService.ts'
 //  - liquidity (claimed rewards, LP-history presence): the set the LP history route
 //    covers — the related set, or the members plus their EVM twins
 //    (tagHistoryAccountSet);
-//  - money market: moneyMarketIdentities over the same accounts.
+//  - money market: moneyMarketIdentities over the same accounts, and the Looper positions
+//    they own.
 
 let client: ClickHouseClient
 export function initPositionsPresence(c: ClickHouseClient): void { client = c }
@@ -96,7 +98,7 @@ async function presenceFor(s: PositionScope): Promise<PositionsPresence> {
     const [orderHistory, liquidityHistory, mmStart, mmActivityMarkets] = await Promise.all([
       orderHistoryCount(s.orderAccounts),
       hasLiquidityHistory(s.lpAccounts),
-      mmHistoryStart(client, s.mmH160s),
+      looperScope(s.orderAccounts).then(({ holdings }) => mmHistoryStart(client, [...s.mmH160s, ...heldLoopers(holdings).map(h => h.contract)])),
       // The activity feed's own account set: the related set / the tag's members.
       mmActivityMarketKeys(s.orderAccounts),
     ])

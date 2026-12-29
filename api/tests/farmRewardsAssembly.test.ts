@@ -118,7 +118,7 @@ describe('the accounts directory ranking reads the balances once', () => {
     expect(page).toContain('GROUP BY holder')
     expect(page).toContain("groupUniqArrayIf((latest.account_id, mma.col, mma.debt, mma.risk_debt, mma.value_delta,")
     expect(page).toContain('minIf(mma.worst_hf, mma.hf_n > 0) AS mmg_worst_hf')
-    expect(page).toContain('argMinIf(latest.account_id, mma.worst_hf, mma.hf_n > 0) AS mmg_worst_acct')
+    expect(page).toContain("'latest.account_id'}, mma.worst_hf, mma.hf_n > 0) AS mmg_worst_acct")
   })
 })
 
@@ -161,7 +161,7 @@ describe('farm rewards in the accounts directory', () => {
     // by the folded reserves (mmUnstatedCollateral.test.ts); `-r6` adds the
     // rows' User Revenue figure. Either way a page persisted under a reward-free
     // value is never served as this one.
-    expect(version).toContain("return 'v3-r10'")
+    expect(version).toContain("return 'v3-r11'")
     expect(version).not.toMatch(/return 'v3'\s*$/m)
   })
 })

@@ -39,7 +39,7 @@ import type { EntityKind, SearchHitView } from './shared.ts'
 import {
   ENTITY_KINDS, PRICE_BEARING_TTL_MS, RE_H160, RE_HASH64, RE_NUMERIC,
   addressNotFound, callHint, capped, failure, identifierShape, output, parseInput, parseCoordinate,
-  parseReferendumRef, portfolioValue, preferredHit, runSearch, settle, valueReconciliation,
+  parseReferendumRef, portfolioValue, positionCount, positionMarketName, preferredHit, runSearch, settle, valueReconciliation,
   viewSearchHit, viewSearchHits,
 } from './shared.ts'
 import type {
@@ -673,14 +673,14 @@ async function renderAccount(address: string, ctx: ToolContext, opts: { contract
   // labelled separately here exactly as get_account labels them, rather than
   // one standing in for the other under the word "supplied".
   const mm = (a.moneyMarket ?? []).map(m => [
-    `**${m.market}** — collateral ${formatBase1e8(m.totalCollateralBase)}`,
+    `**${positionMarketName(m)}** — collateral ${formatBase1e8(m.totalCollateralBase)}`,
     m.totalSuppliedBase != null ? `supplied ${formatBase1e8(m.totalSuppliedBase)}` : null,
     `debt ${formatBase1e8(m.totalDebtBase)}`,
     `health ${formatHealthFactor(m.healthFactor)}`,
   ].filter(Boolean).join(' · '))
   const positions = [
     a.liquidityPositions?.length ? `${a.liquidityPositions.length} liquidity position${a.liquidityPositions.length === 1 ? '' : 's'}` : null,
-    a.moneyMarket?.length ? `money-market position in ${a.moneyMarket.length} isolated market${a.moneyMarket.length === 1 ? '' : 's'}` : null,
+    a.moneyMarket?.length ? `money-market position in ${positionCount(a.moneyMarket)}` : null,
     a.activeDcas?.length ? `${a.activeDcas.length} active DCA schedule${a.activeDcas.length === 1 ? '' : 's'}` : null,
     a.openLimitOrders?.length ? `${a.openLimitOrders.length} open limit order${a.openLimitOrders.length === 1 ? '' : 's'}` : null,
   ].filter(Boolean) as string[]

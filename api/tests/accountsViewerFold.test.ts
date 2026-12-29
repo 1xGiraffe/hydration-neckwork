@@ -107,7 +107,7 @@ describe('the accounts-directory viewer fold cannot drift the anonymous path', (
     expect(params).not.toContain('fold_ids')
     expect(params).not.toContain('fold_group_keys')
     // The arrays are named once, as WITH aliases prepended to the query's own WITH.
-    expect(body).toContain('${viewerFoldWithSql(viewerFold)}tags AS (')
+    expect(body).toContain('${viewerFoldWithSql(viewerFold)}${looperWithSql}tags AS (')
     // And the setting that lets a body past the 256 KiB default reach the parser.
     expect(body).toContain(': viewerFoldSettings(viewerFold),')
   })

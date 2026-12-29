@@ -1,10 +1,12 @@
 import type { ClickHouseClient } from '../../db/client.ts'
 import { attachExtrinsicHashes, type WithExtrinsicHash } from './extrinsicHashes.ts'
 import { renderUsd, scaledUsd } from '../../services/valuation.ts'
+import { looperRowsSql, wholeLooperAccounts } from '../../services/looper.ts'
 import { iso } from '../schemas/common.ts'
 import { accountRefOrNull, evmAccountForm, h160For, type AccountRef, type ParsedAddress } from './address.ts'
 import { eventTimePricer } from './eventTimePrices.ts'
 import { moneyMarketReserveState } from './accountsCore.ts'
+import { accountLoopers, currentHolders, looperRef, type LooperRef } from './loopers.ts'
 import { otcEventType, type OtcEventType } from './otcData.ts'
 import { stakingItem, type StakingEventItem, type StakingRow } from './stakingFeed.ts'
 import {
@@ -589,14 +591,14 @@ export interface MoneyMarketPosition {
   timestamp: string
 }
 
-export async function moneyMarketPositions(client: ClickHouseClient, parsed: ParsedAddress): Promise<MoneyMarketPosition[]> {
-  const h160 = h160For(parsed)
+/** Every holder's newest observation per pool, by holder H160. */
+export async function moneyMarketPositions(client: ClickHouseClient, h160s: readonly string[]): Promise<Map<string, MoneyMarketPosition[]>> {
   const [positionsRes, reserveState] = await Promise.all([
     client.query({
       // Every UInt256 tuple element is stringified in SQL: ClickHouse renders
       // them as bare JSON numbers otherwise, and JSON.parse would round them.
       query: `-- data:accounts:mm-positions
-          SELECT pool_address,
+          SELECT user_address, pool_address,
                  toString(tupleElement(s, 'total_collateral_base')) AS total_collateral_base,
                  toString(tupleElement(s, 'total_debt_base')) AS total_debt_base,
                  toString(tupleElement(s, 'available_borrows_base')) AS available_borrows_base,
@@ -606,20 +608,21 @@ export async function moneyMarketPositions(client: ClickHouseClient, parsed: Par
                  tupleElement(s, 'block_height') AS block_height,
                  toString(tupleElement(s, 'block_timestamp')) AS ts
           FROM (
-            SELECT pool_address, argMaxMerge(position_state) AS s
+            SELECT user_address, pool_address, argMaxMerge(position_state) AS s
             FROM price_data.money_market_latest_positions
-            WHERE user_address = {h:String}
+            WHERE user_address IN {hs:Array(String)}
             GROUP BY user_address, pool_address
           )`,
-      query_params: { h: h160 },
+      query_params: { hs: h160s },
       format: 'JSONEachRow',
     }),
     moneyMarketReserveState(client),
   ])
   const markets = reserveState.marketByPool
-  return (await positionsRes.json<{ pool_address: string; total_collateral_base: string; total_debt_base: string; available_borrows_base: string; liquidation_threshold: string; ltv: string; health_factor: string; block_height: number; ts: string }>())
-    .filter(row => row.total_collateral_base !== '0' || row.total_debt_base !== '0')
-    .map(row => ({
+  const byHolder = new Map<string, MoneyMarketPosition[]>(h160s.map(h => [h, []]))
+  for (const row of await positionsRes.json<{ user_address: string; pool_address: string; total_collateral_base: string; total_debt_base: string; available_borrows_base: string; liquidation_threshold: string; ltv: string; health_factor: string; block_height: number; ts: string }>()) {
+    if (row.total_collateral_base === '0' && row.total_debt_base === '0') continue
+    byHolder.get(row.user_address)?.push({
       poolAddress: row.pool_address,
       marketKey: markets.get(row.pool_address.toLowerCase()) ?? null,
       totalCollateralBase: row.total_collateral_base,
@@ -630,7 +633,16 @@ export async function moneyMarketPositions(client: ClickHouseClient, parsed: Par
       healthFactor: row.health_factor,
       blockHeight: Number(row.block_height),
       timestamp: iso(row.ts),
-    }))
+    })
+  }
+  return byHolder
+}
+
+/** The address's positions per pool, then those of each Looper position it holds, named by `looper`. */
+export async function accountMoneyMarketPositions(client: ClickHouseClient, parsed: ParsedAddress): Promise<Array<MoneyMarketPosition & { looper?: LooperRef }>> {
+  const holders = await currentHolders(client, parsed)
+  const byHolder = await moneyMarketPositions(client, holders.map(h => h.h160))
+  return holders.flatMap(h => byHolder.get(h.h160)!.map(p => (h.looper ? { ...p, looper: h.looper } : p)))
 }
 
 export interface MoneyMarketActivityItem {
@@ -684,22 +696,26 @@ export interface AccountLiquidation {
   poolAddress: string
   assetAddress: string
   liquidatedCollateralAmount: string
+  /** Present when the liquidated borrower was a Looper position the account held then. */
+  looper?: LooperRef
 }
 
 export async function accountLiquidations(client: ClickHouseClient, parsed: ParsedAddress, options: PositionFeedOptions): Promise<{ items: AccountLiquidation[]; hasMore: boolean }> {
-  const params: Record<string, unknown> = { account: parsed.accountId, bound: options.limit + 1 + DEDUP_SLACK }
+  const loopers = await accountLoopers(client, parsed)
+  const refs = new Map(loopers.map(h => [h.account, looperRef(h)]))
+  const params: Record<string, unknown> = { accounts: [parsed.accountId, ...wholeLooperAccounts(loopers)], bound: options.limit + 1 + DEDUP_SLACK }
   const res = await client.query({
     query: `-- data:accounts:liquidations
-        SELECT block_height, event_index, toString(block_timestamp) AS ts, pool_address, asset_address, liquidated_collateral_amount
+        SELECT account_id, block_height, event_index, toString(block_timestamp) AS ts, pool_address, asset_address, liquidated_collateral_amount
         FROM price_data.money_market_liquidation_calls
-        WHERE account_id = {account:String}${windowSql(options, params)}${positionCursorSql(options.order, 'event_index', params, options.cursor)}
+        WHERE ${looperRowsSql('account_id', '{accounts:Array(String)}', 'block_height', 'block', loopers)}${windowSql(options, params)}${positionCursorSql(options.order, 'event_index', params, options.cursor)}
         ORDER BY ${orderSql(options.order, 'event_index')}
         LIMIT {bound:UInt32}`,
     query_params: params,
     format: 'JSONEachRow',
   })
   const { page, hasMore } = dedupPage(
-    await res.json<{ block_height: number; event_index: number; ts: string; pool_address: string; asset_address: string; liquidated_collateral_amount: string }>(),
+    await res.json<{ account_id: string; block_height: number; event_index: number; ts: string; pool_address: string; asset_address: string; liquidated_collateral_amount: string }>(),
     row => `${row.block_height}:${row.event_index}`,
     options.limit,
   )
@@ -711,6 +727,7 @@ export async function accountLiquidations(client: ClickHouseClient, parsed: Pars
       poolAddress: row.pool_address,
       assetAddress: row.asset_address,
       liquidatedCollateralAmount: String(row.liquidated_collateral_amount),
+      ...(refs.has(row.account_id) ? { looper: refs.get(row.account_id) } : {}),
     })),
     hasMore,
   }
@@ -726,16 +743,18 @@ export interface AccountFeeRow { bucket: string; stream: string; amountUsd: stri
 
 // The payer identity in revenue_events/account_revenue appears in the native
 // form or the ETH-truncated form depending on the stream's source, so both are
-// read and summed per (stream, month).
+// read and summed per (stream, month). What a Looper position paid while the account held it
+// is the account's too; the month it changed hands in is its holder's at the month's end.
 export async function accountFees(client: ClickHouseClient, parsed: ParsedAddress): Promise<AccountFeeRow[]> {
-  const identities = [...new Set([parsed.accountId, evmAccountForm(parsed)])]
+  const loopers = await accountLoopers(client, parsed)
+  const identities = [...new Set([parsed.accountId, evmAccountForm(parsed), ...wholeLooperAccounts(loopers)])]
   const res = await client.query({
     query: `-- data:accounts:fees
         SELECT stream, month, toString(sum(revenue_usd)) AS revenue_usd
         FROM (
           SELECT account, stream, month, argMax(revenue_usd, computed_at) AS revenue_usd
           FROM price_data.account_revenue
-          WHERE account IN {accounts:Array(String)}
+          WHERE ${looperRowsSql('account', '{accounts:Array(String)}', 'month', 'month', loopers)}
           GROUP BY account, stream, month
         )
         GROUP BY stream, month

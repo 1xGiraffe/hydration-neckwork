@@ -76,6 +76,14 @@ export interface ProfileRef { name: string; avatarVersion?: number }
  * and is the key to dedupe on, never a label (AGENTS.md § Explorer semantics:
  * display canonical SS58 or H160, never raw public-key hex).
  */
+/** A leveraged position the account holds; what follows the contract is absent where the chain's records do not say. */
+export interface LooperPositionRef {
+  id: string
+  contract: AccountRef
+  pair?: { collateral: AssetRef; debt: AssetRef; side?: 'long' | 'short' }
+  targetLeverage?: number
+  state?: { status: string; work?: string; reason?: string; stepBy?: number }
+}
 export interface AccountRef {
   accountId: string
   address: string
@@ -438,7 +446,7 @@ export interface ActivityRow {
   intentMigratedFrom?: number | null
   intentForward?: string | null
   /** Done by a Looper position: `who` is its owner, this its number and contract. */
-  looper?: { id: string; contract: AccountRef }
+  looper?: LooperPositionRef
 
   // cross-chain swap out through NEAR Intents — the destination is not a
   // registry asset, so it travels as its own fields, never as `assetOut`
@@ -567,6 +575,8 @@ export interface MoneyMarketPosition {
   market: string
   role: 'primary' | 'supplemental'
   defiSimSupported: boolean
+  /** Held through this Looper position, at the position's own contract: collateralised and liquidated apart from the account's own markets. */
+  looper?: LooperPositionRef
   stakingBacked?: boolean
   blockHeight: number
   timestamp: string
@@ -964,6 +974,8 @@ export interface MoneyMarketHistory {
   unclaimedRewardsUsd?: Array<number | null>
   rewardsIncomplete?: number[]
   markets: MoneyMarketHistoryMarket[]
+  /** The Looper positions the account holds, closed ones included; each one's history is read at its contract's address. */
+  loopers?: LooperPositionRef[]
 }
 
 export interface ValueEvent {

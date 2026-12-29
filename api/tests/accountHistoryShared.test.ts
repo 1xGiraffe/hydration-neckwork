@@ -23,8 +23,8 @@ describe('the shared reconstruction outlives an account-value generation', () =>
     // own `:w:` namespace — still no value-generation in the key, so both
     // entries outlive a generation the same way.
     expect(sites).toEqual([
-      '`explorer:account-history:${scopeKey}:w:${fromBlock}-${toBlock}:${accountSetFingerprint(accounts)}`',
-      '`explorer:account-history:${scopeKey}:${accountSetFingerprint(accounts)}`',
+      '`explorer:account-history:${scopeKey}:w:${fromBlock}-${toBlock}:${accountSetFingerprint(accounts, holdings)}`',
+      '`explorer:account-history:${scopeKey}:${accountSetFingerprint(accounts, holdings)}`',
     ])
   })
 

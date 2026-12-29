@@ -28,7 +28,7 @@ import { measuredParaBlockMs } from './blockTime.ts'
 import { distributeUsd1e12, externalBorrowWeights } from './borrowAttribution.ts'
 import { cached, cachedSwr } from './cache.ts'
 import { chTimestamp } from './clickhouseTime.ts'
-import { accountRef, type AccountRef } from './explorerService.ts'
+import { accountRef, looperFold, type AccountRef } from './explorerService.ts'
 import { formatFlowCursor, pageFlow, parseFlowCursor, parsePlainFlowCursor } from './flowPaging.ts'
 import {
   HOLLAR_RESERVE_ADDRESS,
@@ -346,7 +346,7 @@ export function firstMonthInside(s: number): number {
  * revenue_events publication take part — the two halves then come from one
  * input, and the difference is exactly the share the job distributed.
  */
-export function uniswapV3RealizationPayersSql(fromMonth: number): string {
+export function uniswapV3RealizationPayersSql(fromMonth: number, payer: (at: string) => string = () => 'account'): string {
   return `-- rev:dashboard:v3-realization-payers
 WITH months AS (
   SELECT a.month AS month
@@ -371,12 +371,12 @@ WITH months AS (
 )
 SELECT account, toString(sum(part)) AS usd
 FROM (
-  SELECT account, sum(revenue_usd) AS part
+  SELECT ${payer('month')} AS account, sum(revenue_usd) AS part
   FROM price_data.account_revenue
   WHERE stream = 'uniswap_v3_fee' AND account != '' AND month IN (SELECT month FROM months)
   GROUP BY account
   UNION ALL
-  SELECT account, -sum(amount_usd) AS part
+  SELECT ${payer('toUInt32(toYYYYMM(block_timestamp))')} AS account, -sum(amount_usd) AS part
   FROM price_data.revenue_events
   WHERE stream = 'uniswap_v3_fee' AND dest = 'accrued' AND account != ''
     AND ${PROTOCOL_REVENUE_PREDICATE_SQL}
@@ -395,6 +395,10 @@ export async function getRevenueDashboard(range: RevenueRange): Promise<RevenueD
     const bucketSeconds = RANGE_BUCKET_SECONDS[range]
     const rangeStart = RANGE_SECONDS[range] == null ? 0 : nowSeconds - (RANGE_SECONDS[range] ?? 0)
     const bucketSql = RANGE_BUCKET_SQL[range]
+    // The payer ranking names a Looper position's holder, as the accounts directory does.
+    const loopers = await looperFold()
+    const payerSql = (at: string) => loopers.earlierSql('account', at, 'month')
+    const eventMonthSql = 'toUInt32(toYYYYMM(block_timestamp))'
 
     const bucketsQuery = client.query({
       query: `-- rev:dashboard:buckets
@@ -410,12 +414,17 @@ ORDER BY t`,
     })
     const topQuery = client.query({
       query: `-- rev:dashboard:top-accounts
-SELECT account, toString(sum(amount_usd)) AS usd
-FROM price_data.revenue_events
-WHERE ${PROTOCOL_REVENUE_PREDICATE_SQL} AND ${caps}
-  AND account != '' AND block_timestamp >= toDateTime('${chTimestamp(rangeStart)}')
-GROUP BY account
-ORDER BY sum(amount_usd) DESC
+${loopers.withSql}
+SELECT ${loopers.ownerSql('booked')} AS payer, toString(sum(part)) AS usd
+FROM (
+  SELECT ${payerSql(eventMonthSql)} AS booked, sum(amount_usd) AS part
+  FROM price_data.revenue_events
+  WHERE ${PROTOCOL_REVENUE_PREDICATE_SQL} AND ${caps}
+    AND account != '' AND block_timestamp >= toDateTime('${chTimestamp(rangeStart)}')
+  GROUP BY booked
+)
+GROUP BY payer
+ORDER BY sum(part) DESC
 LIMIT 10`,
       format: 'JSONEachRow',
       clickhouse_settings: DECIMAL_STRINGS,
@@ -440,11 +449,12 @@ LIMIT 10`,
     // below, and an account with no adds at all cannot outrank the 10th cold
     // account it already lost to.
     const top = new Map<string, bigint>()
-    for (const row of await (await topQuery).json<{ account: string; usd: string }>()) {
-      top.set(row.account, scaledUsd(row.usd))
+    for (const row of await (await topQuery).json<{ payer: string; usd: string }>()) {
+      top.set(row.payer, scaledUsd(row.usd))
     }
     const adds = new Map<string, bigint>()
-    const addTop = (account: string, usd: bigint): void => {
+    const addTop = (booked: string, usd: bigint): void => {
+      const account = loopers.ownerOf(booked)
       if (account && usd > 0n) adds.set(account, (adds.get(account) ?? 0n) + usd)
     }
 
@@ -487,7 +497,7 @@ LIMIT 10`,
     if (hollarRangeUsd > 0n) {
       const monthsRes = await client.query({
         query: `-- rev:dashboard:hollar-payers
-SELECT account, toString(sum(revenue_usd)) AS usd
+SELECT ${payerSql('month')} AS account, toString(sum(revenue_usd)) AS usd
 FROM price_data.account_revenue
 WHERE stream = 'hollar_borrow' AND month >= ${firstMonth}
 GROUP BY account`,
@@ -511,7 +521,7 @@ GROUP BY account`,
     if ((rangeTotals.get('asset_reserve') ?? 0n) > 0n) {
       const reserveRes = await client.query({
         query: `-- rev:dashboard:reserve-payers
-SELECT account, toString(sum(revenue_usd)) AS usd
+SELECT ${payerSql('month')} AS account, toString(sum(revenue_usd)) AS usd
 FROM price_data.account_revenue
 WHERE stream = 'asset_reserve' AND account != ''
   AND month >= ${firstMonth}
@@ -536,7 +546,7 @@ GROUP BY account`,
     // ranking for that refresh rather than being approximated.
     if ((rangeTotals.get('uniswap_v3_fee') ?? 0n) > 0n) {
       const sharesRes = await client.query({
-        query: uniswapV3RealizationPayersSql(firstMonth),
+        query: uniswapV3RealizationPayersSql(firstMonth, payerSql),
         format: 'JSONEachRow',
         clickhouse_settings: DECIMAL_STRINGS,
       })
@@ -556,22 +566,25 @@ GROUP BY account`,
     const sumChunks: string[][] = []
     for (let i = 0; i < missing.length; i += TOP_ACCOUNT_SUMS_CHUNK) sumChunks.push(missing.slice(i, i + TOP_ACCOUNT_SUMS_CHUNK))
     const sumRows = await Promise.all(sumChunks.map(async accounts => {
+      const fold = loopers.forAccounts(accounts)
       const sumsRes = await client.query({
         query: `-- rev:dashboard:top-account-sums
-SELECT account, toString(sum(amount_usd)) AS usd
+${fold.withSql}
+SELECT ${fold.ownerSql(fold.earlierSql('account', eventMonthSql, 'month'))} AS payer, toString(sum(amount_usd)) AS usd
 FROM price_data.revenue_events
 WHERE ${PROTOCOL_REVENUE_PREDICATE_SQL} AND ${caps}
   AND block_timestamp >= toDateTime('${chTimestamp(rangeStart)}')
   AND account IN {accounts:Array(String)}
-GROUP BY account`,
-        query_params: { accounts },
+GROUP BY payer
+HAVING payer IN {payers:Array(String)}`,
+        query_params: { payers: accounts, accounts: accounts.flatMap(a => [a, ...fold.contractsOf(a)]) },
         format: 'JSONEachRow',
         clickhouse_settings: DECIMAL_STRINGS,
       })
-      return sumsRes.json<{ account: string; usd: string }>()
+      return sumsRes.json<{ payer: string; usd: string }>()
     }))
     for (const row of sumRows.flat()) {
-      top.set(row.account, scaledUsd(row.usd))
+      top.set(row.payer, scaledUsd(row.usd))
     }
     for (const [account, usd] of adds) {
       top.set(account, (top.get(account) ?? 0n) + usd)
@@ -922,17 +935,21 @@ async function userRevenueDashboardSections(range: RevenueRange, account: Accoun
   // `_partition_id`, the form the projection's planner accepts — a `toYYYYMM(day)` range is not), the window's
   // first partial month from day rows; ten per sign.
   // Ranked by identity under the directory's rule (userRevenueTwinOwners): a twin a substrate account owns is
-  // that account's, so the top earners name the accounts the directory ranks.
+  // that account's, and a Looper position's facts are its holder's (looperFold), so the top
+  // earners name the accounts the directory ranks.
+  const loopers = await looperFold()
+  const factAccount = loopers.earlierSql('account', 'day', 'day')
   const rankSql = `-- rev:user:top
+${loopers.withSql}
 SELECT who AS account, toString(s) AS usd FROM (
-SELECT ${userRevenueOwnerKeySql('account')} AS who, sum(s) AS s FROM (
-  SELECT account, sum(amount_usd) AS s FROM ${USER_REVENUE_DAILY_TABLE}
+SELECT ${userRevenueOwnerKeySql(loopers.ownerSql('booked'))} AS who, sum(s) AS s FROM (
+  SELECT ${factAccount} AS booked, sum(amount_usd) AS s FROM ${USER_REVENUE_DAILY_TABLE}
   WHERE _partition_id > {fromMonth:String} AND stream != '' AND holder_class = 'user' AND account != ''
-  GROUP BY account
+  GROUP BY booked
   UNION ALL
-  SELECT account, sum(amount_usd) AS s FROM ${USER_REVENUE_DAILY_TABLE}
+  SELECT ${factAccount} AS booked, sum(amount_usd) AS s FROM ${USER_REVENUE_DAILY_TABLE}
   WHERE _partition_id = {fromMonth:String} AND day >= toDate({from:String}) AND stream != '' AND holder_class = 'user' AND account != ''
-  GROUP BY account)
+  GROUP BY booked)
 GROUP BY who)
 WHERE abs(s) >= 0.005
 ORDER BY sign(s) DESC, abs(s) DESC, who

@@ -54,6 +54,12 @@ export const zAssetId = z.string()
 
 // Canonical account output: SS58 (or H160 for an EVM account) plus the raw
 // public-key hex, built by renderAccount in services/address.ts.
+/** The Looper position a figure belongs to (services/loopers.ts), on everything stated position by position. */
+export const zLooperRef = z.object({
+  id: z.string().describe('The position\'s token id.'),
+  contract: z.string().describe('The position\'s own contract, the account it holds, owes and trades under.'),
+}).optional().describe('Present on what belongs to a Looper position of the account (a leveraged position run by a contract of its own); absent on the account\'s own.')
+
 export const zAccountRef = z.object({
   address: z.string().describe('Canonical display address: Polkadot SS58 (prefix 0), or the H160 for an EVM account.'),
   accountIdHex: z.string().describe('The 0x-prefixed 32-byte public key — the join identity across every table.'),

@@ -110,9 +110,10 @@ describe('the chart and the directory take the incentives the same way', () => {
 
   it('reads the page\'s, the tag\'s and the chart\'s incentives for one holder set (moneyMarketIdentities)', () => {
     expect(src).toContain('const mmH160s = moneyMarketIdentities([...related], norm).h160s')
-    expect(src).toContain('getUnclaimedRewards([...related], mmH160s, lpPositions)')
-    expect(src).toContain('const rewardH160s = moneyMarketIdentities(members).h160s')
-    expect(src).toContain('const historyH160s = moneyMarketIdentities(accounts).h160s')
+    expect(src).toContain('getUnclaimedRewards([...related], rewardH160s, lpPositions)')
+    expect(src).toContain('const rewardH160s = [...mmH160s, ...held.map(h => h.contract)]')
+    expect(src).toContain('const rewardH160s = [...moneyMarketIdentities(members).h160s, ...heldLoopers(')
+    expect(src).toContain('const wholeH160s = moneyMarketIdentities(accounts).h160s')
     expect(src).toContain('const { h160s, primary } = moneyMarketIdentities(accounts, owner)')
     expect(src).toContain('const rewardValue = unclaimedRewardValue({ farmRewards, moneyMarketRewards })')
   })

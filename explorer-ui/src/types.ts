@@ -513,6 +513,24 @@ export type IntentOrderStatus = 'open' | 'partially-filled' | 'filled' | 'comple
 export interface IntentOrder { intentId: string; seq: number; owner: string; kind: 'swap' | 'dca'; assetIn: number; assetOut: number; amountIn: string; amountOut: string; partial: boolean; partialMin: string | null; slippagePpm: number; budget: string | null; period: number; deadlineMs: number | null; forwardContract: string | null; matchUntilMs?: number | null; blockHeight: number; extrinsicIndex: number | null; timestamp: string }
 // A leveraged position of the Looper contracts, by its number and the contract it runs in.
 export interface LooperRef { id: string; contract: AccountRef }
+/** Why a paused position stopped (its contract's own reasons). */
+export type LooperStall = 'aaveRefused' | 'intentRejected' | 'intentTooSmall' | 'insufficientHeadroom' | 'tailUnfunded' | 'returned' | 'cancelled' | 'feeBudgetLow'
+export type LooperWork = 'building' | 'withdrawing' | 'closing'
+export interface LooperState {
+  status: LooperWork | 'active' | 'paused' | 'closed'
+  /** Of a paused position: what it was doing, and why it stopped. */
+  work?: LooperWork; reason?: LooperStall
+  /** Unix seconds by which the step under way must fill; past it only the owner can go on. */
+  stepBy?: number
+}
+/** A position as its card states it; each part is absent where the chain's records do not say. */
+export interface LooperPositionInfo {
+  /** `side`: long or short the asset of the two that is no dollar. */
+  pair?: { collateral: AssetRef; debt: AssetRef; side?: 'long' | 'short' }
+  targetLeverage?: number
+  state?: LooperState
+}
+export interface LooperPositionRef extends LooperRef, LooperPositionInfo {}
 export interface IntentOrderDetail {
   order: IntentOrder; owner: AccountRef | null; assetIn: AssetRef; assetOut: AssetRef; status: IntentOrderStatus
   /** Set when a looper position placed the order; `owner` is then the position's owner. */
@@ -769,6 +787,7 @@ export interface MoneyMarketPosition {
   role: 'primary' | 'supplemental'
   defiSimSupported: boolean      // DefiSim can simulate this market (core, GIGAHDX, BIL; not env-configured ones)
   stakingBacked?: boolean        // collateral backed by locked-in-wallet HDX (display-only in net worth)
+  looper?: LooperPositionRef     // held through this Looper position: its own isolated market, at the position's contract
   custody?: boolean              // a strategy custody account's position: shown, in no value, its debt netted nowhere
   blockHeight: number
   timestamp: string
@@ -829,7 +848,7 @@ export interface AddressDetail {
   identity: AccountIdentity | null
   profile?: ProfileRef | null
   /** Set when the account is a looper position's contract: the position and its owner now. */
-  looper?: { id: string; owner: AccountRef }
+  looper?: { id: string; owner: AccountRef } & LooperPositionInfo
   relatedAccountIds: string[]
   aliases: AddressAlias[]
   balances: AddressBalance[]
@@ -3544,6 +3563,8 @@ export interface MoneyMarketHistory {
   unclaimedRewardsUsd: (number | null)[]
   rewardsIncomplete: number[]
   markets: MoneyMarketHistoryMarket[]
+  /** The Looper positions the account holds, closed ones included; each one's history is read at its contract. */
+  loopers?: LooperPositionRef[]
 }
 
 // /explorer/address/:a/money-market-earned: the Borrow card's Earned and Interest

@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify'
 import { cacheExpiry } from '../../src/services/cache.ts'
 import { BUCKET_HISTORY_CLOSED_TTL_MS, BUCKET_HISTORY_SETTLING_TTL_MS } from '../../src/data/services/lpHistory.ts'
 import { mmEthAccountForm } from '../../src/services/moneyMarketHistory.ts'
-import { AUTH, TEST_HEAD, fakeDataClient, freshDataApp } from './helpers.ts'
+import { AUTH, TEST_HEAD, fakeDataClient, freshDataApp, looperLogs, type QueryHandler } from './helpers.ts'
 
 // Contract tests for GET /v1/accounts/{address}/money-market/history: the wire on
 // the fixed day/hour grid, the groupBy forms, the market filter (unknown → 400),
@@ -43,9 +43,10 @@ const MAP = [
   { asset_address: HOLLAR, atoken: A222, vdebt: D222, pool_proxy: BIL, market_key: 'bil' },
 ]
 
-function mmClient(overrides: { anchorBlock?: number } = {}) {
+function mmClient(overrides: { anchorBlock?: number; looper?: QueryHandler } = {}) {
   const anchorBlock = overrides.anchorBlock ?? 900_000
   return fakeDataClient(
+    ...(overrides.looper ? [overrides.looper] : []),
     query => (query.includes('max(block_height) AS top') ? CLOCK_ROWS : undefined),
     // The data-side reserve state (market-key validation).
     query => (query.includes('-- data:accounts:atoken-anchor-block') ? [{ b0: anchorBlock }] : undefined),
@@ -159,6 +160,32 @@ describe('GET /v1/accounts/:address/money-market/history', () => {
     expect(expiry! - Date.now()).toBeGreaterThan(BUCKET_HISTORY_SETTLING_TTL_MS)
     expect(expiry! - Date.now()).toBeLessThanOrEqual(BUCKET_HISTORY_CLOSED_TTL_MS)
     expect(cacheExpiry(`${key}:h${TEST_HEAD}`)).toBeNull()
+  })
+
+  it('counts a Looper position for each holder at the buckets it was theirs, on entries of its own', async () => {
+    // The account of the fixture is a position here: opened by OWNER, passed on inside 3 August.
+    const OWNER = `0x${'a1'.repeat(20)}`, BUYER = `0x${'b0'.repeat(20)}`
+    const at = (day: number, hour = 0) => ({ block: markHeight(Date.UTC(2026, 7, day, hour) / 1000), time: new Date(Date.UTC(2026, 7, day, hour)).toISOString() })
+    const looper = looperLogs(7, H160, [{ holder: OWNER, ...at(1, 1) }, { holder: BUYER, ...at(3, 10) }])
+    const read = async (address: string) => {
+      app = await freshDataApp(mmClient({ looper }))
+      const body = (await app.inject({ url: `/v1/accounts/${address}/money-market/history?${CLOSED}`, headers: AUTH })).json()
+      await app.close()
+      return body
+    }
+    const usd = (body: { points: Array<{ suppliedUsd: string }> }) => body.points.map(p => p.suppliedUsd)
+    const [own, seller, buyer] = [await read(H160), await read(OWNER), await read(BUYER)]
+    expect(usd(own)).toEqual(['40.00', '40.00', '40.00', '40.00', '40.00'])
+    expect(usd(seller)).toEqual(['40.00', '40.00', '0.00', '0.00', '0.00'])
+    expect(usd(buyer)).toEqual(['0.00', '0.00', '40.00', '40.00', '40.00'])
+    const core = (body: { markets: Array<{ marketKey: string; looper?: object; points: unknown[]; reserves: Array<{ points: unknown[] }> }> }) => body.markets.find(m => m.marketKey === 'core')!
+    expect(core(own)).not.toHaveProperty('looper')
+    for (const [body, n] of [[seller, 2], [buyer, 3]] as const) {
+      expect(core(body).looper).toEqual({ id: '7', contract: H160 })
+      expect(core(body).points).toHaveLength(n)
+      expect(core(body).reserves[0].points).toHaveLength(n)
+    }
+    expect(core(buyer).points).toEqual(core(own).points.slice(2))
   })
 
   it('omits reserves for groupBy=market and markets for groupBy=account', async () => {

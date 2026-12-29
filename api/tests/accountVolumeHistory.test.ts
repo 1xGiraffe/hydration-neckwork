@@ -131,15 +131,16 @@ describe('header figure and chart total share one helper', () => {
   it('getAddress and the tag detail sum the volume set through tradingVolumeUsdOf', () => {
     for (const fn of ['addressDetail', 'buildTagDetailForMembers']) {
       expect(body(fn), fn).toContain('tradingVolumeAccountSet(')
-      expect(body(fn), fn).toContain('tradingVolumeUsdOf(volumeAccounts)')
+      expect(body(fn), fn).toMatch(/tradingVolumeUsdOf\(volumeAccounts, (loopers\.)?holdings\)/)
     }
-    expect(body('tradingVolumeUsdOf')).toContain('tradingVolumeTotals(client, tradingVolumeList(volumeAccounts))')
+    expect(body('tradingVolumeUsdOf')).toContain('tradingVolumeTotals(client, tradingVolumeList(volumeAccounts), null, holdings)')
     // The list tag's detail and its volume history sum the same valid-member set.
     expect(src.slice(src.indexOf('export async function getListTagDetail('), src.indexOf('\n}\n', src.indexOf('export async function getListTagDetail(')))).toContain('buildTagDetailForMembers(presentation, valid,')
     expect(body('getListTagVolumeHistory')).toContain('const valid = listTagMembers(members)')
-    expect(body('getListTagVolumeHistory')).toContain('tradingVolumeAccountSet(valid)')
+    expect(body('getListTagVolumeHistory')).toContain('tagHistoryAccountSet(valid), valid, window)')
+    expect(body('cachedVolumeHistory')).toContain('const volumeAccounts = tradingVolumeAccountSet(accounts)')
     expect(body('buildVolumeHistory')).toContain('const list = tradingVolumeList(volumeAccounts)')
-    expect(body('buildVolumeHistory')).toContain('tradingVolumeTotals(client, list, cuts)')
+    expect(body('buildVolumeHistory')).toContain('tradingVolumeTotals(client, list, cuts, holdings)')
   })
 })
 

@@ -62,7 +62,7 @@ import { contractFactoryRows, contractProxyLine } from '../format/contract.ts'
 import type { ContractInfo } from './shared.ts'
 import {
   addressNotFound, compactAsset, failure, fit, HUB_SYMBOL, output, PRICE_BEARING_TTL_MS,
-  parseInput, portfolioValue, tagIcon, valueReconciliation,
+  looperSummary, parseInput, portfolioValue, positionMarketName, tagIcon, valueReconciliation,
 } from './shared.ts'
 
 /* ============ shared shape ============ */
@@ -518,9 +518,9 @@ function lowestRealHealthFactor(positions: MoneyMarketPosition[]): MoneyMarketPo
 
 function riskLine(positions: MoneyMarketPosition[]): string {
   const riskiest = lowestRealHealthFactor(positions)
-  if (!riskiest) return note(`No market in this answer carries a real health factor: ${positions.map(p => `${p.market} is ${formatHealthFactor(p.healthFactor)}`).join(', ')}. The account has no measurable liquidation risk here.`)
+  if (!riskiest) return note(`No market in this answer carries a real health factor: ${positions.map(p => `${positionMarketName(p)} is ${formatHealthFactor(p.healthFactor)}`).join(', ')}. The account has no measurable liquidation risk here.`)
   const others = positions.filter(p => p !== riskiest)
-  return note(`**This account's risk is ${formatHealthFactor(riskiest.healthFactor)}, in ${riskiest.market} (\`${riskiest.marketKey}\`)** — the lowest real health factor among its markets, and the one that liquidates first. It is that market's figure alone: ${others.map(p => `${p.market} stands at ${formatHealthFactor(p.healthFactor)}`).join(', ')}, and nothing in one market cures a shortfall in another.`)
+  return note(`**This account's risk is ${formatHealthFactor(riskiest.healthFactor)}, in ${positionMarketName(riskiest)} (\`${riskiest.marketKey}\`)** — the lowest real health factor among its markets, and the one that liquidates first. It is that market's figure alone: ${others.map(p => `${positionMarketName(p)} stands at ${formatHealthFactor(p.healthFactor)}`).join(', ')}, and nothing in one market cures a shortfall in another.`)
 }
 
 function moneyMarketBlock(positions: MoneyMarketPosition[], base: string, now: Date): string {
@@ -529,8 +529,10 @@ function moneyMarketBlock(positions: MoneyMarketPosition[], base: string, now: D
     const reserves = [...(p.reserves ?? [])].sort((a, b) => ((b.suppliedUsd ?? 0) + (b.debtUsd ?? 0)) - ((a.suppliedUsd ?? 0) + (a.debtUsd ?? 0)))
     const shown = reserves.slice(0, MAX_RESERVE_ROWS)
     return joinBlocks(
-      h3(`${p.market} (${p.marketKey}, ${p.role} market) — health factor ${formatHealthFactor(p.healthFactor)}`),
+      h3(`${positionMarketName(p)} (${p.marketKey}, ${p.role} market) — health factor ${formatHealthFactor(p.healthFactor)}`),
       kv([
+        ['Held through', p.looper ? `the position's own contract ${explorerLink(shortAddress(p.looper.contract.address), accountUrl(base, p.looper.contract.address))}, which only this account controls` : null],
+        ['The position', looperSummary(p)],
         ['Collateral', formatBase1e8(p.totalCollateralBase)],
         ['Supplied', p.totalSuppliedBase == null ? null : formatBase1e8(p.totalSuppliedBase)],
         ['Debt', formatBase1e8(p.totalDebtBase)],
@@ -560,6 +562,7 @@ function moneyMarketBlock(positions: MoneyMarketPosition[], base: string, now: D
     ? joinBlocks(
       riskLine(positions),
       note('These markets are ISOLATED. Each health factor, collateral figure and threshold applies only to its own market — never average them, never add the collateral, and never read one market\'s health factor as the account\'s risk. A liquidation in one market does not touch the other.'),
+      positions.some(p => p.looper) ? note('A Looper position is a loan of its own, in its own contract: it can be in the same market as the account\'s other loans and is still collateralised and liquidated alone. The account holds it, so its assets and debt are in the account\'s Value.') : '',
     )
     : note('Health factors are per market. Hydration runs several isolated money markets — the primary market, GIGAHDX and BIL today, and the set grows — so this figure is this market\'s alone and says nothing about a position in any other.')
   return joinBlocks(...blocks, isolation)
@@ -740,6 +743,7 @@ function compactMarket(p: MoneyMarketPosition, maxReserves: number) {
     marketKey: p.marketKey,
     market: p.market,
     role: p.role,
+    ...(p.looper ? { looper: { id: p.looper.id, contract: p.looper.contract.address } } : {}),
     // The 1e18 string is kept beside the ratio: 'inf' (no debt) and 'unknown'
     // are real values in this encoding and a number cannot carry them.
     healthFactor: p.healthFactor,
@@ -884,7 +888,7 @@ Answers "what does this address hold and owe?", "wallet, pallet pot, contract or
 
 \`include\` selects sections (default balances, positions, moneymarket, dca, orders, related); narrow it for a big account. 'counts' (lifetime extrinsic/event/vote counts) and 'revenue' (Protocol Revenue from it, by stream) each cost one more read and are off by default.
 
-Two figures; quoting the wrong one contradicts the linked page. **Value** = holdings minus money-market debt: the account page's figure, \`get_account_history\`'s last point, the directory's ranking — quote it for "what is it worth". **Holdings** is gross: every balance, LP position, claimable farm reward (what claiming now pays, stated on its own line, never inside a position's USD) and claimable lending incentive (getAllUserRewards now, plus what the main market's off-chain PRIME programme's rewards distributor owes under its accepted root — counted even below the reward asset's existential deposit, though such a claim reverts until the account holds it; per market, never inside collateral). Money-market collateral is inside Holdings (an aToken is a balance) — never subtract it again. For a leveraged account the two differ by more than half.
+Two figures; quoting the wrong one contradicts the linked page. **Value** = holdings minus money-market debt: the account page's figure, \`get_account_history\`'s last point, the directory's ranking — quote it for "what is it worth". **Holdings** is gross: every balance, LP position, claimable farm reward (what claiming now pays, stated on its own line, never inside a position's USD) and claimable lending incentive (getAllUserRewards now, plus what the main market's off-chain PRIME programme's rewards distributor owes under its accepted root — counted even below the reward asset's existential deposit, though such a claim reverts until the account holds it; per market, never inside collateral). Money-market collateral is inside Holdings (an aToken is a balance) — never subtract it again. What the account holds through Looper positions (each its own contract and its own loan) is in both figures and listed per position. For a leveraged account the two differ by more than half.
 
 Traps handled here; do not undo them when quoting:
 - EVERY FIGURE COVERS THE RELATED SET (substrate account plus its bound EVM address — one wallet), not the address asked about. Attribute numbers to the set.
@@ -1038,7 +1042,7 @@ const getAccount: ToolDefinition = {
         riskiestMarket: sections.has('moneymarket')
           ? (() => {
             const r = lowestRealHealthFactor(detail.moneyMarket ?? [])
-            return r ? { marketKey: r.marketKey, market: r.market, healthFactor: r.healthFactor, healthFactorRatio: Number(r.healthFactor) / 1e18 } : null
+            return r ? { marketKey: r.marketKey, market: r.market, ...(r.looper ? { looper: { id: r.looper.id, contract: r.looper.contract.address } } : {}), healthFactor: r.healthFactor, healthFactorRatio: Number(r.healthFactor) / 1e18 } : null
           })()
           : undefined,
         activeDcas: sections.has('dca') ? (detail.activeDcas ?? []).slice(0, MAX_DCA_ROWS).map(d => compactDca(d, nominalBlockSec)) : undefined,
@@ -1680,6 +1684,7 @@ async function moneyMarketHistoryAnswer(
         ? `block ${formatCount(mm.reserveHistoryFrom.blockHeight)}${mm.reserveHistoryFrom.time ? ` (${formatTime(mm.reserveHistoryFrom.time)})` : ''} — earlier points carry only the observed health factor`
         : 'no coverage floor published — no reserve amount is stated'],
       ['Markets', markets.length ? markets.map(m => `${m.market} (\`${m.marketKey}\`)`).join(', ') : null],
+      ['Looper positions held (not in this history: ask for the position\'s own address)', mm.loopers?.length ? mm.loopers.map(l => `#${l.id} ${l.contract.address}`).join(', ') : null],
       ['Unclaimed lending incentives at the last point (settled)', lastRewards == null && !lastRewardsIncomplete ? null
         : `${lastRewards == null ? DASH : formatUsd(lastRewards)}${lastRewardsIncomplete ? ` (+ ${formatCount(lastRewardsIncomplete)} reward(s) not stated or not priced, left out)` : ''}`],
       ['Account', accountUrl(base, address)],
@@ -1734,6 +1739,8 @@ async function moneyMarketHistoryAnswer(
       sampleStride: stride,
       sampled: sampled.map(i => ({ date: dates[i] ?? null, block: blocks[i] ?? null, suppliedUsd: supplied[i] ?? null, borrowedUsd: borrowed[i] ?? null, unpriced: unpriced[i] ?? 0, unclaimedRewardsUsd: rewardsUsd[i] ?? null })),
     },
+    // The positions' own histories are read at these addresses.
+    ...(mm.loopers?.length ? { loopers: mm.loopers.map(l => ({ id: l.id, contract: l.contract.address })) } : {}),
     // One entry per ISOLATED market: never merge two into one health factor.
     markets: marketBlocks.map(({ m, hf, lastPoint, heldAtEnd, atEnd, earlier }) => ({
       marketKey: m.marketKey,
@@ -1877,7 +1884,7 @@ Answers "did this wallet grow or bleed?", "when did it build the position?", "bi
 
 The answer is not the raw series: first/last/min/max with dates, the change, and at most 12 sampled points (stride stated).
 
-The series is VALUE — holdings (balances, LP, unclaimed farm rewards and lending incentives) net of money-market debt — so its last point equals \`get_account\`'s Value, not gross holdings. It covers the RELATED SET (substrate account plus bound EVM address). Buckets are one wall-clock step sized to ~180 points; the last is live and shorter. A 'price' value event is not a transfer: it is the signed part of a move price alone explains.
+The series is VALUE — holdings (balances, LP, unclaimed farm rewards and lending incentives) net of money-market debt — so its last point equals \`get_account\`'s Value, not gross holdings. It covers the RELATED SET (substrate account plus bound EVM address) and, while the account holds them, its Looper positions; the 'money-market' kind reads a position at the position's own address. Buckets are one wall-clock step sized to ~180 points; the last is live and shorter. A 'price' value event is not a transfer: it is the signed part of a move price alone explains.
 
 'liquidity' traps: points are valued at the candle CLOSED by each bucket end, never back-filled, so the last point is NOT \`get_account\`'s current Value or LP USD. LP principal only: v3/Gamma uncollected fees excluded, unclaimed farm rewards stated beside the line. An unpriced position is COUNTED and left out, never valued at zero; Low/High span fully priced points only. Change includes deposits and withdrawals — not a return. Un-windowed on a sub-day step, points are daily. "Held at window end" means the window's last point, not now.
 

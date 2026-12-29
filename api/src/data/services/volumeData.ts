@@ -1,9 +1,11 @@
 import type { ClickHouseClient } from '../../db/client.ts'
 import type { BlockClock } from '../../services/blockClock.ts'
 import { cached } from '../../services/cache.ts'
+import { looperRowsSql, wholeLooperAccounts } from '../../services/looper.ts'
 import { renderUsd, scaledUsd } from '../../services/valuation.ts'
 import { iso } from '../schemas/common.ts'
 import { evmAccountForm, type ParsedAddress } from './address.ts'
+import { accountLoopers } from './loopers.ts'
 import { windowBucketing, type BucketHistoryWindow, type HistoryBucket } from './lpHistory.ts'
 
 // USD volume reads for /v1/stats/volume/usd and /v1/accounts/{address}/volume.
@@ -173,7 +175,10 @@ export async function accountVolume(
 ): Promise<AccountVolumeResponse> {
   const { window, bucket, clock } = opts
   const bk = windowBucketing(window, clock)
-  const accounts = accountVolumeIdentities(parsed)
+  // The trades of a Looper position the address held when they were made are its own.
+  const loopers = await accountLoopers(client, parsed)
+  const accounts = [...new Set([...accountVolumeIdentities(parsed), ...wholeLooperAccounts(loopers)])]
+  const ownRows = looperRowsSql('account', '{accounts:Array(String)}', 'block_height', 'block', loopers)
   // Buckets are (start, end] in blocks: a trade at the block dated at or before
   // the window's start belongs to the bucket before it.
   const fromHeight = bk.floorHeight
@@ -183,7 +188,7 @@ export async function accountVolume(
       query: `-- data:accounts:volume
         SELECT ${bk.ofHeight('block_height')} AS b, toString(sum(volume_usd)) AS usd, toUInt64(sum(trade_count)) AS n
         FROM price_data.account_trade_volume
-        WHERE account IN {accounts:Array(String)} AND block_height > {fromHeight:UInt32} AND block_height <= {toHeight:UInt32}
+        WHERE ${ownRows} AND block_height > {fromHeight:UInt32} AND block_height <= {toHeight:UInt32}
         GROUP BY b
         ORDER BY b`,
       query_params: { accounts, fromHeight, toHeight },
@@ -193,7 +198,7 @@ export async function accountVolume(
       query: `-- data:accounts:volume:totals
         SELECT toString(sum(volume_usd)) AS usd, toUInt64(sum(trade_count)) AS n, min(block_height) AS first_block, count() AS rows_n
         FROM price_data.account_trade_volume
-        WHERE account IN {accounts:Array(String)}`,
+        WHERE ${ownRows}`,
       query_params: { accounts },
       format: 'JSONEachRow',
     }),

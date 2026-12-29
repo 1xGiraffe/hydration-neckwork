@@ -240,7 +240,7 @@ describe('the prewarm pass', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-01-01T00:00:00Z') })
     const reader = gateway(), pass = gateway()
     const world = await start(gate({ reader: reader.opened, pass: pass.opened }), 1_000)
-    const key = `explorer:accounts:v1-r10:${sort}:0:50`
+    const key = `explorer:accounts:v1-r11:${sort}:0:50`
     world.cache.cacheInstall(key, { rows: [], total: 0 }, 1_800_000, 0)
     const later = () => vi.setSystemTime(Date.now() + 5_000)
     const settle = () => new Promise(resolve => setTimeout(resolve, 60))
@@ -284,14 +284,14 @@ describe('the prewarm pass', () => {
     later()
     void service.getAccounts(0, 50, 'health')
     await settle()
-    stored.set('v1-r10:health:0:50', {
+    stored.set('v1-r11:health:0:50', {
       payload_json: JSON.stringify({ rows: [{ portfolioUsd: 7 }], total: 1 }), age: 0, covers_current_generation: 1,
       read_at: Date.now() / 1000 + (age === 'older' ? -1 : 1),
     })
     service.startAccountsPrewarm()
     await settle()
     service.stopExplorerBackgroundTasks()
-    expect(cache.peekCached<Page>('explorer:accounts:v1-r10:health:0:50')?.rows[0]?.portfolioUsd).toBe(expected)
+    expect(cache.peekCached<Page>('explorer:accounts:v1-r11:health:0:50')?.rows[0]?.portfolioUsd).toBe(expected)
   })
 
   it('keeps the pages before one that fails and builds the rest from the same ranking', async () => {

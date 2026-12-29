@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { F, Amt, Usd, AssetIcon, AddrPill, healthFactorDisplay } from '../ui'
 import { Link, paths } from '../../router'
 import { useMoneyMarketEarned, useMoneyMarketHistories, useMoneyMarketHistory, useYields } from '../../hooks/usePositions'
-import type { AccountRef, AccountRewardsProgram, MoneyMarketEarned, MoneyMarketEarnedMarket, MoneyMarketHistory, MoneyMarketHistoryMarket, MoneyMarketPosition, ReserveYield, RewardsProgramStage } from '../../types'
+import type { AccountRef, AccountRewardsProgram, MoneyMarketEarned, MoneyMarketEarnedMarket, MoneyMarketHistory, MoneyMarketHistoryMarket, MoneyMarketPosition, AssetRef, LooperPositionRef, ReserveYield, RewardsProgramStage } from '../../types'
 import { YieldHover } from './YieldHover'
 import { ReserveRate } from './ReserveRate'
 import { useRevenueHollarColor } from '../../hooks/useRevenueHollarColor'
@@ -12,6 +12,8 @@ import { BorrowHistoryCharts } from './BorrowHistory'
 import { defisimSupportsMarket, defisimUrl } from '../../utils/defisim'
 import { borrowCards, claimedIncentivesUsd, marketEarned, netApy, netEarnedRows, netEarnedUsd, programmeNotice, rawHeld, reserveEarnedIndex, reserveRows, yieldsWithoutProgramme } from './borrowMath'
 import type { BorrowCardSpec } from './borrowMath'
+import { closedLoopers, looperArea } from './borrowAreas'
+import { leverageOf, looperStatus } from './looperState'
 
 // One holder's money-market footprint: the address its history is read by, the
 // account pill a tag names it with, and its current per-market positions (empty
@@ -24,10 +26,12 @@ export interface BorrowArea {
   defisimAddress?: string
   /** The off-chain PRIME programme as this holder meets it (the account detail's `rewardsProgram`). */
   rewardsProgram?: AccountRewardsProgram
+  /** The Looper position these markets belong to; the area's address is its contract. */
+  looper?: LooperPositionRef
 }
 
-// Borrow tab: one card per (account × isolated market) — never blended across
-// accounts or markets — with the current position, APYs, yield and incentives,
+// Borrow tab: one card per (account or Looper position × isolated market) — never
+// blended across accounts, positions or markets — with the current position, APYs, yield and incentives,
 // and the area's history (supplied/borrowed, health factor, cumulative yield).
 // A lone card opens with its details and history; with several, every card
 // starts as its summary (header, LTV bar, KPIs) and opens on request. History is
@@ -37,6 +41,7 @@ export function BorrowTab({ areas, showOwner }: { areas: BorrowArea[]; showOwner
   // The Net earned hover marks HOLLAR interest in HOLLAR's resolved colour (paidRows).
   useRevenueHollarColor()
   const yields = useYields(areas.length > 0)
+  const ownHistory = useMoneyMarketHistory(showOwner ? null : (areas.find(a => !a.looper)?.address || null))
   const historyOnly = areas.map(a => !a.markets.length && !!a.address)
   const derived = useMoneyMarketHistories(areas.map((a, i) => (historyOnly[i] ? a.address : null)))
   // The collapse rule counts every card, so it waits for the history-derived ones:
@@ -44,21 +49,78 @@ export function BorrowTab({ areas, showOwner }: { areas: BorrowArea[]; showOwner
   if (derived.some((q, i) => historyOnly[i] && q.isLoading)) {
     return <div className="bw-tab"><div className="bw-card bw-card-loading mm-card" aria-busy="true"><span className="muted">Loading history…</span></div></div>
   }
+  // An account's closed Looper positions, known once its own history is read.
+  const closed = showOwner ? [] : closedLoopers(ownHistory.data?.loopers, areas)
   const perArea = areas.map((a, i) => borrowCards(a.markets, historyOnly[i] ? derived[i].data : undefined))
-  const single = perArea.reduce((n, c) => n + c.length, 0) === 1
+  const single = perArea.reduce((n, c) => n + c.length, 0) === 1 && !closed.length
   return (
     <div className="bw-tab">
       {areas.map((a, i) => perArea[i].length > 0 && (
         <BorrowAreaCards key={a.address || `agg${i}`} area={a} cards={perArea[i]} yields={yields.data?.moneyMarket} yieldsLoading={yields.isLoading} showOwner={showOwner} defaultOpen={single} />
       ))}
+      {closed.length > 0 && <ClosedLoopers loopers={closed} yields={yields.data?.moneyMarket} yieldsLoading={yields.isLoading} />}
     </div>
+  )
+}
+
+type MarketYields = Record<string, Record<string, ReserveYield>> | undefined
+
+// The Looper positions the account holds and has emptied: one read each, so none is
+// made until they are asked for.
+function ClosedLoopers({ loopers, yields, yieldsLoading }: { loopers: LooperPositionRef[]; yields: MarketYields; yieldsLoading: boolean }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  return (
+    <>
+      <DisclosureRule open={open} onToggle={() => setOpen(o => !o)} controls={id}>
+        {open ? 'Hide' : 'Show'} {loopers.length} closed Looper position{loopers.length === 1 ? '' : 's'}
+      </DisclosureRule>
+      {open && <div id={id} className="bw-tab">{loopers.map(l => <ClosedLooper key={l.contract.accountId} looper={l} yields={yields} yieldsLoading={yieldsLoading} />)}</div>}
+    </>
+  )
+}
+
+function ClosedLooper({ looper, yields, yieldsLoading }: { looper: LooperPositionRef; yields: MarketYields; yieldsLoading: boolean }) {
+  const history = useMoneyMarketHistory(looper.contract.address)
+  if (history.isLoading) return <div className="bw-card bw-card-loading mm-card" aria-busy="true"><span className="muted">Loading history…</span></div>
+  const cards = borrowCards([], history.data)
+  if (!cards.length) {
+    return (
+      <section className="mm-market-section bw-card bw-closed">
+        <header className="bw-head"><LooperTitle looper={looper} /><LooperPair looper={looper} /><span className="bw-head-end"><span className="badge bw-closed-badge">closed</span></span></header>
+        <div className="mm-card bw-body"><div className="bw-reserves muted" style={{ fontSize: 12 }}>{history.isError ? 'History could not be loaded.' : 'It was open too briefly to have a history.'}</div></div>
+      </section>
+    )
+  }
+  return <BorrowAreaCards area={looperArea(looper, [])} cards={cards} yields={yields} yieldsLoading={yieldsLoading} defaultOpen={false} />
+}
+
+function LooperTitle({ looper, id }: { looper: LooperPositionRef; id?: string }) {
+  return (
+    <h3 id={id} className="mm-title bw-title">
+      <Link to={paths.account(looper.contract.address)} title="This position has its own contract. Its loan is separate from the account’s other loans">Looper position #{looper.id}</Link>
+    </h3>
+  )
+}
+
+const PairAsset = ({ a }: { a: AssetRef }) => <><AssetIcon assetId={a.assetId} iconAssetId={a.iconAssetId} iconAssetIds={a.iconAssetIds} symbol={a.symbol} size={14} parachainId={a.parachainId} origin={a.origin} /> {a.symbol}</>
+
+// What the position holds and owes, and the way it bets when one of the two is a dollar.
+function LooperPair({ looper }: { looper: LooperPositionRef }) {
+  const { pair } = looper
+  if (!pair) return <span className="mm-title-note">lend &amp; borrow</span>
+  const bet = pair.side === 'long' ? pair.collateral : pair.debt
+  return (
+    <span className="mm-title-note" title={`Holds ${pair.collateral.symbol}, borrows ${pair.debt.symbol}`}>
+      <PairAsset a={pair.collateral} /> / <PairAsset a={pair.debt} />{pair.side && <> · {pair.side} {bet.symbol}</>}
+    </span>
   )
 }
 
 function BorrowAreaCards({ area, cards, yields, yieldsLoading, showOwner, defaultOpen }: {
   area: BorrowArea
   cards: BorrowCardSpec[]
-  yields: Record<string, Record<string, ReserveYield>> | undefined
+  yields: MarketYields
   yieldsLoading: boolean
   showOwner?: boolean
   defaultOpen: boolean
@@ -244,21 +306,26 @@ function BorrowCard({ spec, area, yields: marketYields, yieldsLoading, owner, de
   }
   const mm = spec.current
   const isPrimary = spec.role === 'primary'
+  const status = mm ? looperStatus(area.looper?.state) : null
   const iconAsset = MARKET_ICON_ASSET[spec.marketKey]
   const headingId = `bw-${(area.address || 'agg').slice(-10)}-${spec.marketKey}`.replace(/[^a-z0-9_-]/gi, '-')
   const detailsId = useId()
   const hf = mm ? healthFactorDisplay(mm.healthFactor) : null
   // One zoom window per card, shared by its two history charts and carried in the
-  // URL: `zmm-<market>`, plus the member on a tag so two members' windows stay apart.
-  const zoomKey = `zmm-${spec.marketKey}${owner ? `-${area.address.slice(-6).toLowerCase()}` : ''}`
+  // URL: `zmm-<market>`, plus the address of a tag's member or a Looper position so two
+  // cards' windows stay apart.
+  const zoomKey = `zmm-${spec.marketKey}${owner || area.looper ? `-${area.address.slice(-6).toLowerCase()}` : ''}`
   return (
     <section className={`mm-market-section bw-card${mm ? '' : ' bw-closed'}`} aria-labelledby={headingId} data-market-key={spec.marketKey} data-address={area.address || undefined}>
       <header className="bw-head">
         {owner && <AddrPill account={owner} />}
-        <h3 id={headingId} className="mm-title bw-title">{isPrimary ? spec.label : 'Money Market'}</h3>
-        <span className="mm-title-note">
+        {area.looper
+          ? <LooperTitle looper={area.looper} id={headingId} />
+          : <h3 id={headingId} className="mm-title bw-title">{isPrimary ? spec.label : 'Money Market'}</h3>}
+        {area.looper && isPrimary ? <LooperPair looper={area.looper} /> : <span className="mm-title-note">
           {isPrimary ? 'main market' : <>{iconAsset != null && <AssetIcon assetId={iconAsset} symbol={spec.label} size={14} />} {spec.label}</>} · lend &amp; borrow
-        </span>
+        </span>}
+        {status && <span className={`badge ${status.paused ? 'fail' : 'pending'}`}>{status.label}</span>}
         {spec.stakingBacked && <span className="mm-title-note bw-staking" title="Its value is counted once, in the account’s balances">collateral is staked HDX</span>}
         {!!mm?.unstatedCollateral?.length && <span className="mm-title-note bw-unstated" title="It came in before the explorer’s records begin, or has no price here. Supplied and Value still include it, using the market’s own figure.">{mm.unstatedCollateral.map(a => a.symbol).join(', ')} collateral not listed below</span>}
         <span className="bw-head-end">
@@ -272,8 +339,9 @@ function BorrowCard({ spec, area, yields: marketYields, yieldsLoading, owner, de
       </header>
       <div className="mm-card bw-body">
         {mm && <BorrowRiskBar mm={mm} />}
+        {status?.note && <div className="bw-notice" role="note">{status.note}</div>}
         {notice && <div className="bw-notice" role="note">{notice}</div>}
-        <BorrowKpis mm={mm} yields={yields} yieldsLoading={yieldsLoading} hist={hist} earned={earned} programme={programme} />
+        <BorrowKpis mm={mm} looper={area.looper} yields={yields} yieldsLoading={yieldsLoading} hist={hist} earned={earned} programme={programme} />
         <DisclosureRule open={open} onToggle={() => setOpen(o => !o)} controls={detailsId} meta={open ? undefined : detailsMeta(spec, hist)}>
           {open ? 'Hide' : 'Show'} {area.address ? 'details & history' : 'assets'}
         </DisclosureRule>
@@ -345,7 +413,9 @@ function NetEarnedValue({ e }: { e: EarnedState }) {
   </>
 }
 
-function BorrowKpis({ mm, yields, yieldsLoading, hist, earned, programme }: { mm: MoneyMarketPosition | null; yields: Record<string, ReserveYield> | undefined; yieldsLoading: boolean; hist: HistState; earned: EarnedState; programme?: AccountRewardsProgram }) {
+const times = (v: number): string => `${Number(v.toFixed(v >= 10 ? 1 : 2))}×`
+
+function BorrowKpis({ mm, looper, yields, yieldsLoading, hist, earned, programme }: { mm: MoneyMarketPosition | null; looper?: LooperPositionRef; yields: Record<string, ReserveYield> | undefined; yieldsLoading: boolean; hist: HistState; earned: EarnedState; programme?: AccountRewardsProgram }) {
   const claimed = claimedIncentivesUsd(hist.market)
   const rewards = (mm?.unclaimedRewards ?? []).filter(r => rawHeld(r.claimable))
   const pricedRewards = rewards.filter(r => r.claimableUsd != null)
@@ -353,6 +423,7 @@ function BorrowKpis({ mm, yields, yieldsLoading, hist, earned, programme }: { mm
   const basis = earnedBasis(earned.data, hist.data)
   const supplyUsd = mm ? Number(mm.totalSuppliedBase ?? mm.totalCollateralBase) / 1e8 : null
   const debtUsd = mm ? Number(mm.totalDebtBase) / 1e8 : null
+  const leverage = mm && looper ? leverageOf(supplyUsd!, debtUsd!) : null
   // A holder the programme does not pay already reads `yields` without its rate (BorrowCard).
   const withoutProgramme = !!programme?.accounts.some(a => a.status === 'not-earning')
   const apy = mm ? netApy(mm.reserves ?? [], yields) : null
@@ -369,6 +440,9 @@ function BorrowKpis({ mm, yields, yieldsLoading, hist, earned, programme }: { mm
         <Stat k="Supplied"><Usd v={supplyUsd} /></Stat>
         <Stat k="Borrowed">{debtUsd ? <Usd v={debtUsd} /> : '—'}</Stat>
         <Stat k="Net"><Usd v={supplyUsd! - debtUsd!} /></Stat>
+        {leverage != null && <Stat k="Leverage" title={`Supplied divided by Net.${looper?.targetLeverage ? ` The position was opened for ${times(looper.targetLeverage)}. Prices move it up and down.` : ''}`}>
+          {times(leverage)}{looper?.state?.status === 'building' && looper.targetLeverage ? <span className="muted bw-target">of {times(looper.targetLeverage)}</span> : null}
+        </Stat>}
         <Stat k="Net APY" title={`Yearly rate on Net: what the supply earns minus what the debt costs, at current rates.${withoutProgramme ? ' The PRIME rewards are left out, because this account does not earn them.' : ''}${!yieldsLoading && apy?.netPct == null ? ' Unknown: a rate or price is missing.' : ''}`}>
           {yieldsLoading ? <span className="muted">…</span>
             : <YieldHover total={apy?.netPct ?? null} rows={apyRows} title="Net APY"

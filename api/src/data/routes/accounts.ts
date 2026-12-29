@@ -5,7 +5,7 @@ import type { ClickHouseClient } from '../../db/client.ts'
 import { cached } from '../../services/cache.ts'
 import {
   errorEnvelope, feedPage, requireCursor, requirePositionCursor, zAccountRef, zAssetId, zCursor, zError,
-  zFeedPage, zIsoTimestamp, zLimit, zOrder, zTimeParam, zWindowedFeedQuery,
+  zFeedPage, zIsoTimestamp, zLimit, zLooperRef, zOrder, zTimeParam, zWindowedFeedQuery,
 } from '../schemas/common.ts'
 import { windowKey } from '../services/feed.ts'
 import { liveHeadTag, notFoundContext } from '../services/head.ts'
@@ -43,10 +43,11 @@ const zBalanceItem = z.object({
   reserved: z.string().nullable(),
   valueUsd: z.string().nullable().describe('At the CURRENT price (balances are positions, not flows); null when the asset has no fresh price.'),
   uncounted: z.enum(['pool-hub-reserve', 'strategy-custody']).optional().describe('Present on a holding no total counts: `pool-hub-reserve` — the Omnipool pallet account\'s own H2O reserve (H2O is priced off the assets that pool holds, so its `valueUsd` restates the pool\'s TVL); `strategy-custody` — any holding or position of a strategy custody account (the Juicer vaults, their loop and yield fund; the BIL vault and the Decentral pool it invests in; the Bonds pallet pot; the currency reserve, which holds the ERC-20-bound tokens reserved by orders and intents), which their share holders\' jETH, jBTC, uBIL and BIL — the bond holders\' bonds, the reserving owners\' `reserved` balances — already value. The item keeps its `valueUsd`, `totals` leave it out.'),
+  looper: zLooperRef,
 })
 
 const zBalanceTotals = z.object({
-  assetsUsd: z.string().describe('Everything held (substrate, ERC-20, supplied money-market positions) at current prices, priced items only, less any item flagged `uncounted`.'),
+  assetsUsd: z.string().describe('Everything held (substrate, ERC-20, supplied money-market positions, Looper positions included) at current prices, priced items only, less any item flagged `uncounted`.'),
   debtUsd: z.string().describe('Variable debt owed, at current prices.'),
   netUsd: z.string().describe('assetsUsd − debtUsd; negative when the debt exceeds the priced holdings.'),
 })
@@ -98,7 +99,8 @@ export const accountsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = 
       summary: 'Current balances: Substrate tokens, ERC-20 tokens and money-market positions',
       description: [
         'Three composed sources, deliberately separate kinds: substrate pallet balances, EVM wallet (ERC-20) balances, and money-market positions reconstructed from the scaled-balance anchor plus indexed deltas times the live reserve index (integer arithmetic end to end). A supplied asset does NOT appear as a substrate balance — it appears as its `atoken` row; variable debt appears as `vdebt`.',
-        'USD values are at the current price (the same freshness rule as /v1/assets: a feed older than 30 days prices nothing), and `totals` sums the priced items exactly — except an item flagged `uncounted`: the Omnipool pallet account\'s own H2O reserve, which H2O is priced off, so counting it would state the pool\'s TVL a second time, and a custody account\'s holdings (the Juicer vaults, their loop and yield fund; the BIL vault and the Decentral pool; the Bonds pallet pot, which holds the underlying of every outstanding bond), which their share holders\' jETH, jBTC, uBIL and BIL and the bond holders\' bonds already value. Strategy share tokens (jETH, jBTC, uBIL, BIL) are valued at NAV — `navPriceUsd` on /v1/assets — not at their market price. A bond (the Bonds pallet\'s, e.g. HOLLARb) is valued at its underlying\'s price × the bond rule: from maturity it redeems 1:1 (face); before it, at its primary sale\'s price (net of the fee) while that sale stands, then that price accreting to face by maturity (simple interest); a bond with no such sale is unpriced until it matures. ' + UNSEEN_IS_EMPTY,
+        'USD values are at the current price (the same freshness rule as /v1/assets: a feed older than 30 days prices nothing), and `totals` sums the priced items exactly — except an item flagged `uncounted`: the Omnipool pallet account\'s own H2O reserve, which H2O is priced off, so counting it would state the pool\'s TVL a second time, and a custody account\'s holdings (the Juicer vaults, their loop and yield fund; the BIL vault and the Decentral pool; the Bonds pallet pot, which holds the underlying of every outstanding bond), which their share holders\' jETH, jBTC, uBIL and BIL and the bond holders\' bonds already value. Strategy share tokens (jETH, jBTC, uBIL, BIL) are valued at NAV — `navPriceUsd` on /v1/assets — not at their market price. A bond (the Bonds pallet\'s, e.g. HOLLARb) is valued at its underlying\'s price × the bond rule: from maturity it redeems 1:1 (face); before it, at its primary sale\'s price (net of the fee) while that sale stands, then that price accreting to face by maturity (simple interest); a bond with no such sale is unpriced until it matures.',
+        'Looper positions the account holds (leveraged positions, each under a contract of its own) are part of it: what each one holds and owes is an item of its own, named by `looper`, and `totals` count it. Asking for a position\'s own contract address states that contract alone, so do not add the two. ' + UNSEEN_IS_EMPTY,
       ].join('\n\n'),
       params: zAccountParams,
       response: { 200: z.object({ items: z.array(zBalanceItem), totals: zBalanceTotals }), 400: zError },
@@ -115,7 +117,8 @@ export const accountsRoutes: FastifyPluginAsync<{ client: ClickHouseClient }> = 
       description: [
         'End-of-interval balances from the hourly/weekly aggregates. `asset` is required — the backing keys are (account, asset, interval), so one asset\'s history is a key-range read.',
         '`bucket`: `hour` (default), `day` (UTC days — the hourly states merged per day, so a day\'s value is its last hourly observation) or `week` (UTC weeks starting Monday). `intervalStart` is the interval\'s start; the balance is as at its end.',
-        'Intervals with no observation are absent, not zero: the balance only changes when an observation lands, so a consumer should carry the last seen value forward. ' + UNSEEN_IS_EMPTY,
+        'Intervals with no observation are absent, not zero: the balance only changes when an observation lands, so a consumer should carry the last seen value forward.',
+        'Looper positions the account holds (leveraged positions, each under a contract of its own) are part of it: an interval\'s balance is the account\'s own plus that of every position it held at the interval\'s end. ' + UNSEEN_IS_EMPTY,
       ].join('\n\n'),
       params: zAccountParams,
       querystring: z.object({

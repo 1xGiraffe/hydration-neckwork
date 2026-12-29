@@ -103,8 +103,8 @@ describe('GET /v1/accounts/:address/balances', () => {
         : undefined),
       query => (query.includes('-- data:accounts:atoken-anchor-block') ? [{ b0: 8_200_000 }] : undefined),
       (query, params) => (query.includes('-- data:accounts:atoken-scaled')
-        ? (params.h === `0x${ACC.slice(2, 42)}`
-          ? [{ contract: ATOKEN, scaled: '1000000000000' }, { contract: VDEBT, scaled: '500000000000' }]
+        ? ((params.hs as string[]).includes(`0x${ACC.slice(2, 42)}`)
+          ? [{ holder: `0x${ACC.slice(2, 42)}`, contract: ATOKEN, scaled: '1000000000000' }, { holder: `0x${ACC.slice(2, 42)}`, contract: VDEBT, scaled: '500000000000' }]
           : [])
         : undefined),
       query => (query.includes('-- data:accounts:atoken-map')
@@ -165,7 +165,7 @@ describe('GET /v1/accounts/:address/balances', () => {
       query => (query.includes('-- data:accounts:balances-erc20') ? [] : undefined),
       query => (query.includes('-- data:accounts:atoken-anchor-block') ? [{ b0: 8_200_000 }] : undefined),
       (query, params) => (query.includes('-- data:accounts:atoken-scaled')
-        ? (params.h === `0x${ACC.slice(2, 42)}` ? [{ contract: ATOKEN, scaled: '1000000000000' }] : [])
+        ? ((params.hs as string[]).includes(`0x${ACC.slice(2, 42)}`) ? [{ holder: `0x${ACC.slice(2, 42)}`, contract: ATOKEN, scaled: '1000000000000' }] : [])
         : undefined),
       query => (query.includes('-- data:accounts:atoken-map')
         ? [{ asset_address: PRECOMPILE_5, atoken: ATOKEN, vdebt: VDEBT, pool_proxy: POOL, market_key: 'core' }]

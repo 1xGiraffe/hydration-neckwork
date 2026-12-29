@@ -363,6 +363,8 @@
 .bw-inc-k { font-size: 10px; font-weight: 400; color: var(--text-low); }
 .bw-inc-sep { color: var(--text-low); font-weight: 400; }
 .bw-unpriced { font-size: 10px; font-weight: 400; color: var(--amber-text); }
+/* Beside a position's leverage while it builds up: the level it is on its way to. */
+.bw-target { margin-left: 4px; font-size: 12px; font-weight: 400; }
 .bw-notice { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: var(--amber-soft); color: var(--amber-text); font-size: 12px; line-height: 1.4; }
 .bw-tbl-wrap { overflow-x: auto; margin: 0 -4px; border-bottom: 1px solid var(--separator); }
 .tbl.bw-tbl { min-width: 0; }

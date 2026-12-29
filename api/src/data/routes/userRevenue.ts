@@ -4,13 +4,16 @@ import { z } from 'zod'
 import type { ClickHouseClient } from '../../db/client.ts'
 import { cached } from '../../services/cache.ts'
 import {
-  accountFoldCoverage, accountUserRevenueBuckets, publicationGeneration, unmeasuredText, userRevenueBookingKey, userRevenueDayBuckets, userRevenueWindows, utcDay,
+  accountFoldCoverage, publicationGeneration, unmeasuredText, userRevenueBookingKey, userRevenueDayBuckets, userRevenueWindows, utcDay,
   type UserRevenueCoverage,
 } from '../../services/userRevenueRead.ts'
 import { HOLDER_CLASSES, USER_REVENUE_HOLLAR_ASSET_ID, USER_REVENUE_STREAM_IDS } from '../../services/userRevenueStreams.ts'
 import { renderUsd } from '../../services/valuation.ts'
 import { iso, zAccountRef, zError, zIsoTimestamp, zTimeParam } from '../schemas/common.ts'
+import { looperHoldingsKey } from '../../services/looper.ts'
 import { accountRefFor, evmAccountForm } from '../services/address.ts'
+import { accountEarnings } from '../services/earnings.ts'
+import { accountLoopers } from '../services/loopers.ts'
 import { resolveWindow } from '../services/statsData.ts'
 import { requireParsedAddress, zAccountParams } from './accountsShared.ts'
 
@@ -74,10 +77,11 @@ async function hourCoverage(client: ClickHouseClient): Promise<UserRevenueCovera
 /**
  * The earnings cache key: the window, the account fold's cut AND the publication
  * generation of the months the window covers (publicationGeneration), so a
- * rebuild turns the key over — one that moves the cut, and one at the same cut.
+ * rebuild turns the key over — one that moves the cut, and one at the same cut —
+ * and the Looper positions counted in (looperHoldingsKey), so a sale does too.
  */
-export function earningsCacheKey(owner: string, bucket: string, fromDay: string, toDay: string, publishedThrough: number | null, generation: number): string {
-  return `data:accounts:earnings:${owner}:${bucket}:${fromDay}:${toDay}:${publishedThrough ?? 0}:${generation}`
+export function earningsCacheKey(owner: string, bucket: string, fromDay: string, toDay: string, publishedThrough: number | null, generation: number, loopers = ''): string {
+  return `data:accounts:earnings:${owner}:${bucket}:${fromDay}:${toDay}:${publishedThrough ?? 0}:${generation}:${loopers}`
 }
 
 /** The global stats cache key, by the same rule. */
@@ -164,7 +168,7 @@ export const userRevenueRoutes: FastifyPluginAsync<{ client: ClickHouseClient }>
       summary: 'User Revenue the account earned, by stream, day or month',
       description: [
         SEMANTICS,
-        'This is the account\'s own INCOME — the opposite direction of /v1/accounts/{address}/fees, which is the protocol\'s revenue FROM the account. Facts under the account\'s native and ETH-mapped identities (its money-market holdings are filed under the latter) are combined. An EVM address a substrate account has bound (`EVMAccounts.Bound`) is booked under that account, so asking for the bound address reads the owner\'s earnings and `bookedUnder` names the owner; proxies and other related accounts are never added.',
+        'This is the account\'s own INCOME — the opposite direction of /v1/accounts/{address}/fees, which is the protocol\'s revenue FROM the account. Facts under the account\'s native and ETH-mapped identities (its money-market holdings are filed under the latter) are combined. An EVM address a substrate account has bound (`EVMAccounts.Bound`) is booked under that account, so asking for the bound address reads the owner\'s earnings and `bookedUnder` names the owner; proxies and other related accounts are never added. A Looper position (a leveraged position run by a contract of its own) is added for the days the account held it; the day it changed hands goes whole to its holder at the day\'s end.',
         `${CLASSES} An account's facts carry ITS class after custody resolution: an ordinary account's are \`user\`, a protocol account's \`protocol\`.`,
         HOLLAR_SLICE,
         '`earnedUsd` sums the account\'s positive day facts and `paidUsd` its negative ones, so `amountUsd` = earned + paid. Buckets are UTC days or calendar months. The account facts are rebuilt per month; the current month is folded through `publishedThrough` (the account fold\'s cut, at most about an hour behind the hourly fold\'s) and the window is clamped to it (`to` never passes it; a window starting at or after it is empty and reported as `from` = `to` = `publishedThrough`), and `coverage.complete` is false while a month since the first one is not yet published — rows are still returned.',
@@ -215,10 +219,11 @@ export const userRevenueRoutes: FastifyPluginAsync<{ client: ClickHouseClient }>
     const { from, to, fromDay, toDay } = dayWindowThroughCut(window.from, window.to, cut)
     const ownerParsed = owner === parsed.accountId ? parsed : { ...parsed, accountId: owner }
     const identities = [...new Set([owner, evmAccountForm(ownerParsed)])]
+    const loopers = await accountLoopers(opts.client, ownerParsed)
     // Day-grain facts rebuilt about hourly: keyed on the window, the account fold's cut and the covered months'
     // publication generation, so a rebuild turns the key over — at a new cut or at the same one.
-    const key = earningsCacheKey(owner, bucket, fromDay, toDay, accountCoverage.publishedThrough, publicationGeneration(accountCoverage, fromDay, toDay))
-    const rows = to > from ? await cached(key, 300_000, () => accountUserRevenueBuckets(opts.client, identities, { grain: bucket, fromDay, toDay, hollarSlice: true })) : []
+    const key = earningsCacheKey(owner, bucket, fromDay, toDay, accountCoverage.publishedThrough, publicationGeneration(accountCoverage, fromDay, toDay), looperHoldingsKey(loopers))
+    const rows = to > from ? await cached(key, 300_000, () => accountEarnings(opts.client, identities, loopers, { grain: bucket, fromDay, toDay })) : []
     return {
       account: accountRefFor(parsed.accountId),
       bookedUnder: accountRefFor(owner),

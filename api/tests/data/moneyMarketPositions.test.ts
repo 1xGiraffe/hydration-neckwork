@@ -39,12 +39,12 @@ function positionsClient() {
         ]
       : undefined),
     (query, params) => (query.includes('-- data:accounts:atoken-scaled')
-      ? (params.h === H160 ? [{ contract: A5, scaled: '1000000000000' }, { contract: D5, scaled: '500000000000' }, { contract: A10, scaled: '7000000000000' }, { contract: A670, scaled: '3000000000000' }] : [])
+      ? ((params.hs as string[]).includes(H160) ? [{ holder: H160, contract: A5, scaled: '1000000000000' }, { holder: H160, contract: D5, scaled: '500000000000' }, { holder: H160, contract: A10, scaled: '7000000000000' }, { holder: H160, contract: A670, scaled: '3000000000000' }] : [])
       : undefined),
     (query, params) => (query.includes('-- data:accounts:mm-positions')
-      ? params.h !== H160 ? [] : [
-          { pool_address: CORE, total_collateral_base: '5000000000', total_debt_base: '1000000000', available_borrows_base: '2000000000', liquidation_threshold: '8000', ltv: '7500', health_factor: '2500000000000000000', block_height: 8_990_000, ts: '2026-08-28 10:00:00' },
-          { pool_address: GIGA, total_collateral_base: '900', total_debt_base: '0', available_borrows_base: '700', liquidation_threshold: '7000', ltv: '6000', health_factor: '115792089237316195423570985008687907853269984665640564039457584007913129639935', block_height: 8_980_000, ts: '2026-08-28 09:00:00' },
+      ? !(params.hs as string[]).includes(H160) ? [] : [
+          { user_address: H160, pool_address: CORE, total_collateral_base: '5000000000', total_debt_base: '1000000000', available_borrows_base: '2000000000', liquidation_threshold: '8000', ltv: '7500', health_factor: '2500000000000000000', block_height: 8_990_000, ts: '2026-08-28 10:00:00' },
+          { user_address: H160, pool_address: GIGA, total_collateral_base: '900', total_debt_base: '0', available_borrows_base: '700', liquidation_threshold: '7000', ltv: '6000', health_factor: '115792089237316195423570985008687907853269984665640564039457584007913129639935', block_height: 8_980_000, ts: '2026-08-28 09:00:00' },
         ]
       : undefined),
     query => (query.includes('-- mm:collateral-flags-current') ? [{ user_address: H160, pool_address: CORE, reserve_address: DOT, enabled_last: 1 }, { user_address: H160, pool_address: CORE, reserve_address: USDT, enabled_last: 0 }] : undefined),

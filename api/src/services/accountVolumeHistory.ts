@@ -18,6 +18,7 @@ import type { Bucketing } from './bucketLadder.ts'
 import { accountVolumeSource } from './accountTradeVolume.ts'
 import { chDateTime } from './clickhouseTime.ts'
 import { heightAtOrBefore, heightAtOrBeforeExact, type BlockClock } from './blockClock.ts'
+import { looperRowsSql, partLooperHoldings, type LooperHolding } from './looper.ts'
 
 export interface VolumeHistoryBucket {
   /** The bucket's START (`YYYY-MM-DD HH:MM:SS` UTC): a bar covers (ts, endTs]. */
@@ -40,6 +41,11 @@ export interface AccountVolumeHistory {
   /** Newest block account_trade_volume holds a trade for (any account); null on an empty model. */
   asOfBlock: number | null
 }
+
+// A set's trades: its accounts' own (`list`) and, of a Looper position that changed hands,
+// those made while the set held it (looperRowsSql).
+const tradesOfSql = (list: string, holdings: readonly LooperHolding[]): string => looperRowsSql('account', list, 'block_height', 'block', holdings)
+const noAccounts = (list: string, holdings: readonly LooperHolding[]): boolean => (list === "''" || !list) && !partLooperHoldings(holdings).length
 
 /** Block heights the trailing totals start AFTER: a trade counts in `d1` when its block is above `d1`. */
 export interface VolumeCutHeights { d1: number; d7: number; d30: number; d365: number }
@@ -83,8 +89,8 @@ export async function volumeCutHeights(client: ClickHouseClient, clock: BlockClo
  * `list` is a pre-validated SQL account list (`'0x…','0x…'`). The decimal sum is
  * exact; it is rendered to a number once.
  */
-export async function tradingVolumeTotals(client: ClickHouseClient, list: string, cuts?: VolumeCutHeights | null): Promise<VolumeTotals> {
-  if (list === "''" || !list) return { ...EMPTY_VOLUME_TOTALS }
+export async function tradingVolumeTotals(client: ClickHouseClient, list: string, cuts?: VolumeCutHeights | null, holdings: readonly LooperHolding[] = []): Promise<VolumeTotals> {
+  if (noAccounts(list, holdings)) return { ...EMPTY_VOLUME_TOTALS }
   const src = accountVolumeSource()
   const windows = cuts
     ? `,
@@ -97,7 +103,7 @@ export async function tradingVolumeTotals(client: ClickHouseClient, list: string
     query: `
       SELECT toString(sum(${src.col})) AS all_usd${windows}
       FROM ${src.table}
-      WHERE account IN (${list})`,
+      WHERE ${tradesOfSql(list, holdings)}`,
     format: 'JSONEachRow',
   })
   const row = (await res.json<{ all_usd: string; d1?: string; d7?: string; d30?: string; d365?: string }>())[0]
@@ -123,14 +129,14 @@ export async function tradingVolumeAsOfBlock(client: ClickHouseClient, headBlock
  * The first block the account set traded at, with its time — where the grid opens
  * when the set has no balance history to date it by.
  */
-export async function firstTradeOf(client: ClickHouseClient, list: string): Promise<{ minb: number; mint: number } | null> {
-  if (list === "''" || !list) return null
+export async function firstTradeOf(client: ClickHouseClient, list: string, holdings: readonly LooperHolding[] = []): Promise<{ minb: number; mint: number } | null> {
+  if (noAccounts(list, holdings)) return null
   const src = accountVolumeSource()
   const res = await client.query({
     query: `
       SELECT b.block_height AS minb, toUnixTimestamp(b.block_timestamp) AS mint
       FROM price_data.blocks AS b
-      WHERE b.block_height = (SELECT min(block_height) FROM ${src.table} WHERE account IN (${list}))`,
+      WHERE b.block_height = (SELECT min(block_height) FROM ${src.table} WHERE ${tradesOfSql(list, holdings)})`,
     format: 'JSONEachRow',
   })
   const row = (await res.json<{ minb: number | string; mint: number | string }>())[0]
@@ -144,17 +150,17 @@ export async function firstTradeOf(client: ClickHouseClient, list: string): Prom
  * (fromBlock, toBlock]: the flow inside the window, so a window whose bounds are two
  * of the full grid's bucket-end heights sums to that slice of the full grid.
  */
-export function volumeBucketsSql(list: string, bk: Bucketing, window?: { fromBlock: number; toBlock: number }): string {
+export function volumeBucketsSql(list: string, bk: Bucketing, window?: { fromBlock: number; toBlock: number }, holdings: readonly LooperHolding[] = []): string {
   const src = accountVolumeSource()
   const bounds = window ? `AND block_height > ${Math.floor(window.fromBlock)} AND block_height <= ${Math.floor(window.toBlock)}` : ''
   return `
     SELECT ${bk.ofHeight('block_height')} AS b, toString(sum(${src.col})) AS volume_usd, toString(sum(trade_count)) AS trades
     FROM ${src.table}
-    WHERE account IN (${list}) ${bounds}
+    WHERE ${tradesOfSql(list, holdings)} ${bounds}
     GROUP BY b ORDER BY b`
 }
 
-export async function loadVolumeBuckets(client: ClickHouseClient, list: string, bk: Bucketing, window?: { fromBlock: number; toBlock: number }): Promise<VolumeHistoryBucket[]> {
+export async function loadVolumeBuckets(client: ClickHouseClient, list: string, bk: Bucketing, window?: { fromBlock: number; toBlock: number }, holdings: readonly LooperHolding[] = []): Promise<VolumeHistoryBucket[]> {
   const out: VolumeHistoryBucket[] = Array.from({ length: bk.N + 1 }, (_, b) => ({
     ts: chDateTime(new Date((b === 0 ? bk.t0 : bk.endSec(b - 1)) * 1000)),
     endTs: chDateTime(new Date(bk.endSec(b) * 1000)),
@@ -162,8 +168,8 @@ export async function loadVolumeBuckets(client: ClickHouseClient, list: string, 
     volumeUsd: 0,
     trades: 0,
   }))
-  if (list === "''" || !list) return out
-  const res = await client.query({ query: volumeBucketsSql(list, bk, window), format: 'JSONEachRow' })
+  if (noAccounts(list, holdings)) return out
+  const res = await client.query({ query: volumeBucketsSql(list, bk, window, holdings), format: 'JSONEachRow' })
   for (const r of await res.json<{ b: number | string; volume_usd: string; trades: string }>()) {
     const b = Number(r.b)
     if (!(b >= 0 && b <= bk.N)) continue

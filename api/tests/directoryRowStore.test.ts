@@ -81,7 +81,7 @@ describe('a stored directory row states the detail reconstruction exactly (parit
     const fn = body('async function enrichAccountSparklines(')
     // The one composition site, fed only by the shared reconstruction (cached or computed).
     expect(fn.match(/store\?\.spark\.set\(/g)).toHaveLength(1)
-    expect(fn).toContain('peekCached(accountHistorySharedKey(accounts, scopeKey))')
+    expect(fn).toContain('peekCached(accountHistorySharedKey(accounts, scopeKey, holdings))')
     expect(fn).toContain('if (!history) history = await getAccountHistoryShared(accounts, scopeKey)')
     expect(fn).toContain('const composed = directoryRowSeries(history, now)')
     const top = body('async function enrichTopAssets(')
@@ -119,7 +119,7 @@ describe('a persisted row is served, and refreshed once stale', () => {
     const fn = body('async function enrichAccountSparklines(')
     expect(fn).toContain("if (plan === 'none') walletOnly.delete(i)")
     expect(fn).toContain("markRowPending(rows[i], 'sparkline')")
-    expect(fn).toContain('deferRowFill(directoryRowFills, deferred, accountHistorySharedKey(accounts, scopeKey), () => getAccountHistoryShared(accounts, scopeKey))')
+    expect(fn).toContain('deferRowFill(directoryRowFills, deferred, accountHistorySharedKey(accounts, scopeKey, holdings), () => getAccountHistoryShared(accounts, scopeKey))')
     const top = body('async function enrichTopAssets(')
     expect(top).toContain("markRowPending(rows[i], 'topAssets')")
   })
@@ -127,7 +127,7 @@ describe('a persisted row is served, and refreshed once stale', () => {
   const asset = (assetId: number) => ({ assetId } as AssetRef)
   const store = (over: Partial<DirectoryRowStore> = {}): DirectoryRowStore => ({
     keys: ['addr:0xaa', 'tag:treasury', null],
-    accounts: [['0xaa'], ['0xbb', '0xcc'], ['0xdd']],
+    sets: [['0xaa'], ['0xbb', '0xcc'], ['0xdd']].map(accounts => ({ accounts, holdings: [], holders: accounts })),
     fps: ['fp-a', 'fp-t', 'fp-u'],
     stored: new Map(),
     write: true,
@@ -190,7 +190,7 @@ describe('member pages and viewer folds never write a shared key', () => {
     expect(directoryRowStoreMode({ viewerFold: false, members: true, rowStore: 'write' })).toBe('write')
     expect(directoryRowStoreMode({ viewerFold: false, members: false })).toBe('write')
     // A read-only build composes rows like any other, and writes none of them.
-    const readOnly = { keys: ['addr:0xaa'], accounts: [['0xaa']], fps: ['fp'], stored: new Map(), write: false, priceHead: 1, spark: new Map([[0, { series: [1], from: '2025-12-15' }]]), top: new Map([[0, { entries: [], mm: false }]]) }
+    const readOnly = { keys: ['addr:0xaa'], sets: [{ accounts: ['0xaa'], holdings: [], holders: ['0xaa'] }], fps: ['fp'], stored: new Map(), write: false, priceHead: 1, spark: new Map([[0, { series: [1], from: '2025-12-15' }]]), top: new Map([[0, { entries: [], mm: false }]]) }
     expect(directoryRowWrites(readOnly, [{ last_block: 1 }], new Date())).toEqual([])
   })
 

@@ -111,10 +111,10 @@ describe('un-windowed history caching', async () => {
   it('serves both `all` keys stale-while-revalidate, fresh for a minute', () => {
     expect(src).toContain('const UNWINDOWED_HISTORY_FRESH_MS = 60_000')
     expect(src).toContain('if (!window) return cachedSwr(key, UNWINDOWED_HISTORY_FRESH_MS, ACCOUNT_HISTORY_TTL_MS, () => buildLiquidityHistory(accounts))')
-    expect(src).toContain('if (!window) return cachedSwr(key, UNWINDOWED_HISTORY_FRESH_MS, ACCOUNT_HISTORY_TTL_MS, () => buildMoneyMarketHistory(accounts, undefined, owner))')
+    expect(src).toContain(': cachedSwr(key, UNWINDOWED_HISTORY_FRESH_MS, ACCOUNT_HISTORY_TTL_MS, () => buildMoneyMarketHistory(accounts, undefined, owner))')
     // A chart-zoom window takes the bucketed-history finality rule instead.
     expect(src).toContain('return cached(key, await windowedHistoryTtlMs(window.toBlock), () => buildLiquidityHistory(accounts, window))')
-    expect(src).toContain('return cached(accountHistorySharedKey(accounts, scopeKey), jitteredAccountHistoryTtlMs(), () => withReadsCapped(ACCOUNT_PAGE_READS, () => getAccountHistory(accounts)))')
+    expect(src).toContain('return cached(accountHistorySharedKey(accounts, scopeKey, holdings), jitteredAccountHistoryTtlMs(), () => withReadsCapped(ACCOUNT_PAGE_READS, () => getAccountHistory(accounts, undefined, holdings)))')
   })
 })
 

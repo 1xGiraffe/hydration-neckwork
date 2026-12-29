@@ -420,17 +420,21 @@ export function resolveProfileView(view: string, tabs: DetailTab[]): string {
 // it, so a borrower's headline figure is netted against a loan the balance list
 // never holds — and goes negative once the debt outgrows the wallet. This is the
 // row that names that subtraction: what the primary market lent and borrowed,
-// then each supplemental market (GIGAHDX, BIL, …) carrying debt of its own. The
+// then each supplemental market (GIGAHDX, BIL, …) carrying debt of its own, then what
+// the account's Looper positions owe together (the Borrow tab has them one by one). The
 // markets are isolated, so each is named separately rather than blended into one
 // figure that would hide which one is levered. Returns null when nothing is
 // borrowed, so the caller renders no row at all rather than an empty one.
 function moneyMarketValueBreakdown(markets: MoneyMarketPosition[]): ReactNode {
-  const primary = markets.find(p => p.role === 'primary') ?? markets.find(p => p.marketKey === 'core')
+  const own = markets.filter(p => !p.looper)
+  const primary = own.find(p => p.role === 'primary') ?? own.find(p => p.marketKey === 'core')
   const primarySupplyUsd = Number(primary?.totalSuppliedBase ?? primary?.totalCollateralBase ?? 0) / 1e8
   const primaryDebtUsd = Number(primary?.totalDebtBase ?? 0) / 1e8
-  const supplementalDebts = markets
+  const supplementalDebts = own
     .filter(p => p !== primary && Number(p.totalDebtBase) > 0)
     .map(p => ({ key: p.marketKey, label: p.market, usd: Number(p.totalDebtBase) / 1e8 }))
+  const looperDebtUsd = moneyMarketDebtUsd(markets.filter(p => p.looper))
+  if (looperDebtUsd > 0) supplementalDebts.push({ key: 'looper', label: 'Looper positions', usd: looperDebtUsd })
   if (primaryDebtUsd <= 0 && !supplementalDebts.length) return null
   return (
     <div className="hint">
