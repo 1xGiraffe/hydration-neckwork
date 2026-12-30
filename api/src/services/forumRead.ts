@@ -116,9 +116,9 @@ export function listDiscussions(opts: { label?: string; q?: string; offset: numb
 
 /**
  * The hub's "recent discussions": the most recently active discussions that have a
- * real body (HIGHLIGHT_MIN_BODY characters) and at least one comment — a one-line
- * test post or a probe does not lead the page. Every discussion
- * stays listed in the full directory.
+ * real body (HIGHLIGHT_MIN_BODY characters), answered or not — a one-line test post
+ * or a probe does not lead the page. Every discussion stays listed in the full
+ * directory.
  */
 export const HIGHLIGHT_MIN_BODY = 280
 
@@ -126,7 +126,6 @@ export function highlightDiscussions(limit: number): DiscussionRow[] {
   const rows = [...forumPosts()]
     .filter(p => p.kind === 'discussion' && visible(p) && p.bodyLength >= HIGHLIGHT_MIN_BODY)
     .map(discussionRow)
-    .filter(r => r.commentsCount > 0)
   rows.sort((a, b) => Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt) || (a.postId < b.postId ? -1 : 1))
   return rows.slice(0, limit)
 }

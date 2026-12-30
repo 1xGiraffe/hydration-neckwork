@@ -310,7 +310,7 @@ describe('routes over a snapshot that has not loaded', () => {
 })
 
 describe('the hub highlight', () => {
-  it('leads with engaged discussions that have a real body', async () => {
+  it('leads with the latest discussions that have a real body, answered or not', async () => {
     const { highlightDiscussions, HIGHLIGHT_MIN_BODY } = await import('../src/services/forumRead.ts')
     setForumSnapshotForTest({
       posts: new Map([
@@ -325,7 +325,7 @@ describe('the hub highlight', () => {
         ['s3', { comments: 2, replies: 0, updates: 0, lastCommentAt: 20, commenters: 2 }],
       ]),
     })
-    // s2: a one-liner; s4: nobody engaged.
-    expect(highlightDiscussions(5).map(r => r.postId)).toEqual(['s3', 's1'])
+    // s2: a one-liner; s4: no comments yet.
+    expect(highlightDiscussions(5).map(r => r.postId)).toEqual(['s4', 's3', 's1'])
   })
 })
