@@ -35,6 +35,8 @@ describe('the exact count’s statement', () => {
 
   beforeEach(async () => {
     vi.resetModules()
+    // A sampled answer is recounted off the request, which adds reads to `asked`.
+    vi.stubEnv('ACTIVITY_SCOPE_STORE_SHADOW_RATE', '0')
     asked = []
     sources = null
     headers = []
