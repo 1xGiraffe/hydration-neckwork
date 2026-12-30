@@ -27,10 +27,10 @@ import { SlidingLimiter, limitMessage, type LimitAction } from './forumLimits.ts
 //   identity). An item is its author's: the account that wrote it here, or the
 //   imported author when that is the same account (claiming needs no extra step). An
 //   on-chain subject's description belongs to its proposer's authority (§ below).
-// - GATES: posting needs some stake in the chain (HDX, a verified identity or a vote)
-//   AND holdings worth more than FORUM_MIN_WRITE_USD (default $1: the explorer account
-//   page's value, read like the Data API token mint gate; admins exempt), a muted
-//   account cannot write, and every action has rate limits (forumLimits.ts).
+// - GATES: every write needs holdings worth more than FORUM_MIN_WRITE_USD (default $1:
+//   the explorer account page's value, read like the Data API token mint gate; admins
+//   exempt), a muted account cannot write, and every action has rate limits
+//   (forumLimits.ts).
 // - TEXT: lengths, link and mention caps and the duplicate rule (forumText.ts). Text
 //   is stored exactly as cleaned — never as trusted HTML; the explorer's one renderer
 //   makes it safe at read time.
@@ -49,17 +49,11 @@ export function initForumWrite(c: ClickHouseClient): void {
 }
 
 const HDX = 10n ** 12n
-const envHdx = (name: string, def: number): bigint => {
-  const v = Number(process.env[name] ?? def)
-  return BigInt(Math.round((Number.isFinite(v) && v >= 0 ? v : def) * 1000)) * HDX / 1000n
-}
-const MIN_HDX_POST = envHdx('FORUM_MIN_HDX_POST', 100)
-const MIN_HDX_COMMENT = envHdx('FORUM_MIN_HDX_COMMENT', 1)
 /** Above this an account's bodies may carry any number of links. */
 const LINK_FREE_HDX = 1000n * HDX
 const DUPLICATE_WINDOW_MS = 24 * 3_600_000
 const GATE_TTL_MS = 5 * 60_000
-/** Every write also needs the account to hold MORE than this in USD (FORUM_MIN_WRITE_USD; ADMIN_ACCOUNT_IDS exempt). */
+/** Every write needs the account to hold MORE than this in USD (FORUM_MIN_WRITE_USD; ADMIN_ACCOUNT_IDS exempt). */
 export const DEFAULT_MIN_WRITE_USD = 1
 let minWriteUsd = DEFAULT_MIN_WRITE_USD
 export function forumMinWriteUsd(): number { return minWriteUsd }
@@ -70,7 +64,7 @@ export const HOLDINGS_FAILURE_TTL_MS = 10_000
 /** Distinct eligible reporters (autoHideEligible) that hide an item until a moderator decides. */
 export const AUTO_HIDE_REPORTS = 3
 /** A reporter without a verified identity counts toward an automatic hide only with this much HDX… */
-export const AUTO_HIDE_HDX = envHdx('FORUM_MIN_HDX_POST', 100)
+export const AUTO_HIDE_HDX = 100n * HDX
 /** …and an account first seen on chain at least this many days ago. */
 export const AUTO_HIDE_MIN_AGE_DAYS = 30
 
@@ -230,10 +224,11 @@ export interface GateFacts { hdx: bigint; identity: boolean; voted: boolean; fir
 const gateCache = new Map<string, { at: number; facts: GateFacts }>()
 
 /**
- * What the posting gate reads about an account: its HDX, a verified on-chain identity
- * (identityService.hasVerifiedIdentity), any vote ever, and when it was first seen on
- * chain (its earliest indexed activity). Cached briefly for the gate; `fresh`
- * re-reads (a report's eligibility always does).
+ * What the standing states about an account, and what the link cap and the automatic
+ * hide read: its HDX, a verified on-chain identity (identityService.hasVerifiedIdentity),
+ * any vote ever, and when it was first seen on chain (its earliest indexed activity).
+ * None of it opens or closes writing. Cached briefly for the standing; `fresh` re-reads
+ * (a report's eligibility always does).
  */
 export async function gateFacts(accountId: string, fresh = false): Promise<GateFacts> {
   const hit = gateCache.get(accountId)
@@ -260,17 +255,15 @@ export async function gateFacts(accountId: string, fresh = false): Promise<GateF
   return facts
 }
 
-// The USD half of the gate. Every write needs the account to hold more than
-// FORUM_MIN_WRITE_USD in total — the explorer account page's value, read by the
-// same function the Data API token mint gate reads (apiTokenMintGate.ts
-// mintHoldingsUsd: every asset at current prices, net of money-market debt, an
-// unpriced asset $0) — ON TOP of the stake rules below, never instead of them:
-// an identity or a vote opens the stake rule but not this one. It fails closed:
-// a value that cannot be read (a ClickHouse error, no price generation, prices
-// older than 30 minutes) refuses the write as retryable (503). ADMIN_ACCOUNT_IDS
-// accounts are exempt and never valued. One value per account is reused for
-// HOLDINGS_TTL_MS (a failure for HOLDINGS_FAILURE_TTL_MS), and concurrent
-// readers share one valuation.
+// The gate. Every write needs the account to hold more than FORUM_MIN_WRITE_USD in
+// total — the explorer account page's value, read by the same function the Data API
+// token mint gate reads (apiTokenMintGate.ts mintHoldingsUsd: every asset at current
+// prices, net of money-market debt, an unpriced asset $0). An identity or a vote
+// never stands in for it. It fails closed: a value that cannot be read (a ClickHouse
+// error, no price generation, prices older than 30 minutes) refuses the write as
+// retryable (503). ADMIN_ACCOUNT_IDS accounts are exempt and never valued. One value
+// per account is reused for HOLDINGS_TTL_MS (a failure for HOLDINGS_FAILURE_TTL_MS),
+// and concurrent readers share one valuation.
 const holdingsCache = new Map<string, { at: number; usd: number | null }>()
 const holdingsInFlight = new Map<string, Promise<number | null>>()
 
@@ -292,11 +285,11 @@ export async function forumHoldingsUsd(accountId: string): Promise<number | null
   return read
 }
 
-/** What the USD gate read: a value (null when it could not be read), or an exempt account. */
+/** What the gate read: a value (null when it could not be read), or an exempt account. */
 export type HoldingsRead = { exempt: true } | { exempt: false; usd: number | null }
 export type HoldingsStatus = 'ok' | 'low' | 'unavailable' | 'exempt'
 
-export type ForumGateReason = 'muted' | 'no-stake-post' | 'no-stake-comment' | 'low-holdings' | 'valuation-unavailable'
+export type ForumGateReason = 'muted' | 'low-holdings' | 'valuation-unavailable'
 
 export interface ActionGate {
   ok: boolean
@@ -311,12 +304,12 @@ export interface ForumStanding {
   /** Per action, whether this account may do it now and, if not, why and what to do next. */
   actions: { comment: ActionGate; post: ActionGate; report: ActionGate; upload: ActionGate }
   /**
-   * The facts the gate read (balance as raw planck, 12 decimals; `usd` the account's
+   * The facts read about the account (HDX as raw planck, 12 decimals; `usd` the account's
    * value, null when it could not be read or the account is exempt; `usdStatus` how
    * it compares with `thresholds.minUsd`).
    */
   facts: { hdx: string; identity: boolean; voted: boolean; usd: number | null; usdStatus: HoldingsStatus }
-  /** `minUsd`: every write needs holdings worth MORE than this. */
+  /** `minUsd`: every write needs holdings worth MORE than this. `commentHdx` and `postHdx` are 0: no write needs HDX. */
   thresholds: { commentHdx: number; postHdx: number; autoHideHdx: number; minUsd: number }
   /** Why not, in words a person can act on; null when every write is open. */
   gate: { reason: ForumGateReason; detail: string } | null
@@ -325,7 +318,6 @@ export interface ForumStanding {
   linksUnlimited: boolean
 }
 
-const hdxWords = (v: bigint) => (v % HDX === 0n ? (v / HDX).toString() : (Number(v) / 1e12).toString())
 /** A held value in words, rounded down to the cent (so $0.999 never reads as the $1 it falls short of). */
 export function usdWords(v: number): string {
   const cents = Math.floor(v * 100) / 100
@@ -335,46 +327,25 @@ export function usdWords(v: number): string {
 }
 
 export function standingFrom(facts: GateFacts, mutedUntilMs: number | null, moderator: boolean, holdings: HoldingsRead): ForumStanding {
-  const stake = facts.identity || facts.voted
-  const stakeComment = stake || facts.hdx >= MIN_HDX_COMMENT
-  const stakePost = stake || facts.hdx >= MIN_HDX_POST
   const usdStatus: HoldingsStatus = holdings.exempt ? 'exempt' : holdings.usd == null || !Number.isFinite(holdings.usd) ? 'unavailable' : holdings.usd > minWriteUsd ? 'ok' : 'low'
-  const usdOk = usdStatus === 'ok' || usdStatus === 'exempt'
   const usd = holdings.exempt ? null : usdStatus === 'unavailable' ? null : holdings.usd
   const usdNeed = (subject: string) => `${subject} needs more than $${minWriteUsd} in holdings — every asset at current prices, net of money-market debt; this account holds ${usdWords(usd ?? 0)}.`
   const unavailable = 'This account\'s holdings could not be checked right now, so writing is paused — try again in a minute.'
   const muted = mutedUntilMs != null && mutedUntilMs > Date.now()
-  const canComment = stakeComment && usdOk
-  const canPost = stakePost && usdOk
   const gate: ForumStanding['gate'] = muted
     ? { reason: 'muted', detail: `A moderator has paused writing for this account until ${new Date(mutedUntilMs!).toUTCString()}.` }
-    : !stakeComment ? { reason: 'no-stake-comment', detail: `To comment, an account needs at least ${hdxWords(MIN_HDX_COMMENT)} HDX, a verified on-chain identity, or a vote on any referendum.${usdStatus === 'low' ? ` ${usdNeed('It also')}` : ''}` }
-      : usdStatus === 'low' ? { reason: 'low-holdings', detail: usdNeed('Writing on the forum') }
-        : usdStatus === 'unavailable' ? { reason: 'valuation-unavailable', detail: unavailable }
-          : !stakePost ? { reason: 'no-stake-post', detail: `To start a discussion, an account needs at least ${hdxWords(MIN_HDX_POST)} HDX, a verified on-chain identity, or a vote on any referendum. You can still comment.` }
-            : null
-  const held = `This account holds ${hdxWords(facts.hdx - facts.hdx % (HDX / 1000n))} HDX`
-  const need = (what: string, min: bigint) => `${what} needs at least ${hdxWords(min)} HDX, a verified on-chain identity, or a vote on any referendum. ${held} — add HDX, have a registrar verify an identity, or vote, then try again.`
-  // One action's verdict: a mute first, then the stake rule (with the USD rule added
-  // when it fails too), then the USD rule alone. An unreadable value is named only
-  // when nothing else refuses, since only then would trying again help.
-  const action = (what: string, stakeOk: boolean, stakeCode: 'no-stake-comment' | 'no-stake-post', min: bigint): ActionGate => {
-    if (muted) return { ok: false, reason: gate!.detail, code: 'muted' }
-    if (!stakeOk) return { ok: false, reason: `${need(what, min)}${usdStatus === 'low' ? ` ${usdNeed('It also')}` : ''}`, code: stakeCode }
-    if (usdStatus === 'low') return { ok: false, reason: usdNeed(what), code: 'low-holdings' }
-    if (usdStatus === 'unavailable') return { ok: false, reason: unavailable, code: 'valuation-unavailable' }
-    return { ok: true, reason: null, code: null }
-  }
+    : usdStatus === 'low' ? { reason: 'low-holdings', detail: usdNeed('Writing on the forum') }
+      : usdStatus === 'unavailable' ? { reason: 'valuation-unavailable', detail: unavailable }
+        : null
+  // One verdict for every action, worded for each: a mute first, then the holdings.
+  const action = (what: string): ActionGate => (gate
+    ? { ok: false, reason: gate.reason === 'low-holdings' ? usdNeed(what) : gate.detail, code: gate.reason }
+    : { ok: true, reason: null, code: null })
   return {
-    canPost: canPost && !muted, canComment: canComment && !muted, gate,
-    actions: {
-      comment: action('Commenting', stakeComment, 'no-stake-comment', MIN_HDX_COMMENT),
-      post: action('Starting a discussion', stakePost, 'no-stake-post', MIN_HDX_POST),
-      report: action('Reporting', stakeComment, 'no-stake-comment', MIN_HDX_COMMENT),
-      upload: action('Adding images', stakeComment, 'no-stake-comment', MIN_HDX_COMMENT),
-    },
+    canPost: !gate, canComment: !gate, gate,
+    actions: { comment: action('Commenting'), post: action('Starting a discussion'), report: action('Reporting'), upload: action('Adding images') },
     facts: { hdx: facts.hdx.toString(), identity: facts.identity, voted: facts.voted, usd, usdStatus },
-    thresholds: { commentHdx: Number(MIN_HDX_COMMENT) / 1e12, postHdx: Number(MIN_HDX_POST) / 1e12, autoHideHdx: Number(AUTO_HIDE_HDX) / 1e12, minUsd: minWriteUsd },
+    thresholds: { commentHdx: 0, postHdx: 0, autoHideHdx: Number(AUTO_HIDE_HDX) / 1e12, minUsd: minWriteUsd },
     mutedUntil: muted ? new Date(mutedUntilMs!).toISOString() : null, moderator,
     linksUnlimited: facts.hdx >= LINK_FREE_HDX,
   }
@@ -952,7 +923,7 @@ function visibleTarget(targetId: string): { author: string; kind: string; subjec
 
 // ---- reports (user_forum_reports, private) ----
 //
-// Anyone who may comment can report; a report always reaches the moderators' queue.
+// Anyone who may write can report; a report always reaches the moderators' queue.
 // Hiding an item WITHOUT a moderator takes more: AUTO_HIDE_REPORTS distinct reporters
 // who each, read fresh at that moment (never from the gate's cache), are not muted
 // and hold a verified on-chain identity, or at least AUTO_HIDE_HDX and an account

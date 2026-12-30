@@ -80,7 +80,7 @@ describe('drafts per account', () => {
 
 describe('per-action gates', () => {
   const me = (over: Partial<ForumMe>): ForumMe => ({
-    account: { accountId: '0x', address: 'x' } as ForumMe['account'], canPost: false, canComment: true, gate: { reason: 'no-stake-post', detail: 'fallback' },
+    account: { accountId: '0x', address: 'x' } as ForumMe['account'], canPost: false, canComment: false, gate: { reason: 'low-holdings', detail: 'fallback' },
     mutedUntil: null, moderator: false, linksUnlimited: false, topics: [],
     limits: { titleChars: 160, postBodyChars: 50000, commentBodyChars: 10000, labelsPerPost: 3, mentionsPerItem: 10, reportNoteChars: 500, linksPerBody: 20, discussionsPerHour: 3, commentsPerMinute: 10 },
     upload: { usedBytes: 0, maxBytes: 1, maxFileBytes: 1 }, ready: true, ...over,
@@ -88,17 +88,16 @@ describe('per-action gates', () => {
   it('signed out, every action is a sign-in, never a failure', () => {
     expect(actionGate('comment', undefined, false)).toMatchObject({ ok: false, signIn: true })
   })
-  it('names the balance and the next step when the api gives no reason', () => {
-    const g = actionGate('post', me({ facts: { hdx: '5000000000000', identity: false, voted: false }, thresholds: { commentHdx: 1, postHdx: 100 } }), true)
+  it('names the holdings and the minimum when the api gives no reason', () => {
+    const g = actionGate('post', me({ facts: { hdx: '0', identity: false, usd: 0.5 }, thresholds: { minUsd: 1 } }), true)
     expect(g.ok).toBe(false)
-    expect(g.reason).toMatch(/^Starting a discussion needs at least 100 HDX/)
-    expect(g.reason).toMatch(/holds 5 HDX/)
-    expect(g.reason).toMatch(/add HDX, get your identity verified by a registrar, or vote/)
-    expect(actionGate('comment', me({}), true).ok).toBe(true)
+    expect(g.reason).toMatch(/^Starting a discussion needs more than \$1 in holdings\. This account holds \$0\.50?\.$/)
+    expect(actionGate('comment', me({}), true)).toMatchObject({ ok: false, reason: 'Commenting needs more than $1 in holdings.' })
+    expect(actionGate('comment', me({ canComment: true }), true).ok).toBe(true)
   })
   it('the api\'s own per-action reason wins', () => {
-    const g = actionGate('upload', me({ actions: { upload: { ok: false, reason: 'Adding images needs 1 HDX — this account holds 0.4 HDX.' } } }), true)
-    expect(g).toMatchObject({ ok: false, reason: 'Adding images needs 1 HDX — this account holds 0.4 HDX.' })
+    const g = actionGate('upload', me({ actions: { upload: { ok: false, reason: 'Adding images needs more than $1 in holdings; this account holds $0.40.' } } }), true)
+    expect(g).toMatchObject({ ok: false, reason: 'Adding images needs more than $1 in holdings; this account holds $0.40.' })
   })
 })
 

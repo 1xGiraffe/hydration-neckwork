@@ -36,9 +36,9 @@ async function setup(page: Page, opts: { canComment?: boolean; canPost?: boolean
     posted: [], uploads: 0, signed: [], discussions: [],
     me: {
       account: ACCOUNT, canPost: opts.canPost ?? opts.canComment ?? true, canComment: opts.canComment ?? true, moderator: false, linksUnlimited: false, mutedUntil: null,
-      facts: { hdx: opts.canComment === false ? '400000000000' : opts.canPost === false ? '5000000000000' : '500000000000000', identity: false, voted: false },
-      thresholds: { commentHdx: 1, postHdx: 100 },
-      gate: opts.canComment === false ? { reason: 'no-stake-comment', detail: 'To comment, an account needs at least 1 HDX, a verified on-chain identity, or a vote on any referendum.' } : null,
+      facts: { hdx: '500000000000000', identity: false, usd: opts.canComment === false || opts.canPost === false ? 0.4 : 50 },
+      thresholds: { minUsd: 1 },
+      gate: opts.canComment === false ? { reason: 'low-holdings', detail: 'Writing on the forum needs more than $1 in holdings; this account holds $0.40.' } : null,
       topics: ['Treasury', 'Protocol', 'Community'],
       limits: { titleChars: 160, postBodyChars: 50000, commentBodyChars: 10000, labelsPerPost: 3, mentionsPerItem: 10, reportNoteChars: 500, linksPerBody: 20, discussionsPerHour: 3, commentsPerMinute: 10 },
       upload: { usedBytes: 0, maxBytes: 209715200, maxFileBytes: 5242880 }, ready: true,
@@ -174,28 +174,27 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
       await page.screenshot({ path: `test-results/shots/forum-preview-${viewport.name}.png` })
     })
 
-    test('an account without stake is told why before it types, with its balance, and gated actions are disabled up front', async ({ page }) => {
+    test('an account with too little in holdings is told why before it types, and gated actions are disabled up front', async ({ page }) => {
       await setup(page, { signedIn: true, canComment: false })
       await page.goto('/discussions/s9')
       const note = page.locator('.fc-gate')
-      await expect(note).toContainText('Commenting needs at least 1 HDX')
-      await expect(note).toContainText('This account holds 0.4 HDX')
-      await expect(note).toContainText('add HDX, get your identity verified by a registrar, or vote')
+      await expect(note).toContainText('Commenting needs more than $1 in holdings.')
+      await expect(note).toContainText('This account holds $0.4')
       await expect(page.getByRole('textbox', { name: 'Write a comment' })).toHaveCount(0)
       const imported = page.locator('.cmt').filter({ hasText: 'Imported comment' })
       await expect(imported.getByRole('button', { name: 'Reply' })).toBeDisabled()
-      await expect(imported.getByRole('button', { name: 'Reply' })).toHaveAttribute('title', /Commenting needs at least 1 HDX/)
+      await expect(imported.getByRole('button', { name: 'Reply' })).toHaveAttribute('title', /Commenting needs more than \$1/)
       await expect(imported.getByRole('button', { name: 'Report' })).toBeDisabled()
       await expect(imported.getByRole('button', { name: 'Report' })).toHaveAttribute('title', /Reporting needs/)
     })
 
-    test('an account that may comment but not post sees why before clicking Start a discussion', async ({ page }) => {
+    test('an account that may not post sees why before clicking Start a discussion', async ({ page }) => {
       await setup(page, { signedIn: true, canPost: false })
       await page.goto('/discussions')
       const start = page.getByRole('button', { name: 'Start a discussion' })
       await expect(start).toBeDisabled()
-      await expect(page.locator('#start-gate-note')).toContainText('Starting a discussion needs at least 100 HDX')
-      await expect(page.locator('#start-gate-note')).toContainText('holds 5 HDX')
+      await expect(page.locator('#start-gate-note')).toContainText('Starting a discussion needs more than $1 in holdings.')
+      await expect(page.locator('#start-gate-note')).toContainText('holds $0.4')
     })
 
     test('the editor keeps image, mention, help and More in view; More is keyboard operable', async ({ page }) => {

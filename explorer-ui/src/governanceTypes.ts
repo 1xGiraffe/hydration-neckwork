@@ -407,7 +407,7 @@ export interface ReferendumVotesPage { total: number; totalAll: number; offset: 
 
 // ---- the forum's writes (/user/forum/*) ----
 
-export type ForumGateReason = 'muted' | 'no-stake-post' | 'no-stake-comment'
+export type ForumGateReason = 'muted' | 'low-holdings' | 'valuation-unavailable'
 
 export interface ForumMe {
   account: AccountRef
@@ -424,10 +424,10 @@ export interface ForumMe {
   }
   upload: { usedBytes: number; maxBytes: number; maxFileBytes: number }
   ready: boolean
-  /** What the gate read about the account (raw HDX planck, 12 decimals). */
-  facts?: { hdx: string; identity: boolean; voted: boolean }
-  /** The stake each action needs, in whole HDX. */
-  thresholds?: { commentHdx: number; postHdx: number; autoHideHdx?: number }
+  /** What the api read about the account: raw HDX planck (12 decimals) and its value in USD (null when unread or exempt). */
+  facts?: { hdx: string; identity: boolean; usd?: number | null }
+  /** `minUsd`: every write needs holdings worth more than this. */
+  thresholds?: { autoHideHdx?: number; minUsd?: number }
   /** Per action: allowed, or why not in words that name the next step. */
   actions?: Partial<Record<ForumAction, { ok: boolean; reason: string | null }>>
 }

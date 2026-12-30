@@ -82,7 +82,7 @@ export interface ActionGate {
 
 /**
  * Whether the signed-in account may take a forum action, and if not, why — in words
- * that name the account's balance and what would unlock it. The api's own reason wins
+ * that name what the account holds and what would unlock it. The api's own reason wins
  * when it gives one; otherwise it is derived from the standing it reported.
  */
 export function actionGate(action: ForumAction, me: ForumMe | undefined, signedIn: boolean): ActionGate {
@@ -93,12 +93,8 @@ export function actionGate(action: ForumAction, me: ForumMe | undefined, signedI
   const ok = action === 'post' ? me.canPost : me.canComment
   if (ok) return { ok: true, signIn: false, reason: null }
   if (me.gate?.reason === 'muted') return { ok: false, signIn: false, reason: me.gate.detail }
-  const need = action === 'post' ? me.thresholds?.postHdx ?? 100 : me.thresholds?.commentHdx ?? 1
-  const held = me.facts ? ` This account holds ${F.amount(me.facts.hdx, 12)} HDX` : ''
-  return {
-    ok: false, signIn: false,
-    reason: `${ACTION_WORDS[action]} needs at least ${need} HDX, a verified on-chain identity, or a vote on any referendum.${held ? `${held} — add HDX, get your identity verified by a registrar, or vote on a referendum to unlock it.` : ''}`,
-  }
+  const held = me.facts?.usd == null ? '' : ` This account holds ${F.usd(me.facts.usd)}.`
+  return { ok: false, signIn: false, reason: `${ACTION_WORDS[action]} needs more than $${me.thresholds?.minUsd ?? 1} in holdings.${held}` }
 }
 
 /** actionGate for the signed-in account, from its forum standing. */

@@ -64,8 +64,6 @@ type Row = Record<string, unknown>
 const DAY_S = 86_400
 /** First seen on chain (unix seconds) per account; absent = never seen. */
 let firstSeen: Record<string, number> = {}
-/** Accounts that voted on some referendum. */
-let voters = new Set<string>()
 
 function forumFake(balances: Record<string, bigint>) {
   const posts = new Map<string, Row>(), comments = new Map<string, Row>(), revisions = new Map<string, Row>()
@@ -77,7 +75,6 @@ function forumFake(balances: Record<string, bigint>) {
       json: async () => {
         const p = query_params ?? {}
         if (query.includes('account_asset_latest_balances')) return balances[String(p.a)] != null ? [{ bal: String(balances[String(p.a)]) }] : []
-        if (query.includes('governance_vote_calls_by_voter')) return voters.has(String(p.a)) ? [{ v: 1 }] : []
         if (query.includes('account_activity_v3')) return firstSeen[String(p.a)] ? [{ t: firstSeen[String(p.a)] }] : []
         if (query.includes('FROM price_data.forum_posts FINAL WHERE post_id')) return [...posts.values()].filter(r => r.post_id === p.id)
         if (query.includes('FROM price_data.forum_posts FINAL')) return [...posts.values()]
@@ -127,7 +124,6 @@ beforeAll(async () => { await cryptoWaitReady() })
 beforeEach(() => {
   fake = forumFake({ [ALICE]: 500n * HDX, [BOB]: 5n * HDX, [MOD]: 5000n * HDX, [`0x${'51'.repeat(32)}`]: 10n * HDX, [CAROL]: 200n * HDX, [DAVE]: 300n * HDX })
   firstSeen = {}
-  voters = new Set()
   holdings.usd.clear()
   holdings.calls.length = 0
   mockProxies.delegates = [{ accountId: `0x${'51'.repeat(32)}`, proxyType: 'Governance', delay: 0 }, { accountId: `0x${'52'.repeat(32)}`, proxyType: 'Transfer', delay: 0 }]
@@ -169,9 +165,9 @@ describe('discussions', () => {
     expect((await write.createDiscussion(ctx(ALICE), { title: 'Two', body: 'x' })).post.postId).toBe('42')
   })
 
-  it('gates posting on stake: 5 HDX may comment but not start a discussion; 0 HDX may do neither', async () => {
-    await expect(write.createDiscussion(ctx(BOB), { title: 't', body: 'b' })).rejects.toMatchObject({ status: 403, code: 'no-stake-post' })
-    await expect(write.createComment(ctx(POOR), { threadKey: 'opengov:1', body: 'b' })).rejects.toMatchObject({ status: 403, code: 'no-stake-comment' })
+  it('takes an account with no HDX, identity or vote once it holds more than the usd minimum', async () => {
+    await expect(write.createDiscussion(ctx(POOR), { title: 't', body: 'b' })).resolves.toBeTruthy()
+    await expect(write.createComment(ctx(POOR), { threadKey: 'opengov:1', body: 'b' })).resolves.toBeTruthy()
   })
 
   it('validates lengths, topics and the duplicate rule', async () => {
@@ -482,7 +478,7 @@ describe('moderation', () => {
       expect(await write.autoHideEligible(CAROL)).toBe(true)
       expect(await write.autoHideEligible(DAVE)).toBe(false)
       expect(await write.autoHideEligible(POOR)).toBe(false)
-      expect((await write.standingOf(POOR)).canComment).toBe(false)
+      expect((await write.standingOf(POOR)).canComment).toBe(true)
       await write.setMute(MOD, CAROL, Date.now() + 86_400_000, 'cool off')
       expect(await write.autoHideEligible(CAROL)).toBe(false)
     } finally {
@@ -539,8 +535,7 @@ describe('moderation', () => {
   })
 })
 
-describe('holdings gate (more than FORUM_MIN_WRITE_USD, on top of the stake rules)', () => {
-  const VOTER = `0x${'e5'.repeat(32)}`
+describe('holdings gate (more than FORUM_MIN_WRITE_USD)', () => {
   const IDENTIFIED = `0x${'e6'.repeat(32)}`
   // Any bytes: the gate is read before the image is, so a refusal here never reaches decoding.
   const NOT_AN_IMAGE = new Uint8Array(Buffer.from('plain text, not an image'))
@@ -574,29 +569,22 @@ describe('holdings gate (more than FORUM_MIN_WRITE_USD, on top of the stake rule
     await expect(write.addUpdate(ctx(PROPOSER_PROXY), 'opengov:7', { body: 'Milestone' })).rejects.toMatchObject({ status: 403, code: 'low-holdings' })
   })
 
-  it('a vote or a verified identity opens the stake rule but not the holdings rule', async () => {
-    voters = new Set([VOTER])
+  it('a verified identity or a large HDX balance does not stand in for the value', async () => {
     const idRow = { chain: 'polkadot-people', account_id: IDENTIFIED, display: 'Ident', verified: 1, email: '', web: '', twitter: '', priority: 0 }
     identities.initIdentityService({ query: async () => ({ json: async () => [idRow] }) } as unknown as ClickHouseClient)
     await identities.loadIdentities()
     try {
-      fresh(0, VOTER, IDENTIFIED)
-      for (const who of [VOTER, IDENTIFIED]) {
+      fresh(0, MOD, IDENTIFIED)
+      for (const who of [MOD, IDENTIFIED]) {
         await expect(write.createComment(ctx(who), { threadKey: 'opengov:3', body: 'x' })).rejects.toMatchObject({ status: 403, code: 'low-holdings' })
         await expect(write.createDiscussion(ctx(who), { title: 't', body: 'b' })).rejects.toMatchObject({ status: 403, code: 'low-holdings' })
       }
-      fresh(2, VOTER, IDENTIFIED)
-      for (const who of [VOTER, IDENTIFIED]) await expect(write.createDiscussion(ctx(who), { title: `t ${who.slice(2, 4)}`, body: 'b' })).resolves.toBeTruthy()
+      fresh(2, MOD, IDENTIFIED)
+      for (const who of [MOD, IDENTIFIED]) await expect(write.createDiscussion(ctx(who), { title: `t ${who.slice(2, 4)}`, body: 'b' })).resolves.toBeTruthy()
     } finally {
       identities.initIdentityService({ query: async () => ({ json: async () => [] }) } as unknown as ClickHouseClient)
       await identities.loadIdentities()
     }
-  })
-
-  it('never replaces the stake rules: $1,000 with too little HDX is still refused', async () => {
-    fresh(1000, BOB, POOR)
-    await expect(write.createDiscussion(ctx(BOB), { title: 't', body: 'b' })).rejects.toMatchObject({ status: 403, code: 'no-stake-post' })
-    await expect(write.createComment(ctx(POOR), { threadKey: 'opengov:3', body: 'b' })).rejects.toMatchObject({ status: 403, code: 'no-stake-comment' })
   })
 
   it('fails closed: a value that cannot be read refuses the write as retryable', async () => {
@@ -606,9 +594,6 @@ describe('holdings gate (more than FORUM_MIN_WRITE_USD, on top of the stake rule
     await expect(media.uploadImage(ctx(ALICE), NOT_AN_IMAGE)).rejects.toMatchObject({ status: 503, code: 'valuation-unavailable' })
     fresh(new Error('clickhouse down'), ALICE)
     await expect(write.createDiscussion(ctx(ALICE), { title: 't', body: 'b' })).rejects.toMatchObject({ status: 503, code: 'valuation-unavailable' })
-    // When the stake rule refuses anyway, that is the answer — trying again would not help.
-    fresh(new Error('clickhouse down'), POOR)
-    await expect(write.createComment(ctx(POOR), { threadKey: 'opengov:3', body: 'x' })).rejects.toMatchObject({ status: 403, code: 'no-stake-comment' })
   })
 
   it('exempts ADMIN_ACCOUNT_IDS accounts without valuing them; a forum-only moderator is not exempt', async () => {
@@ -642,10 +627,6 @@ describe('holdings gate (more than FORUM_MIN_WRITE_USD, on top of the stake rule
     expect(s).toMatchObject({ canComment: false, canPost: false, gate: { reason: 'low-holdings' }, facts: { usd: 0.379, usdStatus: 'low' }, thresholds: { minUsd: 1 } })
     expect(s.gate!.detail).toMatch(/more than \$1 in holdings.*holds \$0\.37\./)
     for (const a of ['comment', 'post', 'report', 'upload'] as const) expect(s.actions[a]).toMatchObject({ ok: false, code: 'low-holdings', reason: expect.stringMatching(/more than \$1 in holdings/) })
-    // Both rules failing: the stake reason names the holdings rule too.
-    fresh(0, POOR)
-    const poor = await write.standingOf(POOR)
-    expect(poor.gate).toMatchObject({ reason: 'no-stake-comment', detail: expect.stringMatching(/It also needs more than \$1 in holdings/) })
     expect(write.usdWords(-12.345)).toBe('-$12.35')
     expect(write.usdWords(0.999)).toBe('$0.99')
     expect(write.usdWords(12345.6)).toBe('$12,345')
@@ -704,8 +685,11 @@ describe('routes', () => {
   })
 
   it('reports the gate before anyone types', async () => {
-    const res = await app.inject({ method: 'GET', url: '/user/forum/me', headers: { authorization: `Bearer ${bob}` } })
-    expect(res.json()).toMatchObject({ canComment: true, canPost: false, gate: { reason: 'no-stake-post' } })
+    const me = async () => (await app.inject({ method: 'GET', url: '/user/forum/me', headers: { authorization: `Bearer ${bob}` } })).json()
+    expect(await me()).toMatchObject({ canComment: true, canPost: true, gate: null, facts: { voted: false }, thresholds: { commentHdx: 0, postHdx: 0, minUsd: 1 } })
+    holdings.usd.set(BOB, 0.5)
+    write.resetForumWriteForTests()
+    expect(await me()).toMatchObject({ canComment: false, canPost: false, gate: { reason: 'low-holdings' } })
   })
 
   it('takes raw bytes on the upload route only, refusing them elsewhere before the body is read', async () => {
@@ -772,9 +756,10 @@ describe('routes', () => {
   })
 
   it('a refusal says why and how long to wait', async () => {
+    holdings.usd.set(BOB, 0.5)
     const res = await app.inject({ method: 'POST', url: '/user/forum/discussions', headers: { authorization: `Bearer ${bob}` }, payload: { title: 't', body: 'b' } })
     expect(res.statusCode).toBe(403)
-    expect(res.json().error).toMatch(/100 HDX/)
+    expect(res.json().error).toMatch(/more than \$1 in holdings/)
   })
 })
 
