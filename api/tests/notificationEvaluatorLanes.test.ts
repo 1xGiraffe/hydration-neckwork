@@ -8,6 +8,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 // that must not scale with the number of rules.
 
 const timeline: { kind: string; label: string; detail: string; blockHeight: number; blockTimestamp: string; extrinsicIndex: number | null; asset: null }[] = []
+// The snapshot lane reads the fee multiplier from the node for every all-events rule.
+vi.mock('../src/services/feeMultiplier.ts', () => ({ readFeeMultiplier: async () => null }))
 vi.mock('../src/services/securityService.ts', () => ({
   getSecurityDashboard: async () => ({ timeline: [...timeline] }),
 }))

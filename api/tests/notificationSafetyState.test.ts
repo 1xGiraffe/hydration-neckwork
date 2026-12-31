@@ -25,6 +25,12 @@ let withdraw: { configured: boolean; limit: number | null; used: number | null; 
 vi.mock('../src/services/securityService.ts', () => ({
   getSecurityDashboard: async () => ({ timeline: [...timeline], withdraw }),
 }))
+// The network fee multiplier at the finalized head; null reads as a node that did not answer.
+let feeMultiplier: number | null = null
+const feeReads: number[] = []
+vi.mock('../src/services/feeMultiplier.ts', () => ({
+  readFeeMultiplier: async () => { feeReads.push(1); return feeMultiplier },
+}))
 // Counted, not stubbed out: the price lane's read is how a test sees whether the
 // VALUE half of the snapshot lane ran on a given tick.
 const priceReads: number[] = []
@@ -99,6 +105,8 @@ beforeEach(async () => {
   priceReads.length = 0
   timeline.length = 0
   withdraw = null
+  feeMultiplier = null
+  feeReads.length = 0
   tables = { raw_ingestion_state: [{ head: 1_000 }] }
   client = fakeClient(tables as unknown as Record<string, Record<string, unknown>[]>)
   initNotifications(client)
@@ -118,7 +126,7 @@ describe('the unified security kind', () => {
   it('keeps the event enumeration in the order the UI mirrors', () => {
     expect(SAFETY_KINDS).toEqual([
       'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-      'deficit', 'queued', 'released', 'fuse', 'egress', 'democracy',
+      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'democracy',
     ])
   })
 
@@ -134,17 +142,19 @@ describe('the unified security kind', () => {
 
   it('round-trips its parameters and defaults both floors', () => {
     const bare = parseRuleParams('safety', {})
-    expect(bare).toEqual({ ok: true, params: { deficitUsd: 100, fusePct: 90, egressPct: 90 } })
+    expect(bare).toEqual({ ok: true, params: { deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1 } })
     const narrowed = parseRuleParams('safety', { kinds: ['deficit', 'fuse'], deficitUsd: 5_000, fusePct: 50 })
-    expect(narrowed).toEqual({ ok: true, params: { kinds: ['deficit', 'fuse'], deficitUsd: 5_000, fusePct: 50, egressPct: 90 } })
+    expect(narrowed).toEqual({ ok: true, params: { kinds: ['deficit', 'fuse'], deficitUsd: 5_000, fusePct: 50, egressPct: 90, feeMultiplier: 0.1 } })
     // A rule written before the bridge events existed keeps validating, and
     // simply gains the defaults.
     expect(parseRuleParams('safety', { kinds: ['freeze', 'unfreeze'] }))
-      .toEqual({ ok: true, params: { kinds: ['freeze', 'unfreeze'], deficitUsd: 100, fusePct: 90, egressPct: 90 } })
+      .toEqual({ ok: true, params: { kinds: ['freeze', 'unfreeze'], deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1 } })
     expect(parseRuleParams('safety', { kinds: ['nonsense'] }).ok).toBe(false)
     expect(parseRuleParams('safety', { unexpected: 1 }).ok).toBe(false)
     expect(parseRuleParams('safety', { fusePct: 101 }).ok).toBe(false)
     expect(parseRuleParams('safety', { egressPct: 101 }).ok).toBe(false)
+    expect(parseRuleParams('safety', { feeMultiplier: 0.001 }).ok).toBe(false)
+    expect(parseRuleParams('safety', { feeMultiplier: 321 }).ok).toBe(false)
   })
 
   // Two bells — the Security overview's and the Wormhole section's — post the
@@ -152,7 +162,7 @@ describe('the unified security kind', () => {
   // ONE subscription, or the second bell mints a rule beside the one it owns.
   it('treats a bare rule and its defaulted twin as one subscription', async () => {
     const bare = await createRule(OWNER, { kind: 'safety', params: {} })
-    const spelled = await createRule(OWNER, { kind: 'safety', params: { deficitUsd: 100, fusePct: 90, egressPct: 90 } })
+    const spelled = await createRule(OWNER, { kind: 'safety', params: { deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1 } })
     expect(spelled.ruleId).toBe(bare.ruleId)
     expect(findEquivalentRule(OWNER, 'safety', {})?.ruleId).toBe(bare.ruleId)
   })
@@ -166,6 +176,7 @@ describe('the unified security kind', () => {
       .toBe('Security: bridge backing missing ($5k or more)')
     expect(describeRule('safety', { kinds: ['egress'], egressPct: 80 }))
       .toBe('Security: withdraw limit almost used (80% or more)')
+    expect(describeRule('safety', { kinds: ['fees'] })).toBe('Security: network fees rising (×0.1 or more)')
   })
 })
 
@@ -883,5 +894,78 @@ describe('the rendered messages', () => {
     expect(wormholeReleaseText('2026-08-23T09:00:00Z', now)).toBe('releasable in 24h')
     expect(wormholeReleaseText('2026-08-22T08:00:00Z', now)).toBe('releasable now')
     expect(wormholeReleaseText(null, now)).toBe('held until the limiter releases it')
+  })
+})
+
+describe('the network fee event', () => {
+  const watch = (params: Record<string, unknown> = {}) => createRule(OWNER, { kind: 'safety', params })
+  const tickAt = async (multiplier: number | null) => { feeMultiplier = multiplier; await snapshotTick() }
+
+  it('alerts once as the multiplier climbs through the default ×0.1', async () => {
+    await watch()
+    await tickAt(0.001)
+    await tickAt(0.003)
+    expect(inbox()).toHaveLength(0)
+    await tickAt(0.1234)
+    await tickAt(5)
+    await tickAt(320)
+    expect(inbox()).toHaveLength(1)
+    expect(inbox()[0].title).toBe('Network fees are rising (×0.123)')
+    expect(inbox()[0].body).toBe('The fee multiplier normally rests near ×0.001. While blocks stay this full it keeps climbing, and every transaction costs more.')
+    expect(inbox()[0].url).toBe('/extrinsics')
+  })
+
+  it('says nothing on the way down, and alerts again on the next climb', async () => {
+    await watch({ kinds: ['fees'] })
+    await tickAt(0.001)
+    await tickAt(12)
+    await tickAt(0.099)                                    // inside the band: still disarmed
+    await tickAt(0.11)
+    await tickAt(0.05)
+    await tickAt(0.001)
+    expect(inbox()).toHaveLength(1)
+    await tickAt(0.2)
+    expect(inbox()).toHaveLength(2)
+  })
+
+  it('honours the rule’s own threshold', async () => {
+    await watch({ kinds: ['fees'], feeMultiplier: 1.5 })
+    await tickAt(0.001)
+    await tickAt(1.4)
+    expect(inbox()).toHaveLength(0)
+    await tickAt(1.6)
+    expect(inbox().map(r => r.title)).toEqual(['Network fees are rising (×1.6)'])
+  })
+
+  it('arms on first sight, so a rule made during a spike waits for the next one', async () => {
+    await watch()
+    await tickAt(300)
+    await tickAt(320)
+    expect(inbox()).toHaveLength(0)
+  })
+
+  it('treats an unanswered read as no news, never as the floor', async () => {
+    await watch({ kinds: ['fees'] })
+    await tickAt(0.001)
+    await tickAt(3)
+    await tickAt(null)
+    await tickAt(4)
+    expect(inbox()).toHaveLength(1)
+  })
+
+  it('works without a Wormhole snapshot', async () => {
+    await watch({ kinds: ['fees'] })
+    alertState = null
+    await tickAt(0.001)
+    await tickAt(0.5)
+    expect(inbox()).toHaveLength(1)
+  })
+
+  it('neither reads the node nor alerts for a rule that did not ask for it', async () => {
+    await watch({ kinds: ['deficit'] })
+    await tickAt(0.001)
+    await tickAt(50)
+    expect(feeReads).toHaveLength(0)
+    expect(inbox()).toHaveLength(0)
   })
 })

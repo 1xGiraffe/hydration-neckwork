@@ -49,7 +49,7 @@ export const KIND_HINTS: Record<NotificationKind, string> = {
   'health-factor': 'A loan getting close to liquidation, Looper positions included. Below 1 it can be liquidated.',
   referendum: 'Referenda reaching the stages you pick.',
   'tc-motion': 'Proposals, votes and results of the technical committee.',
-  safety: 'Pauses, freezes, safety limits, Wormhole bridge problems and proposals in the old governance system.',
+  safety: 'Pauses, freezes, safety limits, network fee spikes, Wormhole bridge problems and proposals in the old governance system.',
   extrinsic: 'Any extrinsic that makes the call you name, e.g. Omnipool.sell.',
   event: 'Any event with the name you pick, e.g. Referenda.Submitted.',
   'protocol-revenue': 'One extrinsic earning the protocol more than you set. Fees earned by liquidity providers do not count.',
@@ -133,11 +133,12 @@ export const TC_MOTION_PHASE_LABELS: Record<typeof TC_MOTION_PHASES[number], str
 // `pause`/`unpause` cover a manager on either chain, `queued`/`released` a
 // transfer a rate limiter took hold of and let go, `deficit` bridged supply
 // that lost its custody backing, `fuse` a rate limit close to spent, and
-// `egress` Hydration's chain-wide withdraw limit filling up, and `democracy`
+// `egress` Hydration's chain-wide withdraw limit filling up, `fees` the network
+// fee multiplier climbing off its floor, and `democracy`
 // every step of an old-governance (Democracy pallet) proposal or referendum.
 export const SAFETY_KINDS = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-  'deficit', 'queued', 'released', 'fuse', 'egress', 'democracy',
+  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'democracy',
 ] as const
 // How each reads on its chip. `limit` also carries the chain-wide withdraw lockdown,
 // so its label names both.
@@ -145,16 +146,20 @@ export const SAFETY_KIND_LABELS: Record<typeof SAFETY_KINDS[number], string> = {
   limit: 'Limit changed or withdrawals locked', pause: 'Paused', unpause: 'Resumed',
   lockdown: 'Deposits locked', 'lockdown-lifted': 'Deposits reopened', freeze: 'Token frozen', unfreeze: 'Token unfrozen',
   deficit: 'Bridge backing missing', queued: 'Bridge transfer held', released: 'Held transfer released',
-  fuse: 'Bridge limit almost used', egress: 'Withdraw limit almost used', democracy: 'Old governance',
+  fuse: 'Bridge limit almost used', egress: 'Withdraw limit almost used', fees: 'Network fees rising', democracy: 'Old governance',
 }
-// The three numeric floors, restated from the server's own schema defaults so the
+// The four numeric floors, restated from the server's own schema defaults so the
 // form shows the values an omitted parameter would get: how much bridged supply
 // may go unbacked before `deficit` fires, how spent a rate limit has to be
 // before `fuse` does, and how full the chain-wide withdraw limit before `egress`
-// warns (a full one, at 99%, always alerts as well).
+// warns (a full one, at 99%, always alerts as well), and the fee multiplier at
+// which `fees` does.
 export const SAFETY_DEFICIT_DEFAULT_USD = 100
 export const SAFETY_FUSE_DEFAULT_PCT = 90
 export const SAFETY_EGRESS_DEFAULT_PCT = 90
+export const SAFETY_FEE_DEFAULT_MULTIPLIER = 0.1
+export const SAFETY_FEE_MIN_MULTIPLIER = 0.01
+export const SAFETY_FEE_MAX_MULTIPLIER = 320
 
 // The floor the two value-floor kinds (large trade, large transfer) share. Below
 // $100 a "large trade" is every trade: the row lane shares one window query per
@@ -385,6 +390,7 @@ function normalizeParams(kind: NotificationKind, params: Record<string, unknown>
         deficitUsd: Number(p.deficitUsd ?? SAFETY_DEFICIT_DEFAULT_USD),
         fusePct: Number(p.fusePct ?? SAFETY_FUSE_DEFAULT_PCT),
         egressPct: Number(p.egressPct ?? SAFETY_EGRESS_DEFAULT_PCT),
+        feeMultiplier: Number(p.feeMultiplier ?? SAFETY_FEE_DEFAULT_MULTIPLIER),
       }
     default:
       return p

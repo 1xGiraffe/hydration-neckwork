@@ -10,7 +10,7 @@ import { useNotificationsOverview } from '../hooks/useNotifications'
 import {
   ACTIVITY_TYPE_LABELS, ACTIVITY_TYPES, COOLDOWN_CHOICES, GOV_UNVOTED_LEAD_HOURS, GOV_UNVOTED_LEAD_PRESETS, HEALTH_FACTOR_DEFAULT, HEALTH_FACTOR_DEFAULT_MARKET, HEALTH_FACTOR_MAX, HEALTH_FACTOR_MIN,
   HEALTH_FACTOR_PRESETS, KIND_HINTS, KIND_LABELS, LARGE_VALUE_MIN_USD, NOTIFICATION_KINDS, PRICE_STEP_PCTS,
-  REFERENDUM_PHASE_LABELS, REFERENDUM_PHASES, SAFETY_DEFICIT_DEFAULT_USD, SELF_DELETING_KINDS, SAFETY_EGRESS_DEFAULT_PCT, SAFETY_FUSE_DEFAULT_PCT, SAFETY_KIND_LABELS, SAFETY_KINDS,
+  REFERENDUM_PHASE_LABELS, REFERENDUM_PHASES, SAFETY_DEFICIT_DEFAULT_USD, SELF_DELETING_KINDS, SAFETY_EGRESS_DEFAULT_PCT, SAFETY_FEE_DEFAULT_MULTIPLIER, SAFETY_FEE_MAX_MULTIPLIER, SAFETY_FEE_MIN_MULTIPLIER, SAFETY_FUSE_DEFAULT_PCT, SAFETY_KIND_LABELS, SAFETY_KINDS,
   TC_MOTION_PHASE_LABELS, TC_MOTION_PHASES, USD_FLOOR_PRESETS, isAddressLike,
   isForumKind, isForumThreadKey, isGovKind, isPalletNameLike, priceAtStep, priceStepLabel, readTarget, suggestPriceDirection, targetParams,
 } from '../notificationKinds'
@@ -217,9 +217,9 @@ export function buildRuleParams(
     // phases (or the other way round) — the server rejects the crossed spelling too.
     case 'tc-motion':
       return { ok: true, params: sets.motionPhases.length ? { phases: sets.motionPhases } : {} }
-    // One kind covers every security event, so each of the two numbers belongs
+    // One kind covers every security event, so each of the numbers belongs
     // to one event alone and is only sent while that event is watched — an
-    // empty chip set being "every event", both count as watched there too.
+    // empty chip set being "every event", all count as watched there too.
     // Omitting a number means the server's own default.
     case 'safety': {
       const kinds = sets.safetyKinds
@@ -227,6 +227,7 @@ export function buildRuleParams(
       const deficitUsd = num(v.deficitUsd ?? '')
       const fusePct = num(v.fusePct ?? '')
       const egressPct = num(v.egressPct ?? '')
+      const feeMultiplier = num(v.feeMultiplier ?? '')
       if (watches('deficit') && deficitUsd != null && deficitUsd < 0) {
         return { ok: false, error: 'The missing-backing amount cannot be negative' }
       }
@@ -236,11 +237,15 @@ export function buildRuleParams(
       if (watches('egress') && egressPct != null && (egressPct < 0 || egressPct > 100)) {
         return { ok: false, error: 'The withdraw limit must be between 0 and 100%' }
       }
+      if (watches('fees') && feeMultiplier != null && (feeMultiplier < SAFETY_FEE_MIN_MULTIPLIER || feeMultiplier > SAFETY_FEE_MAX_MULTIPLIER)) {
+        return { ok: false, error: `The fee multiplier must be between ${SAFETY_FEE_MIN_MULTIPLIER} and ${SAFETY_FEE_MAX_MULTIPLIER}` }
+      }
       return { ok: true, params: {
         ...(kinds.length ? { kinds } : {}),
         ...(watches('deficit') && deficitUsd != null ? { deficitUsd } : {}),
         ...(watches('fuse') && fusePct != null ? { fusePct } : {}),
         ...(watches('egress') && egressPct != null ? { egressPct } : {}),
+        ...(watches('fees') && feeMultiplier != null ? { feeMultiplier } : {}),
       } }
     }
     case 'extrinsic': {
@@ -813,7 +818,7 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                 event can arrive twice and none is missed by subscribing to the
                 wrong half. Each number belongs to one event, so it appears only
                 while that event is watched — and an empty set watches
-                everything, both of them included. */}
+                everything, all of them included. */}
             {kind === 'safety' && (
               <>
                 <div className="field">
@@ -861,6 +866,17 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                         whatever this threshold is. */}
                     <div className="muted" style={{ fontSize: 11 }}>
                       Alerts when this share of the chain’s withdraw limit is used, and always when it is full (99%).
+                    </div>
+                  </div>
+                )}
+                {(!safetyKinds.length || safetyKinds.includes('fees')) && (
+                  <div className="field">
+                    <label htmlFor="alert-safety-fees">Network fee multiplier above</label>
+                    <input {...noAutofill} id="alert-safety-fees" type="number" min={SAFETY_FEE_MIN_MULTIPLIER} max={SAFETY_FEE_MAX_MULTIPLIER} step="any"
+                      placeholder={String(SAFETY_FEE_DEFAULT_MULTIPLIER)}
+                      value={values.feeMultiplier ?? ''} disabled={pending} onChange={e => set('feeMultiplier', e.target.value)} />
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      Alerts when network fees climb past this. Normally about 0.001; at 0.1 a swap costs about 50% more, and the maximum is 320.
                     </div>
                   </div>
                 )}

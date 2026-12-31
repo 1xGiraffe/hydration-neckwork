@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 let filed = 0
 let onFiled: (() => void) | null = null
+// The snapshot lane reads the fee multiplier from the node for every all-events rule.
+vi.mock('../src/services/feeMultiplier.ts', () => ({ readFeeMultiplier: async () => null }))
 vi.mock('../src/db/accountSwapQueue.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../src/db/accountSwapQueue.ts')>(),
   swapsFiledHead: () => filed,

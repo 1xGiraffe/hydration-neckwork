@@ -51,6 +51,7 @@ export const TC_MOTION_PHASES = ['proposed', 'voted', 'approved', 'disapproved',
 //     flag, and a rate-limit fuse running out;
 //   * the level of Hydration's chain-wide global withdraw limit (`egress`),
 //     read off the security dashboard — a level, so no indexed row carries it;
+//   * the network fee multiplier (`fees`) climbing off its floor, a level too;
 //   * old governance (`democracy`): every step of a pre-OpenGov Democracy
 //     proposal or referendum, the path an exploit through governance would take.
 //
@@ -59,7 +60,7 @@ export const TC_MOTION_PHASES = ['proposed', 'voted', 'approved', 'disapproved',
 // arrive twice. A rule may narrow to any subset.
 export const SAFETY_KINDS = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-  'deficit', 'queued', 'released', 'fuse', 'egress', 'democracy',
+  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'democracy',
 ] as const
 export type SafetyKind = typeof SAFETY_KINDS[number]
 
@@ -219,7 +220,7 @@ export const tcMotionParams = z.object({
 // An absent `kinds` means every event: the point of the kind is "tell me when
 // something is wrong with the protocol", and narrowing is the exception.
 //
-// The three floors belong to the three LEVEL events. All defaults are explicit
+// The four floors belong to the four LEVEL events. All defaults are explicit
 // rather than optional (the large-trade `dcaStart` precedent) so one rule has
 // one canonical parameter set: a bell posting `params: {}` and a stored rule
 // carrying the defaults have to be the same subscription, or pressing the bell
@@ -232,6 +233,12 @@ export const safetyParams = z.object({
   fusePct: z.number().min(0).max(100).default(90),
   /** Global withdraw limit utilization, in percent, at which the egress warning fires; a full budget (99%) always alerts too. */
   egressPct: z.number().min(0).max(100).default(90),
+  /**
+   * Network fee multiplier at which the fee alert fires. The multiplier rests at 0.001 and
+   * quiet hours lift it to a few thousandths; every climb past 0.01 over half a year ran on
+   * to the runtime's cap of 320. At 0.1 a swap costs about half as much again as usual.
+   */
+  feeMultiplier: z.number().min(0.01).max(320).default(0.1),
 }).strict()
 
 export const extrinsicParams = z.object({
@@ -397,7 +404,7 @@ const SAFETY_WORDS: Record<string, string> = {
   limit: 'limit changed or withdrawals locked', pause: 'paused', unpause: 'resumed',
   lockdown: 'deposits locked', 'lockdown-lifted': 'deposits reopened', freeze: 'token frozen', unfreeze: 'token unfrozen',
   deficit: 'bridge backing missing', queued: 'bridge transfer held', released: 'held transfer released',
-  fuse: 'bridge limit almost used', egress: 'withdraw limit almost used', democracy: 'old governance',
+  fuse: 'bridge limit almost used', egress: 'withdraw limit almost used', fees: 'network fees rising', democracy: 'old governance',
 }
 const phaseWords = (phases: readonly string[] | undefined): string => phases?.length ? phases.map(p => PHASE_WORDS[p] ?? p).join(', ') : 'any step'
 const marketLabel = (key: string, labelOf?: MarketLabelLookup): string => labelOf?.(key) ?? key
@@ -471,6 +478,7 @@ export function describeRule(
       // never chose would bury what it actually watches.
       const floors: Record<string, string> = {
         deficit: ` (${compactUsd(p.deficitUsd)} or more)`, fuse: ` (${p.fusePct}% or more)`, egress: ` (${p.egressPct}% or more)`,
+        fees: ` (×${p.feeMultiplier} or more)`,
       }
       return `Security: ${p.kinds?.length ? p.kinds.map(k => `${SAFETY_WORDS[k] ?? k}${floors[k] ?? ''}`).join(', ') : 'everything'}`
     }

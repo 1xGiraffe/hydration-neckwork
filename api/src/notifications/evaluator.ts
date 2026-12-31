@@ -12,6 +12,7 @@ import {
   type AccountRef, type ActivityPageOptions, type ActivityRow,
   type ActivityScope, type SettleBudget,
 } from '../services/explorerService.ts'
+import { readFeeMultiplier } from '../services/feeMultiplier.ts'
 import { CAP_CHANGE_TOPICS, capChangesInWindow, capIsFull, moneyMarketCapStates, tokenAmount, type CapChange, type ReserveCapState } from '../services/moneyMarketCaps.ts'
 import { getSecurityDashboard, securityTimelineThrough, TIMELINE_EVENTS, TIMELINE_LOG_TOPICS, type SafetyEvent } from '../services/securityService.ts'
 import { isGenericReferendumTitle, referendumTitleFor } from '../services/referendumTitleService.ts'
@@ -378,7 +379,9 @@ export type MatchPayload =
       /** Fuse only: which leg, how spent it is, and what it is spending. */
       direction?: FuseDirection; utilizationPct?: number; limit?: number; durationSec?: number
       /** Egress only: which level crossed, and the HDX the budget has charged (`limit` is its cap). */
-      level?: 'warn' | 'full'; used?: number }
+      level?: 'warn' | 'full'; used?: number
+      /** Fees only: the network fee multiplier. */
+      multiplier?: number }
   | ForumMatchPayload
   | GovMatchPayload
 
@@ -654,6 +657,8 @@ export function activityReferencesAsset(row: ActivityRow, assetId: number): bool
 //   fuse               | never (an origin limiter's level)   | yes
 //   egress             | never (a level, not an action)      | yes, from the dashboard's
 //                      |                                     |   global withdraw meter
+//   fees               | never (a level, not an action)      | yes, from the finalized
+//                      |                                     |   head's fee multiplier
 //   democracy          | yes (old-governance events)         | never
 //
 // The two pause halves are what makes this delicate: the snapshot carries BOTH
@@ -671,7 +676,7 @@ export const SAFETY_ROW_LANE_KINDS: readonly SafetyKind[] = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze', 'queued', 'democracy',
 ]
 /** The events the bridge snapshot delivers; `queued` and the pause pair are split by SIDE, not by kind. */
-export const SAFETY_SNAPSHOT_KINDS = ['deficit', 'queued', 'released', 'fuse', 'pause', 'unpause', 'egress'] as const
+export const SAFETY_SNAPSHOT_KINDS = ['deficit', 'queued', 'released', 'fuse', 'pause', 'unpause', 'egress', 'fees'] as const
 export type SafetyStateEvent = typeof SAFETY_SNAPSHOT_KINDS[number]
 /** Hydration-centric fuse legs: `in` is the entry limiter, `out` the release leg of an exit. */
 export type FuseDirection = 'in' | 'out'
@@ -1300,6 +1305,13 @@ export function renderMatch(match: RuleMatch, _rule: NotificationRule, viewerTag
             textPart(`per ${window} budget is used — a withdrawal or outbound transfer that would reach the limit is refused.`),
           ]],
           path: '/security/cross-chain',
+        }
+      }
+      if (p.event === 'fees') {
+        return {
+          title: [textPart(`Network fees are rising (×${compactAmount(p.multiplier ?? 0)})`)],
+          body: ['The fee multiplier normally rests near ×0.001. While blocks stay this full it keeps climbing, and every transaction costs more.'],
+          path: '/extrinsics',
         }
       }
       // Every other one is a statement about the bridge's own state, so they
@@ -3715,14 +3727,14 @@ const wantsSafetyEvent = (params: RuleParams['safety'], event: SafetyKind): bool
   !params.kinds?.length || params.kinds.includes(event)
 
 /**
- * The bridge-state half of the security kind. It reads the Wormhole monitor's
- * in-memory snapshot — never the chain, never the activity feed — so it costs
- * nothing beyond the rules it has, and it states exactly the verdict
- * `/security/wormhole` shows.
+ * The current-state half of the security kind. The bridge's part reads the
+ * Wormhole monitor's in-memory snapshot — never the chain, never the activity
+ * feed — and states exactly the verdict `/security/wormhole` shows; the network
+ * fee multiplier is one small read of the finalized head.
  *
  * Nothing here is anchored on a block window: a backing deficit, an origin
- * rate-limiter queue, an origin manager's pause flag and a fuse's utilization
- * are all CURRENT STATE, which is the sanctioned exception to window anchoring.
+ * rate-limiter queue, an origin manager's pause flag, a fuse's utilization and
+ * the fee multiplier are all CURRENT STATE, which is the sanctioned exception to window anchoring.
  * Persisted arm state per rule bounds how often each can refire, and the queue
  * events carry a deterministic identity that the inbox-seeded recent-id set
  * collapses across restarts.
@@ -3741,7 +3753,9 @@ async function safetySnapshotMatches(): Promise<RuleMatch[]> {
   // The egress budget is read only when a rule watches it, and an unconfigured
   // or unreadable one is null — never 0%, which would re-arm every rule.
   const egress = rules.some(r => wantsSafetyEvent(r.params as RuleParams['safety'], 'egress')) ? await egressReading() : null
-  if (!state && !egress) return []
+  // Likewise the fee multiplier: an unanswered read is null, never the floor.
+  const multiplier = rules.some(r => wantsSafetyEvent(r.params as RuleParams['safety'], 'fees')) ? await readFeeMultiplier() : null
+  if (!state && !egress && multiplier == null) return []
 
   const matches: RuleMatch[] = []
   // What the snapshot holds right now, read once: every rule judges the same set.
@@ -3772,6 +3786,20 @@ async function safetySnapshotMatches(): Promise<RuleMatch[]> {
         matches.push(stateMatch(rule, `egress:${level}:${fire.epoch}`, {
           lane: 'safety-state', event: 'egress', symbol: 'HDX', chainName: 'Hydration', level,
           utilizationPct: fire.value, used: egress.used, limit: egress.limit, durationSec: egress.windowMs / 1000,
+        }))
+      }
+    }
+
+    // Only the climb is told: falling back below the threshold re-arms the rule
+    // without a word.
+    if (multiplier != null && wantsSafetyEvent(params, 'fees')) {
+      const { fired, next: armed } = evaluateThreshold(
+        [{ ruleId: 'fees', direction: 'above', threshold: params.feeMultiplier, value: multiplier }], prev,
+      )
+      for (const [key, arm] of armed) { next.set(key, arm); changed = true }
+      for (const fire of fired) {
+        matches.push(stateMatch(rule, `fees:${fire.epoch}`, {
+          lane: 'safety-state', event: 'fees', symbol: 'HDX', chainName: 'Hydration', multiplier: fire.value,
         }))
       }
     }
