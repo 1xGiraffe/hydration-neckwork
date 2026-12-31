@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { keccakAsHex } from '@polkadot/util-crypto'
 import type { ClickHouseClient } from '../db/client.ts'
 import { CORE_MM_MARKET, MM_MARKETS, assetIdFromMmAddress, isStableswapShareToken, priceAssetId, type ExplorerAsset } from './explorerAssets.ts'
@@ -10,10 +11,10 @@ import {
 import { decodeIntentUpdate, decodeOracleUpdate, decodePriceUpdated, ORACLE_TOPICS } from './oracleDecode.ts'
 import { feedIdsOf, getOraclesOverview, parseFeedParam, type OraclesOverview, type OracleSourceRef } from './oracleService.ts'
 
-// The oracle watch behind the security page's "Oracle prices" and the security alerts'
-// `oracle` and `jitter` events: every money-market reserve's oracle price against the
-// price trades set, minute by minute, and the back and forth of the feeds that are meant
-// to be calm. What counts as out of line is oracleBands.ts; this module feeds it.
+// The oracle watch behind the "Oracle prices" of the security and oracles pages and the
+// security alerts' `oracle` and `jitter` events: every price a money market or a pool's
+// peg takes from an oracle against the price trades set, minute by minute, and the back
+// and forth of the feeds that are meant to be calm. What counts as out of line is oracleBands.ts; this module feeds it.
 //
 // Everything is read from what is indexed — the oracle prices of every block a price
 // moved in (`raw_money_market_oracle_prices`, plus an hourly row either way), the market
@@ -24,7 +25,7 @@ import { feedIdsOf, getOraclesOverview, parseFeedParam, type OraclesOverview, ty
 
 /** The replayed history: a week to take the usual range from, and a week to judge. */
 const HISTORY_SEC = 2 * DEVIATION_RULES.rangeSec
-/** How long the reserves and feeds to watch are kept before the overview names them again. */
+/** How long the prices and feeds to watch are kept before the overview names them again. */
 const SUBJECTS_TTL_MS = 10 * 60_000
 /** The tail is read at most this often. */
 const REFRESH_MS = 15_000
@@ -42,15 +43,17 @@ export function initOracleWatch(c: ClickHouseClient): void {
 
 /* ---------------- what is watched ---------------- */
 
-export interface WatchedReserve {
-  /** `<market>:<asset id>`. */
+export interface WatchedPrice {
+  /** `<market>:<asset id>`, or `peg:<asset id>` for an asset only a pool takes an oracle price of. */
   id: string
   market: string
-  pool: string
-  reserve: string
+  /** Where the oracle price is read: a money market's reserve, or the feed itself. */
+  oracle: { pool: string; reserve: string } | { feedId: string; decimals: number }
   asset: ExplorerAsset
   /** The price series trades set for it. */
   priceId: number
+  /** The asset that series belongs to, when nobody trades this one here. */
+  comparedWith: ExplorerAsset | null
   /**
    * The reserve this one is priced through: GDOT's oracle is a ratio times DOT/USD, and a
    * HOLLAR pool share's is quoted in HOLLAR, so the base's whole deviation shows in them
@@ -61,7 +64,17 @@ export interface WatchedReserve {
   feedId: string | null
 }
 export interface WatchedFeed { feedId: string; label: string; assets: ExplorerAsset[] }
-export interface WatchedSubjects { reserves: WatchedReserve[]; feeds: WatchedFeed[] }
+export interface WatchedSubjects {
+  prices: WatchedPrice[]
+  feeds: WatchedFeed[]
+  /** Reserves that stand for no registry asset, so no market price can be looked up. */
+  unpriced: ExplorerAsset[]
+}
+
+const WBTC = 19
+const TBTC = 1000765
+/** An asset that trades nowhere on Hydration is compared with the one that tracks the same coin. */
+const STAND_IN: Readonly<Record<number, number>> = { [WBTC]: TBTC }
 
 /** Reserves whose feed is meant to stand still, beside every feed a pool is pegged to. */
 const CALM_SYMBOLS = new Set(['USDC', 'USDT'])
@@ -70,26 +83,49 @@ const CALM_SYMBOLS = new Set(['USDC', 'USDT'])
 const sourceOf = (ref: OracleSourceRef, feedId: string): OracleSourceRef | null =>
   ref.components?.map(c => sourceOf(c, feedId)).find(Boolean) ?? (ref.feedId === feedId ? ref : null)
 
-/** The reserves and feeds to watch, as the oracle overview wires them. */
-export function watchedSubjects(o: Pick<OraclesOverview, 'markets' | 'pegs'>): WatchedSubjects {
-  const found: { subject: WatchedReserve; source: OracleSourceRef; assetId: number }[] = []
+/** The prices and feeds to watch, as the oracle overview wires them. */
+export function watchedSubjects(o: Pick<OraclesOverview, 'markets' | 'pegs' | 'feeds'>): WatchedSubjects {
+  const found: { subject: WatchedPrice; source: OracleSourceRef; assetId: number; traded: boolean }[] = []
+  const unpriced: ExplorerAsset[] = []
   for (const m of o.markets) {
     const pool = MM_MARKETS.find(x => x.key === m.key)?.poolProxy
     if (!pool) continue
     for (const r of m.reserves) {
       const assetId = assetIdFromMmAddress(r.reserve)
+      if (assetId == null) {
+        unpriced.push(r.asset)
+        continue
+      }
       // One asset is one subject, by the first market that lists it (the primary one leads).
-      if (assetId == null || found.some(f => f.assetId === assetId)) continue
+      if (found.some(f => f.assetId === assetId)) continue
       found.push({
-        assetId, source: r.source,
+        assetId, source: r.source, traded: r.marketPrice != null,
         subject: {
-          id: `${m.key}:${assetId}`, market: m.key, pool: pool.toLowerCase(), reserve: r.reserve.toLowerCase(),
-          asset: r.asset, priceId: priceAssetId(assetId), baseId: null, feedId: r.source.feedId,
+          id: `${m.key}:${assetId}`, market: m.key, oracle: { pool: pool.toLowerCase(), reserve: r.reserve.toLowerCase() },
+          asset: r.asset, priceId: priceAssetId(assetId), comparedWith: null, baseId: null, feedId: r.source.feedId,
         },
       })
     }
   }
-  const byFeed = new Map<string, WatchedReserve>()
+  for (const f of found) {
+    const standIn = f.traded ? undefined : found.find(x => x.assetId === STAND_IN[f.assetId])?.subject
+    if (standIn) Object.assign(f.subject, { priceId: standIn.priceId, comparedWith: standIn.asset })
+  }
+  // A pool's peg can follow a USD price no money market takes: that feed is the oracle price.
+  for (const { asset, source } of o.pegs) {
+    const { assetId } = asset, { feedId } = source
+    const feed = o.feeds.find(f => f.feedId === feedId)
+    if (!feed || !feedId || source.status === 'static' || !/\/USD$/i.test(source.label)) continue
+    if (found.some(f => f.subject.priceId === priceAssetId(assetId))) continue
+    found.push({
+      assetId, source, traded: true,
+      subject: {
+        id: `peg:${assetId}`, market: 'peg', oracle: { feedId, decimals: feed.decimals },
+        asset, priceId: priceAssetId(assetId), comparedWith: null, baseId: null, feedId,
+      },
+    })
+  }
+  const byFeed = new Map<string, WatchedPrice>()
   for (const { subject } of found) {
     if (subject.market === CORE_MM_MARKET.key && subject.feedId && !byFeed.has(subject.feedId)) byFeed.set(subject.feedId, subject)
   }
@@ -113,17 +149,17 @@ export function watchedSubjects(o: Pick<OraclesOverview, 'markets' | 'pegs'>): W
   for (const { subject, source } of found) {
     if (CALM_SYMBOLS.has(subject.asset.symbol) && subject.feedId) addFeed(source, subject.feedId, subject.asset)
   }
-  return { reserves: found.map(f => f.subject), feeds: [...feeds.values()] }
+  return { prices: found.map(f => f.subject), feeds: [...feeds.values()], unpriced }
 }
 
 /* ---------------- state ---------------- */
 
-interface ReserveState { subject: WatchedReserve; tracker: DeviationTracker; oracle: number | null; oracleAt: number; market: number | null }
+interface PriceState { subject: WatchedPrice; tracker: DeviationTracker; oracle: number | null; oracleAt: number; market: number | null }
 interface FeedState { subject: WatchedFeed; steps: Map<string, FeedStep & { b: number; e: number }>; loaded: boolean }
 /** The newest block both pipelines hold and the start of the minute it lies in. */
 interface Cut { block: number; minute: number }
 
-let reserves = new Map<string, ReserveState>()
+let prices = new Map<string, PriceState>()
 let feeds = new Map<string, FeedState>()
 let subjects: { at: number; value: WatchedSubjects } | null = null
 let cut: Cut | null = null
@@ -132,7 +168,7 @@ let refreshing: Promise<void> | null = null
 let view: OracleWatchView | null = null
 
 export function resetOracleWatchForTests(): void {
-  reserves = new Map()
+  prices = new Map()
   feeds = new Map()
   subjects = null
   cut = null
@@ -142,7 +178,7 @@ export function resetOracleWatchForTests(): void {
   client = null
 }
 
-const freshReserve = (subject: WatchedReserve): ReserveState => ({ subject, tracker: new DeviationTracker(), oracle: null, oracleAt: 0, market: null })
+const freshPrice = (subject: WatchedPrice): PriceState => ({ subject, tracker: new DeviationTracker(), oracle: null, oracleAt: 0, market: null })
 
 async function readRows<T>(tag: string, query: string, params: Record<string, unknown>): Promise<T[]> {
   const res = await client!.query({ query, query_params: params, format: 'JSONEachRow', clickhouse_settings: { log_comment: `oracle-watch:${tag}` } })
@@ -161,10 +197,11 @@ async function readCut(): Promise<Cut | null> {
 type MinuteValue = [minute: number, value: number]
 interface MinuteReads { market: ReadonlyMap<number, MinuteValue[]>; oracle: ReadonlyMap<string, MinuteValue[]> }
 
-/** The market and oracle price that stood at the end of each minute in a block range, for some reserves at once. */
-async function readMinutes(list: readonly ReserveState[], lo: number, to: Cut, from: number): Promise<MinuteReads> {
+/** The market and money-market oracle price that stood at the end of each minute in a block range, for some subjects at once. */
+async function readMinutes(list: readonly PriceState[], lo: number, to: Cut, from: number): Promise<MinuteReads> {
   const bounds = { lo, hi: to.block, from, to: to.minute }
-  const [prices, oracles] = await Promise.all([
+  const read = list.flatMap(s => ('pool' in s.subject.oracle ? [s.subject.oracle] : []))
+  const [markets, oracles] = await Promise.all([
     readRows<{ id: number; minutes: MinuteValue[] }>('market', `
       SELECT id, arraySort(groupArray((t, v))) AS minutes FROM (
         SELECT asset_id AS id, intDiv(toUnixTimestamp(block_timestamp), 60) * 60 AS t, toFloat64(argMax(usd_price, block_height)) AS v
@@ -173,7 +210,7 @@ async function readMinutes(list: readonly ReserveState[], lo: number, to: Cut, f
           AND block_timestamp >= toDateTime({from:UInt32}) AND block_timestamp < toDateTime({to:UInt32}) AND usd_price > 0
         GROUP BY id, t)
       GROUP BY id`, { ...bounds, ids: [...new Set(list.map(s => s.subject.priceId))] }),
-    readRows<{ pool: string; reserve: string; minutes: MinuteValue[] }>('oracle', `
+    !read.length ? [] : readRows<{ pool: string; reserve: string; minutes: MinuteValue[] }>('oracle', `
       SELECT pool, reserve, arraySort(groupArray((t, v))) AS minutes FROM (
         SELECT pool_address AS pool, reserve_address AS reserve, intDiv(toUnixTimestamp(block_timestamp), 60) * 60 AS t,
           toFloat64(argMax(price, block_height)) / 1e8 AS v
@@ -181,17 +218,29 @@ async function readMinutes(list: readonly ReserveState[], lo: number, to: Cut, f
         WHERE pool_address IN {pools:Array(String)} AND reserve_address IN {reserves:Array(String)}
           AND block_height > {lo:UInt32} AND block_height <= {hi:UInt32} AND block_timestamp < toDateTime({to:UInt32})
         GROUP BY pool, reserve, t)
-      GROUP BY pool, reserve`, { ...bounds, pools: [...new Set(list.map(s => s.subject.pool))], reserves: [...new Set(list.map(s => s.subject.reserve))] }),
+      GROUP BY pool, reserve`, { ...bounds, pools: [...new Set(read.map(r => r.pool))], reserves: [...new Set(read.map(r => r.reserve))] }),
   ])
   return {
-    market: new Map(prices.map(r => [Number(r.id), r.minutes])),
+    market: new Map(markets.map(r => [Number(r.id), r.minutes])),
     oracle: new Map(oracles.map(r => [`${r.pool}:${r.reserve}`, r.minutes])),
   }
 }
 
-/** Feeds one reserve its minutes: the oracle price that stood in each against the market's, less its base's. */
-function advanceReserve(s: ReserveState, reads: MinuteReads, base: ReadonlyMap<number, number> | null): Map<number, number> {
-  const oracle = reads.oracle.get(`${s.subject.pool}:${s.subject.reserve}`) ?? []
+/** A feed's updates in order. */
+const stepsOf = (steps: FeedState['steps'] | undefined): FeedStep[] =>
+  [...(steps?.values() ?? [])].sort((a, b) => a.b - b.b || a.e - b.e)
+
+/** The oracle price of each minute it changed or was written in. */
+function oracleMinutes({ oracle: o }: WatchedPrice, reads: MinuteReads, feeds: ReadonlyMap<string, FeedState>): MinuteValue[] {
+  if ('pool' in o) return reads.oracle.get(`${o.pool}:${o.reserve}`) ?? []
+  return stepsOf(feeds.get(o.feedId)?.steps).map(s => [Math.floor(s.t / MINUTE) * MINUTE, s.value / 10 ** o.decimals])
+}
+
+/** Feeds one subject its minutes: the oracle price that stood in each against the market's, less its base's. */
+function advancePrice(s: PriceState, reads: MinuteReads, feeds: ReadonlyMap<string, FeedState>, base: ReadonlyMap<number, number> | null): Map<number, number> {
+  const oracle = oracleMinutes(s.subject, reads, feeds)
+  // A feed's last update stands until the next; a money market's price is written at least hourly.
+  const maxAge = 'feedId' in s.subject.oracle ? Infinity : ORACLE_ROW_MAX_AGE_SEC
   const total = new Map<number, number>()
   let i = 0
   for (const [minute, price] of reads.market.get(s.subject.priceId) ?? []) {
@@ -200,7 +249,7 @@ function advanceReserve(s: ReserveState, reads: MinuteReads, base: ReadonlyMap<n
       s.oracleAt = Number(oracle[i][0])
       s.oracle = Number(oracle[i][1])
     }
-    if (s.oracle == null || !(s.oracle > 0) || t - s.oracleAt > ORACLE_ROW_MAX_AGE_SEC) continue
+    if (s.oracle == null || !(s.oracle > 0) || t - s.oracleAt > maxAge) continue
     s.market = Number(price)
     const deviation = s.oracle / s.market - 1
     total.set(t, deviation)
@@ -211,10 +260,10 @@ function advanceReserve(s: ReserveState, reads: MinuteReads, base: ReadonlyMap<n
 }
 
 /**
- * Brings reserves up to `to`. A tail is one read for all of them; a replay reads one
- * reserve at a time, because it is CPU work and a request gets its turn in between.
+ * Brings prices up to `to`, over feeds that are there already. A tail is one read for all
+ * of them; a replay reads one at a time, because it is CPU work and a request gets its turn in between.
  */
-async function advanceReserves(list: readonly ReserveState[], lo: number, to: Cut, from: number, replay: boolean): Promise<void> {
+async function advancePrices(list: readonly PriceState[], feeds: ReadonlyMap<string, FeedState>, lo: number, to: Cut, from: number, replay: boolean): Promise<void> {
   if (!list.length) return
   const tail = replay ? null : await readMinutes(list, lo, to, from)
   const bases = new Set(list.map(s => s.subject.baseId))
@@ -222,7 +271,7 @@ async function advanceReserves(list: readonly ReserveState[], lo: number, to: Cu
   // A base goes first, so what is priced through it finds its minutes.
   for (const s of [...list.filter(x => x.subject.baseId == null), ...list.filter(x => x.subject.baseId != null)]) {
     const reads = tail ?? await readMinutes([s], lo, to, from)
-    const total = advanceReserve(s, reads, s.subject.baseId ? totals.get(s.subject.baseId) ?? null : null)
+    const total = advancePrice(s, reads, feeds, s.subject.baseId ? totals.get(s.subject.baseId) ?? null : null)
     if (bases.has(s.subject.id)) totals.set(s.subject.id, total)
   }
 }
@@ -274,25 +323,29 @@ async function readFeedSteps(list: readonly FeedState[], lo: number, hi: number)
   }
 }
 
-async function currentSubjects(): Promise<WatchedSubjects | null> {
+function currentSubjects(overview: OraclesOverview): WatchedSubjects | null {
   if (subjects && Date.now() - subjects.at < SUBJECTS_TTL_MS) return subjects.value
-  const value = watchedSubjects(await getOraclesOverview())
+  const value = watchedSubjects(overview)
   // Before the first live read the overview names no reserve; that is not "nothing to watch".
-  if (!value.reserves.length) return subjects?.value ?? null
+  if (!value.prices.length) return subjects?.value ?? null
   subjects = { at: Date.now(), value }
   return value
 }
 
+/** What a subject's history was read from; another series starts it afresh. */
+const seriesOf = ({ oracle, priceId, baseId }: WatchedPrice) => ({ oracle, priceId, baseId })
+
 async function refresh(): Promise<void> {
-  const watched = await currentSubjects()
+  const overview = await getOraclesOverview()
+  const watched = currentSubjects(overview)
   const to = watched && await readCut()
   if (!watched || !to || (cut && to.minute <= cut.minute)) return
 
-  const nextReserves = new Map<string, ReserveState>()
-  for (const subject of watched.reserves) {
-    const held = reserves.get(subject.id)
-    const same = held && held.subject.reserve === subject.reserve && held.subject.priceId === subject.priceId && held.subject.baseId === subject.baseId
-    nextReserves.set(subject.id, same ? { ...held, subject } : freshReserve(subject))
+  const nextPrices = new Map<string, PriceState>()
+  for (const subject of watched.prices) {
+    const held = prices.get(subject.id)
+    const same = held && isDeepStrictEqual(seriesOf(held.subject), seriesOf(subject))
+    nextPrices.set(subject.id, same ? { ...held, subject } : freshPrice(subject))
   }
   const nextFeeds = new Map<string, FeedState>()
   for (const subject of watched.feeds) {
@@ -300,22 +353,22 @@ async function refresh(): Promise<void> {
     nextFeeds.set(subject.feedId, held ? { ...held, subject } : { subject, steps: new Map(), loaded: false })
   }
 
-  const all = [...nextReserves.values()]
-  const known = all.filter(s => reserves.get(s.subject.id)?.tracker === s.tracker)
+  const all = [...nextPrices.values()]
+  const known = all.filter(s => prices.get(s.subject.id)?.tracker === s.tracker)
   const added = all.filter(s => !known.includes(s))
   const heldFeeds = [...nextFeeds.values()].filter(f => f.loaded)
   const addedFeeds = [...nextFeeds.values()].filter(f => !f.loaded)
   if (cut) {
     const tailFrom = cut.block - TAIL_MARGIN_BLOCKS
-    await advanceReserves(known, tailFrom, to, cut.minute, false)
     if (heldFeeds.length) await readFeedSteps(heldFeeds, tailFrom, to.block)
+    await advancePrices(known, nextFeeds, tailFrom, to, cut.minute, false)
   }
   if (added.length || addedFeeds.length) {
     const start = await cutoffHeightForWindow(HISTORY_SEC / 3600, to.block)
     // A newcomer's base is replayed beside it, for its minutes only, when it is not new itself.
-    const lent = known.filter(k => added.some(a => a.subject.baseId === k.subject.id)).map(k => freshReserve(k.subject))
-    await advanceReserves([...lent, ...added], start, to, 0, true)
+    const lent = known.filter(k => added.some(a => a.subject.baseId === k.subject.id)).map(k => freshPrice(k.subject))
     if (addedFeeds.length) await readFeedSteps(addedFeeds, start, to.block)
+    await advancePrices([...lent, ...added], nextFeeds, start, to, 0, true)
   }
 
   const oldest = to.minute - HISTORY_SEC
@@ -323,10 +376,10 @@ async function refresh(): Promise<void> {
     f.loaded = true
     for (const [id, s] of f.steps) if (s.t < oldest) f.steps.delete(id)
   }
-  reserves = nextReserves
+  prices = nextPrices
   feeds = nextFeeds
   cut = to
-  view = buildView(to)
+  view = buildView(to, watched.unpriced)
 }
 
 /* ---------------- the view ---------------- */
@@ -335,7 +388,7 @@ export interface OracleDeviationRow {
   id: string
   market: string
   asset: ExplorerAsset
-  /** The symbol, with its origin where two reserves share it. */
+  /** The symbol, with its origin where two assets share it. */
   name: string
   feedId: string | null
   oraclePrice: number
@@ -344,6 +397,8 @@ export interface OracleDeviationRow {
   totalPct: number
   deviationPct: number
   base: ExplorerAsset | null
+  /** Whose market price it is held against, when nobody trades the asset itself here. */
+  comparedWith: ExplorerAsset | null
   /** Null until a day of its prices has been seen. */
   usualPct: number | null
   bandPct: number | null
@@ -366,6 +421,8 @@ export interface OracleWatchView {
   block: number
   deviations: OracleDeviationRow[]
   jitter: OracleJitterRow[]
+  /** Oracle prices in use that nothing is held against: no market price, or none lately. */
+  unchecked: ExplorerAsset[]
   recent: OracleWatchEvent[]
   rules: { minBandPct: number; holdMinutes: number; rangeDays: number; jitterPct: number; jitterHours: number; jitterTurns: number }
 }
@@ -376,10 +433,10 @@ const isoS = (sec: number): string => iso(sec * 1000)
 const strain = (r: OracleDeviationRow): number =>
   r.usualPct == null || r.bandPct == null ? -1 : Math.abs(r.deviationPct - r.usualPct) / r.bandPct
 
-function buildView(to: Cut): OracleWatchView {
-  const live = [...reserves.values()].filter(s => s.oracle != null && s.market != null && s.tracker.valuePct != null
+function buildView(to: Cut, unpriced: readonly ExplorerAsset[]): OracleWatchView {
+  const live = [...prices.values()].filter(s => s.oracle != null && s.market != null && s.tracker.valuePct != null
     && s.tracker.lastMinute > to.minute - ORACLE_ROW_MAX_AGE_SEC)
-  // "USDC (Wormhole)" where two reserves share a symbol: the registry name tells them apart in brackets.
+  // "USDC (Wormhole)" where two assets share a symbol: the registry name tells them apart in brackets.
   const nameOf = (a: ExplorerAsset) => {
     const origin = live.filter(s => s.subject.asset.symbol === a.symbol).length > 1 ? /\([^)]+\)/.exec(a.name ?? '')?.[0] : null
     return origin ? `${a.symbol} ${origin}` : a.symbol
@@ -388,7 +445,7 @@ function buildView(to: Cut): OracleWatchView {
   const recent: OracleWatchEvent[] = []
 
   const deviations = live.map(({ subject, tracker, oracle, market: price }): OracleDeviationRow => {
-    const { id, market, asset, feedId, baseId } = subject
+    const { id, market, asset, feedId, baseId, comparedWith } = subject
     const name = nameOf(asset)
     for (const e of tracker.episodes) {
       if (!e.open && e.lastPastAt < since) continue
@@ -401,13 +458,13 @@ function buildView(to: Cut): OracleWatchView {
     return {
       id, market, asset, name, feedId, oraclePrice: oracle!, marketPrice: price!,
       totalPct: (oracle! / price! - 1) * 100, deviationPct: tracker.valuePct!,
-      base: baseId ? reserves.get(baseId)?.subject.asset ?? null : null,
+      base: baseId ? prices.get(baseId)?.subject.asset ?? null : null, comparedWith,
       usualPct: tracker.range?.usualPct ?? null, bandPct: tracker.range?.bandPct ?? null,
       episode: open ? { side: open.side, startedAt: isoS(open.startedAt), peakPct: open.peakPct, peakDistancePct: open.peakDistancePct } : null,
     }
   })
   const jitter = [...feeds.values()].map(({ subject, steps }): OracleJitterRow => {
-    const { now, episodes } = jitterEpisodes([...steps.values()].sort((a, b) => a.b - b.b || a.e - b.e), to.minute)
+    const { now, episodes } = jitterEpisodes(stepsOf(steps), to.minute)
     for (const e of episodes) {
       if (!e.open && e.lastMoveAt < since) continue
       recent.push({ kind: 'jitter', feedId: subject.feedId, label: subject.label, peakPct: e.peakPct, startedAt: isoS(e.startedAt), endedAt: e.open ? null : isoS(e.lastMoveAt) })
@@ -419,6 +476,7 @@ function buildView(to: Cut): OracleWatchView {
     asOf: isoS(to.minute), block: to.block,
     deviations: deviations.sort((a, b) => Number(b.episode != null) - Number(a.episode != null) || strain(b) - strain(a)),
     jitter: jitter.sort((a, b) => b.now.jitterPct - a.now.jitterPct || a.label.localeCompare(b.label)),
+    unchecked: [...[...prices.values()].filter(s => !live.includes(s)).map(s => s.subject.asset), ...unpriced],
     recent: recent.sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
     rules: {
       minBandPct: DEVIATION_RULES.minBandPct, holdMinutes: DEVIATION_RULES.holdMinutes, rangeDays: DEVIATION_RULES.rangeSec / 86_400,

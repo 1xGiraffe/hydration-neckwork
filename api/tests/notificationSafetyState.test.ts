@@ -988,7 +988,7 @@ describe('the oracle price events', () => {
   const PRIME = { assetId: 43, symbol: 'PRIME', name: 'PRIME', decimals: 6, parachainId: null } as OracleDeviationRow['asset']
   const row = (over: Partial<OracleDeviationRow> = {}): OracleDeviationRow => ({
     id: 'core:43', market: 'core', asset: PRIME, name: 'PRIME', feedId: '0xfeed', oraclePrice: 1.0421, marketPrice: 1.0429,
-    totalPct: -0.08, deviationPct: -0.08, base: null, usualPct: -0.06, bandPct: 0.3, episode: null, ...over,
+    totalPct: -0.08, deviationPct: -0.08, base: null, comparedWith: null, usualPct: -0.06, bandPct: 0.3, episode: null, ...over,
   })
   const out = (side: 'above' | 'below', peakDistancePct: number): OracleDeviationRow => {
     const deviationPct = -0.06 + (side === 'above' ? 1 : -1) * peakDistancePct
@@ -1002,7 +1002,7 @@ describe('the oracle price events', () => {
     return { feedId: 'dia:0xabc:EURC/USD', label: 'EUR/USD', assets: [], now, episode: peakPct == null ? null : { startedAt: '2026-08-22T09:00:00.000Z', peakPct, peak: now } }
   }
   const view = (deviations: OracleDeviationRow[], jitter: OracleJitterRow[] = []): OracleWatchView => ({
-    asOf: '2026-08-22T09:00:00.000Z', block: 1, deviations, jitter, recent: [],
+    asOf: '2026-08-22T09:00:00.000Z', block: 1, deviations, jitter, unchecked: [], recent: [],
     rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 },
   })
   const tickAt = async (next: OracleWatchView | null) => { oracles = next; await snapshotTick() }
@@ -1035,6 +1035,13 @@ describe('the oracle price events', () => {
     await tickAt(view([row()]))
     await tickAt(view([{ ...out('above', 1), base: { ...PRIME, symbol: 'DOT' } }]))
     expect(inbox()[0].body).toContain("DOT's own difference is not counted.")
+  })
+
+  it('names the asset whose market price stood in', async () => {
+    await watch({ kinds: ['oracle'] })
+    await tickAt(view([row()]))
+    await tickAt(view([{ ...out('above', 1), comparedWith: { ...PRIME, symbol: 'tBTC' } }]))
+    expect(inbox()[0].body).toContain('Oracle $1.0109, tBTC market $1.0429.')
   })
 
   it('honours a higher threshold, reached later in the same episode', async () => {

@@ -36,15 +36,37 @@ const overview = (over: Partial<OraclesOverview> = {}) => ({
     { pool: asset(100, '2-Pool'), poolAssets: [], asset: asset(44, 'EURC'), peg: '1', source: EUR_USD },
     { pool: asset(101, '2-Pool'), poolAssets: [], asset: asset(45, 'OLD'), peg: '1', source: push(5, 'set once', { status: 'static' }) },
   ],
+  feeds: [], ema: [], asOf: { liveReadAt: null, liveBlock: null, indexedHead: null, now: '2026-09-01T00:00:00.000Z' },
   ...over,
 }) as unknown as OraclesOverview
 
 describe('watchedSubjects', () => {
   it('takes an asset once, by its first market, and only from a market it knows', () => {
-    expect(watchedSubjects(overview()).reserves.map(r => r.id)).toEqual(['core:5', 'core:15', 'core:22', 'core:21'])
+    expect(watchedSubjects(overview()).prices.map(r => r.id)).toEqual(['core:5', 'core:15', 'core:22', 'core:21'])
+  })
+  it('compares an asset nobody trades with the one that tracks the same coin, while nobody trades it', () => {
+    const of = (marketPrice: number | null) => watchedSubjects(overview({ markets: [{ key: 'core', label: 'Main', oracle: null, fallbackOracle: null, reserves: [
+      { ...reserve(19, 'WBTC', push(6, 'WBTC/USD')), marketPrice }, reserve(1000765, 'tBTC', push(7, 'tBTC/USD')),
+    ] }] })).prices[0]
+    expect(of(null)).toMatchObject({ id: 'core:19', priceId: 1000765, comparedWith: { symbol: 'tBTC' } })
+    expect(of(50_000)).toMatchObject({ priceId: 19, comparedWith: null })
+  })
+  it('takes a pool’s pegged asset by its USD feed, unless a market’s reserve covers it or the peg is a ratio', () => {
+    const peg = (id: number, symbol: string, source: OracleSourceRef) => ({ pool: asset(100, '2-Pool'), poolAssets: [], asset: asset(id, symbol), peg: '1', source })
+    const feed = (n: number) => ({ feedId: contract(n), decimals: 18 }) as OraclesOverview['feeds'][number]
+    const { prices } = watchedSubjects(overview({
+      feeds: [feed(1), feed(4), feed(6)],
+      pegs: [peg(1000625, 'sUSDe', push(6, 'sUSDe/USD')), peg(5, 'DOT', DOT_USD), peg(77, 'ratio', VDOT_DOT), peg(78, 'unread', push(8, 'X/USD'))],
+    }))
+    expect(prices.slice(4)).toMatchObject([{ id: 'peg:1000625', oracle: { feedId: contract(6), decimals: 18 }, baseId: null }])
+  })
+  it('names a reserve that stands for no asset', () => {
+    const juicer = { ...reserve(1, 'Synthetic', push(6, 'Constant')), reserve: contract(7) }
+    const o = overview()
+    expect(watchedSubjects({ ...o, markets: [{ ...o.markets[0], reserves: [juicer] }] })).toMatchObject({ prices: [], unpriced: [{ symbol: 'Synthetic' }] })
   })
   it('judges a reserve priced through another one beside it', () => {
-    const by = Object.fromEntries(watchedSubjects(overview()).reserves.map(r => [r.id, r.baseId]))
+    const by = Object.fromEntries(watchedSubjects(overview()).prices.map(r => [r.id, r.baseId]))
     expect(by).toEqual({ 'core:5': null, 'core:15': 'core:5', 'core:22': null, 'core:21': null })
   })
   it('watches the pegs’ feeds and the stablecoins’, but no value that was set once', () => {
@@ -172,6 +194,27 @@ describe('currentOracleWatch', () => {
     expect((await viewAt(NOW + 60)).deviations.map(d => d.id)).toContain('core:15')
     expect((await viewAt(NOW + 400)).deviations.map(d => d.id).sort()).toEqual(['core:22', 'core:5'])
     oracle[15] = stop
+  })
+
+  it('names what it holds against nothing', async () => {
+    delete price[21]
+    expect((await viewAt(NOW)).unchecked.map(a => a.name)).toEqual(['USD Coin (Wormhole)'])
+  })
+
+  it('reads a pegged asset’s oracle price from the feed, whose last update stands until the next', async () => {
+    getOraclesOverview.mockImplementation(async () => overview({
+      feeds: [{ feedId: contract(6), decimals: 8, consumers: [] }] as unknown as OraclesOverview['feeds'],
+      pegs: [{ pool: asset(100, '2-Pool'), poolAssets: [], asset: asset(1000625, 'sUSDe'), peg: '1', source: push(6, 'sUSDe/USD') }],
+    }))
+    price[1000625] = () => 1.2
+    steps = [{ m: 10, feed: contract(6), value: 1.2 }, { m: NOW + 30, feed: contract(6), value: 1.224 }]
+    expect(rowOf(await viewAt(NOW), 'peg:1000625')).toMatchObject({ oraclePrice: 1.2, episode: null })
+    const v = rowOf(await viewAt(NOW + 60), 'peg:1000625')
+    expect(v.deviationPct).toBeCloseTo(2)
+    expect(v).toMatchObject({ oraclePrice: 1.224, episode: { side: 'above' } })
+    resetOracleWatchForTests()
+    initOracleWatch(client)
+    expect(rowOf(await viewAt(NOW + 60), 'peg:1000625')).toEqual(v)
   })
 
   it('keeps the last view when a read fails', async () => {

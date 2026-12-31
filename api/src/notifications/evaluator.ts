@@ -1164,7 +1164,7 @@ function renderOracleDeviation(row: OracleDeviationRow): RenderInput {
   return {
     title: [textPart(`${row.name} oracle price ${Math.abs(off).toFixed(2)}% ${off < 0 ? 'below' : 'above'} the market`)],
     body: [
-      [textPart(`Oracle ${oracleUsd(row.oraclePrice)}, market ${oracleUsd(row.marketPrice)}.${row.base ? ` ${row.base.symbol}'s own difference is not counted.` : ''}`)],
+      [textPart(`Oracle ${oracleUsd(row.oraclePrice)}, ${row.comparedWith ? `${row.comparedWith.symbol} ` : ''}market ${oracleUsd(row.marketPrice)}.${row.base ? ` ${row.base.symbol}'s own difference is not counted.` : ''}`)],
       [textPart(`Usually ${signedPct(row.usualPct ?? 0)}, give or take ${(row.bandPct ?? 0).toFixed(2)}%.`)],
     ],
     path: '/oracles',
