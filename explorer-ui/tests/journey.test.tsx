@@ -110,6 +110,13 @@ describe('a transfer that goes on from where its bridge delivers it', () => {
     for (const [label, value] of [['From', '7Person'], ['Sent through', '7Gateway']]) expect(html.split(`<div class="dt">${label}</div>`)[1].split('class="dt"')[0]).toContain(value)
     expect(html).toContain(onwardNote('Zcash', 'NEAR'))
   })
+  it('says the sender is being read instead of naming the contract that sent it', () => {
+    const html = page({ ...onward, activity: null, from: { ...onward.from, local: null }, senderPending: true, onward: { ...onward.onward!, chain: null, account: null } })
+    const from = html.split('<div class="dt">From</div>')[1].split('class="dt"')[0]
+    expect(from).toContain('Reading the sender…')
+    expect(from).not.toContain('7Gateway')
+    expect(page(onward)).not.toContain('Reading the sender')
+  })
   it('does not call the last part delivered', () => {
     const html = renderToStaticMarkup(<JourneyTimeline journey={onward} now={NOW} />)
     expect(html).toContain('Headed for')

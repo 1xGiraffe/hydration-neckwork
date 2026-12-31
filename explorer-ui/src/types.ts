@@ -1094,6 +1094,7 @@ export interface JourneyDetail extends JourneySummary {
   from: JourneyEnd
   to: JourneyEnd
   onward?: OnwardLeg
+  senderPending?: true       // a contract sent it, and for whom is not indexed yet
   assets: { asset: AssetRef | null; id: string; amount: string; valueUsd: number | null }[]
   steps: JourneyStep[]
   signing: { signedAt: string | null; url: string; signers: { index: number | null; name: string; address: string; at: string | null }[] } | null

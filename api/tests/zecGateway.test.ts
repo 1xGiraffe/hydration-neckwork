@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { resetCacheForTests } from '../src/services/cache.ts'
-import { swapSend } from '../src/services/contractSends.ts'
+import { contractSends, swapSend } from '../src/services/contractSends.ts'
 import { flightRow } from '../src/services/crosschainFlights.ts'
 import { foldJourney } from '../src/services/crosschainJourneys.ts'
 import {
-  accountRef, decodeNttExtrinsicLogs, getAddressActivity, getAddressListTotal, getRecentActivity, initExplorerService, nttSendRow, suppressSubordinateActivityRows,
+  XCSWAP_EMITTER_ACCOUNT, accountRef, decodeNttExtrinsicLogs, getAddressActivity, getAddressListTotal, getRecentActivity, initExplorerService, nttSendRow, suppressSubordinateActivityRows,
   type ActivityRow, type AssetRef, type NttLeg,
 } from '../src/services/explorerService.ts'
 import { initTagService } from '../src/services/tagService.ts'
@@ -109,6 +110,7 @@ describe('a send through the gateway', () => {
 
 // Only what these reads need; every other table is empty.
 const statements: string[] = []
+let client: never
 function mockClickHouse(): void {
   const legRow = { block_height: HEIGHT, ts: leg.ts, event_index: 19, extrinsic_index: 2, from_acc: GATEWAY_ACCOUNT, to_acc: MANAGER_ACCOUNT, amount: leg.amount, asset_id: leg.asset_id }
   const answer = (q: string): unknown[] => {
@@ -136,7 +138,7 @@ function mockClickHouse(): void {
   }
   resetCacheForTests()
   statements.length = 0
-  const client = { query: async ({ query }: { query: string }) => { statements.push(query); return { json: async () => answer(query) } } } as never
+  client = { query: async ({ query }: { query: string }) => { statements.push(query); return { json: async () => answer(query) } } } as never
   initTagService(client)
   initExplorerService(client)
 }
@@ -224,6 +226,35 @@ describe('a contract\'s message under way', () => {
     const onward = { contract: accountRef(GATEWAY_ACCOUNT), chain: 'Zcash', account: null }
     expect(flightRow(journey, new Map(), undefined, { who, onward })).toMatchObject({ who: { accountId: PERSON_ACCOUNT }, destChain: 'NEAR', onward: { chain: 'Zcash' } })
     expect(flightRow(journey, new Map())!.who!.accountId).toBe(GATEWAY_ACCOUNT)
+  })
+  // The block that holds a fresh send is not final yet, so nothing of it is indexed.
+  describe('before its block is indexed', () => {
+    beforeEach(mockClickHouse)
+    const request = { nttMessageId: `0x${'76'.padStart(64, '0')}`, request: { contract: withdraw.contract, topics: withdraw.topics, data: withdraw.data } }
+    const fresh = (over: Record<string, unknown> = {}) => foldJourney(`${JOURNEY}9`, [{
+      ...fact, journeyId: `${JOURNEY}9`, dest: 'near:397', height: HEIGHT + 60, recipient: `0x${createHash('sha256').update(NEAR_ACCOUNT).digest('hex')}`, detail: request, ...over,
+    } as typeof fact])!
+    const sendOf = async (j: ReturnType<typeof fresh>) => (await contractSends(client, [j])).get(j.id)
+
+    it('is the caller\'s from the log kept with the send', async () => {
+      expect(await sendOf(fresh())).toMatchObject({ who: { accountId: accountRef(`0x45544800${PERSON.slice(2)}${'0'.repeat(16)}`).accountId }, onward: { contract: { accountId: GATEWAY_ACCOUNT }, chain: 'Zcash', account: { address: ZCASH } } })
+    })
+    it('names nobody, and not the contract, when no log says who asked', async () => {
+      const swap = `0x${XCSWAP_EMITTER_ACCOUNT.slice(10, 50)}`
+      for (const over of [{ detail: {} }, { assets: [{ id: 'x', amount: '1' }] }, { recipient: `0x${'cd'.repeat(32)}` }, { sender: swap }]) {
+        const j = fresh(over)
+        const send = await sendOf(j)
+        expect(send).toMatchObject({ who: null, onward: { chain: null, account: null } })
+        const row = flightRow({ ...j, assets: journey.assets }, new Map(), undefined, send)!
+        expect(row.who).toBeNull()
+      }
+    })
+    it('is the contract\'s once the block is indexed and still names nobody', async () => {
+      expect(await sendOf(fresh({ detail: {}, height: HEIGHT }))).toBeUndefined()
+    })
+    it('leaves a person\'s own send alone', async () => {
+      expect(await sendOf(fresh({ sender: PERSON }))).toBeUndefined()
+    })
   })
   it('of a swap names the swap\'s recipient, and only the caller while that is unknown', () => {
     const contract = `0x45544800${'2c'.repeat(20)}${'0'.repeat(16)}`

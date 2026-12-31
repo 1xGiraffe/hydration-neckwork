@@ -1,7 +1,7 @@
 import { junctionsOf, locationKey, parentsOf } from './location.js'
 import {
   decodeSnowbridgeV2, nttReceiptFacts, SNOWBRIDGE_GATEWAY, snowbridgeReceiptFacts, snowbridgeV1Facts, TOPIC,
-  WORMHOLE_CORE, wormholeFacts, type EvmLog, type LogContext,
+  WORMHOLE_CORE, wormholeFacts, ZEC_GATEWAY, type EvmLog, type LogContext,
 } from './evm.js'
 import { resumeAt, type FollowerContext, type FollowerStatus } from './followSubstrate.js'
 import { RpcLagging, type RpcCall, type RpcPool } from './rpc.js'
@@ -79,7 +79,7 @@ export class EvmFollower {
     const core = WORMHOLE_CORE[this.chain]
     return [
       ...(core ? [core] : []), ...(this.wormholeId ? this.transceivers.addresses(this.wormholeId) : []),
-      ...(this.chain === 'ethereum:1' ? [SNOWBRIDGE_GATEWAY] : []),
+      ...(this.chain === 'ethereum:1' ? [SNOWBRIDGE_GATEWAY] : []), ...(this.chain === HYDRATION ? [ZEC_GATEWAY] : []),
     ]
   }
 

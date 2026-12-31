@@ -163,7 +163,7 @@ export function flightRow(j: Journey, prices: Map<number, PriceInfo>, nowMs = Da
     // its identity is the journey's id.
     type: 'xcm', blockHeight: 0, eventIndex: null, extrinsicIndex: null, linkBlock: null, linkIndex: null,
     timestamp: iso(j.sent.atMs).slice(0, 19).replace('T', ' '),
-    who: sentFor?.who ?? (RAW_ACCOUNT.test(here) ? accountRef(account32(here)) : null), to: null,
+    who: sentFor ? sentFor.who : RAW_ACCOUNT.test(here) ? accountRef(account32(here)) : null, to: null,
     asset: main.asset, assetIn: null, assetOut: null, amount: main.amount, amountIn: null, amountOut: null, valueUsd: main.valueUsd,
     assetRefs: [main.asset.assetId],
     xcmDir: inbound ? 'in' : 'out', bridge: journeyBridge(j), messageId: j.id, finalized: false,
@@ -443,6 +443,8 @@ export interface JourneyDetail extends JourneySummary {
   to: JourneyEnd
   /** Set when a contract sent it for `from`: that contract, and where it goes after `to`. */
   onward?: OnwardLeg
+  /** A contract sent it, and the block that says for whom is not indexed yet. */
+  senderPending?: true
   assets: JourneyAssetView[]
   steps: JourneyStep[]
   /** Wormhole only: the message's attestation, and its page on Wormholescan. */
@@ -510,7 +512,7 @@ export async function getJourney(id: string, locate = true): Promise<JourneyDeta
   return {
     ...journeySummary(j, journeyStatus(j, Date.now())),
     messageId: j.id, bridge: journeyBridge(j), direction: j.dest === HYDRATION_CHAIN ? 'in' : 'out',
-    from, to, ...(sentFor ? { onward: sentFor.onward } : {}),
+    from, to, ...(sentFor ? { onward: sentFor.onward } : {}), ...(sentFor && !sentFor.who ? { senderPending: true as const } : {}),
     assets: assetViews(j, prices),
     steps: [...(j.sent ? [stepOf('sent', j.sent)] : []), ...j.hops.map(h => stepOf('hop', h)), ...(received ? [stepOf('received', received)] : [])],
     signing: j.signing ? {

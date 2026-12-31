@@ -47,7 +47,7 @@ export function Journey({ id }: { id: string }) {
               <div className="dt">{i ? '' : 'Amount'}</div>
               <div className="dd">{a.asset ? <><AssetChip asset={a.asset} /> <span className="mono"><ExactAmt raw={a.amount} dec={a.asset.decimals} /></span></> : <span className="muted">an asset not listed on Hydration</span>}{a.valueUsd != null && <span className="muted mono"><Usd v={a.valueUsd} /></span>}</div>
             </Fragment>)}
-            <div className="dt">From</div><div className="dd"><End end={data.from} /></div>
+            <div className="dt">From</div><div className="dd"><End end={data.from} />{data.senderPending && <span className="muted">Reading the sender…</span>}</div>
             {data.onward?.chain && <><div className="dt">To</div><div className="dd"><ChainBadge chain={data.onward.chain} />{data.onward.account && <ExternalAccountPill account={data.onward.account} />}</div></>}
             <div className="dt">{data.onward?.chain ? 'Via' : 'To'}</div><div className="dd"><End end={data.to} />{data.onward?.chain && data.onward.status === undefined && <span className="muted">{onwardNote(data.onward.chain, data.to.chain)}</span>}</div>
             {data.onward && <><div className="dt">Sent through</div><div className="dd"><AddrPill account={data.onward.contract} /></div></>}

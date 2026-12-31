@@ -24,6 +24,8 @@ export const TOPIC = {
   wormholePublished: '0x6eb224fb001ed210e379b335e35efe88672a8ce935d981a6896b27ffdf52a3b2',
   // ReceivedMessage(bytes32 digest, uint16 emitterChainId, bytes32 emitterAddress, uint64 sequence)
   nttReceived: '0xf6fc529540981400dc64edf649eb5e2e0eb5812a27f8c81bac2c1d317e71a5f0',
+  // WithdrawRequested(uint64 indexed sequence, bytes32 indexed nearAccount, address indexed caller, uint256 amount, uint256 fee, bytes zcashRecipient)
+  zecWithdrawal: '0x5c24001d3f35377b28232176749a61f8e348ea1b13e9f163f8883fa015632868',
 } as const
 
 export const SNOWBRIDGE_GATEWAY = '0x27ca963c279c93801941e1eb8799c23f407d68e7'
@@ -36,6 +38,13 @@ export const WORMHOLE_CORE: Readonly<Record<string, string>> = {
   'ethereum:4663': '0x141fba8ad5d61bdab45a047cf60b5ad9784987fb',
   [HYDRATION]: '0x3792a6d63c31941b2805181771795d9176fa82a1',
 }
+
+/**
+ * The contract ZEC leaves Hydration through for Zcash. The transfer names it as the sender;
+ * its own log says who asked and for which address, and is kept with the send as it is
+ * (`detail.request`) for the api, which reads what the contract means by it.
+ */
+export const ZEC_GATEWAY = '0xb3e365a6241683d5d4ef2701de6bedc16dcc259e'
 
 const strip = (h: string): string => h.replace(/^0x/, '').toLowerCase()
 
@@ -271,9 +280,13 @@ export function wormholeFacts(logs: readonly EvmLog[], wormholeId: number, ctx: 
       const fastPayload = fast ? decodeFastRelayPayload(fast.message.payload) : null
       const relayed = fast && fastPayload && BigInt(fastPayload.nttMessageId) === BigInt(ntt!.messageId) ? { fast, fastPayload } : null
       const fields = nttSentFields(ntt!, context.chain)
+      // The manager's number for the message, which the contract's log repeats, pairs them.
+      const request = context.chain === HYDRATION && fields.sender === ZEC_GATEWAY
+        ? logs.find(l => l.topics[0] === TOPIC.zecWithdrawal && l.address.toLowerCase() === ZEC_GATEWAY && l.blockHash === log.blockHash && l.topics[1]?.toLowerCase() === ntt!.messageId)
+        : undefined
       out.push(observation({
         ...fields, ...place(log, context), journeyId: message.journeyId, stage: 'sent',
-        detail: { ...fields.detail, consistency: message.consistency, ...(relayed ? { settles: relayed.fast.message.journeyId } : {}) },
+        detail: { ...fields.detail, consistency: message.consistency, ...(request ? { request: { contract: ZEC_GATEWAY, topics: request.topics, data: request.data } } : {}), ...(relayed ? { settles: relayed.fast.message.journeyId } : {}) },
       }))
       if (!relayed) continue
       out.push(observation({

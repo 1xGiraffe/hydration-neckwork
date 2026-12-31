@@ -86,6 +86,28 @@ describe('Wormhole messages', () => {
     expect(wormholeFacts(fastRelayLogs as EvmLog[], 2, ctx('ethereum:1'), [BA0C.replace('ba0c', 'dead')])).toEqual([])
   })
 
+  // Extrinsic 18448204-2: a person sends ZEC to Zcash through the gateway contract.
+  it('keeps what the ZEC gateway logged of the request beside the send it made', () => {
+    const place = { blockNumber: '0x1197f8c', blockHash: '0xb1', transactionHash: '0xaa' }
+    const emitter = '0000000000000000000000000dd43a80c6f96019b8f5699df1890dfa33bdde85'
+    const gateway = '0xb3e365a6241683d5d4ef2701de6bedc16dcc259e'
+    const published: EvmLog = {
+      ...place, logIndex: '0xc', address: '0x3792a6d63c31941b2805181771795d9176fa82a1', topics: [TOPIC.wormholePublished, `0x${emitter}`],
+      data: '0x00000000000000000000000000000000000000000000000000000000000000780000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000ca00000000000000000000000000000000000000000000000000000000000000d99945ff10000000000000000000000000e20ced5f5798cd4febc7ae182309b9f51345e0ccca4092420316d55cfbb9a479ca23fdf0f5a0864a80c755b46e071c834fbf397600910000000000000000000000000000000000000000000000000000000000000076000000000000000000000000b3e365a6241683d5d4ef2701de6bedc16dcc259e004f994e54540800000000090f9d2500000000000000000000000000000000000000000000000000000001000f478dcd3ba66cdc0b403238d4a883dae129d7c30f1ba881876d2a500f71695c3a14d8000f000000000000000000',
+    }
+    const request: EvmLog = {
+      ...place, logIndex: '0x11', address: gateway,
+      topics: [TOPIC.zecWithdrawal, `0x${'76'.padStart(64, '0')}`, '0x4f12d969a84594530581a01f9621cfb3e7eba995907b403e13ac3c501cf720a0', '0x00000000000000000000000018dd76b30fd412257c4cd3ca0e4dc2fadb70f3c0'],
+      data: '0x00000000000000000000000000000000000000000000000000000000090f9d250000000000000000000000000000000000000000000000000000000000002710000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000161cb8f37c3f0d0cfb12a9c39e09f2c9ee2998b06f79ad00000000000000000000',
+    }
+    const read = (logs: EvmLog[]) => wormholeFacts(logs, 73, ctx('polkadot:2034'), [emitter])
+    expect(read([published, request])).toMatchObject([{ journeyId: `73/${emitter}/120`, sender: gateway, detail: { request: { contract: gateway, topics: request.topics, data: request.data } } }])
+    for (const other of [
+      { ...request, address: `0x${'ab'.repeat(20)}` }, { ...request, blockHash: '0xb2' },
+      { ...request, topics: [request.topics[0], `0x${'77'.padStart(64, '0')}`, ...request.topics.slice(2)] },
+    ]) expect(read([published, other])[0].detail).not.toHaveProperty('request')
+  })
+
   it('reads the same transfer from Wormholescan, with its signers', () => {
     const [sent, vaa, ...rest] = operationFacts(operation, peers)
     expect(rest).toHaveLength(0)

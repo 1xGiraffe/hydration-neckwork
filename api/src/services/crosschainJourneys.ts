@@ -59,7 +59,11 @@ export interface Journey {
   settles: string | null
   /** The first chain an outbound message goes through, where that is not its destination. */
   via: string | null
+  /** What a contract that sent it for someone logged of their request, as our reader saw it. */
+  request: SendRequest | null
 }
+/** The contract's log as it stands, with the manager's number for the message. */
+export interface SendRequest { contract: string; topics: string[]; data: string; managerSequence: string }
 
 export interface Guardian { setIndex: number; index: number; address: string; name: string }
 
@@ -70,6 +74,12 @@ const point = (f: JourneyFact): JourneyPoint => ({
   chain: f.chain, atMs: f.timeMs, height: f.height, eventIndex: f.eventIndex, txHash: f.txHash, ok: f.ok, finalized: f.finalized,
 })
 const text = (v: unknown): string => typeof v === 'string' ? v : ''
+function requestOf(detail: Record<string, unknown>): SendRequest | null {
+  const r = detail.request as { contract?: unknown; topics?: unknown; data?: unknown } | undefined
+  const id = text(detail.nttMessageId)
+  return r && Array.isArray(r.topics) && r.topics.every(t => typeof t === 'string') && /^0x[0-9a-f]{1,64}$/i.test(id)
+    ? { contract: text(r.contract), topics: r.topics as string[], data: text(r.data), managerSequence: BigInt(id).toString() } : null
+}
 
 /** One journey from all of its facts, or null when none of them survived. */
 export function foldJourney(id: string, facts: readonly JourneyFact[], guardians: readonly Guardian[] = []): Journey | null {
@@ -113,6 +123,7 @@ export function foldJourney(id: string, facts: readonly JourneyFact[], guardians
     settledBy: details('settledBy') || null,
     settles: details('settles') || null,
     via: details('via') || null,
+    request: pick(f => requestOf(f.detail), v => !v) ?? null,
   }
 }
 
