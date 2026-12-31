@@ -54,8 +54,9 @@ export const TC_MOTION_PHASES = ['proposed', 'voted', 'approved', 'disapproved',
 //   * the level of Hydration's chain-wide global withdraw limit (`egress`),
 //     read off the security dashboard — a level, so no indexed row carries it;
 //   * the network fee multiplier (`fees`) climbing off its floor, a level too;
-//   * an oracle price leaving its usual distance from the market (`oracle`) and a
-//     feed that is meant to be calm moving back and forth (`jitter`);
+//   * an oracle price leaving its usual distance from the market (`oracle`), a
+//     feed that is meant to be calm moving back and forth (`jitter`), and a feed in
+//     use that has stopped updating (`silent`);
 //   * old governance (`democracy`): every step of a pre-OpenGov Democracy
 //     proposal or referendum, the path an exploit through governance would take.
 //
@@ -64,7 +65,7 @@ export const TC_MOTION_PHASES = ['proposed', 'voted', 'approved', 'disapproved',
 // arrive twice. A rule may narrow to any subset.
 export const SAFETY_KINDS = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'democracy',
+  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent', 'democracy',
 ] as const
 export type SafetyKind = typeof SAFETY_KINDS[number]
 
@@ -417,7 +418,7 @@ const SAFETY_WORDS: Record<string, string> = {
   lockdown: 'deposits locked', 'lockdown-lifted': 'deposits reopened', freeze: 'token frozen', unfreeze: 'token unfrozen',
   deficit: 'bridge backing missing', queued: 'bridge transfer held', released: 'held transfer released',
   fuse: 'bridge limit almost used', egress: 'withdraw limit almost used', fees: 'network fees rising',
-  oracle: 'oracle price off the market', jitter: 'oracle price jumping back and forth', democracy: 'old governance',
+  oracle: 'oracle price off the market', jitter: 'oracle price jumping back and forth', silent: 'oracle stopped updating', democracy: 'old governance',
 }
 const phaseWords = (phases: readonly string[] | undefined): string => phases?.length ? phases.map(p => PHASE_WORDS[p] ?? p).join(', ') : 'any step'
 const marketLabel = (key: string, labelOf?: MarketLabelLookup): string => labelOf?.(key) ?? key

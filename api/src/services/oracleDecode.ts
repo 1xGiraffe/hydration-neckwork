@@ -244,21 +244,23 @@ export interface CadenceStats {
   medianIntervalSec: number | null
   /** Longest interval between two consecutive updates in the span — the wait the feed has shown it makes. */
   longestGapSec: number | null
+  /** The longest but one, which a single outage does not move. */
+  secondGapSec: number | null
 }
 
 /** Cadence over the 30 days ending at the newest of `timestamps` (unix seconds, any order). */
 export function cadenceStats(timestamps: readonly number[]): CadenceStats {
-  if (!timestamps.length) return { updates: 0, medianIntervalSec: null, longestGapSec: null }
+  if (!timestamps.length) return { updates: 0, medianIntervalSec: null, longestGapSec: null, secondGapSec: null }
   const sorted = [...timestamps].sort((a, b) => a - b)
   const last = sorted[sorted.length - 1]
   const span = sorted.filter(t => t >= last - CADENCE_SPAN_SEC)
   const gaps: number[] = []
   for (let i = 1; i < span.length; i++) gaps.push(span[i] - span[i - 1])
-  if (!gaps.length) return { updates: span.length, medianIntervalSec: null, longestGapSec: null }
+  if (!gaps.length) return { updates: span.length, medianIntervalSec: null, longestGapSec: null, secondGapSec: null }
   const g = [...gaps].sort((a, b) => a - b)
   const mid = Math.floor(g.length / 2)
   const median = g.length % 2 ? g[mid] : (g[mid - 1] + g[mid]) / 2
-  return { updates: span.length, medianIntervalSec: median, longestGapSec: g[g.length - 1] }
+  return { updates: span.length, medianIntervalSec: median, longestGapSec: g[g.length - 1], secondGapSec: g[g.length - 2] ?? null }
 }
 
 /**
@@ -273,6 +275,21 @@ export function cadenceStats(timestamps: readonly number[]): CadenceStats {
 export function staleAfterSec(stats: CadenceStats): number {
   const heartbeat = stats.updates >= MIN_CADENCE_UPDATES && stats.longestGapSec != null ? stats.longestGapSec : FALLBACK_HEARTBEAT_SEC
   return heartbeat + Math.max(MIN_GRACE_SEC, Math.round(heartbeat * 0.1))
+}
+
+/** No feed counts as silent sooner than this. */
+export const MIN_SILENCE_SEC = 3 * 3600
+
+/**
+ * How old a feed's newest update may be before the feed has gone SILENT: three times the
+ * second-longest wait of its last 30 days. The longest is left out because it may itself
+ * have been an outage, which must not make the next one look ordinary. Staleness is a mark
+ * on a page and may come early; silence is told to people, and a feed that only publishes
+ * past a set move outwaits its record by a little every few weeks while nothing is wrong.
+ */
+export function silentAfterSec(stats: CadenceStats): number {
+  const wait = stats.updates >= MIN_CADENCE_UPDATES && stats.secondGapSec != null ? stats.secondGapSec : FALLBACK_HEARTBEAT_SEC
+  return Math.max(MIN_SILENCE_SEC, 3 * wait)
 }
 
 export type FeedStatus = 'live' | 'stale' | 'retired' | 'static'

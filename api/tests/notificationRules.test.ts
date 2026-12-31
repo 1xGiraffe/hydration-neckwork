@@ -32,12 +32,12 @@ describe('rule kind registry', () => {
   // The security kind spans two sources. Its LEDGER half must name kinds
   // securityService actually emits; its bridge-state half (deficit, released,
   // fuse) exists only in the Wormhole monitor's snapshot and has no counterpart
-  // there, and `egress`, `fees`, `oracle` and `jitter` are levels — the dashboard's
+  // there, and `egress`, `fees`, `oracle`, `jitter` and `silent` are levels — the dashboard's
   // withdraw meter, the chain's fee multiplier, the oracle watch — not timeline rows. `queued` is in both — Hydration-side queue logs on the ledger,
   // origin-side queues in the snapshot.
   it('covers every safety timeline kind the security service emits', () => {
     const src = readFileSync(join(srcDir, 'services/securityService.ts'), 'utf8')
-    const snapshotOnly = new Set(['deficit', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter'])
+    const snapshotOnly = new Set(['deficit', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent'])
     for (const kind of SAFETY_KINDS) {
       if (snapshotOnly.has(kind)) continue
       expect(src, kind).toContain(`'${kind}'`)

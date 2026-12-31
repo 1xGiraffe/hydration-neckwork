@@ -4,7 +4,7 @@ import {
   CADENCE_SPAN_SEC, DAY_SEC, FALLBACK_HEARTBEAT_SEC, ORACLE_TOPICS,
   bytecodeIsConstant, cadenceStats, countSince, decodeAssetSourceUpdated, decodeOracleAdapterAddress,
   decodeEmaPeriods, decodeOracleUpdate, decodePriceUpdated, decodeUpdaterAddressChange, emaPriceDecimal, feedStatus,
-  ratioDecimal, sourceAscii, staleAfterSec, unitsDecimal,
+  MIN_SILENCE_SEC, ratioDecimal, silentAfterSec, sourceAscii, staleAfterSec, unitsDecimal,
 } from '../src/services/oracleDecode.ts'
 
 // Fixtures are real chain rows (raw_evm_logs / raw_events), so the decoders are
@@ -138,15 +138,15 @@ describe('cadence and the stale rule', () => {
   it('judges a heartbeat-only feed at its heartbeat + grace, not at twice it', () => {
     const daily = series(DAY_SEC, 31)
     const stats = cadenceStats(daily)
-    expect(stats).toEqual({ updates: 31, medianIntervalSec: DAY_SEC, longestGapSec: DAY_SEC })
+    expect(stats).toEqual({ updates: 31, medianIntervalSec: DAY_SEC, longestGapSec: DAY_SEC, secondGapSec: DAY_SEC })
     // USDC/USDT: stale 26.4H after the last update, not 48H.
     expect(staleAfterSec(stats)).toBe(DAY_SEC + Math.round(DAY_SEC * 0.1))
   })
 
   it('never lets two median intervals stretch the bound past heartbeat + grace', () => {
     // A 4H median under a 5H longest gap would read 8H by 2 × median; the bound is 5H + 30m.
-    expect(staleAfterSec({ updates: 100, medianIntervalSec: 4 * 3600, longestGapSec: 5 * 3600 })).toBe(5 * 3600 + 1800)
-    expect(staleAfterSec({ updates: 100, medianIntervalSec: 1000, longestGapSec: 2100 })).toBe(3000)
+    expect(staleAfterSec({ updates: 100, medianIntervalSec: 4 * 3600, longestGapSec: 5 * 3600, secondGapSec: null })).toBe(5 * 3600 + 1800)
+    expect(staleAfterSec({ updates: 100, medianIntervalSec: 1000, longestGapSec: 2100, secondGapSec: null })).toBe(3000)
   })
 
   it('only counts the 30 days ending at the newest update', () => {
@@ -164,6 +164,15 @@ describe('cadence and the stale rule', () => {
   it('never lets the grace fall under 15 minutes', () => {
     const fast = series(12, 100) // every 12 s
     expect(staleAfterSec(cadenceStats(fast))).toBe(12 + 900)
+  })
+
+  it('calls a feed silent at three times its second-longest wait, so one outage does not stretch the limit', () => {
+    const HOUR = 3600
+    const every6h = Array.from({ length: 20 }, (_, i) => i * 6 * HOUR)
+    expect(silentAfterSec(cadenceStats(every6h))).toBe(18 * HOUR)
+    expect(silentAfterSec(cadenceStats([...every6h, 114 * HOUR + 384 * HOUR]))).toBe(18 * HOUR)
+    expect(silentAfterSec(cadenceStats(Array.from({ length: 20 }, (_, i) => i * 12)))).toBe(MIN_SILENCE_SEC)
+    expect(silentAfterSec(cadenceStats([1, 2]))).toBe(3 * FALLBACK_HEARTBEAT_SEC)
   })
 
   it('names static, retired, stale and live feeds', () => {

@@ -12,9 +12,10 @@ import { decodeIntentUpdate, decodeOracleUpdate, decodePriceUpdated, ORACLE_TOPI
 import { feedIdsOf, getOraclesOverview, parseFeedParam, type OraclesOverview, type OracleSourceRef } from './oracleService.ts'
 
 // The oracle watch behind the "Oracle prices" of the security and oracles pages and the
-// security alerts' `oracle` and `jitter` events: every price a money market or a pool's
-// peg takes from an oracle against the price trades set, minute by minute, and the back
-// and forth of the feeds that are meant to be calm. What counts as out of line is oracleBands.ts; this module feeds it.
+// security alerts' `oracle`, `jitter` and `silent` events: every price a money market or a
+// pool's peg takes from an oracle against the price trades set, minute by minute, the back
+// and forth of the feeds that are meant to be calm, and the feeds in use that have stopped.
+// What counts as out of line is oracleBands.ts; this module feeds it.
 //
 // Everything is read from what is indexed — the oracle prices of every block a price
 // moved in (`raw_money_market_oracle_prices`, plus an hourly row either way), the market
@@ -75,6 +76,8 @@ const WBTC = 19
 const TBTC = 1000765
 /** An asset that trades nowhere on Hydration is compared with the one that tracks the same coin. */
 const STAND_IN: Readonly<Record<number, number>> = { [WBTC]: TBTC }
+/** The EMA oracle's source for the rate Bifrost sends. */
+const BIFROST_SOURCE = 'bifrosto'
 
 /** Reserves whose feed is meant to stand still, beside every feed a pool is pegged to. */
 const CALM_SYMBOLS = new Set(['USDC', 'USDT'])
@@ -150,6 +153,34 @@ export function watchedSubjects(o: Pick<OraclesOverview, 'markets' | 'pegs' | 'f
     if (CALM_SYMBOLS.has(subject.asset.symbol) && subject.feedId) addFeed(source, subject.feedId, subject.asset)
   }
   return { prices: found.map(f => f.subject), feeds: [...feeds.values()], unpriced }
+}
+
+export interface OracleSilenceRow {
+  feedId: string
+  label: string
+  /** What takes its price from the feed: reserves, and pools by their share token. */
+  usedBy: ExplorerAsset[]
+  updatedAt: string
+  /** The longest it had gone without an update over the month before. */
+  longestGapSec: number | null
+  silent: boolean
+}
+
+/**
+ * Every feed in use that is delivered from outside, and whether it has gone silent as of
+ * the overview's own build. The averages of prices traded here move with trades, so a quiet
+ * market is no silence; Bifrost's rate is an average too but arrives from its chain.
+ */
+export function feedSilence(o: Pick<OraclesOverview, 'feeds' | 'ema' | 'asOf'>): OracleSilenceRow[] {
+  const now = Date.parse(o.asOf.now)
+  const pushed = o.feeds.filter(f => f.status !== 'static').map(f => ({ ...f, label: f.pair, ...f.cadence }))
+  const bifrost = o.ema.filter(s => s.source === BIFROST_SOURCE)
+    .flatMap(s => s.pairRows.map(p => ({ ...p, label: `${s.label} ${p.assetB.symbol}/${p.assetA.symbol}` })))
+  return [...pushed, ...bifrost].flatMap(({ feedId, label, updatedAt, longestGapSec, silentAfterSec, consumers }) => {
+    if (!updatedAt || !consumers.length) return []
+    const usedBy = new Map(consumers.map(c => (c.kind === 'peg' ? c.pool : c.asset)).map(a => [a.assetId, a]))
+    return [{ feedId, label, usedBy: [...usedBy.values()], updatedAt, longestGapSec, silent: now - Date.parse(updatedAt) > silentAfterSec * 1000 }]
+  })
 }
 
 /* ---------------- state ---------------- */
@@ -379,7 +410,7 @@ async function refresh(): Promise<void> {
   prices = nextPrices
   feeds = nextFeeds
   cut = to
-  view = buildView(to, watched.unpriced)
+  view = buildView(to, watched.unpriced, feedSilence(overview))
 }
 
 /* ---------------- the view ---------------- */
@@ -421,6 +452,7 @@ export interface OracleWatchView {
   block: number
   deviations: OracleDeviationRow[]
   jitter: OracleJitterRow[]
+  silence: OracleSilenceRow[]
   /** Oracle prices in use that nothing is held against: no market price, or none lately. */
   unchecked: ExplorerAsset[]
   recent: OracleWatchEvent[]
@@ -433,7 +465,7 @@ const isoS = (sec: number): string => iso(sec * 1000)
 const strain = (r: OracleDeviationRow): number =>
   r.usualPct == null || r.bandPct == null ? -1 : Math.abs(r.deviationPct - r.usualPct) / r.bandPct
 
-function buildView(to: Cut, unpriced: readonly ExplorerAsset[]): OracleWatchView {
+function buildView(to: Cut, unpriced: readonly ExplorerAsset[], silence: OracleSilenceRow[]): OracleWatchView {
   const live = [...prices.values()].filter(s => s.oracle != null && s.market != null && s.tracker.valuePct != null
     && s.tracker.lastMinute > to.minute - ORACLE_ROW_MAX_AGE_SEC)
   // "USDC (Wormhole)" where two assets share a symbol: the registry name tells them apart in brackets.
@@ -476,6 +508,7 @@ function buildView(to: Cut, unpriced: readonly ExplorerAsset[]): OracleWatchView
     asOf: isoS(to.minute), block: to.block,
     deviations: deviations.sort((a, b) => Number(b.episode != null) - Number(a.episode != null) || strain(b) - strain(a)),
     jitter: jitter.sort((a, b) => b.now.jitterPct - a.now.jitterPct || a.label.localeCompare(b.label)),
+    silence,
     unchecked: [...[...prices.values()].filter(s => !live.includes(s)).map(s => s.subject.asset), ...unpriced],
     recent: recent.sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
     rules: {

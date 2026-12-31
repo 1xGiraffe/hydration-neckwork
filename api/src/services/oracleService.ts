@@ -18,7 +18,7 @@ import {
   CADENCE_SPAN_SEC, DAY_SEC, EMA_PERIODS, ORACLE_TOPICS, RETIRED_AFTER_SEC,
   abiWord, bytecodeIsConstant, cadenceStats, countSince, decodeAssetSourceUpdated, decodeEmaPeriods, sourceAscii,
   decodeOracleAdapterAddress, decodeOracleUpdate, decodePriceUpdated, decodeUpdaterAddressChange, emaPriceDecimal,
-  decodeIntentUpdate, feedStatus, INTENT_UPDATE_DECIMALS, ratioDecimal, staleAfterSec, toInt256, unitsDecimal, wordAddress,
+  decodeIntentUpdate, feedStatus, INTENT_UPDATE_DECIMALS, ratioDecimal, silentAfterSec, staleAfterSec, toInt256, unitsDecimal, wordAddress,
   type CadenceStats, type EmaPeriod, type EmaRatio, type FeedStatus,
 } from './oracleDecode.ts'
 
@@ -1104,6 +1104,8 @@ export interface FeedCadence {
   medianIntervalSec: number | null
   longestGapSec: number | null
   staleAfterSec: number
+  /** Past this without an update the feed counts as silent, which the security alerts report. */
+  silentAfterSec: number
 }
 
 export interface OracleFeedRow {
@@ -1134,6 +1136,8 @@ export interface EmaPairRow {
   updatedAt: string
   ageSec: number
   updates24h: number
+  longestGapSec: number | null
+  silentAfterSec: number
   consumers: OracleConsumer[]
 }
 
@@ -1229,6 +1233,7 @@ function feedCadence(times: number[], nowSec: number): { stats: CadenceStats; ca
       medianIntervalSec: stats.medianIntervalSec,
       longestGapSec: stats.longestGapSec,
       staleAfterSec: staleAfterSec(stats),
+      silentAfterSec: silentAfterSec(stats),
     },
   }
 }
@@ -1579,6 +1584,7 @@ function oraclesOverviewBase(): Promise<OraclesOverview> {
       rows.push({
         feedId: id, assetA: displayDescriptor(p.a), assetB: displayDescriptor(p.b), price: emaPrice(er.last, p.a, p.b),
         updatedAt: isoS(er.last.t), ageSec: Math.max(0, nowSec - er.last.t), updates24h: countSince(times, nowSec - DAY_SEC),
+        longestGapSec: er.stats.longestGapSec, silentAfterSec: silentAfterSec(er.stats),
         consumers: consumersByFeed.get(id) ?? [],
       })
       bySource.set(p.source, rows)

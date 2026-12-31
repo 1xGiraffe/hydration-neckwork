@@ -9,7 +9,7 @@ vi.mock('../src/services/oracleService.ts', async importOriginal => ({ ...await 
 vi.mock('../src/services/explorerService.ts', async importOriginal => ({ ...await importOriginal<object>(), indexedRawHead, cutoffHeightForWindow }))
 
 import { ORACLE_TOPICS } from '../src/services/oracleDecode.ts'
-import { currentOracleWatch, initOracleWatch, resetOracleWatchForTests, watchedSubjects, type OracleWatchView } from '../src/services/oracleWatch.ts'
+import { currentOracleWatch, feedSilence, initOracleWatch, resetOracleWatchForTests, watchedSubjects, type OracleWatchView } from '../src/services/oracleWatch.ts'
 
 const POOL = '0x1b02e051683b5cfac5929c25e84adb26ecf87b38'
 const address = (id: number) => '0x' + '0'.repeat(30) + '01' + id.toString(16).padStart(8, '0')
@@ -71,6 +71,34 @@ describe('watchedSubjects', () => {
   })
   it('watches the pegs’ feeds and the stablecoins’, but no value that was set once', () => {
     expect(watchedSubjects(overview()).feeds.map(f => [f.label, f.assets.map(a => a.symbol)])).toEqual([['EUR/USD', ['EURC']], ['USDC/USD', ['USDC']]])
+  })
+})
+
+describe('feedSilence', () => {
+  const HOUR = 3600
+  const feed = (over: object) => ({
+    feedId: contract(1), pair: 'DOT/USD', status: 'live', updatedAt: '2026-08-31T20:00:00.000Z', cadence: { longestGapSec: 2 * HOUR, silentAfterSec: 4 * HOUR },
+    consumers: [
+      { kind: 'reserve', market: 'core', asset: asset(5, 'DOT') }, { kind: 'reserve', market: 'gigahdx', asset: asset(5, 'DOT') },
+      { kind: 'peg', pool: asset(100, '2-Pool'), asset: asset(5, 'DOT') },
+    ], ...over,
+  }) as unknown as OraclesOverview['feeds'][number]
+  const rows = (...feeds: OraclesOverview['feeds']) => feedSilence(overview({ feeds }))
+
+  it('calls a feed silent once it is past its limit, as of the overview’s build', () => {
+    expect(rows(feed({}))).toEqual([{
+      feedId: contract(1), label: 'DOT/USD', usedBy: [asset(5, 'DOT'), asset(100, '2-Pool')], updatedAt: '2026-08-31T20:00:00.000Z', longestGapSec: 2 * HOUR, silent: false,
+    }])
+    expect(rows(feed({ updatedAt: '2026-08-31T19:59:54.000Z' }))[0].silent).toBe(true)
+  })
+  it('keeps a feed that has been quiet for a month, and leaves out what nothing uses or was set once', () => {
+    expect(rows(feed({ status: 'retired', updatedAt: '2026-07-01T00:00:00.000Z' }), feed({ consumers: [] }), feed({ status: 'static' })).map(r => r.silent)).toEqual([true])
+  })
+  it('watches the rate Bifrost sends, but no average of trades made here', () => {
+    const source = (name: string, label: string) => ({
+      source: name, label, pairRows: [{ ...feed({}), feedId: `ema:${name}:5-15`, assetA: asset(5, 'DOT'), assetB: asset(15, 'vDOT'), longestGapSec: HOUR, silentAfterSec: 2 * HOUR }],
+    }) as unknown as OraclesOverview['ema'][number]
+    expect(feedSilence(overview({ ema: [source('bifrosto', 'Bifrost'), source('omnipool', 'Omnipool')] }))).toMatchObject([{ feedId: 'ema:bifrosto:5-15', label: 'Bifrost vDOT/DOT', silent: true }])
   })
 })
 

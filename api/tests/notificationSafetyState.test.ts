@@ -57,7 +57,7 @@ import { resetDeliveryStateForTests } from '../src/notifications/delivery.ts'
 import { KIND_LABELS, NOTIFICATION_KINDS, SAFETY_KINDS, describeRule, parseRuleParams, ruleParamSchemas } from '../src/notifications/notificationRules.ts'
 import { renderNotification } from '../src/notifications/render.ts'
 import type { SafetyEvent } from '../src/services/securityService.ts'
-import type { OracleDeviationRow, OracleJitterRow, OracleWatchView } from '../src/services/oracleWatch.ts'
+import type { OracleDeviationRow, OracleJitterRow, OracleSilenceRow, OracleWatchView } from '../src/services/oracleWatch.ts'
 import type { WormholeAlertState } from '../src/services/wormholeNttService.ts'
 import { fakeClient, insertedRows, type FakeClient } from './helpers/userFakes.ts'
 
@@ -135,7 +135,7 @@ describe('the unified security kind', () => {
   it('keeps the event enumeration in the order the UI mirrors', () => {
     expect(SAFETY_KINDS).toEqual([
       'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'democracy',
+      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent', 'democracy',
     ])
   })
 
@@ -1001,8 +1001,9 @@ describe('the oracle price events', () => {
     const now = { pathPct: 2.4, netPct: -0.1, jitterPct: 2.3, turns: 7 }
     return { feedId: 'dia:0xabc:EURC/USD', label: 'EUR/USD', assets: [], now, episode: peakPct == null ? null : { startedAt: '2026-08-22T09:00:00.000Z', peakPct, peak: now } }
   }
-  const view = (deviations: OracleDeviationRow[], jitter: OracleJitterRow[] = []): OracleWatchView => ({
-    asOf: '2026-08-22T09:00:00.000Z', block: 1, deviations, jitter, unchecked: [], recent: [],
+  const silence = (silent: boolean, usedBy = [PRIME]): OracleSilenceRow => ({ feedId: '0xfeed', label: 'PRIME/USD', usedBy, updatedAt: '2026-08-20T07:38:12.000Z', longestGapSec: 6840, silent })
+  const view = (deviations: OracleDeviationRow[], jitter: OracleJitterRow[] = [], quiet: OracleSilenceRow[] = []): OracleWatchView => ({
+    asOf: '2026-08-22T09:00:00.000Z', block: 1, deviations, jitter, silence: quiet, unchecked: [], recent: [],
     rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 },
   })
   const tickAt = async (next: OracleWatchView | null) => { oracles = next; await snapshotTick() }
@@ -1042,6 +1043,23 @@ describe('the oracle price events', () => {
     await tickAt(view([row()]))
     await tickAt(view([{ ...out('above', 1), comparedWith: { ...PRIME, symbol: 'tBTC' } }]))
     expect(inbox()[0].body).toContain('Oracle $1.0109, tBTC market $1.0429.')
+  })
+
+  it('alerts once on a feed that goes silent, again after it came back, and never on one found silent', async () => {
+    await watch({ kinds: ['silent'] })
+    await tickAt(view([], [], [silence(true)]))
+    expect(inbox()).toHaveLength(0)
+    await tickAt(view([], [], [silence(false)]))
+    await tickAt(view([], [], [silence(true)]))
+    await tickAt(view([], [], [silence(true)]))
+    expect(inbox()).toHaveLength(1)
+    expect(inbox()[0].title).toBe('PRIME/USD oracle has stopped updating')
+    expect(inbox()[0].body).toBe('Last update 2026-08-20 07:38 UTC. Its longest wait in the month before was 2h.\nUsed for PRIME. The last price stays in use until a new one arrives.')
+    expect(inbox()[0].url).toBe('/oracle/0xfeed')
+    await tickAt(view([], [], [silence(false)]))
+    await tickAt(view([], [], [silence(true, ['A', 'B', 'C', 'D', 'E'].map(symbol => ({ ...PRIME, symbol })))]))
+    expect(inbox()).toHaveLength(2)
+    expect(inbox().map(r => r.body).join()).toContain('Used for A, B, C and 2 more.')
   })
 
   it('honours a higher threshold, reached later in the same episode', async () => {

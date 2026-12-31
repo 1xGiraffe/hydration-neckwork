@@ -135,11 +135,11 @@ export const TC_MOTION_PHASE_LABELS: Record<typeof TC_MOTION_PHASES[number], str
 // that lost its custody backing, `fuse` a rate limit close to spent, and
 // `egress` Hydration's chain-wide withdraw limit filling up, `fees` the network
 // fee multiplier climbing off its floor, `oracle` an oracle price leaving its usual
-// distance from the market, `jitter` a feed moving back and forth, and `democracy`
+// distance from the market, `jitter` a feed moving back and forth, `silent` one that has stopped, and `democracy`
 // every step of an old-governance (Democracy pallet) proposal or referendum.
 export const SAFETY_KINDS = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'democracy',
+  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent', 'democracy',
 ] as const
 // How each reads on its chip. `limit` also carries the chain-wide withdraw lockdown,
 // so its label names both.
@@ -148,7 +148,7 @@ export const SAFETY_KIND_LABELS: Record<typeof SAFETY_KINDS[number], string> = {
   lockdown: 'Deposits locked', 'lockdown-lifted': 'Deposits reopened', freeze: 'Token frozen', unfreeze: 'Token unfrozen',
   deficit: 'Bridge backing missing', queued: 'Bridge transfer held', released: 'Held transfer released',
   fuse: 'Bridge limit almost used', egress: 'Withdraw limit almost used', fees: 'Network fees rising',
-  oracle: 'Oracle price off the market', jitter: 'Oracle price jumping back and forth', democracy: 'Old governance',
+  oracle: 'Oracle price off the market', jitter: 'Oracle price jumping back and forth', silent: 'Oracle stopped updating', democracy: 'Old governance',
 }
 // The six numeric floors, restated from the server's own schema defaults so the
 // form shows the values an omitted parameter would get: how much bridged supply

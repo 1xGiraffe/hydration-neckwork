@@ -13,7 +13,7 @@ import {
   type ActivityScope, type SettleBudget,
 } from '../services/explorerService.ts'
 import { readFeeMultiplier } from '../services/feeMultiplier.ts'
-import { currentOracleWatch, type OracleDeviationRow, type OracleJitterRow } from '../services/oracleWatch.ts'
+import { currentOracleWatch, type OracleDeviationRow, type OracleJitterRow, type OracleSilenceRow } from '../services/oracleWatch.ts'
 import { CAP_CHANGE_TOPICS, capChangesInWindow, capIsFull, moneyMarketCapStates, tokenAmount, type CapChange, type ReserveCapState } from '../services/moneyMarketCaps.ts'
 import { getSecurityDashboard, securityTimelineThrough, TIMELINE_EVENTS, TIMELINE_LOG_TOPICS, type SafetyEvent } from '../services/securityService.ts'
 import { isGenericReferendumTitle, referendumTitleFor } from '../services/referendumTitleService.ts'
@@ -385,6 +385,7 @@ export type MatchPayload =
       multiplier?: number }
   | { lane: 'oracle-state'; event: 'oracle'; row: OracleDeviationRow }
   | { lane: 'oracle-state'; event: 'jitter'; row: OracleJitterRow; hours: number }
+  | { lane: 'oracle-state'; event: 'silent'; row: OracleSilenceRow }
   | ForumMatchPayload
   | GovMatchPayload
 
@@ -662,8 +663,8 @@ export function activityReferencesAsset(row: ActivityRow, assetId: number): bool
 //                      |                                     |   global withdraw meter
 //   fees               | never (a level, not an action)      | yes, from the finalized
 //                      |                                     |   head's fee multiplier
-//   oracle, jitter     | never (levels, not actions)         | yes, from the oracle watch's
-//                      |                                     |   episodes
+//   oracle, jitter,    | never (levels, not actions)         | yes, from the oracle watch
+//   silent             |                                     |
 //   democracy          | yes (old-governance events)         | never
 //
 // The two pause halves are what makes this delicate: the snapshot carries BOTH
@@ -681,8 +682,8 @@ export const SAFETY_ROW_LANE_KINDS: readonly SafetyKind[] = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze', 'queued', 'democracy',
 ]
 /** The events the bridge snapshot delivers; `queued` and the pause pair are split by SIDE, not by kind. */
-export const SAFETY_SNAPSHOT_KINDS = ['deficit', 'queued', 'released', 'fuse', 'pause', 'unpause', 'egress', 'fees', 'oracle', 'jitter'] as const
-export type SafetyStateEvent = Exclude<typeof SAFETY_SNAPSHOT_KINDS[number], 'oracle' | 'jitter'>
+export const SAFETY_SNAPSHOT_KINDS = ['deficit', 'queued', 'released', 'fuse', 'pause', 'unpause', 'egress', 'fees', 'oracle', 'jitter', 'silent'] as const
+export type SafetyStateEvent = Exclude<typeof SAFETY_SNAPSHOT_KINDS[number], typeof ORACLE_EVENTS[number]>
 /** Hydration-centric fuse legs: `in` is the entry limiter, `out` the release leg of an exit. */
 export type FuseDirection = 'in' | 'out'
 
@@ -1183,6 +1184,20 @@ function renderOracleJitter(row: OracleJitterRow, hours: number): RenderInput {
   }
 }
 
+function renderOracleSilence(row: OracleSilenceRow): RenderInput {
+  const names = [...new Set(row.usedBy.map(a => a.symbol))]
+  const usedBy = names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')
+  const wait = row.longestGapSec == null ? '' : ` Its longest wait in the month before was ${humanDuration(row.longestGapSec * 1000)}.`
+  return {
+    title: [textPart(`${row.label} oracle has stopped updating`)],
+    body: [
+      [textPart(`Last update ${row.updatedAt.slice(0, 16).replace('T', ' ')} UTC.${wait}`)],
+      [textPart(`Used for ${usedBy}. The last price stays in use until a new one arrives.`)],
+    ],
+    path: `/oracle/${row.feedId.split(':').map(encodeURIComponent).join(':')}`,
+  }
+}
+
 // When a rate-limited transfer can be let out. Anyone may call the release once
 // the window has opened, which is the actionable part of the message.
 export function wormholeReleaseText(releasableAt: string | null, nowMs = Date.now()): string {
@@ -1322,7 +1337,7 @@ export function renderMatch(match: RuleMatch, _rule: NotificationRule, viewerTag
       // An intent-backed start opens the order page; a schedule its schedule page.
       return { title, body: [plan, size], path: row.intentId ? `/intent/${row.intentId}` : `/dca/${row.id}` }
     }
-    case 'oracle-state': return p.event === 'oracle' ? renderOracleDeviation(p.row) : renderOracleJitter(p.row, p.hours)
+    case 'oracle-state': return p.event === 'oracle' ? renderOracleDeviation(p.row) : p.event === 'jitter' ? renderOracleJitter(p.row, p.hours) : renderOracleSilence(p.row)
     case 'safety-state': {
       if (p.event === 'egress') {
         // The one event here that is not the bridge: Hydration's own chain-wide
@@ -3759,14 +3774,14 @@ const seenOriginQueued = new Set<string>()
 const STATE_KEY_SEP = '\n'
 const wantsSafetyEvent = (params: RuleParams['safety'], event: SafetyKind): boolean =>
   !params.kinds?.length || params.kinds.includes(event)
-const ORACLE_EVENTS = ['oracle', 'jitter'] as const
+const ORACLE_EVENTS = ['oracle', 'jitter', 'silent'] as const
 
 /**
  * The current-state half of the security kind. The bridge's part reads the
  * Wormhole monitor's in-memory snapshot — never the chain, never the activity
  * feed — and states exactly the verdict `/security/wormhole` shows; the network
  * fee multiplier is one small read of the finalized head, and the oracle events
- * are the oracle watch's episodes (services/oracleWatch.ts).
+ * are the oracle watch's (services/oracleWatch.ts).
  *
  * Nothing here is anchored on a block window: a backing deficit, an origin
  * rate-limiter queue, an origin manager's pause flag, a fuse's utilization, the fee
@@ -3873,6 +3888,18 @@ async function safetySnapshotMatches(): Promise<RuleMatch[]> {
         const feedId = fire.ruleId.slice(fire.ruleId.indexOf(STATE_KEY_SEP) + 1)
         const row = oracles.jitter.find(r => r.feedId === feedId)
         if (row) matches.push(stateMatch(rule, `jitter:${feedId}:${fire.epoch}`, { lane: 'oracle-state', event: 'jitter', row, hours: oracles.rules.jitterHours }))
+      }
+    }
+    if (oracles && wantsSafetyEvent(params, 'silent')) {
+      const { fired, next: armed } = evaluateThreshold(
+        oracles.silence.map(row => ({ ruleId: ['silence', row.feedId].join(STATE_KEY_SEP), direction: 'above' as const, threshold: 1, value: row.silent ? 1 : 0 })),
+        prev,
+      )
+      for (const [key, arm] of armed) { next.set(key, arm); changed = true }
+      for (const fire of fired) {
+        const feedId = fire.ruleId.slice(fire.ruleId.indexOf(STATE_KEY_SEP) + 1)
+        const row = oracles.silence.find(r => r.feedId === feedId)
+        if (row) matches.push(stateMatch(rule, `silent:${feedId}:${fire.epoch}`, { lane: 'oracle-state', event: 'silent', row }))
       }
     }
 
