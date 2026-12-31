@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType }
 import { createPortal } from 'react-dom'
 import { celebratedYear, SEASON_DECOR_KEY, type Season } from './season'
 import { Fireworks, PartyHat, SantaHat, Sleigh, Snowfall, SnowflakeIcon, SparkleIcon } from './art'
+import { startYearSparks } from './yearSparks'
 import './seasonal.css'
 
 // Seasonal decorations (lazy chunk). Each season names its pieces: a hat on the
@@ -52,6 +53,10 @@ export default function Decor({ season }: { season: Season }) {
   // content). The bar's markup is static, so the portals never move.
   const bar = toggle?.closest('.topbar') ?? null
   const brand = bar?.querySelector('.brand') ?? null
+
+  // The numbers of the new year light up all over the page (yearSparks.ts).
+  const sparks = season === 'newyear' && !isHidden && !reduced
+  useEffect(() => (sparks ? startYearSparks(celebratedYear(new Date())) : undefined), [sparks])
 
   const label = isHidden ? 'Show seasonal decorations' : 'Hide seasonal decorations'
   return (

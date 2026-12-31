@@ -142,6 +142,10 @@
   .season-sparkle:nth-of-type(3n) { display: none; }
 }
 
+/* the year's numbers: one canvas above the page, and the text it stands in for meanwhile */
+.season-numbers { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 2147483000; pointer-events: none; }
+::highlight(season-covered) { color: transparent; }
+
 @media (prefers-reduced-motion: reduce) {
   .season-hat, .season-year, .season-layer, .season-layer * { animation: none !important; }
   .season-year { opacity: 0.85; }
