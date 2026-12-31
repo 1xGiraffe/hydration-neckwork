@@ -3,6 +3,9 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Security } from '../src/pages/Security'
+import { OracleWatchPanel } from '../src/components/OracleWatchPanel'
+import { shownDeviations, trackPosition } from '../src/components/oracleFormat'
+import type { OracleDeviationRow, OracleWatch } from '../src/api/oracles'
 import { fmtBlocks, fmtDuration, fmtPct, loadColor } from '../src/utils/security'
 import { parseRoute, paths, SECURITY_SECTIONS } from '../src/router'
 import type { SecuritySection } from '../src/router'
@@ -470,5 +473,65 @@ describe('security formatting', () => {
     expect(fmtDuration(86_400_000)).toBe('24 h')
     expect(fmtDuration(172_800_000)).toBe('2 d')
     expect(fmtDuration(0)).toBe('—')
+  })
+})
+
+describe('oracle prices on the overview', () => {
+  const PRIME = { assetId: 43, symbol: 'PRIME', name: 'PRIME', decimals: 6, parachainId: null }
+  const row = (over: Partial<OracleDeviationRow>): OracleDeviationRow => ({
+    id: 'core:43', market: 'core', asset: PRIME, name: 'PRIME', feedId: null, oraclePrice: 1, marketPrice: 1,
+    totalPct: 0, deviationPct: 0, base: null, usualPct: 0, bandPct: 0.3, episode: null, ...over,
+  })
+  const render = (watch: OracleWatch | null) => {
+    const client = new QueryClient()
+    client.setQueryData(['oracle-watch'], { watch })
+    return renderToStaticMarkup(<QueryClientProvider client={client}><OracleWatchPanel now={Date.parse('2026-08-10T21:00:00Z')} /></QueryClientProvider>)
+  }
+  const calm = { pathPct: 0, netPct: 0, jitterPct: 0, turns: 0 }
+  const watch = (over: Partial<OracleWatch> = {}): OracleWatch => ({
+    asOf: '2026-08-10T21:00:00.000Z', block: 1, deviations: [row({})],
+    jitter: [{ feedId: '0xfeed', label: 'EUR/USD', assets: [], now: calm, episode: null }], recent: [],
+    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 }, ...over,
+  })
+
+  it('places a price on its own range: the middle is usual, the shaded half its limits', () => {
+    expect(trackPosition({ deviationPct: 1.2, usualPct: 1.2, bandPct: 0.6 })).toBe(50)
+    expect(trackPosition({ deviationPct: 1.8, usualPct: 1.2, bandPct: 0.6 })).toBeCloseTo(75)
+    expect(trackPosition({ deviationPct: -9, usualPct: 0, bandPct: 0.3 })).toBeCloseTo(2.5)
+    expect(trackPosition({ deviationPct: 1, usualPct: null, bandPct: null })).toBeNull()
+  })
+
+  it('shows what is priced through another asset only while it is out itself', () => {
+    const through = row({ id: 'core:15', base: PRIME })
+    expect(shownDeviations([row({}), through])).toHaveLength(1)
+    expect(shownDeviations([row({}), { ...through, episode: { side: 'above', startedAt: '', peakPct: 1, peakDistancePct: 1 } }])).toHaveLength(2)
+  })
+
+  it('says all is usual, and links to the oracles page', () => {
+    const html = render(watch())
+    expect(html).toContain('all 1 at their usual distance to the market')
+    expect(html).toContain('None of the 1 stable and pool feeds is jumping back and forth.')
+    expect(html).toContain('href="/oracles"')
+  })
+
+  it('marks a price out of range, a jumping feed and the last crossings', () => {
+    const html = render(watch({
+      deviations: [row({ deviationPct: -3.07, usualPct: -0.06, episode: { side: 'below', startedAt: '2026-08-10T20:00:00.000Z', peakPct: -3.07, peakDistancePct: 3.01 } })],
+      jitter: [{ feedId: '0xfeed', label: 'EUR/USD', assets: [], now: { ...calm, pathPct: 2.4 }, episode: { startedAt: '2026-08-10T20:00:00.000Z', peakPct: 2.3, peak: calm } }],
+      recent: [
+        { kind: 'jitter', feedId: '0xfeed', label: 'EUR/USD', peakPct: 2.3, startedAt: '2026-08-10T20:00:00.000Z', endedAt: null },
+        { kind: 'deviation', id: 'core:43', market: 'core', asset: PRIME, name: 'PRIME', side: 'below', peakPct: -3.07, usualPct: 0, bandPct: 0.3, startedAt: '2026-08-09T20:00:00.000Z', endedAt: '2026-08-09T22:00:00.000Z' },
+      ],
+    }))
+    expect(html).toContain('ow-tile is-out')
+    expect(html).toContain('−3.07%')
+    expect(html).toContain('is jumping back and forth, 2.40% in 3 hours')
+    expect(html).toContain('EUR/USD jumped back and forth by 2.30%')
+    expect(html).toContain('PRIME was 3.07% below the market')
+    expect(html).toContain('for 2 h')
+  })
+
+  it('says so while the ranges are still being learned', () => {
+    expect(render(null)).toContain('Learning each asset')
   })
 })

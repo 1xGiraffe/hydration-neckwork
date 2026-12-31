@@ -1,4 +1,5 @@
 /* Deterministic API fixtures shared by Vitest and Playwright. */
+import type { OracleWatch } from '../../src/api/oracles'
 import { POSITIONS_ROUTES } from './positionsMock'
 import type { JourneyDetail,
   ExplorerStats, BlockSummary, BlockDetail, ExtrinsicSummary, ExtrinsicDetail,
@@ -1434,6 +1435,35 @@ function buildHdx(): HdxDashboard {
 const HOLLAR_MOCK_ANCHOR = Date.parse('2026-07-10T00:00:00.000Z')
 // The Security page: one fuse per rate-limited asset, one Omnipool row per
 // listed asset, and a live lockdown so the grid's tripped state is exercised.
+// The oracle watch (/explorer/oracles/watch): one asset out of its usual range, one that
+// sits far off for good, one too new to judge, and one feed jumping back and forth.
+function buildOracleWatch(): OracleWatch {
+  const at = (minutes: number) => new Date(MOCK_NOW_MS - minutes * 60_000).toISOString()
+  const asset = (assetId: number, symbol: string) => ({ assetId, symbol, name: symbol, decimals: 6, parachainId: null })
+  const row = (assetId: number, symbol: string, deviationPct: number, usualPct: number | null, bandPct: number | null): OracleWatch['deviations'][number] => ({
+    id: `core:${assetId}`, market: 'core', asset: asset(assetId, symbol), name: symbol, feedId: null,
+    oraclePrice: 1 + deviationPct / 100, marketPrice: 1, totalPct: deviationPct, deviationPct, base: null, usualPct, bandPct, episode: null,
+  })
+  const calm = { pathPct: 0, netPct: 0, jitterPct: 0, turns: 0 }
+  const swing = { pathPct: 2.41, netPct: 0.08, jitterPct: 2.33, turns: 9 }
+  return {
+    asOf: at(1), block: 12_848_600,
+    deviations: [
+      { ...row(43, 'PRIME', -3.07, -0.06, 0.3), episode: { side: 'below', startedAt: at(35), peakPct: -3.07, peakDistancePct: 3.01 } },
+      row(46, 'apyUSD', 1.01, 1.21, 0.6), row(5, 'DOT', 0.12, -0.08, 1.17), row(34, 'ETH', -0.03, -0.06, 1.09), row(90, 'NEW', 0.02, null, null),
+    ],
+    jitter: [
+      { feedId: '0x6cbd8df652030000000000000000000000000000', label: 'EUR/USD', assets: [], now: swing, episode: { startedAt: at(140), peakPct: 2.33, peak: swing } },
+      { feedId: '0x88b8192464ee0000000000000000000000000000', label: 'USDC/USD', assets: [], now: calm, episode: null },
+    ],
+    recent: [
+      { kind: 'deviation', id: 'core:43', market: 'core', asset: asset(43, 'PRIME'), name: 'PRIME', side: 'below', peakPct: -3.07, usualPct: -0.06, bandPct: 0.3, startedAt: at(35), endedAt: null },
+      { kind: 'jitter', feedId: '0x6cbd8df652030000000000000000000000000000', label: 'EUR/USD', peakPct: 2.33, startedAt: at(140), endedAt: null },
+      { kind: 'deviation', id: 'core:1001356', market: 'core', asset: asset(1001356, 'SPY'), name: 'SPY', side: 'above', peakPct: 8.5, usualPct: 0.63, bandPct: 4.51, startedAt: at(4000), endedAt: at(3700) },
+    ],
+    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 },
+  }
+}
 // The withdraw limit's breakdown (/explorer/security/withdraw-limit): a few
 // contributions of every kind on both sides, one approximate and one unexplained,
 // whose remaining amounts sum to the dashboard's `used` above. Filtered and paged as
@@ -2457,6 +2487,7 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
   { re: /^\/explorer\/ice$/, fn: () => buildIce() },
   { re: /^\/explorer\/intents\/open$/, fn: () => ({ summary: { total: 0, limit: 0, dca: 0, byAsset: [] }, limitOrders: [], limitOrdersTotal: 0, dcaIntents: [], dcaIntentsTotal: 0, generatedAt: new Date(MOCK_NOW_MS).toISOString() } satisfies IceOpenIntents) },
   { re: /^\/explorer\/security$/, fn: () => buildSecurity() },
+  { re: /^\/explorer\/oracles\/watch$/, fn: () => ({ watch: buildOracleWatch() }) },
   { re: /^\/explorer\/security\/wormhole$/, fn: () => buildSecurityWormhole() },
   { re: /^\/explorer\/security\/withdraw-limit$/, fn: (_m, qs) => buildWithdrawBreakdown(qs) },
   { re: /^\/explorer\/accounts$/, fn: (_m, qs) => buildAccounts(Number(qs.get('offset') ?? 0), Number(qs.get('limit') ?? 50), qs.get('sort') ?? 'value') },

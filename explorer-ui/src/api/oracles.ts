@@ -142,11 +142,39 @@ export interface OracleFeedDetail {
 }
 
 // The API's id has a slash in a DIA key ("DOT/USD"); encode it as one segment.
+export type OracleSide = 'above' | 'below'
+export interface OracleDeviationRow {
+  id: string; market: string; asset: AssetRef; name: string; feedId: string | null
+  oraclePrice: number; marketPrice: number
+  /** `deviationPct` is what is left of `totalPct` beside the base's own. */
+  totalPct: number; deviationPct: number; base: AssetRef | null
+  /** Null until a day of its prices has been seen. */
+  usualPct: number | null; bandPct: number | null
+  episode: { side: OracleSide; startedAt: string; peakPct: number; peakDistancePct: number } | null
+}
+export interface OracleMovement { pathPct: number; netPct: number; jitterPct: number; turns: number }
+export interface OracleJitterRow {
+  feedId: string; label: string; assets: AssetRef[]; now: OracleMovement
+  episode: { startedAt: string; peakPct: number; peak: OracleMovement } | null
+}
+export type OracleWatchEvent =
+  | { kind: 'deviation'; id: string; market: string; asset: AssetRef; name: string; side: OracleSide; peakPct: number; usualPct: number; bandPct: number; startedAt: string; endedAt: string | null }
+  | { kind: 'jitter'; feedId: string; label: string; peakPct: number; startedAt: string; endedAt: string | null }
+/** Each reserve's distance from the market against its own usual range (services/oracleWatch.ts). */
+export interface OracleWatch {
+  asOf: string; block: number
+  deviations: OracleDeviationRow[]; jitter: OracleJitterRow[]
+  /** The last week's crossings, newest first. */
+  recent: OracleWatchEvent[]
+  rules: { minBandPct: number; holdMinutes: number; rangeDays: number; jitterPct: number; jitterHours: number; jitterTurns: number }
+}
+
 const feedPath = (feed: string) => `/explorer/oracle/${seg(feed, SEGMENT.oracleFeed)}`
 
 export const oraclesApi = {
   // `pg` — the pushed price generation: the market-price column follows it.
   overview: (signal?: AbortSignal) => getTagged<OraclesOverview>(() => withQuery('/explorer/oracles', { pg: priceHeadTag() || undefined }), signal),
+  watch: (signal?: AbortSignal) => getJson<{ watch: OracleWatch | null }>('/explorer/oracles/watch', signal),
   feed: (feed: string, range: FeedRange, page: number, signal?: AbortSignal) =>
     getJson<OracleFeedDetail>(withQuery(feedPath(feed), { range, page: page > 0 ? page : undefined }), signal),
 }
@@ -156,6 +184,13 @@ const STALE = 30_000
 
 export function useOraclesOverview() {
   return useQuery({ queryKey: ['oracles'], queryFn: ({ signal }) => oraclesApi.overview(signal), staleTime: STALE, refetchInterval: 60_000 })
+}
+/** Null while the API is still replaying the history behind the ranges, which it is asked about more often. */
+export function useOracleWatch() {
+  return useQuery({
+    queryKey: ['oracle-watch'], queryFn: ({ signal }) => oraclesApi.watch(signal), staleTime: STALE,
+    refetchInterval: q => (q.state.data && !q.state.data.watch ? 15_000 : 60_000),
+  })
 }
 export function useOracleFeed(feed: string, range: FeedRange, page: number) {
   return useQuery({

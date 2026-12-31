@@ -1,8 +1,8 @@
 import { paths } from '../router'
-import type { SourceKind, SourceStatus } from '../api/oracles'
+import type { OracleDeviationRow, OracleWatchEvent, SourceKind, SourceStatus } from '../api/oracles'
 
-// The oracle pages' shared labels and formatters (/oracles and /oracle/:feed);
-// OracleParts renders them.
+// The oracle pages' shared labels and formatters (/oracles and /oracle/:feed) and
+// the Security overview's oracle section; OracleParts and OracleWatchPanel render them.
 
 export const KIND_LABEL: Record<SourceKind, string> = {
   dia: 'DIA', push: 'Push feed', ema: 'EMA oracle', composite: 'Composite', computed: 'Computed on call', fixed: 'Fixed', unknown: 'Unknown',
@@ -43,3 +43,21 @@ export function sourceHref(s: { address: string; feedId: string | null }): strin
   if (/^0x[0-9a-f]{40}$/.test(s.address)) return paths.oracle(s.address)
   return null
 }
+
+/** Two decimals with the sign always written. */
+export const signedPct = (v: number): string => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)}%`
+
+/** Where a price stands on its track, in percent of the width: the usual range fills the middle half. */
+export function trackPosition(row: Pick<OracleDeviationRow, 'deviationPct' | 'usualPct' | 'bandPct'>): number | null {
+  if (row.usualPct == null || !row.bandPct) return null
+  const bands = (row.deviationPct - row.usualPct) / row.bandPct
+  return 50 + 25 * Math.max(-1.9, Math.min(1.9, bands))
+}
+
+/** Reserves priced through another one say nothing of their own unless they are out themselves. */
+export const shownDeviations = (rows: readonly OracleDeviationRow[]): OracleDeviationRow[] => rows.filter(r => !r.base || r.episode)
+
+/** What a crossing was, in one line. */
+export const eventText = (e: OracleWatchEvent): string => e.kind === 'jitter'
+  ? `${e.label} jumped back and forth by ${e.peakPct.toFixed(2)}%`
+  : `${e.name} was ${Math.abs(e.peakPct).toFixed(2)}% ${e.peakPct < 0 ? 'below' : 'above'} the market`

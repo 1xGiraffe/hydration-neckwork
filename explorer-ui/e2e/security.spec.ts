@@ -284,3 +284,21 @@ test.describe('Security page — mobile', () => {
     expect(await action.evaluate(el => getComputedStyle(el, '::before').display)).toBe('none')
   })
 })
+
+test.describe('oracle prices on the overview', () => {
+  test('mark the price that is out of its range, and lead to the oracles page', async ({ page }) => {
+    await page.goto('/security')
+    const out = page.locator('.ow-tile.is-out')
+    await expect(out).toHaveCount(1)
+    await expect(out).toContainText('PRIME')
+    // The mark lies outside the shaded usual range there, and inside it for the rest.
+    const inside = (tile: string) => page.locator(tile).first().evaluate(el => {
+      const band = el.querySelector('.ow-band')!.getBoundingClientRect(), now = el.querySelector('.ow-now')!.getBoundingClientRect()
+      return now.left >= band.left && now.right <= band.right
+    })
+    expect(await inside('.ow-tile.is-out')).toBe(false)
+    expect(await inside('.ow-tile:not(.is-out)')).toBe(true)
+    await page.getByRole('link', { name: 'See all oracles →' }).click()
+    await expect(page).toHaveURL(/\/oracles$/)
+  })
+})

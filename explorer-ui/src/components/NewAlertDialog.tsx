@@ -10,7 +10,7 @@ import { useNotificationsOverview } from '../hooks/useNotifications'
 import {
   ACTIVITY_TYPE_LABELS, ACTIVITY_TYPES, COOLDOWN_CHOICES, GOV_UNVOTED_LEAD_HOURS, GOV_UNVOTED_LEAD_PRESETS, HEALTH_FACTOR_DEFAULT, HEALTH_FACTOR_DEFAULT_MARKET, HEALTH_FACTOR_MAX, HEALTH_FACTOR_MIN,
   HEALTH_FACTOR_PRESETS, KIND_HINTS, KIND_LABELS, LARGE_VALUE_MIN_USD, NOTIFICATION_KINDS, PRICE_STEP_PCTS,
-  REFERENDUM_PHASE_LABELS, REFERENDUM_PHASES, SAFETY_DEFICIT_DEFAULT_USD, SELF_DELETING_KINDS, SAFETY_EGRESS_DEFAULT_PCT, SAFETY_FEE_DEFAULT_MULTIPLIER, SAFETY_FEE_MAX_MULTIPLIER, SAFETY_FEE_MIN_MULTIPLIER, SAFETY_FUSE_DEFAULT_PCT, SAFETY_KIND_LABELS, SAFETY_KINDS,
+  REFERENDUM_PHASE_LABELS, REFERENDUM_PHASES, SAFETY_DEFICIT_DEFAULT_USD, SELF_DELETING_KINDS, SAFETY_EGRESS_DEFAULT_PCT, SAFETY_FEE_DEFAULT_MULTIPLIER, SAFETY_JITTER_DEFAULT_PCT, SAFETY_ORACLE_DEFAULT_PCT, SAFETY_FEE_MAX_MULTIPLIER, SAFETY_FEE_MIN_MULTIPLIER, SAFETY_FUSE_DEFAULT_PCT, SAFETY_KIND_LABELS, SAFETY_KINDS,
   TC_MOTION_PHASE_LABELS, TC_MOTION_PHASES, USD_FLOOR_PRESETS, isAddressLike,
   isForumKind, isForumThreadKey, isGovKind, isPalletNameLike, priceAtStep, priceStepLabel, readTarget, suggestPriceDirection, targetParams,
 } from '../notificationKinds'
@@ -228,6 +228,8 @@ export function buildRuleParams(
       const fusePct = num(v.fusePct ?? '')
       const egressPct = num(v.egressPct ?? '')
       const feeMultiplier = num(v.feeMultiplier ?? '')
+      const oraclePct = num(v.oraclePct ?? '')
+      const jitterPct = num(v.jitterPct ?? '')
       if (watches('deficit') && deficitUsd != null && deficitUsd < 0) {
         return { ok: false, error: 'The missing-backing amount cannot be negative' }
       }
@@ -240,12 +242,20 @@ export function buildRuleParams(
       if (watches('fees') && feeMultiplier != null && (feeMultiplier < SAFETY_FEE_MIN_MULTIPLIER || feeMultiplier > SAFETY_FEE_MAX_MULTIPLIER)) {
         return { ok: false, error: `The fee multiplier must be between ${SAFETY_FEE_MIN_MULTIPLIER} and ${SAFETY_FEE_MAX_MULTIPLIER}` }
       }
+      if (watches('oracle') && oraclePct != null && (oraclePct < SAFETY_ORACLE_DEFAULT_PCT || oraclePct > 100)) {
+        return { ok: false, error: `The oracle distance must be between ${SAFETY_ORACLE_DEFAULT_PCT} and 100%` }
+      }
+      if (watches('jitter') && jitterPct != null && (jitterPct < SAFETY_JITTER_DEFAULT_PCT || jitterPct > 100)) {
+        return { ok: false, error: `The back-and-forth movement must be between ${SAFETY_JITTER_DEFAULT_PCT} and 100%` }
+      }
       return { ok: true, params: {
         ...(kinds.length ? { kinds } : {}),
         ...(watches('deficit') && deficitUsd != null ? { deficitUsd } : {}),
         ...(watches('fuse') && fusePct != null ? { fusePct } : {}),
         ...(watches('egress') && egressPct != null ? { egressPct } : {}),
         ...(watches('fees') && feeMultiplier != null ? { feeMultiplier } : {}),
+        ...(watches('oracle') && oraclePct != null ? { oraclePct } : {}),
+        ...(watches('jitter') && jitterPct != null ? { jitterPct } : {}),
       } }
     }
     case 'extrinsic': {
@@ -877,6 +887,30 @@ export function NewAlertDialog({ open, onOpenChange, assets, pending, initialKin
                       value={values.feeMultiplier ?? ''} disabled={pending} onChange={e => set('feeMultiplier', e.target.value)} />
                     <div className="muted" style={{ fontSize: 11 }}>
                       Alerts when network fees climb past this. Normally about 0.001; at 0.1 a swap costs about 50% more, and the maximum is 320.
+                    </div>
+                  </div>
+                )}
+                {(!safetyKinds.length || safetyKinds.includes('oracle')) && (
+                  <div className="field">
+                    <label htmlFor="alert-safety-oracle">Oracle price off by (%)</label>
+                    <input {...noAutofill} id="alert-safety-oracle" type="number" min={SAFETY_ORACLE_DEFAULT_PCT} max={100} step="any"
+                      placeholder={String(SAFETY_ORACLE_DEFAULT_PCT)}
+                      value={values.oraclePct ?? ''} disabled={pending} onChange={e => set('oraclePct', e.target.value)} />
+                    {/* The band is the asset's own, learned from its last week: 1% is a lot
+                        for one and an ordinary day for another. */}
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      Alerts when an oracle price leaves its usual distance from the market, up or down. Each asset has its own range, learned from its last 7 days. Raise this to hear only about bigger moves.
+                    </div>
+                  </div>
+                )}
+                {(!safetyKinds.length || safetyKinds.includes('jitter')) && (
+                  <div className="field">
+                    <label htmlFor="alert-safety-jitter">Oracle back-and-forth movement over (%)</label>
+                    <input {...noAutofill} id="alert-safety-jitter" type="number" min={SAFETY_JITTER_DEFAULT_PCT} max={100} step="any"
+                      placeholder={String(SAFETY_JITTER_DEFAULT_PCT)}
+                      value={values.jitterPct ?? ''} disabled={pending} onChange={e => set('jitterPct', e.target.value)} />
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      Alerts when a stable feed or one that pools follow, such as EUR/USD, keeps jumping up and down within 3 hours.
                     </div>
                   </div>
                 )}

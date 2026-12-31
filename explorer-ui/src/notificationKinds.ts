@@ -134,11 +134,12 @@ export const TC_MOTION_PHASE_LABELS: Record<typeof TC_MOTION_PHASES[number], str
 // transfer a rate limiter took hold of and let go, `deficit` bridged supply
 // that lost its custody backing, `fuse` a rate limit close to spent, and
 // `egress` Hydration's chain-wide withdraw limit filling up, `fees` the network
-// fee multiplier climbing off its floor, and `democracy`
+// fee multiplier climbing off its floor, `oracle` an oracle price leaving its usual
+// distance from the market, `jitter` a feed moving back and forth, and `democracy`
 // every step of an old-governance (Democracy pallet) proposal or referendum.
 export const SAFETY_KINDS = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'democracy',
+  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'democracy',
 ] as const
 // How each reads on its chip. `limit` also carries the chain-wide withdraw lockdown,
 // so its label names both.
@@ -146,20 +147,25 @@ export const SAFETY_KIND_LABELS: Record<typeof SAFETY_KINDS[number], string> = {
   limit: 'Limit changed or withdrawals locked', pause: 'Paused', unpause: 'Resumed',
   lockdown: 'Deposits locked', 'lockdown-lifted': 'Deposits reopened', freeze: 'Token frozen', unfreeze: 'Token unfrozen',
   deficit: 'Bridge backing missing', queued: 'Bridge transfer held', released: 'Held transfer released',
-  fuse: 'Bridge limit almost used', egress: 'Withdraw limit almost used', fees: 'Network fees rising', democracy: 'Old governance',
+  fuse: 'Bridge limit almost used', egress: 'Withdraw limit almost used', fees: 'Network fees rising',
+  oracle: 'Oracle price off the market', jitter: 'Oracle price jumping back and forth', democracy: 'Old governance',
 }
-// The four numeric floors, restated from the server's own schema defaults so the
+// The six numeric floors, restated from the server's own schema defaults so the
 // form shows the values an omitted parameter would get: how much bridged supply
 // may go unbacked before `deficit` fires, how spent a rate limit has to be
 // before `fuse` does, and how full the chain-wide withdraw limit before `egress`
-// warns (a full one, at 99%, always alerts as well), and the fee multiplier at
-// which `fees` does.
+// warns (a full one, at 99%, always alerts as well), the fee multiplier at
+// which `fees` does, how far an oracle price may be from its usual distance to the
+// market, and how much back and forth a feed may show in three hours.
 export const SAFETY_DEFICIT_DEFAULT_USD = 100
 export const SAFETY_FUSE_DEFAULT_PCT = 90
 export const SAFETY_EGRESS_DEFAULT_PCT = 90
 export const SAFETY_FEE_DEFAULT_MULTIPLIER = 0.1
 export const SAFETY_FEE_MIN_MULTIPLIER = 0.01
 export const SAFETY_FEE_MAX_MULTIPLIER = 320
+/** Each asset's own usual range applies as well, so these are also the smallest values. */
+export const SAFETY_ORACLE_DEFAULT_PCT = 0.3
+export const SAFETY_JITTER_DEFAULT_PCT = 0.5
 
 // The floor the two value-floor kinds (large trade, large transfer) share. Below
 // $100 a "large trade" is every trade: the row lane shares one window query per
@@ -391,6 +397,8 @@ function normalizeParams(kind: NotificationKind, params: Record<string, unknown>
         fusePct: Number(p.fusePct ?? SAFETY_FUSE_DEFAULT_PCT),
         egressPct: Number(p.egressPct ?? SAFETY_EGRESS_DEFAULT_PCT),
         feeMultiplier: Number(p.feeMultiplier ?? SAFETY_FEE_DEFAULT_MULTIPLIER),
+        oraclePct: Number(p.oraclePct ?? SAFETY_ORACLE_DEFAULT_PCT),
+        jitterPct: Number(p.jitterPct ?? SAFETY_JITTER_DEFAULT_PCT),
       }
     default:
       return p

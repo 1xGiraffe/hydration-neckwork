@@ -342,7 +342,7 @@ describe('Wormhole section', () => {
     const html = render('wormhole', buildSecurityWormhole())
     // The subscribe button lives beside the page title on every /security view…
     expect(html).toContain('sec-page-title-row')
-    expect(html).toContain('Alert me on every circuit breaker, pause, freeze, lockdown, and Wormhole backing or rate-limit event')
+    expect(html).toContain('Alert me on every circuit breaker, pause, freeze, lockdown, Wormhole backing or rate-limit event, and oracle price off the market')
     expect((html.match(/Get notified/g) ?? []).length).toBe(1)
     // …and the section body carries none of its own.
     expect(html.split('sec-page-title-row')[1]).not.toContain('sec-title-row')

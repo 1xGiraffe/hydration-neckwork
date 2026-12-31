@@ -9,6 +9,7 @@ import type { SecuritySection } from '../router'
 import { AddrPill, Usd, Ago, AssetAmount, AssetChip, ChartSkeleton, Crumbs, Dash, EmptyRow, F, LoadError, MomentLink, TableSkeleton } from '../components/ui'
 import { DashboardSectionTitle as SecTitle } from '../components/DashboardPrimitives'
 import { NotifyButton } from '../components/NotifyButton'
+import { OracleWatchPanel } from '../components/OracleWatchPanel'
 import { FuseGrid, LoadMeter, YearBars } from '../components/SecurityPanels'
 import { WormholeFuseStrip, WormholeSection } from '../components/WormholeSection'
 import { WithdrawLimitBreakdown } from '../components/WithdrawLimitBreakdown'
@@ -168,6 +169,8 @@ function Overview({ d, now, nominalSec }: { d: SecurityDashboard; now: number; n
       </>} />
 
       <WormholeFuseStrip now={now} />
+
+      <OracleWatchPanel now={now} />
 
       <SecTitle title="Other checks" />
       <div className="hdx-cards sec-ov">
@@ -1146,7 +1149,7 @@ export function Security({ section }: { section: SecuritySection | null }) {
           {/* The one place to subscribe: a single Security rule covers every
               safety action and every Wormhole backing or rate-limit event. */}
           <NotifyButton rule={{ kind: 'safety', params: {}, name: 'Security' }} label="Get notified"
-            title="Alert me on every circuit breaker, pause, freeze, lockdown, and Wormhole backing or rate-limit event" />
+            title="Alert me on every circuit breaker, pause, freeze, lockdown, Wormhole backing or rate-limit event, and oracle price off the market" />
         </div>
       </div>
       {isError

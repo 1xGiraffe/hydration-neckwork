@@ -19,7 +19,7 @@ import {
   HEALTH_FACTOR_MAX, HEALTH_FACTOR_MIN, HEALTH_FACTOR_PRESETS, KIND_LABELS, LARGE_VALUE_MIN_USD,
   NOTIFICATION_KINDS, PRICE_STEP_PCTS, priceAtStep, priceStepLabel, readTarget, REFERENDUM_PHASES,
   ruleSubject, ruleTagTarget,
-  TC_MOTION_PHASES, SAFETY_DEFICIT_DEFAULT_USD, SAFETY_FUSE_DEFAULT_PCT, SAFETY_EGRESS_DEFAULT_PCT, SAFETY_FEE_DEFAULT_MULTIPLIER, clearInboxConfirmBody,
+  TC_MOTION_PHASES, SAFETY_DEFICIT_DEFAULT_USD, SAFETY_FUSE_DEFAULT_PCT, SAFETY_EGRESS_DEFAULT_PCT, SAFETY_FEE_DEFAULT_MULTIPLIER, SAFETY_ORACLE_DEFAULT_PCT, SAFETY_JITTER_DEFAULT_PCT, clearInboxConfirmBody,
   SAFETY_KINDS, sameRuleParams, suggestPriceDirection, USD_FLOOR_PRESETS, subscribedLabel } from '../src/notificationKinds'
 import {
   MOCK_NOTIFICATION_CHANNELS, MOCK_NOTIFICATION_INBOX, MOCK_NOTIFICATION_RULES,
@@ -293,7 +293,7 @@ describe('per-surface subscribe affordances', () => {
     expect(html).toContain('Latest safety action')
     expect(html).toContain('Get notified')
     // One kind, so the promise names the bridge as well as the pallets.
-    expect(html).toContain('Alert me on every circuit breaker, pause, freeze, lockdown, and Wormhole backing or rate-limit event')
+    expect(html).toContain('Alert me on every circuit breaker, pause, freeze, lockdown, Wormhole backing or rate-limit event, and oracle price off the market')
   })
 
   // Subscribing to security lives in exactly two places: the Security page head
@@ -313,7 +313,7 @@ describe('per-surface subscribe affordances', () => {
     // defaults filled in, which is the only form it is ever read back in.
     const stored: NotificationRule = {
       id: 'rule-security', kind: 'safety', kindLabel: 'Security', name: 'Security', summary: '',
-      params: { deficitUsd: SAFETY_DEFICIT_DEFAULT_USD, fusePct: SAFETY_FUSE_DEFAULT_PCT, egressPct: SAFETY_EGRESS_DEFAULT_PCT, feeMultiplier: SAFETY_FEE_DEFAULT_MULTIPLIER },
+      params: { deficitUsd: SAFETY_DEFICIT_DEFAULT_USD, fusePct: SAFETY_FUSE_DEFAULT_PCT, egressPct: SAFETY_EGRESS_DEFAULT_PCT, feeMultiplier: SAFETY_FEE_DEFAULT_MULTIPLIER, oraclePct: SAFETY_ORACLE_DEFAULT_PCT, jitterPct: SAFETY_JITTER_DEFAULT_PCT },
       channels: [], muted: false, cooldownS: 0,
     }
     expect(findEquivalentRule([stored], security[0])?.id).toBe('rule-security')
@@ -699,6 +699,8 @@ describe('buildRuleParams — security', () => {
       .toEqual({ ok: true, params: { kinds: ['egress'], egressPct: 75 } })
     expect(buildRuleParams('safety', { egressPct: '75', feeMultiplier: '1.5' }, { ...sets, safetyKinds: ['fees'] }))
       .toEqual({ ok: true, params: { kinds: ['fees'], feeMultiplier: 1.5 } })
+    expect(buildRuleParams('safety', { feeMultiplier: '1.5', oraclePct: '2', jitterPct: '1' }, { ...sets, safetyKinds: ['oracle', 'jitter'] }))
+      .toEqual({ ok: true, params: { kinds: ['oracle', 'jitter'], oraclePct: 2, jitterPct: 1 } })
   })
 
   it('refuses a negative floor and a percentage that is not one', () => {
@@ -708,6 +710,8 @@ describe('buildRuleParams — security', () => {
     expect(buildRuleParams('safety', { egressPct: '101' }, sets).ok).toBe(false)
     expect(buildRuleParams('safety', { feeMultiplier: '0.001' }, sets).ok).toBe(false)
     expect(buildRuleParams('safety', { feeMultiplier: '321' }, sets).ok).toBe(false)
+    expect(buildRuleParams('safety', { oraclePct: '0.1' }, sets).ok).toBe(false)
+    expect(buildRuleParams('safety', { jitterPct: '101' }, sets).ok).toBe(false)
   })
 
   // The server fills both numbers in from its schema defaults, so a stored rule
@@ -719,6 +723,8 @@ describe('buildRuleParams — security', () => {
     expect(sameRuleParams('safety', {}, { egressPct: 80 })).toBe(false)
     expect(sameRuleParams('safety', {}, { feeMultiplier: SAFETY_FEE_DEFAULT_MULTIPLIER })).toBe(true)
     expect(sameRuleParams('safety', {}, { feeMultiplier: 1.5 })).toBe(false)
+    expect(sameRuleParams('safety', {}, { oraclePct: SAFETY_ORACLE_DEFAULT_PCT, jitterPct: SAFETY_JITTER_DEFAULT_PCT })).toBe(true)
+    expect(sameRuleParams('safety', {}, { oraclePct: 2 })).toBe(false)
     expect(sameRuleParams('safety', {}, { deficitUsd: SAFETY_DEFICIT_DEFAULT_USD })).toBe(true)
     expect(sameRuleParams('safety', {}, { deficitUsd: 2500 })).toBe(false)
     expect(sameRuleParams('safety', {}, { fusePct: 50 })).toBe(false)
@@ -741,9 +747,11 @@ describe('buildRuleParams — security', () => {
     expect(dialog).toContain('Withdraw limit used (%)')
     expect(dialog).toContain("safetyKinds.includes('fees')")
     expect(dialog).toContain('Network fee multiplier above')
+    expect(dialog).toContain("safetyKinds.includes('oracle')")
+    expect(dialog).toContain("safetyKinds.includes('jitter')")
     expect(SAFETY_KINDS).toEqual([
       'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'democracy',
+      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'democracy',
     ])
   })
 })
