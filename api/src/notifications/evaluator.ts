@@ -13,6 +13,7 @@ import {
   type ActivityScope, type SettleBudget,
 } from '../services/explorerService.ts'
 import { readFeeMultiplier } from '../services/feeMultiplier.ts'
+import { currentOracleWatch, type OracleDeviationRow, type OracleJitterRow } from '../services/oracleWatch.ts'
 import { CAP_CHANGE_TOPICS, capChangesInWindow, capIsFull, moneyMarketCapStates, tokenAmount, type CapChange, type ReserveCapState } from '../services/moneyMarketCaps.ts'
 import { getSecurityDashboard, securityTimelineThrough, TIMELINE_EVENTS, TIMELINE_LOG_TOPICS, type SafetyEvent } from '../services/securityService.ts'
 import { isGenericReferendumTitle, referendumTitleFor } from '../services/referendumTitleService.ts'
@@ -382,6 +383,8 @@ export type MatchPayload =
       level?: 'warn' | 'full'; used?: number
       /** Fees only: the network fee multiplier. */
       multiplier?: number }
+  | { lane: 'oracle-state'; event: 'oracle'; row: OracleDeviationRow }
+  | { lane: 'oracle-state'; event: 'jitter'; row: OracleJitterRow; hours: number }
   | ForumMatchPayload
   | GovMatchPayload
 
@@ -659,6 +662,8 @@ export function activityReferencesAsset(row: ActivityRow, assetId: number): bool
 //                      |                                     |   global withdraw meter
 //   fees               | never (a level, not an action)      | yes, from the finalized
 //                      |                                     |   head's fee multiplier
+//   oracle, jitter     | never (levels, not actions)         | yes, from the oracle watch's
+//                      |                                     |   episodes
 //   democracy          | yes (old-governance events)         | never
 //
 // The two pause halves are what makes this delicate: the snapshot carries BOTH
@@ -676,8 +681,8 @@ export const SAFETY_ROW_LANE_KINDS: readonly SafetyKind[] = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze', 'queued', 'democracy',
 ]
 /** The events the bridge snapshot delivers; `queued` and the pause pair are split by SIDE, not by kind. */
-export const SAFETY_SNAPSHOT_KINDS = ['deficit', 'queued', 'released', 'fuse', 'pause', 'unpause', 'egress', 'fees'] as const
-export type SafetyStateEvent = typeof SAFETY_SNAPSHOT_KINDS[number]
+export const SAFETY_SNAPSHOT_KINDS = ['deficit', 'queued', 'released', 'fuse', 'pause', 'unpause', 'egress', 'fees', 'oracle', 'jitter'] as const
+export type SafetyStateEvent = Exclude<typeof SAFETY_SNAPSHOT_KINDS[number], 'oracle' | 'jitter'>
 /** Hydration-centric fuse legs: `in` is the entry limiter, `out` the release leg of an exit. */
 export type FuseDirection = 'in' | 'out'
 
@@ -1150,6 +1155,34 @@ const PHASE_LABEL: Record<ReferendumPhase, string> = {
   executed: 'executed', rejected: 'rejected', cancelled: 'cancelled', 'timed-out': 'timed out', killed: 'killed',
 }
 
+/** A price to five digits: an oracle and the market often part in the fourth. */
+const oracleUsd = (v: number): string => `$${v.toLocaleString('en-US', { maximumSignificantDigits: 5 })}`
+const signedPct = (v: number): string => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)}%`
+
+function renderOracleDeviation(row: OracleDeviationRow): RenderInput {
+  const off = row.deviationPct
+  return {
+    title: [textPart(`${row.name} oracle price ${Math.abs(off).toFixed(2)}% ${off < 0 ? 'below' : 'above'} the market`)],
+    body: [
+      [textPart(`Oracle ${oracleUsd(row.oraclePrice)}, market ${oracleUsd(row.marketPrice)}.${row.base ? ` ${row.base.symbol}'s own difference is not counted.` : ''}`)],
+      [textPart(`Usually ${signedPct(row.usualPct ?? 0)}, give or take ${(row.bandPct ?? 0).toFixed(2)}%.`)],
+    ],
+    path: '/oracles',
+  }
+}
+
+function renderOracleJitter(row: OracleJitterRow, hours: number): RenderInput {
+  const m = row.episode?.peak ?? row.now
+  return {
+    title: [textPart(`${row.label} oracle price is jumping back and forth`)],
+    body: [
+      [textPart(`It moved ${m.pathPct.toFixed(2)}% in ${hours} hours and turned ${m.turns} times, but ended only ${Math.abs(m.netPct).toFixed(2)}% away.`)],
+      [textPart('Pools that follow this price can lose value to traders while it lasts.')],
+    ],
+    path: `/oracle/${row.feedId.split(':').map(encodeURIComponent).join(':')}`,
+  }
+}
+
 // When a rate-limited transfer can be let out. Anyone may call the release once
 // the window has opened, which is the actionable part of the message.
 export function wormholeReleaseText(releasableAt: string | null, nowMs = Date.now()): string {
@@ -1289,6 +1322,7 @@ export function renderMatch(match: RuleMatch, _rule: NotificationRule, viewerTag
       // An intent-backed start opens the order page; a schedule its schedule page.
       return { title, body: [plan, size], path: row.intentId ? `/intent/${row.intentId}` : `/dca/${row.id}` }
     }
+    case 'oracle-state': return p.event === 'oracle' ? renderOracleDeviation(p.row) : renderOracleJitter(p.row, p.hours)
     case 'safety-state': {
       if (p.event === 'egress') {
         // The one event here that is not the bridge: Hydration's own chain-wide
@@ -3725,16 +3759,19 @@ const seenOriginQueued = new Set<string>()
 const STATE_KEY_SEP = '\n'
 const wantsSafetyEvent = (params: RuleParams['safety'], event: SafetyKind): boolean =>
   !params.kinds?.length || params.kinds.includes(event)
+const ORACLE_EVENTS = ['oracle', 'jitter'] as const
 
 /**
  * The current-state half of the security kind. The bridge's part reads the
  * Wormhole monitor's in-memory snapshot — never the chain, never the activity
  * feed — and states exactly the verdict `/security/wormhole` shows; the network
- * fee multiplier is one small read of the finalized head.
+ * fee multiplier is one small read of the finalized head, and the oracle events
+ * are the oracle watch's episodes (services/oracleWatch.ts).
  *
  * Nothing here is anchored on a block window: a backing deficit, an origin
- * rate-limiter queue, an origin manager's pause flag, a fuse's utilization and
- * the fee multiplier are all CURRENT STATE, which is the sanctioned exception to window anchoring.
+ * rate-limiter queue, an origin manager's pause flag, a fuse's utilization, the fee
+ * multiplier and an oracle price's distance from the market are all CURRENT STATE,
+ * which is the sanctioned exception to window anchoring.
  * Persisted arm state per rule bounds how often each can refire, and the queue
  * events carry a deterministic identity that the inbox-seeded recent-id set
  * collapses across restarts.
@@ -3755,7 +3792,9 @@ async function safetySnapshotMatches(): Promise<RuleMatch[]> {
   const egress = rules.some(r => wantsSafetyEvent(r.params as RuleParams['safety'], 'egress')) ? await egressReading() : null
   // Likewise the fee multiplier: an unanswered read is null, never the floor.
   const multiplier = rules.some(r => wantsSafetyEvent(r.params as RuleParams['safety'], 'fees')) ? await readFeeMultiplier() : null
-  if (!state && !egress && multiplier == null) return []
+  // The oracle watch keeps its own episodes, minute by minute; null until it has replayed its history.
+  const oracles = rules.some(r => ORACLE_EVENTS.some(e => wantsSafetyEvent(r.params as RuleParams['safety'], e))) ? await currentOracleWatch() : null
+  if (!state && !egress && multiplier == null && !oracles) return []
 
   const matches: RuleMatch[] = []
   // What the snapshot holds right now, read once: every rule judges the same set.
@@ -3801,6 +3840,39 @@ async function safetySnapshotMatches(): Promise<RuleMatch[]> {
         matches.push(stateMatch(rule, `fees:${fire.epoch}`, {
           lane: 'safety-state', event: 'fees', symbol: 'HDX', chainName: 'Hydration', multiplier: fire.value,
         }))
+      }
+    }
+
+    if (oracles && wantsSafetyEvent(params, 'oracle')) {
+      // An open episode reads as the furthest it got and a closed one as 0, so each
+      // crossing is one alert however the price moves before it calms down. The two
+      // sides are watched apart: a swing from one to the other is a second crossing.
+      const { fired, next: armed } = evaluateThreshold(
+        oracles.deviations.flatMap(row => (row.usualPct == null ? [] : (['above', 'below'] as const).map(side => ({
+          ruleId: ['oracle', side, row.id].join(STATE_KEY_SEP), direction: 'above' as const, threshold: params.oraclePct,
+          value: row.episode?.side === side ? row.episode.peakDistancePct : 0,
+        })))),
+        prev,
+      )
+      for (const [key, arm] of armed) { next.set(key, arm); changed = true }
+      for (const fire of fired) {
+        const [, side, id] = fire.ruleId.split(STATE_KEY_SEP)
+        const row = oracles.deviations.find(r => r.id === id)
+        if (row) matches.push(stateMatch(rule, `oracle:${side}:${id}:${fire.epoch}`, { lane: 'oracle-state', event: 'oracle', row }))
+      }
+    }
+    if (oracles && wantsSafetyEvent(params, 'jitter')) {
+      const { fired, next: armed } = evaluateThreshold(
+        oracles.jitter.map(row => ({
+          ruleId: ['jitter', row.feedId].join(STATE_KEY_SEP), direction: 'above' as const, threshold: params.jitterPct, value: row.episode?.peakPct ?? 0,
+        })),
+        prev,
+      )
+      for (const [key, arm] of armed) { next.set(key, arm); changed = true }
+      for (const fire of fired) {
+        const feedId = fire.ruleId.slice(fire.ruleId.indexOf(STATE_KEY_SEP) + 1)
+        const row = oracles.jitter.find(r => r.feedId === feedId)
+        if (row) matches.push(stateMatch(rule, `jitter:${feedId}:${fire.epoch}`, { lane: 'oracle-state', event: 'jitter', row, hours: oracles.rules.jitterHours }))
       }
     }
 

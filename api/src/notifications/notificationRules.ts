@@ -1,11 +1,13 @@
 import { z } from 'zod'
+import { DEVIATION_RULES, JITTER_RULES } from '../services/oracleBands.ts'
 import { compactUsd } from './render.ts'
 
 // The notification rule registry: one zod schema and one human summary per
 // rule kind. Deliberately dependency-free — the evaluator, the routes, the
 // renderer and (mirrored) the explorer UI all describe a rule from the same
-// definition, so a kind's parameter set exists in exactly one place. `render.ts`
-// is the only import: it is a pure leaf, and a
+// definition, so a kind's parameter set exists in exactly one place. `oracleBands.ts`
+// (whose own floors the oracle parameters start from) and `render.ts` are the only
+// imports: both are pure leaves, and a
 // threshold in a summary has to round exactly the way the message and the page
 // round it, so the rough scale is never restated here (a local rounder summarised a $1,500 floor as "$2k",
 // telling an owner a threshold they never set).
@@ -52,6 +54,8 @@ export const TC_MOTION_PHASES = ['proposed', 'voted', 'approved', 'disapproved',
 //   * the level of Hydration's chain-wide global withdraw limit (`egress`),
 //     read off the security dashboard — a level, so no indexed row carries it;
 //   * the network fee multiplier (`fees`) climbing off its floor, a level too;
+//   * an oracle price leaving its usual distance from the market (`oracle`) and a
+//     feed that is meant to be calm moving back and forth (`jitter`);
 //   * old governance (`democracy`): every step of a pre-OpenGov Democracy
 //     proposal or referendum, the path an exploit through governance would take.
 //
@@ -60,7 +64,7 @@ export const TC_MOTION_PHASES = ['proposed', 'voted', 'approved', 'disapproved',
 // arrive twice. A rule may narrow to any subset.
 export const SAFETY_KINDS = [
   'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'democracy',
+  'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'democracy',
 ] as const
 export type SafetyKind = typeof SAFETY_KINDS[number]
 
@@ -220,7 +224,7 @@ export const tcMotionParams = z.object({
 // An absent `kinds` means every event: the point of the kind is "tell me when
 // something is wrong with the protocol", and narrowing is the exception.
 //
-// The four floors belong to the four LEVEL events. All defaults are explicit
+// The six floors belong to the six LEVEL events. All defaults are explicit
 // rather than optional (the large-trade `dcaStart` precedent) so one rule has
 // one canonical parameter set: a bell posting `params: {}` and a stored rule
 // carrying the defaults have to be the same subscription, or pressing the bell
@@ -239,6 +243,14 @@ export const safetyParams = z.object({
    * to the runtime's cap of 320. At 0.1 a swap costs about half as much again as usual.
    */
   feeMultiplier: z.number().min(0.01).max(320).default(0.1),
+  /**
+   * How far, in percentage points, an oracle price must be from its usual distance to the
+   * market. Each asset has its own range, which it has to leave in any case
+   * (services/oracleBands.ts), so this only raises the bar for the narrow ones.
+   */
+  oraclePct: z.number().min(DEVIATION_RULES.minBandPct).max(100).default(DEVIATION_RULES.minBandPct),
+  /** Back-and-forth movement of a calm feed, in percent, within JITTER_RULES' window. */
+  jitterPct: z.number().min(JITTER_RULES.minPct).max(100).default(JITTER_RULES.minPct),
 }).strict()
 
 export const extrinsicParams = z.object({
@@ -404,7 +416,8 @@ const SAFETY_WORDS: Record<string, string> = {
   limit: 'limit changed or withdrawals locked', pause: 'paused', unpause: 'resumed',
   lockdown: 'deposits locked', 'lockdown-lifted': 'deposits reopened', freeze: 'token frozen', unfreeze: 'token unfrozen',
   deficit: 'bridge backing missing', queued: 'bridge transfer held', released: 'held transfer released',
-  fuse: 'bridge limit almost used', egress: 'withdraw limit almost used', fees: 'network fees rising', democracy: 'old governance',
+  fuse: 'bridge limit almost used', egress: 'withdraw limit almost used', fees: 'network fees rising',
+  oracle: 'oracle price off the market', jitter: 'oracle price jumping back and forth', democracy: 'old governance',
 }
 const phaseWords = (phases: readonly string[] | undefined): string => phases?.length ? phases.map(p => PHASE_WORDS[p] ?? p).join(', ') : 'any step'
 const marketLabel = (key: string, labelOf?: MarketLabelLookup): string => labelOf?.(key) ?? key
@@ -478,7 +491,7 @@ export function describeRule(
       // never chose would bury what it actually watches.
       const floors: Record<string, string> = {
         deficit: ` (${compactUsd(p.deficitUsd)} or more)`, fuse: ` (${p.fusePct}% or more)`, egress: ` (${p.egressPct}% or more)`,
-        fees: ` (×${p.feeMultiplier} or more)`,
+        fees: ` (×${p.feeMultiplier} or more)`, oracle: ` (${p.oraclePct}% or more from its usual distance)`, jitter: ` (${p.jitterPct}% or more)`,
       }
       return `Security: ${p.kinds?.length ? p.kinds.map(k => `${SAFETY_WORDS[k] ?? k}${floors[k] ?? ''}`).join(', ') : 'everything'}`
     }

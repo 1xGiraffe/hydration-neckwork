@@ -97,6 +97,7 @@ import { initPositionsPresence } from './services/positionsPresence.ts'
 import { initPoolService } from './services/poolService.ts'
 import { initVolumeHistory } from './services/volumeHistory.ts'
 import { initOracleService } from './services/oracleService.ts'
+import { initOracleWatch } from './services/oracleWatch.ts'
 import { initSecurityService } from './services/securityService.ts'
 import { initWithdrawLimitBreakdown } from './services/withdrawLimitBreakdown.ts'
 import { initErc20WalletService } from './services/erc20WalletService.ts'
@@ -389,6 +390,7 @@ async function start() {
     // Must precede startBackgroundRefresh(): the oracle-state task reads the peg
     // sources and the feed ledger from ClickHouse before it reads the chain.
     initOracleService(client)
+    initOracleWatch(client)
     initSecurityService(client)
     initWithdrawLimitBreakdown(client)
     initLiveHeadService(client)

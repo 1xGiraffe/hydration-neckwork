@@ -9,6 +9,8 @@ const { getOraclesOverview, getOracleFeed, getOracleFeedUpdates } = vi.hoisted((
   getOracleFeed: vi.fn(),
   getOracleFeedUpdates: vi.fn(),
 }))
+const currentOracleWatch = vi.hoisted(() => vi.fn())
+vi.mock('../src/services/oracleWatch.ts', () => ({ currentOracleWatch }))
 vi.mock('../src/services/oracleService.ts', async () => {
   const decode = await vi.importActual<typeof import('../src/services/oracleService.ts')>('../src/services/oracleService.ts')
   return { getOraclesOverview, getOracleFeed, getOracleFeedUpdates, FEED_RANGES: decode.FEED_RANGES, parseFeedParam: decode.parseFeedParam }
@@ -34,6 +36,14 @@ describe('/explorer/oracles', () => {
     const res = await inject('/explorer/oracles')
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({ markets: [], feeds: [] })
+  })
+})
+
+describe('/explorer/oracles/watch', () => {
+  it('answers the watch, and null while it is not ready', async () => {
+    currentOracleWatch.mockResolvedValueOnce(null).mockResolvedValueOnce({ block: 7 })
+    expect((await inject('/explorer/oracles/watch')).json()).toEqual({ watch: null })
+    expect((await inject('/explorer/oracles/watch')).json()).toEqual({ watch: { block: 7 } })
   })
 })
 

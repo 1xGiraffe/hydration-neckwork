@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
+import { currentOracleWatch } from '../services/oracleWatch.ts'
 import { FEED_RANGES, getOracleFeed, getOracleFeedUpdates, getOraclesOverview, parseFeedParam } from '../services/oracleService.ts'
 
 // The oracle surface (services/oracleService.ts states what each figure is and
@@ -26,6 +27,11 @@ export async function oracleRoutes(fastify: FastifyInstance) {
   // an oracle, every delivery feed with its cadence and status, the EMA oracle
   // per source, and the source-change timeline.
   fastify.get('/explorer/oracles', async () => getOraclesOverview())
+
+  // Each reserve's distance from the market against its own usual range, the feeds moving
+  // back and forth, and the crossings of the last week (services/oracleWatch.ts). `watch`
+  // is null while the history behind the ranges is still being replayed after a start.
+  fastify.get('/explorer/oracles/watch', async () => ({ watch: await currentOracleWatch() }))
 
   // One feed — `dia:<contract>:<KEY>`, `ema:<source>:<a>-<b>`, or an EVM address
   // (a push feed, or an adapter: a DIA adapter answers with its key's feed) — or,

@@ -31,6 +31,12 @@ const feeReads: number[] = []
 vi.mock('../src/services/feeMultiplier.ts', () => ({
   readFeeMultiplier: async () => { feeReads.push(1); return feeMultiplier },
 }))
+// The oracle watch's view; null while it is still replaying its history.
+let oracles: OracleWatchView | null = null
+const oracleReads: number[] = []
+vi.mock('../src/services/oracleWatch.ts', () => ({
+  currentOracleWatch: async () => { oracleReads.push(1); return oracles },
+}))
 // Counted, not stubbed out: the price lane's read is how a test sees whether the
 // VALUE half of the snapshot lane ran on a given tick.
 const priceReads: number[] = []
@@ -51,6 +57,7 @@ import { resetDeliveryStateForTests } from '../src/notifications/delivery.ts'
 import { KIND_LABELS, NOTIFICATION_KINDS, SAFETY_KINDS, describeRule, parseRuleParams, ruleParamSchemas } from '../src/notifications/notificationRules.ts'
 import { renderNotification } from '../src/notifications/render.ts'
 import type { SafetyEvent } from '../src/services/securityService.ts'
+import type { OracleDeviationRow, OracleJitterRow, OracleWatchView } from '../src/services/oracleWatch.ts'
 import type { WormholeAlertState } from '../src/services/wormholeNttService.ts'
 import { fakeClient, insertedRows, type FakeClient } from './helpers/userFakes.ts'
 
@@ -107,6 +114,8 @@ beforeEach(async () => {
   withdraw = null
   feeMultiplier = null
   feeReads.length = 0
+  oracles = null
+  oracleReads.length = 0
   tables = { raw_ingestion_state: [{ head: 1_000 }] }
   client = fakeClient(tables as unknown as Record<string, Record<string, unknown>[]>)
   initNotifications(client)
@@ -126,7 +135,7 @@ describe('the unified security kind', () => {
   it('keeps the event enumeration in the order the UI mirrors', () => {
     expect(SAFETY_KINDS).toEqual([
       'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'democracy',
+      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'democracy',
     ])
   })
 
@@ -142,19 +151,21 @@ describe('the unified security kind', () => {
 
   it('round-trips its parameters and defaults both floors', () => {
     const bare = parseRuleParams('safety', {})
-    expect(bare).toEqual({ ok: true, params: { deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1 } })
+    expect(bare).toEqual({ ok: true, params: { deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1, oraclePct: 0.3, jitterPct: 0.5 } })
     const narrowed = parseRuleParams('safety', { kinds: ['deficit', 'fuse'], deficitUsd: 5_000, fusePct: 50 })
-    expect(narrowed).toEqual({ ok: true, params: { kinds: ['deficit', 'fuse'], deficitUsd: 5_000, fusePct: 50, egressPct: 90, feeMultiplier: 0.1 } })
+    expect(narrowed).toEqual({ ok: true, params: { kinds: ['deficit', 'fuse'], deficitUsd: 5_000, fusePct: 50, egressPct: 90, feeMultiplier: 0.1, oraclePct: 0.3, jitterPct: 0.5 } })
     // A rule written before the bridge events existed keeps validating, and
     // simply gains the defaults.
     expect(parseRuleParams('safety', { kinds: ['freeze', 'unfreeze'] }))
-      .toEqual({ ok: true, params: { kinds: ['freeze', 'unfreeze'], deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1 } })
+      .toEqual({ ok: true, params: { kinds: ['freeze', 'unfreeze'], deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1, oraclePct: 0.3, jitterPct: 0.5 } })
     expect(parseRuleParams('safety', { kinds: ['nonsense'] }).ok).toBe(false)
     expect(parseRuleParams('safety', { unexpected: 1 }).ok).toBe(false)
     expect(parseRuleParams('safety', { fusePct: 101 }).ok).toBe(false)
     expect(parseRuleParams('safety', { egressPct: 101 }).ok).toBe(false)
     expect(parseRuleParams('safety', { feeMultiplier: 0.001 }).ok).toBe(false)
     expect(parseRuleParams('safety', { feeMultiplier: 321 }).ok).toBe(false)
+    expect(parseRuleParams('safety', { oraclePct: 0.29 }).ok).toBe(false)
+    expect(parseRuleParams('safety', { jitterPct: 0.4 }).ok).toBe(false)
   })
 
   // Two bells — the Security overview's and the Wormhole section's — post the
@@ -162,7 +173,7 @@ describe('the unified security kind', () => {
   // ONE subscription, or the second bell mints a rule beside the one it owns.
   it('treats a bare rule and its defaulted twin as one subscription', async () => {
     const bare = await createRule(OWNER, { kind: 'safety', params: {} })
-    const spelled = await createRule(OWNER, { kind: 'safety', params: { deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1 } })
+    const spelled = await createRule(OWNER, { kind: 'safety', params: { deficitUsd: 100, fusePct: 90, egressPct: 90, feeMultiplier: 0.1, oraclePct: 0.3, jitterPct: 0.5 } })
     expect(spelled.ruleId).toBe(bare.ruleId)
     expect(findEquivalentRule(OWNER, 'safety', {})?.ruleId).toBe(bare.ruleId)
   })
@@ -177,6 +188,8 @@ describe('the unified security kind', () => {
     expect(describeRule('safety', { kinds: ['egress'], egressPct: 80 }))
       .toBe('Security: withdraw limit almost used (80% or more)')
     expect(describeRule('safety', { kinds: ['fees'] })).toBe('Security: network fees rising (×0.1 or more)')
+    expect(describeRule('safety', { kinds: ['oracle', 'jitter'], oraclePct: 2 }))
+      .toBe('Security: oracle price off the market (2% or more from its usual distance), oracle price jumping back and forth (0.5% or more)')
   })
 })
 
@@ -966,6 +979,105 @@ describe('the network fee event', () => {
     await tickAt(0.001)
     await tickAt(50)
     expect(feeReads).toHaveLength(0)
+    expect(inbox()).toHaveLength(0)
+  })
+})
+
+describe('the oracle price events', () => {
+  const watch = (params: Record<string, unknown> = {}) => createRule(OWNER, { kind: 'safety', params })
+  const PRIME = { assetId: 43, symbol: 'PRIME', name: 'PRIME', decimals: 6, parachainId: null } as OracleDeviationRow['asset']
+  const row = (over: Partial<OracleDeviationRow> = {}): OracleDeviationRow => ({
+    id: 'core:43', market: 'core', asset: PRIME, name: 'PRIME', feedId: '0xfeed', oraclePrice: 1.0421, marketPrice: 1.0429,
+    totalPct: -0.08, deviationPct: -0.08, base: null, usualPct: -0.06, bandPct: 0.3, episode: null, ...over,
+  })
+  const out = (side: 'above' | 'below', peakDistancePct: number): OracleDeviationRow => {
+    const deviationPct = -0.06 + (side === 'above' ? 1 : -1) * peakDistancePct
+    return row({
+      oraclePrice: 1.0109, deviationPct, totalPct: deviationPct,
+      episode: { side, startedAt: '2026-08-22T09:00:00.000Z', peakPct: deviationPct, peakDistancePct },
+    })
+  }
+  const feed = (peakPct: number | null): OracleJitterRow => {
+    const now = { pathPct: 2.4, netPct: -0.1, jitterPct: 2.3, turns: 7 }
+    return { feedId: 'dia:0xabc:EURC/USD', label: 'EUR/USD', assets: [], now, episode: peakPct == null ? null : { startedAt: '2026-08-22T09:00:00.000Z', peakPct, peak: now } }
+  }
+  const view = (deviations: OracleDeviationRow[], jitter: OracleJitterRow[] = []): OracleWatchView => ({
+    asOf: '2026-08-22T09:00:00.000Z', block: 1, deviations, jitter, recent: [],
+    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 },
+  })
+  const tickAt = async (next: OracleWatchView | null) => { oracles = next; await snapshotTick() }
+
+  it('alerts once per crossing, however far the price moves before it calms down', async () => {
+    await watch()
+    await tickAt(view([row()]))
+    await tickAt(view([out('below', 3.01)]))
+    await tickAt(view([out('below', 8)]))
+    expect(inbox()).toHaveLength(1)
+    expect(inbox()[0].title).toBe('PRIME oracle price 3.07% below the market')
+    expect(inbox()[0].body).toBe('Oracle $1.0109, market $1.0429.\nUsually −0.06%, give or take 0.30%.')
+    expect(inbox()[0].url).toBe('/oracles')
+    await tickAt(view([row()]))                            // back in range: no message
+    expect(inbox()).toHaveLength(1)
+    await tickAt(view([out('below', 1)]))
+    expect(inbox()).toHaveLength(2)
+  })
+
+  it('reports both directions, a swing from one to the other as a second crossing', async () => {
+    await watch({ kinds: ['oracle'] })
+    await tickAt(view([row()]))
+    await tickAt(view([out('above', 1.06)]))
+    await tickAt(view([out('below', 1)]))
+    expect(inbox().map(r => r.title)).toEqual(['PRIME oracle price 1.00% above the market', 'PRIME oracle price 1.06% below the market'])
+  })
+
+  it('names the asset whose own difference was taken out', async () => {
+    await watch({ kinds: ['oracle'] })
+    await tickAt(view([row()]))
+    await tickAt(view([{ ...out('above', 1), base: { ...PRIME, symbol: 'DOT' } }]))
+    expect(inbox()[0].body).toContain("DOT's own difference is not counted.")
+  })
+
+  it('honours a higher threshold, reached later in the same episode', async () => {
+    await watch({ kinds: ['oracle'], oraclePct: 2 })
+    await tickAt(view([row()]))
+    await tickAt(view([out('above', 1)]))
+    expect(inbox()).toHaveLength(0)
+    await tickAt(view([out('above', 2.5)]))
+    expect(inbox()).toHaveLength(1)
+  })
+
+  it('only arms on what it sees first: a rule made during an episode, or an asset not judged yet', async () => {
+    await watch({ kinds: ['oracle'] })
+    await tickAt(view([row({ usualPct: null, bandPct: null })]))
+    await tickAt(view([out('below', 3)]))
+    await tickAt(view([out('below', 4)]))
+    expect(inbox()).toHaveLength(0)
+  })
+
+  it('treats a watch that is still replaying as no news', async () => {
+    await watch({ kinds: ['oracle', 'jitter'] })
+    await tickAt(view([row()], [feed(null)]))
+    await tickAt(view([out('below', 3)], [feed(2.3)]))
+    await tickAt(null)
+    await tickAt(view([out('below', 3)], [feed(2.3)]))
+    expect(inbox()).toHaveLength(2)
+  })
+
+  it('alerts once on a feed that jumps back and forth, and links to it', async () => {
+    await watch({ kinds: ['jitter'] })
+    await tickAt(view([out('below', 3)], [feed(null)]))
+    await tickAt(view([out('below', 3)], [feed(0.6)]))
+    await tickAt(view([out('below', 3)], [feed(2.3)]))
+    expect(inbox()).toHaveLength(1)
+    expect(inbox()[0].title).toBe('EUR/USD oracle price is jumping back and forth')
+    expect(inbox()[0].body).toBe('It moved 2.40% in 3 hours and turned 7 times, but ended only 0.10% away.\nPools that follow this price can lose value to traders while it lasts.')
+    expect(inbox()[0].url).toBe('/oracle/dia:0xabc:EURC%2FUSD')
+  })
+
+  it('is not read for a rule that did not ask for it', async () => {
+    await watch({ kinds: ['deficit'] })
+    await tickAt(view([out('below', 3)]))
+    expect(oracleReads).toHaveLength(0)
     expect(inbox()).toHaveLength(0)
   })
 })
