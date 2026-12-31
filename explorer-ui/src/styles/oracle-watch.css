@@ -1,0 +1,23 @@
+/* Oracle prices against the market: one track per asset, its usual range the shaded
+   middle half, the price of this moment the mark on it. */
+.ow-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.ow-tile { border: 1px solid var(--separator); border-radius: 12px; background: var(--panel); padding: 10px 12px; min-width: 0; }
+.ow-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; color: var(--text-high); }
+.ow-top b { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.ow-pct { font-family: 'GeistMono', ui-monospace, monospace; font-weight: 600; white-space: nowrap; }
+.ow-track { position: relative; height: 8px; margin: 9px 0 8px; border-radius: 9999px; background: var(--separator); }
+.ow-band { position: absolute; inset: 0 25%; border-radius: 9999px; background: color-mix(in srgb, var(--green) 45%, transparent); }
+.ow-now { position: absolute; top: -3px; bottom: -3px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--text-high); transition: left 600ms var(--ease-out-soft); }
+.ow-usual { font-size: 11.5px; line-height: 1.4; color: var(--text-low); }
+.ow-basis { font-size: 11.5px; line-height: 1.4; color: var(--text-low); }
+.ow-tile.is-out { border-color: var(--red); }
+.ow-tile.is-out .ow-pct, .ow-tile.is-out .ow-usual, .ow-line.is-out { color: var(--red-text); }
+.ow-tile.is-out .ow-now { background: var(--red); }
+.ow-line { margin: 14px 0 0; font-size: 13px; color: var(--text-medium); }
+.ow-line:first-child { margin-top: 0; }
+.ow-line + .ow-line { margin-top: 6px; }
+.ow-recent { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--separator); font-size: 13px; }
+.ow-recent li { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; border-bottom: 1px solid var(--separator); }
+.ow-when { min-width: 92px; color: var(--text-low); }
+@media (max-width: 480px) { .ow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .ow-tile { padding: 9px 10px; } }
+@media (prefers-reduced-motion: reduce) { .ow-now { transition: none; } }

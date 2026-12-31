@@ -45,6 +45,7 @@ const SHEETS: Record<string, { importer: string; owners: string[] }> = {
 }
 
 const SHARED_SHEETS: Record<string, string[]> = {
+  'styles/oracle-watch.css': ['pages/Oracles.tsx', 'pages/Security.tsx'],
   'styles/portfolio.css': ['pages/Account.tsx', 'pages/TagDetail.tsx'],
   'styles/post-thread.css': ['pages/Forum.tsx', 'pages/Referendum.tsx'],
   'styles/gov-lists.css': ['pages/Discussions.tsx', 'pages/Governance.tsx', 'pages/GovernanceMe.tsx'],

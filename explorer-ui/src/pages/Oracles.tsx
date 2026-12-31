@@ -10,6 +10,8 @@ import { ageNow, isUsdPair, KIND_LABEL, sourceHref } from '../components/oracleF
 import { useOraclesOverview, type EmaSourceRow, type OracleChange, type OracleFeedRow, type OraclesOverview } from '../api/oracles'
 import { fmtDuration } from '../utils/dca'
 import { sourceText, splitFeeds } from './oraclesModel'
+import { OracleRanges } from '../components/OracleRanges'
+import '../styles/oracle-watch.css'
 
 // /oracles — which prices Hydration takes from outside or from its own oracles,
 // who delivers them, whether they are fresh, and whether they agree with the
@@ -299,6 +301,8 @@ export function Oracles() {
             s={dev ? `oracle and market price, ${d.markets.find(m => m.key === dev.market) ? MARKET_LABEL(dev.market, d.markets.find(m => m.key === dev.market)!.label) : dev.market} market` : 'no asset has both prices'} />
         </> : [0, 1, 2, 3].map(i => <div key={i} className="hdx-card"><ChartSkeleton h={56} /></div>)}
       </div>
+
+      <OracleRanges />
 
       {!d ? <><div style={{ height: 24 }} /><div className="panel"><table className="tbl"><tbody><TableSkeleton cols={6} rows={10} /></tbody></table></div></> : <>
         <MarketsSection d={d} now={now} />

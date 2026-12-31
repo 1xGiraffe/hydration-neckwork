@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Security } from '../src/pages/Security'
 import { OracleWatchPanel } from '../src/components/OracleWatchPanel'
-import { shownDeviations, trackPosition } from '../src/components/oracleFormat'
+import { notableDeviations, rangeUsedPct, signedPct, trackPosition } from '../src/components/oracleFormat'
+import { OracleRanges } from '../src/components/OracleRanges'
 import type { OracleDeviationRow, OracleWatch } from '../src/api/oracles'
 import { fmtBlocks, fmtDuration, fmtPct, loadColor } from '../src/utils/security'
 import { parseRoute, paths, SECURITY_SECTIONS } from '../src/router'
@@ -480,17 +481,18 @@ describe('oracle prices on the overview', () => {
   const PRIME = { assetId: 43, symbol: 'PRIME', name: 'PRIME', decimals: 6, parachainId: null }
   const row = (over: Partial<OracleDeviationRow>): OracleDeviationRow => ({
     id: 'core:43', market: 'core', asset: PRIME, name: 'PRIME', feedId: null, oraclePrice: 1, marketPrice: 1,
-    totalPct: 0, deviationPct: 0, base: null, usualPct: 0, bandPct: 0.3, episode: null, ...over,
+    totalPct: 0, deviationPct: 0, base: null, comparedWith: null, usualPct: 0, bandPct: 0.3, episode: null, ...over,
   })
-  const render = (watch: OracleWatch | null) => {
+  const render = (watch: OracleWatch | null, page = <OracleWatchPanel now={Date.parse('2026-08-10T21:00:00Z')} />) => {
     const client = new QueryClient()
     client.setQueryData(['oracle-watch'], { watch })
-    return renderToStaticMarkup(<QueryClientProvider client={client}><OracleWatchPanel now={Date.parse('2026-08-10T21:00:00Z')} /></QueryClientProvider>)
+    return renderToStaticMarkup(<QueryClientProvider client={client}>{page}</QueryClientProvider>)
   }
   const calm = { pathPct: 0, netPct: 0, jitterPct: 0, turns: 0 }
   const watch = (over: Partial<OracleWatch> = {}): OracleWatch => ({
     asOf: '2026-08-10T21:00:00.000Z', block: 1, deviations: [row({})],
-    jitter: [{ feedId: '0xfeed', label: 'EUR/USD', assets: [], now: calm, episode: null }], recent: [],
+    jitter: [{ feedId: '0xfeed', label: 'EUR/USD', assets: [], now: calm, episode: null }],
+    silence: [{ feedId: '0xfeed', label: 'PRIME/USD', usedBy: [PRIME], updatedAt: '2026-08-09T20:00:00.000Z', longestGapSec: 7200, silent: false }], unchecked: [], recent: [],
     rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 }, ...over,
   })
 
@@ -501,16 +503,27 @@ describe('oracle prices on the overview', () => {
     expect(trackPosition({ deviationPct: 1, usualPct: null, bandPct: null })).toBeNull()
   })
 
-  it('shows what is priced through another asset only while it is out itself', () => {
-    const through = row({ id: 'core:15', base: PRIME })
-    expect(shownDeviations([row({}), through])).toHaveLength(1)
-    expect(shownDeviations([row({}), { ...through, episode: { side: 'above', startedAt: '', peakPct: 1, peakDistancePct: 1 } }])).toHaveLength(2)
+  it('writes a sign only for what does not round to nothing', () => {
+    expect([0.004, -0.004, 0.006, -1.234].map(signedPct)).toEqual(['0.00%', '0.00%', '+0.01%', '−1.23%'])
+  })
+
+  it('takes a price as notable from half its own usual range on, in either direction, and while it is out', () => {
+    expect(rangeUsedPct({ deviationPct: 0.9, usualPct: 1.2, bandPct: 0.6 })).toBeCloseTo(50)
+    expect(rangeUsedPct({ deviationPct: 1, usualPct: null, bandPct: null })).toBeNull()
+    const rows = [
+      row({ id: 'a', deviationPct: 0.16 }), row({ id: 'b', deviationPct: -0.16 }), row({ id: 'c', deviationPct: 2, usualPct: 2, bandPct: 5 }),
+      row({ id: 'd', deviationPct: 9, usualPct: null, bandPct: null }), row({ id: 'e', episode: { side: 'above', startedAt: '', peakPct: 1, peakDistancePct: 1 } }),
+    ]
+    expect(notableDeviations(rows).map(r => r.id)).toEqual(['a', 'b', 'e'])
   })
 
   it('says all is usual, and links to the oracles page', () => {
     const html = render(watch())
     expect(html).toContain('all 1 at their usual distance to the market')
+    expect(html).not.toContain('ow-tile')
+    expect(html).toContain('No price stands out. The furthest is PRIME, which has used 0% of its usual range.')
     expect(html).toContain('None of the 1 stable and pool feeds is jumping back and forth.')
+    expect(html).toContain('None of the 1 feeds in use has been quiet for far longer than usual.')
     expect(html).toContain('href="/oracles"')
   })
 
@@ -531,7 +544,24 @@ describe('oracle prices on the overview', () => {
     expect(html).toContain('for 2 h')
   })
 
+  it('names a feed that has stopped, and since when', () => {
+    const html = render(watch({ silence: [{ feedId: '0xfeed', label: 'PRIME/USD', usedBy: [PRIME], updatedAt: '2026-08-07T21:00:00.000Z', longestGapSec: 7200, silent: true }] }))
+    expect(html).toContain('PRIME/USD</a> has not updated for 3 d, far longer than usual.')
+  })
+
+  it('shows every price on the oracles page, and says what a number is measured against', () => {
+    const html = render(watch({
+      deviations: [row({}), row({ id: 'b', name: 'vDOT', base: { ...PRIME, symbol: 'DOT' } }), row({ id: 'c', name: 'WBTC', comparedWith: { ...PRIME, symbol: 'tBTC' } })],
+      unchecked: [{ ...PRIME, symbol: 'SIGIL' }],
+    }), <OracleRanges />)
+    expect(html.match(/"ow-tile"/g)).toHaveLength(3)
+    expect(html).toContain('without DOT&#x27;s part')
+    expect(html).toContain('market price of tBTC')
+    expect(html).toContain('Not compared, because they have no market price: SIGIL.')
+  })
+
   it('says so while the ranges are still being learned', () => {
     expect(render(null)).toContain('Learning each asset')
+    expect(render(null, <OracleRanges />)).toContain('Learning each asset')
   })
 })

@@ -45,7 +45,7 @@ export interface OraclePegRow { pool: AssetRef; poolAssets: AssetRef[]; asset: A
 
 export interface FeedCadence {
   updates24h: number; updates7d: number; updates30d: number
-  medianIntervalSec: number | null; longestGapSec: number | null; staleAfterSec: number
+  medianIntervalSec: number | null; longestGapSec: number | null; staleAfterSec: number; silentAfterSec: number
 }
 export interface OracleFeedRow {
   feedId: string
@@ -70,6 +70,7 @@ export interface EmaPairRow {
   /** 1 assetB = price assetA (Short period). */
   price: string | null
   updatedAt: string; ageSec: number; updates24h: number
+  longestGapSec: number | null; silentAfterSec: number
   consumers: OracleConsumer[]
 }
 export interface EmaSourceRow {
@@ -148,6 +149,8 @@ export interface OracleDeviationRow {
   oraclePrice: number; marketPrice: number
   /** `deviationPct` is what is left of `totalPct` beside the base's own. */
   totalPct: number; deviationPct: number; base: AssetRef | null
+  /** Whose market price it is held against, when nobody trades the asset itself here. */
+  comparedWith: AssetRef | null
   /** Null until a day of its prices has been seen. */
   usualPct: number | null; bandPct: number | null
   episode: { side: OracleSide; startedAt: string; peakPct: number; peakDistancePct: number } | null
@@ -157,13 +160,17 @@ export interface OracleJitterRow {
   feedId: string; label: string; assets: AssetRef[]; now: OracleMovement
   episode: { startedAt: string; peakPct: number; peak: OracleMovement } | null
 }
+/** A feed in use, and whether it has been quiet for far longer than it ever is. */
+export interface OracleSilenceRow { feedId: string; label: string; usedBy: AssetRef[]; updatedAt: string; longestGapSec: number | null; silent: boolean }
 export type OracleWatchEvent =
   | { kind: 'deviation'; id: string; market: string; asset: AssetRef; name: string; side: OracleSide; peakPct: number; usualPct: number; bandPct: number; startedAt: string; endedAt: string | null }
   | { kind: 'jitter'; feedId: string; label: string; peakPct: number; startedAt: string; endedAt: string | null }
-/** Each reserve's distance from the market against its own usual range (services/oracleWatch.ts). */
+/** Each oracle price's distance from the market against its own usual range (services/oracleWatch.ts). */
 export interface OracleWatch {
   asOf: string; block: number
-  deviations: OracleDeviationRow[]; jitter: OracleJitterRow[]
+  deviations: OracleDeviationRow[]; jitter: OracleJitterRow[]; silence: OracleSilenceRow[]
+  /** Oracle prices in use that have no market price to be held against. */
+  unchecked: AssetRef[]
   /** The last week's crossings, newest first. */
   recent: OracleWatchEvent[]
   rules: { minBandPct: number; holdMinutes: number; rangeDays: number; jitterPct: number; jitterHours: number; jitterTurns: number }

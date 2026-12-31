@@ -18,7 +18,7 @@ import type { OracleFeedDetail, OracleFeedRow, OraclesOverview, OracleSourceRef 
 const DOT = { assetId: 5, iconAssetId: 5, symbol: 'DOT', name: 'Polkadot', decimals: 10, parachainId: null }
 const VDOT = { assetId: 15, iconAssetId: 15, symbol: 'vDOT', name: 'Bifrost Voucher DOT', decimals: 10, parachainId: 2030 }
 const acct = { accountId: '0x4554480033a5e905fb83fcfb62b0dd1595dfbc06792e054e0000000000000000', address: '0x33a5e905fb83fcfb62b0dd1595dfbc06792e054e', emoji: '🦏', tag: null, identity: null }
-const cadence = { updates24h: 52, updates7d: 442, updates30d: 1733, medianIntervalSec: 960, longestGapSec: 17760, staleAfterSec: 19536 }
+const cadence = { updates24h: 52, updates7d: 442, updates30d: 1733, medianIntervalSec: 960, longestGapSec: 17760, staleAfterSec: 19536, silentAfterSec: 35520 }
 
 const diaSrc: OracleSourceRef = { address: '0xfbca0a6dc5b74c042df23025d99ef0f1fcac6702', kind: 'dia', label: 'DOT/USD', feedId: 'dia:0xdee629af973ebf5bf261ace12ffd1900ac715f5e:DOT/USD', provider: 'DIA', value: '1.18446611', updatedAt: '2026-10-02T18:22:12.000Z', ageSec: 508, status: 'live', note: null }
 const emaSrc: OracleSourceRef = { address: '0x00000102626966726f73746f000000050000000f', kind: 'ema', label: 'Bifrost vDOT/DOT · TenMinutes', feedId: 'ema:bifrosto:5-15', provider: 'Bifrost', value: '1.66252691', updatedAt: '2026-10-02T17:50:24.000Z', ageSec: 2416, status: 'live', note: null }

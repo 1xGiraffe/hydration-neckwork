@@ -298,7 +298,11 @@ test.describe('oracle prices on the overview', () => {
     })
     expect(await inside('.ow-tile.is-out')).toBe(false)
     expect(await inside('.ow-tile:not(.is-out)')).toBe(true)
-    await page.getByRole('link', { name: 'See all oracles →' }).click()
+    // Only what is out or past half its range stands here; the oracles page has them all.
+    await expect(page.locator('.ow-tile')).toHaveCount(2)
+    await page.getByRole('link', { name: 'See all 6 prices →' }).click()
     await expect(page).toHaveURL(/\/oracles$/)
+    await expect(page.locator('.ow-tile')).toHaveCount(6)
+    await expect(page.locator('.ow-tile').first()).toHaveCSS('border-top-left-radius', '12px')
   })
 })

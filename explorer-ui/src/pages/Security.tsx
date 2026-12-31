@@ -20,6 +20,7 @@ import { blockSeconds } from '../utils/dca'
 import { parseUtcTimestamp } from '../utils/time'
 import type { SecurityDashboard, SecurityFuse, SecurityPerBlockRow, SecuritySafetyEvent } from '../types'
 import '../styles/security.css'
+import '../styles/oracle-watch.css'
 
 // Security: what stops value leaving the chain, what caps value arriving, what
 // throttles the pool each block, what is switched off right now — and who holds

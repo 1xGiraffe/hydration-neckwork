@@ -1442,7 +1442,7 @@ function buildOracleWatch(): OracleWatch {
   const asset = (assetId: number, symbol: string) => ({ assetId, symbol, name: symbol, decimals: 6, parachainId: null })
   const row = (assetId: number, symbol: string, deviationPct: number, usualPct: number | null, bandPct: number | null): OracleWatch['deviations'][number] => ({
     id: `core:${assetId}`, market: 'core', asset: asset(assetId, symbol), name: symbol, feedId: null,
-    oraclePrice: 1 + deviationPct / 100, marketPrice: 1, totalPct: deviationPct, deviationPct, base: null, usualPct, bandPct, episode: null,
+    oraclePrice: 1 + deviationPct / 100, marketPrice: 1, totalPct: deviationPct, deviationPct, base: null, comparedWith: null, usualPct, bandPct, episode: null,
   })
   const calm = { pathPct: 0, netPct: 0, jitterPct: 0, turns: 0 }
   const swing = { pathPct: 2.41, netPct: 0.08, jitterPct: 2.33, turns: 9 }
@@ -1450,12 +1450,17 @@ function buildOracleWatch(): OracleWatch {
     asOf: at(1), block: 12_848_600,
     deviations: [
       { ...row(43, 'PRIME', -3.07, -0.06, 0.3), episode: { side: 'below', startedAt: at(35), peakPct: -3.07, peakDistancePct: 3.01 } },
-      row(46, 'apyUSD', 1.01, 1.21, 0.6), row(5, 'DOT', 0.12, -0.08, 1.17), row(34, 'ETH', -0.03, -0.06, 1.09), row(90, 'NEW', 0.02, null, null),
+      row(46, 'apyUSD', 0.75, 1.21, 0.6), { ...row(15, 'vDOT', 0.11, 0.08, 0.3), base: asset(5, 'DOT') }, row(5, 'DOT', 0.12, -0.08, 1.17), row(34, 'ETH', -0.03, -0.06, 1.09), row(90, 'NEW', 0.02, null, null),
     ],
     jitter: [
       { feedId: '0x6cbd8df652030000000000000000000000000000', label: 'EUR/USD', assets: [], now: swing, episode: { startedAt: at(140), peakPct: 2.33, peak: swing } },
       { feedId: '0x88b8192464ee0000000000000000000000000000', label: 'USDC/USD', assets: [], now: calm, episode: null },
     ],
+    silence: [
+      { feedId: '0x09221057cf7e0000000000000000000000000000', label: 'PRIME/USD', usedBy: [asset(43, 'PRIME')], updatedAt: at(5000), longestGapSec: 6840, silent: true },
+      { feedId: '0x88b8192464ee0000000000000000000000000000', label: 'USDC/USD', usedBy: [asset(22, 'USDC')], updatedAt: at(300), longestGapSec: 86_400, silent: false },
+    ],
+    unchecked: [asset(816, 'SIGIL')],
     recent: [
       { kind: 'deviation', id: 'core:43', market: 'core', asset: asset(43, 'PRIME'), name: 'PRIME', side: 'below', peakPct: -3.07, usualPct: -0.06, bandPct: 0.3, startedAt: at(35), endedAt: null },
       { kind: 'jitter', feedId: '0x6cbd8df652030000000000000000000000000000', label: 'EUR/USD', peakPct: 2.33, startedAt: at(140), endedAt: null },
