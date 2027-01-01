@@ -61,6 +61,9 @@ export function trackPosition(row: Pick<OracleDeviationRow, 'deviationPct' | 'us
 export const rangeUsedPct = (row: Pick<OracleDeviationRow, 'deviationPct' | 'usualPct' | 'bandPct'>): number | null =>
   row.usualPct == null || !row.bandPct ? null : Math.abs(row.deviationPct - row.usualPct) / row.bandPct * 100
 
+/** Whether a price is past its usual range right now; its alert episode stays open for an hour after it is back. */
+export const outOfRange = (row: Pick<OracleDeviationRow, 'deviationPct' | 'usualPct' | 'bandPct'>): boolean => (rangeUsedPct(row) ?? 0) >= 100
+
 /** Past half its usual range a price is worth a look; on most days none is. */
 export const NOTABLE_RANGE_PCT = 50
 /** The prices the Security overview shows, in the API's order: the furthest first. */

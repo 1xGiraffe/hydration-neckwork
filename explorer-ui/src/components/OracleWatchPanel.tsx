@@ -4,7 +4,7 @@ import { Link, paths } from '../router'
 import { useOracleWatch } from '../api/oracles'
 import type { OracleWatch } from '../api/oracles'
 import { DeviationTile } from './OracleRanges'
-import { eventText, notableDeviations, rangeUsedPct } from './oracleFormat'
+import { eventText, notableDeviations, outOfRange, rangeUsedPct } from './oracleFormat'
 import { fmtDuration } from '../utils/security'
 import { parseUtcTimestamp } from '../utils/time'
 
@@ -19,6 +19,13 @@ function furthestText(w: OracleWatch): string {
   return `No price stands out. The furthest is ${top.name}, which has used ${Math.round(used)}% of its usual range.`
 }
 
+/** How long a crossing lasted, or where the price stands while its alert is still open. */
+function crossingState(w: OracleWatch, e: OracleWatch['recent'][number]): string {
+  if (e.endedAt) return `for ${fmtDuration(parseUtcTimestamp(e.endedAt) - parseUtcTimestamp(e.startedAt))}`
+  const row = e.kind === 'deviation' ? w.deviations.find(r => r.id === e.id) : undefined
+  return row && !outOfRange(row) ? 'back in range' : 'still going on'
+}
+
 function Crossings({ w, now }: { w: OracleWatch; now: number }) {
   if (!w.recent.length) return null
   return (
@@ -27,7 +34,7 @@ function Crossings({ w, now }: { w: OracleWatch; now: number }) {
         <li key={`${e.kind === 'jitter' ? e.feedId : e.id}:${e.startedAt}`}>
           <span className="ow-when"><Ago ts={e.startedAt} now={now} /></span>
           <span>{eventText(e)}</span>
-          <span className="muted">{e.endedAt ? `for ${fmtDuration(parseUtcTimestamp(e.endedAt) - parseUtcTimestamp(e.startedAt))}` : 'still going on'}</span>
+          <span className="muted">{crossingState(w, e)}</span>
         </li>
       ))}
     </ul>
@@ -48,7 +55,7 @@ export function OracleWatchPanel({ now }: { now: number }) {
   }
   const rows = notableDeviations(w.deviations)
   const all = w.deviations.length
-  const out = rows.filter(r => r.episode).length
+  const out = rows.filter(outOfRange).length
   const silent = w.silence.filter(f => f.silent)
   const jumping = w.jitter.filter(f => f.episode)
   return (

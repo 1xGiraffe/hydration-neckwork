@@ -2,7 +2,7 @@ import { Link, paths } from '../router'
 import { useOracleWatch, type OracleDeviationRow } from '../api/oracles'
 import { DashboardSectionTitle as SecTitle } from './DashboardPrimitives'
 import { F } from './ui'
-import { signedPct, trackPosition } from './oracleFormat'
+import { outOfRange, signedPct, trackPosition } from './oracleFormat'
 
 // How far oracle prices are from the market, one tile per price, each drawn against
 // the range that is usual for that asset, because 1% is an ordinary day for one and an
@@ -20,11 +20,12 @@ export function DeviationTile({ row }: { row: OracleDeviationRow }) {
     ? 'new, its range is known after a day'
     : `usually ${signedPct(row.usualPct)} ± ${row.bandPct.toFixed(2)}%`
   const basis = basisText(row)
+  const out = outOfRange(row)
   return (
-    <div className={`ow-tile${row.episode ? ' is-out' : ''}`}>
+    <div className={`ow-tile${out ? ' is-out' : ''}`}>
       <div className="ow-top"><b>{row.name}</b><span className="ow-pct">{signedPct(row.deviationPct)}</span></div>
       <div className="ow-track" aria-hidden="true">{at != null && <><i className="ow-band" /><i className="ow-now" style={{ left: `${at}%` }} /></>}</div>
-      <div className="ow-usual">{row.episode ? `out of range, ${usual}` : usual}</div>
+      <div className="ow-usual">{out ? `out of range, ${usual}` : row.episode ? `back in range, ${usual}` : usual}</div>
       {basis && <div className="ow-basis">{basis}</div>}
     </div>
   )
@@ -35,7 +36,7 @@ export function OracleRanges() {
   const { data } = useOracleWatch()
   if (!data) return null
   const w = data.watch
-  const out = w?.deviations.filter(r => r.episode).length ?? 0
+  const out = w?.deviations.filter(outOfRange).length ?? 0
   const unchecked = w ? [...new Set(w.unchecked.map(a => a.symbol))] : []
   return (
     <>

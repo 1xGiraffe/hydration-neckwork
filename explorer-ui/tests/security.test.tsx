@@ -527,6 +527,18 @@ describe('oracle prices on the overview', () => {
     expect(html).toContain('href="/oracles"')
   })
 
+  it('says a price is back in range while its alert is still open', () => {
+    const startedAt = '2026-08-10T20:00:00.000Z'
+    const html = render(watch({
+      deviations: [row({ deviationPct: 0.1, episode: { side: 'below', startedAt, peakPct: -1.9, peakDistancePct: 1.9 } })],
+      recent: [{ kind: 'deviation', id: 'core:43', market: 'core', asset: PRIME, name: 'PRIME', side: 'below', peakPct: -1.9, usualPct: 0, bandPct: 0.3, startedAt, endedAt: null }],
+    }))
+    expect(html).toContain('back in range, usually')
+    expect(html).not.toContain('is-out')
+    expect(html).not.toContain('out of range')
+    expect(html).not.toContain('still going on')
+  })
+
   it('marks a price out of range, a jumping feed and the last crossings', () => {
     const html = render(watch({
       deviations: [row({ deviationPct: -3.07, usualPct: -0.06, episode: { side: 'below', startedAt: '2026-08-10T20:00:00.000Z', peakPct: -3.07, peakDistancePct: 3.01 } })],
