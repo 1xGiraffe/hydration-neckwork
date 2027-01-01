@@ -26,7 +26,7 @@ const emaSrc: OracleSourceRef = { address: '0x00000102626966726f73746f0000000500
 const feed = (over: Partial<OracleFeedRow>): OracleFeedRow => ({
   feedId: 'dia:0xdee629af973ebf5bf261ace12ffd1900ac715f5e:DOT/USD', kind: 'dia', pair: 'DOT/USD', provider: 'DIA', contract: '0xdee629af973ebf5bf261ace12ffd1900ac715f5e',
   decimals: 8, latestValue: '1.18446611', updatedAt: '2026-10-02T18:22:12.000Z', ageSec: 508, status: 'live', cadence, allTimeUpdates: 34832,
-  firstUpdateAt: '2024-07-12T08:06:18.000Z', pushers: [{ account: acct, updates: 200 }], relays: [],
+  firstUpdateAt: '2024-07-12T08:06:18.000Z', pushers: [{ account: acct, updates: 200, lastAt: '2026-10-02T18:22:12.000Z' }], relays: [],
   consumers: [{ kind: 'reserve', market: 'core', marketLabel: 'Money Market', asset: DOT, via: diaSrc.address, depth: 0 }], ...over,
 })
 
@@ -149,7 +149,7 @@ describe('/oracle/:feed page', () => {
     const detail: OracleFeedDetail = {
       feedId: feed({}).feedId, kind: 'dia', label: 'DOT/USD', provider: 'DIA', contract: '0xdee629af973ebf5bf261ace12ffd1900ac715f5e', key: 'DOT/USD', decimals: 8,
       latestValue: '1.18446611', updatedAt: '2026-10-02T18:22:12.000Z', ageSec: 508, reportedAt: '2026-10-02T18:22:18.000Z', status: 'live', cadence,
-      allTimeUpdates: 34832, firstUpdateAt: '2024-07-12T08:06:18.000Z', pushers: [{ account: acct, updates: 200 }], relays: [],
+      allTimeUpdates: 34832, firstUpdateAt: '2024-07-12T08:06:18.000Z', pushers: [{ account: acct, updates: 200, lastAt: '2026-10-02T18:22:12.000Z' }], relays: [],
       consumers: feed({}).consumers, subject: { asset: DOT, quote: null }, source: null, ema: null,
       chart: { range: '30d', stepSec: 14_400, buckets: ['2026-10-02 08:00:00', '2026-10-02 12:00:00', '2026-10-02 16:00:00'], series: [{ key: 'value', label: 'DOT/USD', values: [1.22, 1.21, 1.18] }, { key: 'market', label: 'Market DOT', values: [1.22, 1.21, 1.19] }] },
       updates: { rows: [{ blockHeight: 15311401, eventIndex: 7, extrinsicIndex: 2, timestamp: '2026-10-02T18:22:12.000Z', value: '1.18446611', changePct: -0.7993, intervalSec: 240, reportedAt: '2026-10-02T18:22:18.000Z', pusher: acct }], total: 34832, page: 0, pageSize: 25, complete: true },

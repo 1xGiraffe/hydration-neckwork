@@ -492,8 +492,8 @@ describe('oracle prices on the overview', () => {
   const watch = (over: Partial<OracleWatch> = {}): OracleWatch => ({
     asOf: '2026-08-10T21:00:00.000Z', block: 1, deviations: [row({})],
     jitter: [{ feedId: '0xfeed', label: 'EUR/USD', assets: [], now: calm, episode: null }],
-    silence: [{ feedId: '0xfeed', label: 'PRIME/USD', usedBy: [PRIME], updatedAt: '2026-08-09T20:00:00.000Z', longestGapSec: 7200, silent: false }], unchecked: [], recent: [],
-    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 }, ...over,
+    silence: [{ feedId: '0xfeed', label: 'PRIME/USD', usedBy: [PRIME], updatedAt: '2026-08-09T20:00:00.000Z', longestGapSec: 7200, silent: false }], senders: [], unchecked: [], recent: [],
+    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4, gasDays: 2 }, ...over,
   })
 
   it('places a price on its own range: the middle is usual, the shaded half its limits', () => {
@@ -559,6 +559,19 @@ describe('oracle prices on the overview', () => {
   it('names a feed that has stopped, and since when', () => {
     const html = render(watch({ silence: [{ feedId: '0xfeed', label: 'PRIME/USD', usedBy: [PRIME], updatedAt: '2026-08-07T21:00:00.000Z', longestGapSec: 7200, silent: true }] }))
     expect(html).toContain('PRIME/USD</a> has not updated for 3 d, far longer than usual.')
+  })
+
+  it('says how long the senders’ gas lasts, and names the ones about to run out', () => {
+    const sender = (n: number, daysLeft: number | null, low: boolean, feeds = ['DOT/USD']) => ({
+      account: { accountId: `0x${String(n).repeat(64)}`, address: `0x${String(n).repeat(40)}`, emoji: null, tag: null, identity: null, profile: null },
+      feeds, asset: null, balance: 1, dailySpend: 1, daysLeft, low,
+    }) as unknown as OracleWatch['senders'][number]
+    expect(render(watch())).not.toContain('has gas for')
+    expect(render(watch({ senders: [sender(1, 3.7, false), sender(2, null, false)] }))).toContain('Every account that sends these prices has gas for at least 3.7 d.')
+    const html = render(watch({ senders: [sender(1, 0.02, true), sender(2, 1, true, ['A/USD', 'B/USD', 'C/USD', 'D/USD']), sender(3, 9, false)] }))
+    expect(html).toContain('sends DOT/USD and has gas for less than an hour.')
+    expect(html).toContain('sends A/USD, B/USD and 2 more and has gas for about 24 h.')
+    expect(html).not.toContain('Every account')
   })
 
   it('shows every price on the oracles page, and says what a number is measured against', () => {

@@ -1122,7 +1122,7 @@ export interface OracleFeedRow {
   cadence: FeedCadence
   allTimeUpdates: number
   firstUpdateAt: string | null
-  pushers: { account: AccountRef; updates: number }[]
+  pushers: { account: AccountRef; updates: number; lastAt: string }[]
   relays: AccountRef[]
   consumers: OracleConsumer[]
 }
@@ -1194,25 +1194,30 @@ interface Ctx {
   emaRows: Map<string, { pair: EmaPairState; stats: CadenceStats; status: FeedStatus; last: EmaRow | null }>
 }
 
-function provenanceOf(f: FeedSeries, tx: Map<string, TxRow | null>): { provider: string; pushers: Map<string, number>; relays: Set<string> } {
+interface PusherCount { updates: number; lastSec: number }
+/** Counts one delivery; the series runs forward in time, so the last one counted is the newest. */
+const countPusher = (pushers: Map<string, PusherCount>, from: string, t: number) =>
+  pushers.set(from, { updates: (pushers.get(from)?.updates ?? 0) + 1, lastSec: t })
+
+function provenanceOf(f: FeedSeries, tx: Map<string, TxRow | null>): { provider: string; pushers: Map<string, PusherCount>; relays: Set<string> } {
   if (f.kind === 'dia') {
-    const pushers = new Map<string, number>()
+    const pushers = new Map<string, PusherCount>()
     const n = f.t.length
     for (let i = Math.max(0, n - 200); i < n; i++) {
       const row = f.x[i] == null ? null : tx.get(`${f.b[i]}:${f.x[i]}`)
-      if (row) pushers.set(row.from, (pushers.get(row.from) ?? 0) + 1)
+      if (row) countPusher(pushers, row.from, f.t[i])
     }
     return { provider: 'DIA', pushers, relays: new Set() }
   }
   const counts = { relay: 0, direct: 0, runtime: 0, call: 0 }
-  const pushers = new Map<string, number>()
+  const pushers = new Map<string, PusherCount>()
   const relays = new Set<string>()
   const n = f.t.length
   for (let i = Math.max(0, n - 50); i < n; i++) {
     if (f.x[i] == null) { counts.runtime++; continue }
     const row = tx.get(`${f.b[i]}:${f.x[i]}`)
     if (!row) { counts.call++; continue }
-    pushers.set(row.from, (pushers.get(row.from) ?? 0) + 1)
+    countPusher(pushers, row.from, f.t[i])
     if (row.to === f.contract) counts.direct++
     else { counts.relay++; relays.add(row.to) }
   }
@@ -1264,7 +1269,7 @@ function buildFeedRow(f: FeedSeries, ctx: Ctx): OracleFeedRow {
     cadence,
     allTimeUpdates: n,
     firstUpdateAt: n ? isoS(f.t[0]) : null,
-    pushers: [...prov.pushers].sort((a, b) => b[1] - a[1]).map(([a, k]) => ({ account: evmAccount(a), updates: k })),
+    pushers: [...prov.pushers].sort((a, b) => b[1].updates - a[1].updates).map(([a, k]) => ({ account: evmAccount(a), updates: k.updates, lastAt: isoS(k.lastSec) })),
     relays: [...prov.relays].map(evmAccount),
     consumers: [],
   }
@@ -1776,7 +1781,7 @@ export interface OracleFeedDetail {
   cadence: FeedCadence | null
   allTimeUpdates: number | null
   firstUpdateAt: string | null
-  pushers: { account: AccountRef; updates: number }[]
+  pushers: { account: AccountRef; updates: number; lastAt: string }[]
   relays: AccountRef[]
   consumers: OracleConsumer[]
   /** What the feed prices, in what: the market overlay's legs. */

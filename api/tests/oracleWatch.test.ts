@@ -108,6 +108,7 @@ const BLOCK0 = 1000
 type Series = (m: number) => number
 let price: Record<number, Series>, oracle: Record<number, Series>
 let steps: { m: number; feed: string; value: number }[]
+let balances: { account: string; asset: string; points: [number, number][] }[]
 let head: number
 const queries: { tag: string; lo: number }[] = []
 
@@ -124,6 +125,7 @@ const client = {
       return out
     }
     const rows = (): unknown[] => {
+      if (tag === 'senders') return balances.filter(b => (p.accounts as string[]).includes(b.account))
       if (tag === 'head') return [{ b: head, t: T0 + (head - BLOCK0) * 60 + 30 }]
       if (tag === 'market') return (p.ids as number[]).filter(id => price[id]).map(id => ({ id, minutes: range(price[id]) }))
       if (tag === 'oracle') {
@@ -160,6 +162,7 @@ beforeEach(() => {
   cutoffHeightForWindow.mockReset().mockResolvedValue(BLOCK0 - 1)
   queries.length = 0
   steps = []
+  balances = []
   price = { 5: () => 4, 15: () => 6, 22: () => 1, 21: () => 1 }
   oracle = { 5: () => 4, 15: () => 6, 22: () => 1, 21: () => 1 }
 })
@@ -222,6 +225,21 @@ describe('currentOracleWatch', () => {
     expect((await viewAt(NOW + 60)).deviations.map(d => d.id)).toContain('core:15')
     expect((await viewAt(NOW + 400)).deviations.map(d => d.id).sort()).toEqual(['core:22', 'core:5'])
     oracle[15] = stop
+  })
+
+  it('says how long the gas of whoever sends the prices lasts', async () => {
+    const account = { accountId: '0xa1', address: '0xa1' }
+    const at = new Date((T0 + NOW * 60) * 1000).toISOString()
+    getOraclesOverview.mockImplementation(async () => overview({
+      feeds: [{ feedId: contract(1), pair: 'DOT/USD', status: 'live', updatedAt: at, cadence: {}, consumers: [{ kind: 'reserve', asset: asset(5, 'DOT') }], pushers: [{ account, updates: 9, lastAt: at }] }] as unknown as OraclesOverview['feeds'],
+      asOf: { liveReadAt: null, liveBlock: null, indexedHead: 1, now: at },
+    }))
+    const t = T0 + NOW * 60
+    balances = [{ account: '0xa1', asset: '20', points: [[t - 3 * 86_400, 4e15], [t - 2.5 * 86_400, 3e15], [t - 1.5 * 86_400, 2e15], [t - 3600, 1e15]] }]
+    const v = await viewAt(NOW)
+    expect(v.senders).toMatchObject([{ account, feeds: ['DOT/USD'], low: true }])
+    expect(v.senders[0].daysLeft).toBeCloseTo(1)
+    expect(v.rules.gasDays).toBe(2)
   })
 
   it('names what it holds against nothing', async () => {

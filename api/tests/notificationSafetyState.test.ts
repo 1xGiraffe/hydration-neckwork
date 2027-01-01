@@ -58,6 +58,7 @@ import { KIND_LABELS, NOTIFICATION_KINDS, SAFETY_KINDS, describeRule, parseRuleP
 import { renderNotification } from '../src/notifications/render.ts'
 import type { SafetyEvent } from '../src/services/securityService.ts'
 import type { OracleDeviationRow, OracleJitterRow, OracleSilenceRow, OracleWatchView } from '../src/services/oracleWatch.ts'
+import type { OracleSenderRow } from '../src/services/oracleSenders.ts'
 import type { WormholeAlertState } from '../src/services/wormholeNttService.ts'
 import { fakeClient, insertedRows, type FakeClient } from './helpers/userFakes.ts'
 
@@ -135,7 +136,7 @@ describe('the unified security kind', () => {
   it('keeps the event enumeration in the order the UI mirrors', () => {
     expect(SAFETY_KINDS).toEqual([
       'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent', 'democracy',
+      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent', 'gas', 'democracy',
     ])
   })
 
@@ -1002,9 +1003,9 @@ describe('the oracle price events', () => {
     return { feedId: 'dia:0xabc:EURC/USD', label: 'EUR/USD', assets: [], now, episode: peakPct == null ? null : { startedAt: '2026-08-22T09:00:00.000Z', peakPct, peak: now } }
   }
   const silence = (silent: boolean, usedBy = [PRIME]): OracleSilenceRow => ({ feedId: '0xfeed', label: 'PRIME/USD', usedBy, updatedAt: '2026-08-20T07:38:12.000Z', longestGapSec: 6840, silent })
-  const view = (deviations: OracleDeviationRow[], jitter: OracleJitterRow[] = [], quiet: OracleSilenceRow[] = []): OracleWatchView => ({
-    asOf: '2026-08-22T09:00:00.000Z', block: 1, deviations, jitter, silence: quiet, unchecked: [], recent: [],
-    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 },
+  const view = (deviations: OracleDeviationRow[], jitter: OracleJitterRow[] = [], quiet: OracleSilenceRow[] = [], senders: OracleSenderRow[] = []): OracleWatchView => ({
+    asOf: '2026-08-22T09:00:00.000Z', block: 1, deviations, jitter, silence: quiet, senders, unchecked: [], recent: [],
+    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4, gasDays: 2 },
   })
   const tickAt = async (next: OracleWatchView | null) => { oracles = next; await snapshotTick() }
 
@@ -1060,6 +1061,27 @@ describe('the oracle price events', () => {
     await tickAt(view([], [], [silence(true, ['A', 'B', 'C', 'D', 'E'].map(symbol => ({ ...PRIME, symbol })))]))
     expect(inbox()).toHaveLength(2)
     expect(inbox().map(r => r.body).join()).toContain('Used for A, B, C and 2 more.')
+  })
+
+  it('alerts once when a sender’s gas runs low, again after a top-up, and never on one found low or not judged yet', async () => {
+    const WETH = { ...PRIME, assetId: 20, symbol: 'WETH' }
+    const sender = (n: number, daysLeft: number | null, feeds = ['DOT/USD']): OracleSenderRow => ({
+      account: { accountId: `0x${String(n).repeat(64)}`, address: `0x${String(n).repeat(40)}`, emoji: null, tag: null, identity: null, profile: null } as unknown as OracleSenderRow['account'],
+      feeds, asset: WETH, balance: 0.000545, dailySpend: 0.000532, daysLeft, low: daysLeft != null && daysLeft <= 2,
+    })
+    await watch({ kinds: ['gas'] })
+    await tickAt(view([], [], [], [sender(1, 13), sender(2, 1), sender(3, null)]))
+    await tickAt(view([], [], [], [sender(1, 1.02, ['DOT/USD', 'ETH/USD', 'SOL/USD', 'NEAR/USD', 'ZEC/USD']), sender(2, 0.9), sender(3, 1)]))
+    await tickAt(view([], [], [], [sender(1, 0.5), sender(2, 0.1), sender(3, 0.9)]))
+    expect(inbox()).toHaveLength(1)
+    expect(inbox()[0].title).toBe('An oracle sender is running out of gas')
+    expect(inbox()[0].body).toContain('has 0.000545 WETH left, enough for about 24 hours.')
+    expect(inbox()[0].body).toContain('It sends DOT/USD, ETH/USD, SOL/USD and 2 more. Without gas these prices stop updating. Anyone can send it WETH on Hydration.')
+    expect(inbox()[0].url).toBe(`/account/0x${'1'.repeat(40)}`)
+    await tickAt(view([], [], [], [sender(1, 40)]))
+    await tickAt(view([], [], [], [{ ...sender(1, 0.01), balance: 4.9e-7 }]))
+    expect(inbox()).toHaveLength(2)
+    expect(inbox().map(r => r.body).join()).toContain('has almost no WETH left, enough for an hour at most.')
   })
 
   it('honours a higher threshold, reached later in the same episode', async () => {

@@ -751,7 +751,7 @@ describe('buildRuleParams — security', () => {
     expect(dialog).toContain("safetyKinds.includes('jitter')")
     expect(SAFETY_KINDS).toEqual([
       'limit', 'pause', 'unpause', 'lockdown', 'lockdown-lifted', 'freeze', 'unfreeze',
-      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent', 'democracy',
+      'deficit', 'queued', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent', 'gas', 'democracy',
     ])
   })
 })

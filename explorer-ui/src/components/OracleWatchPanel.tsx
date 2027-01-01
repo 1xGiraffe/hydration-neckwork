@@ -1,8 +1,8 @@
 import { DashboardSectionTitle as SecTitle } from './DashboardPrimitives'
-import { Ago, F } from './ui'
+import { AddrPill, Ago, F } from './ui'
 import { Link, paths } from '../router'
 import { useOracleWatch } from '../api/oracles'
-import type { OracleWatch } from '../api/oracles'
+import type { OracleSenderRow, OracleWatch } from '../api/oracles'
 import { DeviationTile } from './OracleRanges'
 import { eventText, notableDeviations, outOfRange, rangeUsedPct } from './oracleFormat'
 import { fmtDuration } from '../utils/security'
@@ -24,6 +24,23 @@ function crossingState(w: OracleWatch, e: OracleWatch['recent'][number]): string
   if (e.endedAt) return `for ${fmtDuration(parseUtcTimestamp(e.endedAt) - parseUtcTimestamp(e.startedAt))}`
   const row = e.kind === 'deviation' ? w.deviations.find(r => r.id === e.id) : undefined
   return row && !outOfRange(row) ? 'back in range' : 'still going on'
+}
+
+const gasLeft = (days: number): string => (days * 24 < 1 ? 'less than an hour' : `about ${fmtDuration(Math.round(days * 24) * 3_600_000)}`)
+
+/** Whether the accounts that send the prices can go on paying for it: the ones that soon cannot, else the one that stops first. */
+function Senders({ w }: { w: OracleWatch }) {
+  const low = w.senders.filter(s => s.low)
+  const first = w.senders.find(s => s.daysLeft != null)
+  const feeds = ({ feeds: f }: OracleSenderRow) => (f.length > 3 ? `${f.slice(0, 2).join(', ')} and ${f.length - 2} more` : f.join(', '))
+  if (!first) return null
+  return (
+    <p className={`ow-line${low.length ? ' is-out' : ''}`}>
+      {low.length
+        ? low.map(s => <span key={s.account.accountId}><AddrPill account={s.account} noCopy /> sends {feeds(s)} and has gas for {gasLeft(s.daysLeft!)}. </span>)
+        : `Every account that sends these prices has gas for at least ${gasLeft(first.daysLeft!).replace('about ', '')}.`}
+    </p>
+  )
 }
 
 function Crossings({ w, now }: { w: OracleWatch; now: number }) {
@@ -77,6 +94,7 @@ export function OracleWatchPanel({ now }: { now: number }) {
             ))
             : `None of the ${F.int(w.silence.length)} feeds in use has been quiet for far longer than usual.`}
         </p>
+        <Senders w={w} />
         <Crossings w={w} now={now} />
         <div className="hdx-note" style={{ marginTop: 12 }}>
           {rows.length > 0 && <>Only prices past half of their usual range are shown; the shaded part is that range, over the last {w.rules.rangeDays} days.{' '}</>}

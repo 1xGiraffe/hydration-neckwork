@@ -37,7 +37,7 @@ describe('rule kind registry', () => {
   // origin-side queues in the snapshot.
   it('covers every safety timeline kind the security service emits', () => {
     const src = readFileSync(join(srcDir, 'services/securityService.ts'), 'utf8')
-    const snapshotOnly = new Set(['deficit', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent'])
+    const snapshotOnly = new Set(['deficit', 'released', 'fuse', 'egress', 'fees', 'oracle', 'jitter', 'silent', 'gas'])
     for (const kind of SAFETY_KINDS) {
       if (snapshotOnly.has(kind)) continue
       expect(src, kind).toContain(`'${kind}'`)

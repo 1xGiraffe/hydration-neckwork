@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { keccakAsHex } from '@polkadot/util-crypto'
 import type { ClickHouseClient } from '../db/client.ts'
-import { CORE_MM_MARKET, MM_MARKETS, assetIdFromMmAddress, isStableswapShareToken, priceAssetId, type ExplorerAsset } from './explorerAssets.ts'
+import { CORE_MM_MARKET, MM_MARKETS, assetIdFromMmAddress, displayDescriptor, isStableswapShareToken, priceAssetId, type ExplorerAsset } from './explorerAssets.ts'
 import { cutoffHeightForWindow, indexedRawHead } from './explorerService.ts'
 import { iso } from './isoTimestamp.ts'
 import {
@@ -9,13 +9,15 @@ import {
   type FeedStep, type Movement, type Side,
 } from './oracleBands.ts'
 import { decodeIntentUpdate, decodeOracleUpdate, decodePriceUpdated, ORACLE_TOPICS } from './oracleDecode.ts'
+import { GAS_RULES, oracleSenders, senderRow, type BalancePoint, type OracleSenderRow } from './oracleSenders.ts'
 import { feedIdsOf, getOraclesOverview, parseFeedParam, type OraclesOverview, type OracleSourceRef } from './oracleService.ts'
 
 // The oracle watch behind the "Oracle prices" of the security and oracles pages and the
-// security alerts' `oracle`, `jitter` and `silent` events: every price a money market or a
-// pool's peg takes from an oracle against the price trades set, minute by minute, the back
-// and forth of the feeds that are meant to be calm, and the feeds in use that have stopped.
-// What counts as out of line is oracleBands.ts; this module feeds it.
+// security alerts' `oracle`, `jitter`, `silent` and `gas` events: every price a money market
+// or a pool's peg takes from an oracle against the price trades set, minute by minute, the
+// back and forth of the feeds that are meant to be calm, the feeds in use that have stopped,
+// and how long the gas of the accounts sending them lasts. What counts as out of line is
+// oracleBands.ts, as low on gas oracleSenders.ts; this module feeds them.
 //
 // Everything is read from what is indexed — the oracle prices of every block a price
 // moved in (`raw_money_market_oracle_prices`, plus an hourly row either way), the market
@@ -33,6 +35,9 @@ const REFRESH_MS = 15_000
 const RETRY_MS = 60_000
 /** The oracle table has a row per reserve at least hourly; past this the last one says nothing. */
 const ORACLE_ROW_MAX_AGE_SEC = 2 * 3600
+/** How often the senders' balances are read, and how far back. */
+const SENDERS_EVERY_SEC = 300
+const SENDERS_HISTORY_HOURS = 2 * GAS_RULES.rangeDays * 24
 /** Blocks below the last cut a tail read starts at (the minute it lay in was still open). */
 const TAIL_MARGIN_BLOCKS = 60
 const MINUTE = 60
@@ -193,6 +198,7 @@ interface Cut { block: number; minute: number }
 let prices = new Map<string, PriceState>()
 let feeds = new Map<string, FeedState>()
 let subjects: { at: number; value: WatchedSubjects } | null = null
+let senders: { minute: number; rows: OracleSenderRow[] } | null = null
 let cut: Cut | null = null
 let nextRefreshAt = 0
 let refreshing: Promise<void> | null = null
@@ -202,6 +208,7 @@ export function resetOracleWatchForTests(): void {
   prices = new Map()
   feeds = new Map()
   subjects = null
+  senders = null
   cut = null
   nextRefreshAt = 0
   refreshing = null
@@ -354,6 +361,24 @@ async function readFeedSteps(list: readonly FeedState[], lo: number, hi: number)
   }
 }
 
+/** The accounts delivering the feeds in use, with what their balances over the last weeks say about their gas. */
+async function readSenders(overview: OraclesOverview, to: Cut): Promise<OracleSenderRow[]> {
+  const list = oracleSenders(overview)
+  if (!list.length) return []
+  const lo = await cutoffHeightForWindow(SENDERS_HISTORY_HOURS, to.block)
+  const rows = await readRows<{ account: string; asset: string; points: BalancePoint[] }>('senders', `
+    SELECT account, asset, arraySort(groupArray((t, v))) AS points FROM (
+      SELECT account_id AS account, asset_id AS asset, toUnixTimestamp(any(block_timestamp)) AS t, toFloat64OrZero(any(total)) AS v
+      FROM price_data.account_balance_history
+      WHERE account_id IN {accounts:Array(String)} AND asset_kind = 'substrate' AND block_height > {lo:UInt32} AND block_height <= {hi:UInt32}
+      GROUP BY account, asset, block_height)
+    GROUP BY account, asset`, { accounts: list.map(s => s.account.accountId), lo, hi: to.block })
+  return list
+    .map(s => senderRow(s, rows.filter(r => r.account === s.account.accountId)
+      .map(r => ({ asset: displayDescriptor(Number(r.asset)), points: r.points.map(([t, v]): BalancePoint => [Number(t), Number(v)]) })), to.minute))
+    .sort((a, b) => (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity))
+}
+
 function currentSubjects(overview: OraclesOverview): WatchedSubjects | null {
   if (subjects && Date.now() - subjects.at < SUBJECTS_TTL_MS) return subjects.value
   const value = watchedSubjects(overview)
@@ -407,10 +432,11 @@ async function refresh(): Promise<void> {
     f.loaded = true
     for (const [id, s] of f.steps) if (s.t < oldest) f.steps.delete(id)
   }
+  if (!senders || to.minute - senders.minute >= SENDERS_EVERY_SEC) senders = { minute: to.minute, rows: await readSenders(overview, to) }
   prices = nextPrices
   feeds = nextFeeds
   cut = to
-  view = buildView(to, watched.unpriced, feedSilence(overview))
+  view = buildView(to, watched.unpriced, feedSilence(overview), senders.rows)
 }
 
 /* ---------------- the view ---------------- */
@@ -453,10 +479,12 @@ export interface OracleWatchView {
   deviations: OracleDeviationRow[]
   jitter: OracleJitterRow[]
   silence: OracleSilenceRow[]
+  /** Who sends the prices in use, the one whose gas runs out first leading. */
+  senders: OracleSenderRow[]
   /** Oracle prices in use that nothing is held against: no market price, or none lately. */
   unchecked: ExplorerAsset[]
   recent: OracleWatchEvent[]
-  rules: { minBandPct: number; holdMinutes: number; rangeDays: number; jitterPct: number; jitterHours: number; jitterTurns: number }
+  rules: { minBandPct: number; holdMinutes: number; rangeDays: number; jitterPct: number; jitterHours: number; jitterTurns: number; gasDays: number }
 }
 
 const isoS = (sec: number): string => iso(sec * 1000)
@@ -465,7 +493,7 @@ const isoS = (sec: number): string => iso(sec * 1000)
 const strain = (r: OracleDeviationRow): number =>
   r.usualPct == null || r.bandPct == null ? -1 : Math.abs(r.deviationPct - r.usualPct) / r.bandPct
 
-function buildView(to: Cut, unpriced: readonly ExplorerAsset[], silence: OracleSilenceRow[]): OracleWatchView {
+function buildView(to: Cut, unpriced: readonly ExplorerAsset[], silence: OracleSilenceRow[], senders: OracleSenderRow[]): OracleWatchView {
   const live = [...prices.values()].filter(s => s.oracle != null && s.market != null && s.tracker.valuePct != null
     && s.tracker.lastMinute > to.minute - ORACLE_ROW_MAX_AGE_SEC)
   // "USDC (Wormhole)" where two assets share a symbol: the registry name tells them apart in brackets.
@@ -508,12 +536,13 @@ function buildView(to: Cut, unpriced: readonly ExplorerAsset[], silence: OracleS
     asOf: isoS(to.minute), block: to.block,
     deviations: deviations.sort((a, b) => Number(b.episode != null) - Number(a.episode != null) || strain(b) - strain(a)),
     jitter: jitter.sort((a, b) => b.now.jitterPct - a.now.jitterPct || a.label.localeCompare(b.label)),
-    silence,
+    silence, senders,
     unchecked: [...[...prices.values()].filter(s => !live.includes(s)).map(s => s.subject.asset), ...unpriced],
     recent: recent.sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
     rules: {
       minBandPct: DEVIATION_RULES.minBandPct, holdMinutes: DEVIATION_RULES.holdMinutes, rangeDays: DEVIATION_RULES.rangeSec / 86_400,
       jitterPct: JITTER_RULES.minPct, jitterHours: JITTER_RULES.windowSec / 3600, jitterTurns: JITTER_RULES.minTurns,
+      gasDays: GAS_RULES.lowDays,
     },
   }
 }

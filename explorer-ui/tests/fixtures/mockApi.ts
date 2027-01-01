@@ -1460,13 +1460,17 @@ function buildOracleWatch(): OracleWatch {
       { feedId: '0x09221057cf7e0000000000000000000000000000', label: 'PRIME/USD', usedBy: [asset(43, 'PRIME')], updatedAt: at(5000), longestGapSec: 6840, silent: true },
       { feedId: '0x88b8192464ee0000000000000000000000000000', label: 'USDC/USD', usedBy: [asset(22, 'USDC')], updatedAt: at(300), longestGapSec: 86_400, silent: false },
     ],
+    senders: [
+      { account: evmContractRef('0x1111111111111111111111111111111111111111'), feeds: ['DOT/USD', 'ETH/USD', 'SOL/USD'], asset: asset(20, 'WETH'), balance: 0.000545, dailySpend: 0.000532, daysLeft: 1.02, low: true },
+      { account: evmContractRef('0x2222222222222222222222222222222222222222'), feeds: ['PRIME/USD'], asset: asset(20, 'WETH'), balance: 0.02, dailySpend: 0.0002, daysLeft: 100, low: false },
+    ],
     unchecked: [asset(816, 'SIGIL')],
     recent: [
       { kind: 'deviation', id: 'core:43', market: 'core', asset: asset(43, 'PRIME'), name: 'PRIME', side: 'below', peakPct: -3.07, usualPct: -0.06, bandPct: 0.3, startedAt: at(35), endedAt: null },
       { kind: 'jitter', feedId: '0x6cbd8df652030000000000000000000000000000', label: 'EUR/USD', peakPct: 2.33, startedAt: at(140), endedAt: null },
       { kind: 'deviation', id: 'core:1001356', market: 'core', asset: asset(1001356, 'SPY'), name: 'SPY', side: 'above', peakPct: 8.5, usualPct: 0.63, bandPct: 4.51, startedAt: at(4000), endedAt: at(3700) },
     ],
-    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4 },
+    rules: { minBandPct: 0.3, holdMinutes: 5, rangeDays: 7, jitterPct: 0.5, jitterHours: 3, jitterTurns: 4, gasDays: 2 },
   }
 }
 // The withdraw limit's breakdown (/explorer/security/withdraw-limit): a few

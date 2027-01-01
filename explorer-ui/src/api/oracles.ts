@@ -61,7 +61,7 @@ export interface OracleFeedRow {
   cadence: FeedCadence
   allTimeUpdates: number
   firstUpdateAt: string | null
-  pushers: { account: AccountRef; updates: number }[]
+  pushers: { account: AccountRef; updates: number; lastAt: string }[]
   relays: AccountRef[]
   consumers: OracleConsumer[]
 }
@@ -131,7 +131,7 @@ export interface OracleFeedDetail {
   cadence: FeedCadence | null
   allTimeUpdates: number | null
   firstUpdateAt: string | null
-  pushers: { account: AccountRef; updates: number }[]
+  pushers: { account: AccountRef; updates: number; lastAt: string }[]
   relays: AccountRef[]
   consumers: OracleConsumer[]
   subject: { asset: AssetRef; quote: AssetRef | null } | null
@@ -160,6 +160,11 @@ export interface OracleJitterRow {
   feedId: string; label: string; assets: AssetRef[]; now: OracleMovement
   episode: { startedAt: string; peakPct: number; peak: OracleMovement } | null
 }
+/** An account that sends oracle prices in use; `daysLeft` is null until two days of its spending were seen. */
+export interface OracleSenderRow {
+  account: AccountRef; feeds: string[]; asset: AssetRef | null
+  balance: number | null; dailySpend: number | null; daysLeft: number | null; low: boolean
+}
 /** A feed in use, and whether it has been quiet for far longer than it ever is. */
 export interface OracleSilenceRow { feedId: string; label: string; usedBy: AssetRef[]; updatedAt: string; longestGapSec: number | null; silent: boolean }
 export type OracleWatchEvent =
@@ -168,12 +173,12 @@ export type OracleWatchEvent =
 /** Each oracle price's distance from the market against its own usual range (services/oracleWatch.ts). */
 export interface OracleWatch {
   asOf: string; block: number
-  deviations: OracleDeviationRow[]; jitter: OracleJitterRow[]; silence: OracleSilenceRow[]
+  deviations: OracleDeviationRow[]; jitter: OracleJitterRow[]; silence: OracleSilenceRow[]; senders: OracleSenderRow[]
   /** Oracle prices in use that have no market price to be held against. */
   unchecked: AssetRef[]
   /** The last week's crossings, newest first. */
   recent: OracleWatchEvent[]
-  rules: { minBandPct: number; holdMinutes: number; rangeDays: number; jitterPct: number; jitterHours: number; jitterTurns: number }
+  rules: { minBandPct: number; holdMinutes: number; rangeDays: number; jitterPct: number; jitterHours: number; jitterTurns: number; gasDays: number }
 }
 
 const feedPath = (feed: string) => `/explorer/oracle/${seg(feed, SEGMENT.oracleFeed)}`
