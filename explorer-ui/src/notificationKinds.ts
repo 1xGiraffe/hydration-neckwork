@@ -13,7 +13,7 @@ export const NOTIFICATION_KINDS: readonly NotificationKind[] = [
   'account-activity', 'large-trade', 'large-transfer', 'price', 'health-factor',
   'referendum', 'tc-motion', 'safety', 'extrinsic', 'event',
   'protocol-revenue', 'liquidation', 'mm-cap', 'block',
-  'forum-reply', 'forum-mention', 'forum-thread',
+  'forum-reply', 'forum-mention', 'forum-thread', 'forum-all',
   'gov-unvoted', 'gov-unlockable',
 ]
 
@@ -36,6 +36,7 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
   'forum-reply': 'Forum replies',
   'forum-mention': 'Forum mentions',
   'forum-thread': 'Followed thread',
+  'forum-all': 'All forum posts',
   'gov-unvoted': 'Vote reminder',
   'gov-unlockable': 'Unlockable HDX',
 }
@@ -59,6 +60,7 @@ export const KIND_HINTS: Record<NotificationKind, string> = {
   'forum-reply': 'Someone replies to your post or comment in the forum.',
   'forum-mention': 'Someone mentions your account (@address) in the forum.',
   'forum-thread': 'A new comment in a forum thread.',
+  'forum-all': 'Every new discussion and every new comment, also those under referenda.',
   'gov-unvoted': 'A referendum is about to end and this account has not voted or delegated its vote.',
   'gov-unlockable': 'HDX locked by this account’s votes can be unlocked.',
 }
@@ -79,7 +81,7 @@ export const isGovKind = (kind: NotificationKind): boolean => GOV_KINDS.includes
 
 // The forum kinds read the forum, not the chain: no block window, and no finality
 // to wait for — a reply is news the moment it is written.
-export const FORUM_KINDS: readonly NotificationKind[] = ['forum-reply', 'forum-mention', 'forum-thread']
+export const FORUM_KINDS: readonly NotificationKind[] = ['forum-reply', 'forum-mention', 'forum-thread', 'forum-all']
 export const isForumKind = (kind: NotificationKind): boolean => FORUM_KINDS.includes(kind)
 
 // A followed thread's id, as the forum read routes accept it ('s248', '42',

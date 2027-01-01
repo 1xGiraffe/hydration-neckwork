@@ -197,6 +197,26 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
       await expect(page.locator('#start-gate-note')).toContainText('holds $0.4')
     })
 
+    test('one press on the bell alerts to every new discussion and comment', async ({ page }) => {
+      await setup(page, { signedIn: true })
+      const rules: Array<Record<string, unknown>> = []
+      await page.route(/\/api\/user\/notifications\/overview(\?|$)/, route => json(route, { channels: [], rules, unread: 0, vapidPublicKey: '', telegramBot: '' }))
+      await page.route(/\/api\/user\/notifications\/rules(\?|$)/, route => {
+        const { kind, params, name } = route.request().postDataJSON() as { kind: string; params: unknown; name: string }
+        const rule = { id: 'r1', kind, kindLabel: 'All forum posts', name, summary: 'every new discussion and comment in the forum', params, channels: [], muted: false, cooldownS: 0 }
+        rules.push(rule)
+        return json(route, rule)
+      })
+      await page.goto('/discussions')
+      const bell = page.locator('.gov-forum-bar .notify-icon')
+      await expect(bell).toHaveAccessibleName('Alert me about every new discussion and comment')
+      await expect(bell).toBeInViewport({ ratio: 1 })
+      await bell.click()
+      await expect(bell).toHaveAttribute('aria-pressed', 'true')
+      expect(rules).toMatchObject([{ kind: 'forum-all', params: {} }])
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    })
+
     test('the editor keeps image, mention, help and More in view; More is keyboard operable', async ({ page }) => {
       await setup(page, { signedIn: true })
       await page.goto('/discussions/s9')

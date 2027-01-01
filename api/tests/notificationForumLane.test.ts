@@ -47,14 +47,16 @@ function ctx(over: Partial<ForumContext> = {}, authors: Record<string, string> =
 }
 
 describe('forum kinds in the registry', () => {
-  it('registers three kinds with their parameter shapes', () => {
-    for (const k of ['forum-reply', 'forum-mention', 'forum-thread'] as const) {
+  it('registers four kinds with their parameter shapes', () => {
+    for (const k of ['forum-reply', 'forum-mention', 'forum-thread', 'forum-all'] as const) {
       expect(NOTIFICATION_KINDS).toContain(k)
       expect(KIND_LABELS[k]).toBeTruthy()
     }
     expect(parseRuleParams('forum-reply', {}).ok).toBe(true)
     expect(parseRuleParams('forum-reply', { threadKey: '1' }).ok).toBe(false)
     expect(parseRuleParams('forum-mention', {}).ok).toBe(true)
+    expect(parseRuleParams('forum-all', {}).ok).toBe(true)
+    expect(parseRuleParams('forum-all', { threadKey: '1' }).ok).toBe(false)
     expect(parseRuleParams('forum-thread', { threadKey: 'opengov:450' }).ok).toBe(true)
     expect(parseRuleParams('forum-thread', { threadKey: 'external:0xab@6429878' }).ok).toBe(true)
     expect(parseRuleParams('forum-thread', {}).ok).toBe(false)
@@ -147,6 +149,43 @@ describe('evaluateForum', () => {
     expect(out.title).toBe('Bob replied to you on “Thread 42”')
     expect(out.path).toBe(m.payload.path)
     expect(out.telegramHtml).not.toContain('<img')
+  })
+})
+
+describe('the whole forum', () => {
+  const post = (over: Partial<ForumItem> = {}) => comment({ type: 'post', kind: 'discussion', id: '43', threadKey: '43', title: 'Fund the docs', ...over })
+
+  it('tells of every discussion, and of every comment wherever it stands', () => {
+    const items = [post(), comment({ threadKey: 's9' }), comment({ threadKey: 'opengov:450' }), comment({ threadKey: 'opengov:450', kind: 'update' }), comment({ source: 'subsquare' })]
+    const out = evaluateForum(items, [rule(ALICE, 'forum-all')], ctx())
+    expect(out.map(m => m.payload.itemId).sort()).toEqual(items.map(i => i.id).sort())
+    expect(new Set(out.map(m => m.payload.reason))).toEqual(new Set(['all']))
+  })
+
+  it('leaves the description of a referendum or motion to the governance alerts', () => {
+    const items = ['opengov', 'tc', 'council', 'treasury_spend'].map((kind, i) => post({ id: `${kind}:${i}`, threadKey: `${kind}:${i}`, kind }))
+    expect(evaluateForum(items, [rule(ALICE, 'forum-all')], ctx())).toEqual([])
+  })
+
+  it('never tells of hidden, deleted, old or own items', () => {
+    const items = [post({ hidden: true }), comment({ deleted: true }), comment({ seq: 0 }), comment({ seq: 1_000 }), comment({ authorAccountId: ALICE })]
+    expect(evaluateForum(items, [rule(ALICE, 'forum-all')], ctx())).toEqual([])
+  })
+
+  it('gives way to the alert that is about the reader, one message per item', () => {
+    const rules = [rule(ALICE, 'forum-all'), rule(ALICE, 'forum-thread', { threadKey: '42' }), rule(ALICE, 'forum-reply'), rule(CAROL, 'forum-all')]
+    const out = evaluateForum([comment({ id: 'x1', replyToId: 'q' }), comment({ id: 'x2' })], rules, ctx({}, { q: ALICE }))
+    expect(out.map(m => [m.accountId, m.payload.itemId, m.payload.reason])).toEqual([
+      [ALICE, 'x1', 'reply'], [CAROL, 'x1', 'all'], [ALICE, 'x2', 'thread'], [CAROL, 'x2', 'all'],
+    ])
+  })
+
+  it('says whether it is a discussion or a comment', () => {
+    const out = evaluateForum([post({ seq: 1_500 }), comment()], [rule(ALICE, 'forum-all')], ctx({}, {}, { '42': CAROL }))
+    expect(out.map(m => renderNotification(renderForumMatch(m.payload, () => text('Bob'))).title)).toEqual([
+      'New discussion “Fund the docs” by Bob', 'New comment on “Thread 42” by Bob',
+    ])
+    expect(out[0].payload.path).toBe('/discussions/43')
   })
 })
 

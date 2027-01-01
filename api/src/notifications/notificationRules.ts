@@ -16,7 +16,7 @@ export const NOTIFICATION_KINDS = [
   'account-activity', 'large-trade', 'large-transfer', 'price', 'health-factor',
   'referendum', 'tc-motion', 'safety', 'extrinsic', 'event',
   'protocol-revenue', 'liquidation', 'mm-cap', 'block',
-  'forum-reply', 'forum-mention', 'forum-thread',
+  'forum-reply', 'forum-mention', 'forum-thread', 'forum-all',
   'gov-unvoted', 'gov-unlockable',
 ] as const
 export type NotificationKind = typeof NOTIFICATION_KINDS[number]
@@ -275,13 +275,15 @@ export const blockParams = z.object({
   block: z.number().int().min(1).max(4_294_967_295),
 }).strict()
 
-// The forum kinds (the forum lane, forumLane.ts). Replies and mentions are about
+// The forum kinds (the forum lane, forumLane.ts). The whole forum is one rule with
+// nothing to narrow. Replies and mentions are about
 // the rule's OWNER — the session account that created it — so they carry no
 // parameters at all; one of each per account (creation is idempotent on the
 // canonical params). A followed thread names its thread key, the forum id shape
 // the read routes accept ('s248', '42', 'opengov:450', 'external:0x…@6429878').
 export const forumReplyParams = z.object({}).strict()
 export const forumMentionParams = z.object({}).strict()
+export const forumAllParams = z.object({}).strict()
 export const forumThreadParams = z.object({
   threadKey: z.string().trim().min(1).max(160).regex(/^[A-Za-z0-9_:@.#-]+$/, 'Expected a forum thread id'),
 }).strict()
@@ -323,6 +325,7 @@ export const ruleParamSchemas = {
   'forum-reply': forumReplyParams,
   'forum-mention': forumMentionParams,
   'forum-thread': forumThreadParams,
+  'forum-all': forumAllParams,
   'gov-unvoted': govUnvotedParams,
   'gov-unlockable': govUnlockableParams,
 } as const satisfies Record<NotificationKind, z.ZodType>
@@ -345,6 +348,7 @@ export type RuleParams = {
   'forum-reply': z.infer<typeof forumReplyParams>
   'forum-mention': z.infer<typeof forumMentionParams>
   'forum-thread': z.infer<typeof forumThreadParams>
+  'forum-all': z.infer<typeof forumAllParams>
   'gov-unvoted': z.infer<typeof govUnvotedParams>
   'gov-unlockable': z.infer<typeof govUnlockableParams>
 }
@@ -519,6 +523,8 @@ export function describeRule(
       return 'replies to your forum posts and comments'
     case 'forum-mention':
       return 'mentions of you in the forum'
+    case 'forum-all':
+      return 'every new discussion and comment in the forum'
     case 'forum-thread': {
       const p = parsed.params as RuleParams['forum-thread']
       const title = threadLabelOf?.(p.threadKey)
@@ -563,6 +569,7 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
   'forum-reply': 'Forum replies',
   'forum-mention': 'Forum mentions',
   'forum-thread': 'Followed thread',
+  'forum-all': 'All forum posts',
   'gov-unvoted': 'Vote reminder',
   'gov-unlockable': 'Unlockable HDX',
 }

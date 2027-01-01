@@ -7,6 +7,7 @@ import { Crumbs, SkeletonRows } from '../components/ui'
 import { useActionGate } from '../forumSession'
 import { DiscussionItem } from '../components/gov/GovLists'
 import { NotReady } from '../components/gov/GovUi'
+import { NotifyButton } from '../components/NotifyButton'
 import '../styles/gov-lists.css'
 
 // /discussions — the forum's list, most recently active first. It renders titles and
@@ -33,6 +34,7 @@ export function Discussions() {
         {startGate.ok || startGate.signIn
           ? <Link to={paths.discussionNew()} className="gov-btn gov-btn-primary">Start a discussion</Link>
           : <button type="button" className="gov-btn" disabled title={startGate.reason ?? undefined} aria-describedby="start-gate-note">Start a discussion</button>}
+        <NotifyButton variant="icon" label="Alert me about all discussions and comments" title="Alert me about every new discussion and comment" rule={{ kind: 'forum-all', params: {}, name: 'All discussions and comments' }} />
       </div>
       {!startGate.ok && !startGate.signIn && <p id="start-gate-note" className="gov-fineprint fc-gate-inline">{startGate.reason}</p>}
 

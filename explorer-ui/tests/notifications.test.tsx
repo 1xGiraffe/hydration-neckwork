@@ -919,7 +919,7 @@ describe('rule-kind registry mirror', () => {
     // missing a label would render a blank option in the picker. The count is
     // spelled out so adding a kind on one side alone fails here rather than
     // shipping a picker entry with no form behind it.
-    expect(NOTIFICATION_KINDS).toHaveLength(19)
+    expect(NOTIFICATION_KINDS).toHaveLength(20)
     for (const kind of NOTIFICATION_KINDS) expect(KIND_LABELS[kind]).toBeTruthy()
   })
 
@@ -1009,6 +1009,9 @@ describe('edit dialog round trip — seedFromRule ∘ buildRuleParams', () => {
 
 describe('buildRuleParams — forum kinds', () => {
   const sets = { phases: [], motionPhases: [], safetyKinds: [] }
+  it('gives the whole forum no parameters: there is nothing to narrow', () => {
+    expect(buildRuleParams('forum-all', { threadKey: 'ignored' }, sets)).toEqual({ ok: true, params: {} })
+  })
   it('gives replies and mentions no parameters: they are about the rule owner', () => {
     expect(buildRuleParams('forum-reply', {}, sets)).toEqual({ ok: true, params: {} })
     expect(buildRuleParams('forum-mention', { threadKey: 'ignored' }, sets)).toEqual({ ok: true, params: {} })

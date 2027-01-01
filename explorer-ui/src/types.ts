@@ -2525,7 +2525,7 @@ export type NotificationKind =
   | 'account-activity' | 'large-trade' | 'large-transfer' | 'price' | 'health-factor'
   | 'referendum' | 'tc-motion' | 'safety' | 'extrinsic' | 'event'
   | 'protocol-revenue' | 'liquidation' | 'mm-cap' | 'block'
-  | 'forum-reply' | 'forum-mention' | 'forum-thread'
+  | 'forum-reply' | 'forum-mention' | 'forum-thread' | 'forum-all'
   | 'gov-unvoted' | 'gov-unlockable'
 // One isolated money market a health-factor or cap rule can name, as the
 // deployment configures it. The overview ships the list; the forms offer it.

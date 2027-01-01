@@ -6,8 +6,8 @@ import { threadKeyLabel, type NotificationKind, type RuleParams } from './notifi
 import { getNotificationState, setNotificationStates, type NotificationRule } from './notificationStore.ts'
 import { text as textPart, type RenderInput, type RenderPart } from './render.ts'
 
-// The forum lane: `forum-reply`, `forum-mention` and `forum-thread` alerts over the
-// forum tables (021_forum.sql).
+// The forum lane: `forum-reply`, `forum-mention`, `forum-thread` and `forum-all`
+// alerts over the forum tables (021_forum.sql).
 //
 // Its source is not the chain, so it is the second sanctioned exception to anchoring
 // a lane on the live pipeline head (the first is the current-value alerts). It keeps
@@ -42,7 +42,7 @@ const IDLE_PERSIST_MS = 5 * 60_000
 const EXCERPT_CHARS = 160
 const TITLE_CHARS = 90
 
-export const FORUM_KINDS = ['forum-reply', 'forum-mention', 'forum-thread'] as const satisfies readonly NotificationKind[]
+export const FORUM_KINDS = ['forum-reply', 'forum-mention', 'forum-thread', 'forum-all'] as const satisfies readonly NotificationKind[]
 export type ForumKind = typeof FORUM_KINDS[number]
 
 /** A new forum row the lane reads: a post or a comment (an Update under a description is a comment of kind 'update'). */
@@ -66,7 +66,7 @@ export interface ForumItem {
   source: string
 }
 
-export type ForumReason = 'reply' | 'mention' | 'thread'
+export type ForumReason = 'reply' | 'mention' | 'thread' | 'all'
 
 export interface ForumMatchPayload {
   lane: 'forum'
@@ -132,15 +132,16 @@ export function clip(s: string, n: number): string {
 /**
  * The matches a batch of new forum rows makes. Pure. One notification per (rule,
  * item); per recipient and item the most specific reason wins — a reply to you
- * outranks a mention of you, which outranks "a thread you follow got a comment" —
- * so one comment never arrives as three alerts. Nobody is told about their own
+ * outranks a mention of you, which outranks "a thread you follow got a comment",
+ * which outranks "the forum got a comment" — so one comment never arrives as four
+ * alerts. Nobody is told about their own
  * item, and a hidden or deleted item (Subsquare's hidden set holds live XSS
  * probes) never fires.
  */
 export function evaluateForum(items: readonly ForumItem[], rules: readonly NotificationRule[], ctx: ForumContext): ForumMatch[] {
   const byKind = (k: ForumKind) => rules.filter(r => r.kind === k && !r.muted)
-  const replyRules = byKind('forum-reply'), mentionRules = byKind('forum-mention'), threadRules = byKind('forum-thread')
-  if (!replyRules.length && !mentionRules.length && !threadRules.length) return []
+  const replyRules = byKind('forum-reply'), mentionRules = byKind('forum-mention'), threadRules = byKind('forum-thread'), allRules = byKind('forum-all')
+  if (!replyRules.length && !mentionRules.length && !threadRules.length && !allRules.length) return []
   const out: ForumMatch[] = []
   const sorted = [...items].sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const seen = new Set<string>()
@@ -200,6 +201,13 @@ export function evaluateForum(items: readonly ForumItem[], rules: readonly Notif
         if ((rule.params as RuleParams['forum-thread'] | null)?.threadKey === item.threadKey) push(rule, 'thread')
       }
     }
+
+    // The whole forum: every comment wherever it stands, and every discussion. The
+    // description of an on-chain subject is that subject's own news, which the
+    // governance kinds tell.
+    if (isComment || item.kind === 'discussion') {
+      for (const rule of allRules) if (!told.has(rule.accountId) && notSelf(rule)) push(rule, 'all')
+    }
   }
   return out
 }
@@ -219,7 +227,7 @@ export function renderForumMatch(p: ForumMatchPayload, accountPartFor: (ref: Acc
     ? [who, textPart(`replied to you ${where}`)]
     : p.reason === 'mention'
       ? [who, textPart(`mentioned you ${p.itemType === 'post' ? `in ${where}` : where}`)]
-      : [textPart('New comment'), textPart(where), textPart('by'), who]
+      : [textPart(p.itemType === 'post' ? 'New discussion' : 'New comment'), textPart(where), textPart('by'), who]
   return { title, body: p.excerpt ? [`“${p.excerpt}”`] : [], path: p.path }
 }
 

@@ -280,9 +280,11 @@ export function buildRuleParams(
       if (block == null || !Number.isInteger(block) || block < 1) return { ok: false, error: 'Enter a future block number' }
       return { ok: true, params: { block } }
     }
-    // Replies and mentions are about the rule's owner, so they carry nothing.
+    // Replies and mentions are about the rule's owner, and the whole forum has nothing
+    // to narrow, so they carry nothing.
     case 'forum-reply':
     case 'forum-mention':
+    case 'forum-all':
       return { ok: true, params: {} }
     case 'forum-thread': {
       const threadKey = (v.threadKey ?? '').trim()

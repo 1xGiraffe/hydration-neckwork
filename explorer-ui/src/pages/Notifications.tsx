@@ -517,6 +517,7 @@ export function RulesSection({ rules, channels, loading, onNew, onEdit }: {
         <NotifyButton rule={{ kind: 'referendum', params: {}, name: 'New referenda' }} label="Watch referenda" manage={false} />
         <NotifyButton rule={{ kind: 'tc-motion', params: {}, name: 'Technical committee motions' }} label="Watch technical committee" manage={false} />
         <NotifyButton rule={{ kind: 'safety', params: {}, name: 'Security' }} label="Watch security events" manage={false} />
+        <NotifyButton rule={{ kind: 'forum-all', params: {}, name: 'All discussions and comments' }} label="Watch all discussions" title="Alert me about every new discussion and comment" manage={false} />
         <NotifyButton rule={{ kind: 'forum-reply', params: {}, name: 'Forum replies' }} label="Watch replies to me" manage={false} />
         <NotifyButton rule={{ kind: 'forum-mention', params: {}, name: 'Forum mentions' }} label="Watch mentions of me" manage={false} />
       </div>
