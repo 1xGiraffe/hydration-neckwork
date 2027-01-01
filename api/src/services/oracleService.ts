@@ -18,7 +18,7 @@ import {
   CADENCE_SPAN_SEC, DAY_SEC, EMA_PERIODS, ORACLE_TOPICS, RETIRED_AFTER_SEC,
   abiWord, bytecodeIsConstant, cadenceStats, countSince, decodeAssetSourceUpdated, decodeEmaPeriods, sourceAscii,
   decodeOracleAdapterAddress, decodeOracleUpdate, decodePriceUpdated, decodeUpdaterAddressChange, emaPriceDecimal,
-  decodeIntentUpdate, feedStatus, INTENT_UPDATE_DECIMALS, ratioDecimal, silentAfterSec, staleAfterSec, toInt256, unitsDecimal, wordAddress,
+  decodeIntentUpdate, feedStatus, INTENT_UPDATE_DECIMALS, ratioDecimal, silentAfterSec, staleAfterSec, statusInUse, toInt256, unitsDecimal, wordAddress,
   type CadenceStats, type EmaPeriod, type EmaRatio, type FeedStatus,
 } from './oracleDecode.ts'
 
@@ -1426,6 +1426,11 @@ function sourceRef(address: string, ctx: Ctx, depth = 0): OracleSourceRef {
   return { ...base, kind: 'unknown', label: s.description ?? shortAddr(a), feedId: null, provider: null, updatedAt: null, ageSec: null, status: 'unknown', note: null }
 }
 
+/** A source tree as the market or pool that reads it sees it: no part of it is retired. */
+function sourceInUse(ref: OracleSourceRef): OracleSourceRef {
+  return { ...ref, status: statusInUse(ref.status), ...(ref.components && { components: ref.components.map(sourceInUse) }) }
+}
+
 /** Every feed id a source tree draws on, with the adapter that reads it. */
 export function feedIdsOf(ref: OracleSourceRef, via: string | null = null, depth = 0, out: { feedId: string; via: string | null; depth: number }[] = []): { feedId: string; via: string | null; depth: number }[] {
   if (ref.feedId) out.push({ feedId: ref.feedId, via: via ?? (ref.feedId === ref.address ? null : ref.address), depth })
@@ -1446,7 +1451,7 @@ async function buildContext(nowSec: number): Promise<Ctx> {
 function attachConsumers(ctx: Ctx, consumersByFeed: Map<string, OracleConsumer[]>): void {
   for (const [id, list] of consumersByFeed) {
     const row = ctx.feedRows.get(id)
-    if (row) row.consumers = list
+    if (row) Object.assign(row, { consumers: list, status: statusInUse(row.status) })
   }
 }
 
@@ -1524,7 +1529,7 @@ function oraclesOverviewBase(): Promise<OraclesOverview> {
       const usd = m.baseUnit === '100000000'
       const reserves: OracleReserveRow[] = m.reserves.map(r => {
         const asset = reserveAsset(r.address, r.assetId ?? null)
-        const src = r.source ? sourceRef(r.source, ctx) : { address: '', kind: 'unknown' as const, label: '—', feedId: null, provider: null, value: null, updatedAt: null, ageSec: null, status: 'unknown' as const, note: 'No source set.' }
+        const src = r.source ? sourceInUse(sourceRef(r.source, ctx)) : { address: '', kind: 'unknown' as const, label: '—', feedId: null, provider: null, value: null, updatedAt: null, ageSec: null, status: 'unknown' as const, note: 'No source set.' }
         const oraclePrice = usd && r.price != null ? unitsDecimal(BigInt(r.price), 8) : null
         for (const { feedId, via, depth } of feedIdsOf(src)) addConsumer(feedId, { kind: 'reserve', market: m.key, marketLabel: m.label, asset, via, depth })
         const row: OracleReserveRow = {
@@ -1545,7 +1550,7 @@ function oraclesOverviewBase(): Promise<OraclesOverview> {
       const idx = now.assetIds.indexOf(p.assetId)
       const peg = idx >= 0 && now.pegs ? ratioDecimal(now.pegs[idx].num, now.pegs[idx].den, 10) : null
       let src: OracleSourceRef
-      if (p.source.kind === 'mmOracle' && p.source.address) src = sourceRef(p.source.address, ctx)
+      if (p.source.kind === 'mmOracle' && p.source.address) src = sourceInUse(sourceRef(p.source.address, ctx))
       else {
         const oa = p.source.oracleAsset ?? 0
         const [x, y] = oa < p.assetId ? [oa, p.assetId] : [p.assetId, oa]
@@ -1939,6 +1944,7 @@ async function buildOracleFeed(parsed: NonNullable<ReturnType<typeof parseFeedPa
   }
   if (sourceOnly) {
     const consumers = overviewConsumersOfAddress(overview, sourceOnly.address)
+    if (consumers.length) sourceOnly = sourceInUse(sourceOnly)
     return {
       feedId: sourceOnly.address, kind: 'source', label: sourceOnly.label, provider: sourceOnly.provider, contract: sourceOnly.address, key: null,
       decimals: ctx.snap?.sources.get(sourceOnly.address)?.decimals ?? null, latestValue: sourceOnly.value, updatedAt: sourceOnly.updatedAt,
@@ -1951,6 +1957,8 @@ async function buildOracleFeed(parsed: NonNullable<ReturnType<typeof parseFeedPa
   const row = feedId ? ctx.feedRows.get(feedId) : undefined
   if (!series || !row) return null
   const consumers = consumersOf(series.feedId)
+  const inUse = consumers.length > 0
+  const source = series.kind === 'push' && ctx.snap?.sources.has(series.contract) ? sourceRef(series.contract, ctx) : null
   const subjects = feedSubjects(consumers, pools)
   const spec = RANGE_SPEC[range]
   const first = series.t[0]
@@ -1982,14 +1990,13 @@ async function buildOracleFeed(parsed: NonNullable<ReturnType<typeof parseFeedPa
       pusher: tx ? evmAccount(tx.from) : null,
     })
   }
-  const live = ctx.snap?.sources.get(series.contract)
   return {
     feedId: series.feedId, kind: series.kind, label: row.pair, provider: row.provider, contract: series.contract, key: series.key,
     decimals: dec, latestValue: row.latestValue, updatedAt: row.updatedAt, ageSec: row.ageSec,
     reportedAt: n ? isoS(series.reported[n - 1]) : null,
-    status: n <= 1 ? 'static' : row.status, cadence: row.cadence, allTimeUpdates: n, firstUpdateAt: row.firstUpdateAt,
+    status: n <= 1 ? 'static' : inUse ? statusInUse(row.status) : row.status, cadence: row.cadence, allTimeUpdates: n, firstUpdateAt: row.firstUpdateAt,
     pushers: row.pushers, relays: row.relays, consumers, subject,
-    source: series.kind === 'push' && live ? sourceRef(series.contract, ctx) : null,
+    source: source && inUse ? sourceInUse(source) : source,
     ema: null,
     chart: { range, stepSec: step, buckets: grid, series: [{ key: 'value', label: row.pair, values: value }, ...(market ? [{ key: 'market', label, values: market }] : [])] },
     updates: { rows: updates, total: n, page, pageSize: PAGE_SIZE, complete: ctx.view.historyComplete },
@@ -2017,6 +2024,8 @@ export const __testing = {
   trimEma,
   buildView,
   sourceRef,
+  sourceInUse,
+  attachConsumers,
   diaFeedOf,
   reserveAsset,
   emaBuckets,

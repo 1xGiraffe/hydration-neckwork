@@ -323,7 +323,7 @@ export function Oracles() {
         </p>
         <p>
           <strong>Stale</strong>: no update for longer than the feed's longest gap in 30 days, plus 10% (at least 15 min).
-          {' '}<strong>Retired</strong>: no update for {d ? fmtDuration(d.rules.retiredAfterSec) : '30 days'}.
+          {' '}<strong>Retired</strong>: no update for {d ? fmtDuration(d.rules.retiredAfterSec) : '30 days'}, and nothing uses it.
           {' '}<strong>Never updated</strong>: fewer than three values ever, set by hand.
         </p>
       </div>

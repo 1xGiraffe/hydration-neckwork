@@ -145,6 +145,31 @@ describe('a DIA source without indexed updates', () => {
   })
 })
 
+// A feed a market or a pool reads still sets a price with its last value, so it is never retired.
+describe('a feed in use past 30 days without an update', () => {
+  const contract = `0x${'6e'.repeat(20)}`, idle = `0x${'6f'.repeat(20)}`, adapter = `0x${'5a'.repeat(20)}`
+  const row = () => ({ pair: 'X/USD', provider: null, updatedAt: null, ageSec: 31 * 86_400, status: 'retired', allTimeUpdates: 40, consumers: [] as unknown[] })
+  const ctx = () => ({
+    nowSec: 1_000, snap: { block: 9, sources: new Map<string, object>([[contract, {}], [idle, {}], [adapter, { composite: { ratio: contract, usd: idle, verified: true } }]]) },
+    feedRows: new Map([[contract, row()], [idle, row()]]), view: { feeds: new Map() }, emaRows: new Map(),
+  })
+
+  it('stays stale while one nothing reads is retired', () => {
+    const c = ctx()
+    const consumer = { kind: 'reserve', market: 'core', marketLabel: 'Money Market', asset: asset(5), via: null, depth: 0 }
+    __testing.attachConsumers(c as never, new Map([[contract, [consumer as never]]]))
+    expect(c.feedRows.get(contract)).toMatchObject({ status: 'stale', consumers: [consumer] })
+    expect(c.feedRows.get(idle)).toMatchObject({ status: 'retired', consumers: [] })
+  })
+
+  it('reads stale in every part of the source that uses it', () => {
+    const ref = __testing.sourceRef(adapter, ctx() as never)
+    expect(ref.status).toBe('retired')
+    const used = __testing.sourceInUse(ref)
+    expect([used.status, ...used.components!.map(s => s.status)]).toEqual(['stale', 'stale', 'stale'])
+  })
+})
+
 // The Core market lists the Juicer's synthetic token, which no registry asset stands for.
 describe('a reserve outside the asset registry', () => {
   it('is named by its contract, never as asset 0', () => {

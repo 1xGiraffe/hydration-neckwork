@@ -230,7 +230,7 @@ export function bytecodeIsConstant(code: string): boolean {
 export const DAY_SEC = 86_400
 /** The span a feed's cadence is judged over: its last 30 days of updates. */
 export const CADENCE_SPAN_SEC = 30 * DAY_SEC
-/** A feed with no update for this long is retired, not stale. */
+/** A feed with no update for this long is retired, unless something still reads it (`statusInUse`). */
 export const RETIRED_AFTER_SEC = 30 * DAY_SEC
 /** Below this many updates in the span there is no cadence to judge by; the 24H heartbeat fallback applies. */
 export const MIN_CADENCE_UPDATES = 3
@@ -306,6 +306,14 @@ export function feedStatus(input: { lastUpdateSec: number | null; nowSec: number
   const age = input.nowSec - input.lastUpdateSec
   if (age > RETIRED_AFTER_SEC) return 'retired'
   return age > input.staleAfter ? 'stale' : 'live'
+}
+
+/**
+ * The state of a feed or source a market or a pool reads. Nothing in use is retired: its
+ * last value still sets a price, so it stays stale however long ago it was sent.
+ */
+export function statusInUse<S extends string>(status: S): S | 'stale' {
+  return status === 'retired' ? 'stale' : status
 }
 
 /** Count of `timestamps` (ascending) at or after `fromSec`. */
