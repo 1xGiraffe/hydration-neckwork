@@ -967,9 +967,11 @@ export async function queryLockBreakdowns(client: ClickHouseClient, accountListS
   const active = `(SELECT argMax(snapshot_id, computed_at) FROM price_data.account_lock_snapshot_state WHERE snapshot_key='current')`
   // Native locks bind the account's whole balance, reserves included: the runtime's
   // spendable HDX is free less (largest lock − reserved). Tokens-pallet locks bind
-  // free alone. Per account, before a tag's members are summed.
+  // free alone. Per account, before a tag's members are summed. The constant is not
+  // named asset_id: ClickHouse would read the alias in the WHERE, and the filter
+  // would pass every asset's reserve.
   const nativeReserved = `
-          SELECT account_id, toUInt32(0) AS asset_id, toUInt256OrZero(argMaxMerge(reserved_state)) AS reserved
+          SELECT account_id, toUInt32(0) AS native_id, toUInt256OrZero(argMaxMerge(reserved_state)) AS reserved
           FROM price_data.account_asset_latest_balances
           WHERE account_id IN (${accountListSql}) AND asset_id = '0'
           GROUP BY account_id`
@@ -984,12 +986,12 @@ export async function queryLockBreakdowns(client: ClickHouseClient, accountListS
     }),
     client.query({
       query: `
-        SELECT l.asset_id AS asset_id, toString(sum(toUInt256(l.mx - least(l.mx, r.reserved)))) AS frozen FROM (
+        SELECT l.asset_id AS asset_id, toString(sum(toUInt256(l.mx - least(l.mx, ifNull(r.reserved, toUInt256(0)))))) AS frozen FROM (
           SELECT account_id, asset_id, max(amount) AS mx
           FROM price_data.account_lock_snapshots
           WHERE snapshot_id = ${active} AND account_id IN (${accountListSql}) AND kind = 'lock'
           GROUP BY account_id, asset_id
-        ) l LEFT JOIN (${nativeReserved}) r ON r.account_id = l.account_id AND r.asset_id = l.asset_id
+        ) l LEFT JOIN (${nativeReserved}) r ON r.account_id = l.account_id AND r.native_id = l.asset_id
         GROUP BY asset_id`,
       format: 'JSONEachRow',
     }),
@@ -1000,7 +1002,7 @@ export async function queryLockBreakdowns(client: ClickHouseClient, accountListS
           SELECT account_id, asset_id, kind, source, detail
           FROM price_data.account_lock_snapshots
           WHERE snapshot_id = ${active} AND account_id IN (${accountListSql}) AND kind IN ('lock', 'timeline') AND detail != ''
-        ) d LEFT JOIN (${nativeReserved}) r ON r.account_id = d.account_id AND r.asset_id = d.asset_id`,
+        ) d LEFT JOIN (${nativeReserved}) r ON r.account_id = d.account_id AND r.native_id = d.asset_id`,
       format: 'JSONEachRow',
     }),
   ])

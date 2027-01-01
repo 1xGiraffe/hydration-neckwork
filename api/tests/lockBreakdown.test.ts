@@ -18,6 +18,7 @@ import {
   buildBindingTimeline,
   mergeTimelines,
   trimTimelineTail,
+  queryLockBreakdowns,
   RESERVE_ID_SOURCES,
   type TimelineSource,
 } from '../src/services/lockBreakdownService.ts'
@@ -402,6 +403,23 @@ describe('trimTimelineTail', () => {
     expect(amounts(25n)).toEqual(['100', '50'])
     expect(amounts(60n)).toEqual(['100', '15'])
     expect(amounts(1000n)).toEqual([])
+  })
+})
+
+describe('queryLockBreakdowns', () => {
+  it('takes only the HDX reserve off a native lock, and nothing off a lock without one', async () => {
+    const sql: string[] = []
+    const client = { query: async ({ query }: { query: string }) => { sql.push(query); return { json: async () => [] } } }
+    await queryLockBreakdowns(client as never, "'0x01'")
+    const reserveReads = sql.flatMap(q => q.match(/SELECT account_id[^()]*\([^()]*\) AS \w+, toUInt256OrZero\(argMaxMerge\(reserved_state\)\)[\s\S]*?GROUP BY account_id/g) ?? [])
+    expect(reserveReads).toHaveLength(2)
+    for (const read of reserveReads) {
+      expect(read).toContain("asset_id = '0'")
+      // An alias of that name would stand in for the column in the filter.
+      expect(read).not.toMatch(/AS asset_id\b/)
+    }
+    // ClickHouse's least() skips a NULL, so a missing reserve has to read as 0.
+    expect(sql.join('\n')).toContain('least(l.mx, ifNull(r.reserved, toUInt256(0)))')
   })
 })
 
