@@ -90,6 +90,16 @@ describe('line formatting', () => {
     expect(r.text).toBe('- hello')
     expect(r.start).toBe(7)
   })
+  it('starts a list, quote or heading on an empty line, and takes it back', () => {
+    for (const [toggle, marker] of [[toggleBullets, '- '], [toggleNumbered, '1. '], [toggleQuote, '> '], [toggleHeading, '## ']] as const) {
+      for (const [before, after] of [['', ''], ['intro\n\n', '\n\nmore']]) {
+        const s = at(before + after, before.length)
+        const r = run(s, toggle(s))
+        expect(r).toEqual(at(before + marker + after, before.length + marker.length))
+        expect(run(r, toggle(r))).toEqual(s)
+      }
+    }
+  })
   it('indents and outdents list lines; Tab only claims list selections', () => {
     const s = at('- a\n- b', 0, 7)
     expect(selectionInList(s)).toBe(true)

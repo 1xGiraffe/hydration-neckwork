@@ -185,6 +185,8 @@ export function MarkdownEditor({
     const sel = pendingSel.current
     if (ta && sel && ta.value === value) {
       pendingSel.current = null
+      // A tool pressed in Preview edits the hidden text, which could not take the focus then.
+      ta.focus()
       ta.setSelectionRange(sel[0], sel[1])
     }
   }, [value])

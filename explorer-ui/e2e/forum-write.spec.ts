@@ -227,6 +227,36 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: '
       }
     })
 
+    test('every formatting button works with nothing selected, from Write and from Preview', async ({ page }) => {
+      await setup(page, { signedIn: true })
+      await page.goto('/discussions/new')
+      const editor = page.locator('.mde').first()
+      const text = page.getByRole('textbox', { name: 'Discussion text' })
+      const press = async (name: string) => {
+        const direct = editor.locator('.mde-tools').getByRole('button', { name })
+        if (await direct.isVisible()) { await direct.click(); return }
+        await editor.getByRole('button', { name: 'More formatting' }).click()
+        await editor.getByRole('menuitem', { name }).click()
+      }
+      const cases = [
+        ['Bulleted list', '- x'], ['Numbered list', '1. x'], ['Quote', '> x'], ['Heading', '## x'],
+        ['Bold', '**x**'], ['Italic', '_x_'], ['Code', '`x`'], ['Link', '[x](https://)'], ['Mention an account', '@x'],
+      ]
+      for (const from of ['Write', 'Preview']) {
+        for (const [name, expected] of cases) {
+          for (const intro of ['', 'Intro\n\n']) {
+            await editor.getByRole('tab', { name: 'Write' }).click()
+            await text.fill(intro)
+            if (from === 'Preview') await editor.getByRole('tab', { name: 'Preview' }).click()
+            await press(name)
+            // What is typed next lands inside the formatting: no click back into the text needed.
+            await page.keyboard.type('x')
+            await expect(text, `${name} from ${from}`).toHaveValue(intro + expected)
+          }
+        }
+      }
+    })
+
     test('signed out, a new discussion can be drafted and Publish asks to sign in', async ({ page }) => {
       const m = await setup(page)
       await page.goto('/discussions/new')

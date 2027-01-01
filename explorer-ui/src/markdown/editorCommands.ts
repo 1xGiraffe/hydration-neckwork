@@ -148,17 +148,28 @@ const QUOTE_RE = /^>\s?/
 const BULLET_RE = /^(\s*)[-*+]\s+/
 const NUMBER_RE = /^(\s*)\d{1,9}[.)]\s+/
 
+/**
+ * The lines of a selection a block button formats: those with text, so blank lines
+ * between them stay blank — or, when there is no text at all (a caret on an empty
+ * line), every line, so the marker is there to type after.
+ */
+function formattedLines(lines: string[]): { on: (l: string) => boolean; all: (re: RegExp) => boolean } {
+  const withText = lines.filter(l => l.trim())
+  return { on: l => !withText.length || !!l.trim(), all: re => withText.length > 0 && withText.every(l => re.test(l)) }
+}
+
 /** Toggles a `## ` heading on the selected lines (an existing heading of another level becomes `##`). */
 export function toggleHeading(state: TextState): Edit {
   return mapLines(state, lines => {
-    const all = lines.filter(l => l.trim()).every(l => /^##\s+/.test(l))
-    return lines.map(l => (!l.trim() ? l : all ? l.replace(HEADING_RE, '') : `## ${l.replace(HEADING_RE, '')}`))
+    const sel = formattedLines(lines)
+    const all = sel.all(/^##\s+/)
+    return lines.map(l => (!sel.on(l) ? l : all ? l.replace(HEADING_RE, '') : `## ${l.replace(HEADING_RE, '')}`))
   })
 }
 
 export function toggleQuote(state: TextState): Edit {
   return mapLines(state, lines => {
-    const all = lines.filter(l => l.trim()).every(l => QUOTE_RE.test(l))
+    const all = formattedLines(lines).all(QUOTE_RE)
     return lines.map(l => (all ? l.replace(QUOTE_RE, '') : `> ${l}`))
   })
 }
@@ -166,10 +177,10 @@ export function toggleQuote(state: TextState): Edit {
 /** Toggles `- ` bullets on the selected lines; numbered lines become bullets. */
 export function toggleBullets(state: TextState): Edit {
   return mapLines(state, lines => {
-    const nonEmpty = lines.filter(l => l.trim())
-    const all = nonEmpty.length > 0 && nonEmpty.every(l => BULLET_RE.test(l))
+    const sel = formattedLines(lines)
+    const all = sel.all(BULLET_RE)
     return lines.map(l => {
-      if (!l.trim()) return l
+      if (!sel.on(l)) return l
       if (all) return l.replace(BULLET_RE, '$1')
       const indent = /^\s*/.exec(l)![0]
       return `${indent}- ${l.slice(indent.length).replace(NUMBER_RE, '').replace(BULLET_RE, '')}`
@@ -180,11 +191,11 @@ export function toggleBullets(state: TextState): Edit {
 /** Toggles a `1. 2. 3.` list on the selected lines, numbering them in order; bullets become numbers. */
 export function toggleNumbered(state: TextState): Edit {
   return mapLines(state, lines => {
-    const nonEmpty = lines.filter(l => l.trim())
-    const all = nonEmpty.length > 0 && nonEmpty.every(l => NUMBER_RE.test(l))
+    const sel = formattedLines(lines)
+    const all = sel.all(NUMBER_RE)
     let n = 0
     return lines.map(l => {
-      if (!l.trim()) return l
+      if (!sel.on(l)) return l
       if (all) return l.replace(NUMBER_RE, '$1')
       const indent = /^\s*/.exec(l)![0]
       return `${indent}${++n}. ${l.slice(indent.length).replace(BULLET_RE, '').replace(NUMBER_RE, '')}`
