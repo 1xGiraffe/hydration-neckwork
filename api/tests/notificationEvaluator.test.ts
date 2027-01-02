@@ -428,6 +428,14 @@ describe('evaluateThreshold', () => {
     expect(evaluateThreshold([above(120)], rearmed.next).fired[0]?.epoch).toBe(2)
   })
 
+  it('re-arms under a moving threshold only once the value itself is better than when it fired', () => {
+    const fired = new Map<string, ArmState>([['r', { armed: false, lastValue: 10, epoch: 1 }]])
+    const at = (value: number, threshold: number): ThresholdInput => ({ ruleId: 'r', direction: 'below', threshold, value, movingThreshold: true })
+    expect(evaluateThreshold([at(9, 5)], fired).next.size).toBe(0)
+    expect(evaluateThreshold([at(11, 12)], fired).next.size).toBe(0)
+    expect(evaluateThreshold([at(20, 12)], fired).next.get('r')).toEqual({ armed: true, lastValue: 20, epoch: 1 })
+  })
+
   it('treats an unavailable value as no information at all', () => {
     const armed = new Map<string, ArmState>([['r', { armed: true, lastValue: 1.5, epoch: 0 }]])
     const out = evaluateThreshold([below(null)], armed)

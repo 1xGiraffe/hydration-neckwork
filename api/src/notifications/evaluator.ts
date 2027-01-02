@@ -867,12 +867,17 @@ export interface ThresholdInput {
   threshold: number
   /** null = unavailable (no price, no position, unreadable health factor). */
   value: number | null
+  /** The threshold is an estimate that moves by itself: only a value better than the
+   *  one that fired re-arms, never the threshold stepping back from it. */
+  movingThreshold?: boolean
 }
 export interface ThresholdFire extends ThresholdInput { value: number; epoch: number }
 
 const isPast = (d: 'above' | 'below', v: number, t: number) => (d === 'above' ? v >= t : v <= t)
 const isRearmed = (d: 'above' | 'below', v: number, t: number) =>
   (d === 'above' ? v < t * (1 - HYSTERESIS) : v > t * (1 + HYSTERESIS))
+const hasImproved = (d: 'above' | 'below', v: number, last: number | null) =>
+  last == null || (d === 'above' ? v < last : v > last)
 
 // Edge-triggered threshold evaluation.
 //
@@ -901,7 +906,8 @@ export function evaluateThreshold(
       const epoch = cur.epoch + 1
       fired.push({ ...input, value: v, epoch })
       next.set(input.ruleId, { armed: false, lastValue: v, epoch })
-    } else if (!cur.armed && isRearmed(input.direction, v, input.threshold)) {
+    } else if (!cur.armed && isRearmed(input.direction, v, input.threshold)
+      && (!input.movingThreshold || hasImproved(input.direction, v, cur.lastValue))) {
       next.set(input.ruleId, { armed: true, lastValue: v, epoch: cur.epoch })
     }
   }
@@ -3923,15 +3929,20 @@ async function safetySnapshotMatches(): Promise<RuleMatch[]> {
     }
 
     if (oracles && wantsSafetyEvent(params, 'gas')) {
+      // The balance is watched against what the next days cost. That cost is an estimate
+      // and changes daily, so only a top-up ends a low balance: one alert until then.
       const { fired, next: armed } = evaluateThreshold(
-        oracles.senders.map(row => ({ ruleId: ['gas', row.account.accountId].join(STATE_KEY_SEP), direction: 'below' as const, threshold: oracles.rules.gasDays, value: row.daysLeft })),
+        oracles.senders.flatMap(row => (row.asset == null || row.dailySpend == null ? [] : [{
+          ruleId: ['gas', row.account.accountId, row.asset.assetId].join(STATE_KEY_SEP), direction: 'below' as const,
+          threshold: oracles.rules.gasDays * row.dailySpend, value: row.balance, movingThreshold: true,
+        }])),
         prev,
       )
       for (const [key, arm] of armed) { next.set(key, arm); changed = true }
       for (const fire of fired) {
-        const accountId = fire.ruleId.slice(fire.ruleId.indexOf(STATE_KEY_SEP) + 1)
+        const [, accountId, assetId] = fire.ruleId.split(STATE_KEY_SEP)
         const row = oracles.senders.find(r => r.account.accountId === accountId)
-        if (row) matches.push(stateMatch(rule, `gas:${accountId}:${fire.epoch}`, { lane: 'oracle-state', event: 'gas', row }))
+        if (row) matches.push(stateMatch(rule, `gas:${accountId}:${assetId}:${fire.epoch}`, { lane: 'oracle-state', event: 'gas', row }))
       }
     }
 

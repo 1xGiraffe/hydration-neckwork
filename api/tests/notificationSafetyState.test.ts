@@ -1065,9 +1065,9 @@ describe('the oracle price events', () => {
 
   it('alerts once when a sender’s gas runs low, again after a top-up, and never on one found low or not judged yet', async () => {
     const WETH = { ...PRIME, assetId: 20, symbol: 'WETH' }
-    const sender = (n: number, daysLeft: number | null, feeds = ['DOT/USD']): OracleSenderRow => ({
+    const sender = (n: number, daysLeft: number | null, feeds = ['DOT/USD'], spend = 0.000532): OracleSenderRow => ({
       account: { accountId: `0x${String(n).repeat(64)}`, address: `0x${String(n).repeat(40)}`, emoji: null, tag: null, identity: null, profile: null } as unknown as OracleSenderRow['account'],
-      feeds, asset: WETH, balance: 0.000545, dailySpend: 0.000532, daysLeft, low: daysLeft != null && daysLeft <= 2,
+      feeds, asset: WETH, balance: daysLeft == null ? null : daysLeft * spend, dailySpend: daysLeft == null ? null : spend, daysLeft, low: daysLeft != null && daysLeft <= 2,
     })
     await watch({ kinds: ['gas'] })
     await tickAt(view([], [], [], [sender(1, 13), sender(2, 1), sender(3, null)]))
@@ -1075,11 +1075,15 @@ describe('the oracle price events', () => {
     await tickAt(view([], [], [], [sender(1, 0.5), sender(2, 0.1), sender(3, 0.9)]))
     expect(inbox()).toHaveLength(1)
     expect(inbox()[0].title).toBe('An oracle sender is running out of gas')
-    expect(inbox()[0].body).toContain('has 0.000545 WETH left, enough for about 24 hours.')
+    expect(inbox()[0].body).toContain('has 0.000543 WETH left, enough for about 24 hours.')
     expect(inbox()[0].body).toContain('It sends DOT/USD, ETH/USD, SOL/USD and 2 more. Without gas these prices stop updating. Anyone can send it WETH on Hydration.')
     expect(inbox()[0].url).toBe(`/account/0x${'1'.repeat(40)}`)
+    // Cheaper days stretch the same gas past the limit and dearer ones shrink it again: still one low balance.
+    await tickAt(view([], [], [], [sender(1, 2.4, undefined, 0.0001)]))
+    await tickAt(view([], [], [], [sender(1, 0.4)]))
+    expect(inbox()).toHaveLength(1)
     await tickAt(view([], [], [], [sender(1, 40)]))
-    await tickAt(view([], [], [], [{ ...sender(1, 0.01), balance: 4.9e-7 }]))
+    await tickAt(view([], [], [], [sender(1, 0.0009)]))
     expect(inbox()).toHaveLength(2)
     expect(inbox().map(r => r.body).join()).toContain('has almost no WETH left, enough for an hour at most.')
   })
