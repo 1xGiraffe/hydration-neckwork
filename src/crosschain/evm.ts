@@ -1,3 +1,4 @@
+import { keccakAsHex } from '@polkadot/util-crypto'
 import { isSendHelper } from './sendHelpers.js'
 import { HYDRATION, HYDRATION_PARA_ID, HYDRATION_WORMHOLE_ID, observation, wormholeChain, type JourneyAsset, type Observation } from './types.js'
 
@@ -179,10 +180,14 @@ export function decodeSnowbridgeV2(data: string): SnowbridgeV2Message | null {
 export interface NttPayload {
   sourceManager: string; recipientManager: string; messageId: string; sender: string
   decimals: number; amount: string; sourceToken: string; to: string; toChain: number
+  /** The manager's own message inside the transceiver's, as hex. */
+  message: string
 }
 
 const TRANSCEIVER_PREFIX = '9945ff10'
 const TRANSFER_PREFIX = '994e5454'
+// Behind the prefix, both managers and the message's own length.
+const MESSAGE_AT = (4 + 32 + 32 + 2) * 2
 
 export function decodeNttPayload(payload: string): NttPayload | null {
   try {
@@ -190,7 +195,8 @@ export function decodeNttPayload(payload: string): NttPayload | null {
     if (r.take(4) !== TRANSCEIVER_PREFIX) return null
     const sourceManager = r.take(32)
     const recipientManager = r.take(32)
-    r.be(2)
+    const length = Number(r.be(2))
+    const message = strip(payload).slice(MESSAGE_AT, MESSAGE_AT + length * 2)
     const messageId = '0x' + r.take(32)
     const sender = r.take(32)
     r.be(2)
@@ -198,13 +204,17 @@ export function decodeNttPayload(payload: string): NttPayload | null {
     const decimals = r.u8()
     const amount = r.be(8).toString()
     return {
-      sourceManager, recipientManager, messageId, sender, decimals, amount,
+      sourceManager, recipientManager, messageId, sender, decimals, amount, message,
       sourceToken: r.take(32), to: r.take(32), toChain: Number(r.be(2)),
     }
   } catch {
     return null
   }
 }
+
+/** The digest both managers know a transfer by: its source chain and message, hashed. */
+export const nttDigest = (ntt: Pick<NttPayload, 'message'>, wormholeId: number): string =>
+  keccakAsHex(Uint8Array.from(Buffer.from(wormholeId.toString(16).padStart(4, '0') + ntt.message, 'hex')))
 
 /** A 32-byte Wormhole address in its chain's hex form: 20 bytes where it is EVM-padded. */
 export function wormholeAddress(word: string): string {
@@ -243,12 +253,13 @@ export function decodePublished(log: EvmLog, wormholeId: number): PublishedMessa
  * One NTT transfer as a 'sent' fact, whoever reported it. A transfer made through a helper
  * is its caller's, who is '' until known; `detail.helper` says which contract stood between.
  */
-export function nttSentFields(ntt: NttPayload, fromChain: string, caller = ''): Pick<Observation, 'protocol' | 'originChain' | 'destChain' | 'sender' | 'recipient' | 'assets' | 'detail'> {
+export function nttSentFields(ntt: NttPayload, wormholeId: number, caller = ''): Pick<Observation, 'protocol' | 'originChain' | 'destChain' | 'sender' | 'recipient' | 'assets' | 'detail'> {
+  const fromChain = wormholeChain(wormholeId)
   const sender = wormholeAddress(ntt.sender)
   const helped = isSendHelper(fromChain, sender)
   return {
     protocol: 'wormhole', originChain: fromChain, destChain: wormholeChain(ntt.toChain),
-    sender: helped ? caller : sender, recipient: wormholeAddress(ntt.to), detail: { nttMessageId: ntt.messageId, ...(helped ? { helper: sender } : {}) },
+    sender: helped ? caller : sender, recipient: wormholeAddress(ntt.to), detail: { nttMessageId: ntt.messageId, digest: nttDigest(ntt, wormholeId), ...(helped ? { helper: sender } : {}) },
     assets: [{ id: `ntt:${wormholeAddress(ntt.toChain === HYDRATION_WORMHOLE_ID ? ntt.recipientManager : ntt.sourceManager)}`, amount: ntt.amount, decimals: ntt.decimals }],
   }
 }
@@ -279,7 +290,7 @@ export function wormholeFacts(logs: readonly EvmLog[], wormholeId: number, ctx: 
       const fast = published.find(p => !p.ntt && p.message.emitter === ntt!.sender)
       const fastPayload = fast ? decodeFastRelayPayload(fast.message.payload) : null
       const relayed = fast && fastPayload && BigInt(fastPayload.nttMessageId) === BigInt(ntt!.messageId) ? { fast, fastPayload } : null
-      const fields = nttSentFields(ntt!, context.chain)
+      const fields = nttSentFields(ntt!, wormholeId)
       // The manager's number for the message, which the contract's log repeats, pairs them.
       const request = context.chain === HYDRATION && fields.sender === ZEC_GATEWAY
         ? logs.find(l => l.topics[0] === TOPIC.zecWithdrawal && l.address.toLowerCase() === ZEC_GATEWAY && l.blockHash === log.blockHash && l.topics[1]?.toLowerCase() === ntt!.messageId)

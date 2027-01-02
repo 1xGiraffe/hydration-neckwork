@@ -111,6 +111,8 @@ describe('Wormhole messages', () => {
   it('reads the same transfer from Wormholescan, with its signers', () => {
     const [sent, vaa, ...rest] = operationFacts(operation, peers)
     expect(rest).toHaveLength(0)
+    // The digest Hydration's manager logged when it paid this message out.
+    expect(sent.detail.digest).toBe('0x46ecdcc928794f0caec86e0a8c58f2c85d302a3e6d7465a967bbce06b320879c')
     expect(sent).toMatchObject({
       journeyId: '2/000000000000000000000000ba0cd32131b8206af4feb79a1a3aaf0aefe18b48/135',
       stage: 'sent', sub: 'wormholescan', originChain: 'ethereum:1', destChain: 'polkadot:2034',

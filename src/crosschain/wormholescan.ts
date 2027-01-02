@@ -59,7 +59,7 @@ export function operationFacts(raw: unknown, transceivers: Pick<Transceivers, 'h
   if (!ntt || (vaa.emitterChain !== HYDRATION_WORMHOLE_ID && ntt.toChain !== HYDRATION_WORMHOLE_ID)) return []
   const chain = wormholeChain(vaa.emitterChain)
   const from = str(op.sourceChain?.from)
-  const fields = nttSentFields(ntt, chain, EVM_ACCOUNT.test(from) ? from.toLowerCase() : '')
+  const fields = nttSentFields(ntt, vaa.emitterChain, EVM_ACCOUNT.test(from) ? from.toLowerCase() : '')
   const stated = time(op.sourceChain?.timestamp)
   const sentAt = Math.abs(stated - vaa.timestampMs) < NEAR_MS ? stated : vaa.timestampMs
   const out = [
