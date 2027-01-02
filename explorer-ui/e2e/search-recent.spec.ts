@@ -2,8 +2,9 @@ import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures/test'
 
 // The search answers any number with that block, so each test can open what it needs.
-async function mockSearch(page: Page) {
+async function mockSearch(page: Page, delayMs = 0) {
   await page.route('**/api/explorer/search?*', async route => {
+    await new Promise(resolve => setTimeout(resolve, delayMs))
     const q = new URL(route.request().url()).searchParams.get('q') ?? ''
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ type: 'block', value: q }]) })
   })
@@ -64,6 +65,14 @@ test('an item is removed by its X, and the list by Clear', async ({ page }) => {
   await page.reload()
   await bar(page).click()
   await expect(page.locator('.search-results')).toBeHidden()
+})
+
+test('Enter right after typing opens the first hit, however slow the answer', async ({ page }) => {
+  await mockSearch(page, 500)
+  await page.goto('/activity')
+  await bar(page).fill('401')
+  await bar(page).press('Enter')
+  await expect(page).toHaveURL(/\/block\/401$/)
 })
 
 test('the keyboard walks, removes and opens items', async ({ page }) => {

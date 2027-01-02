@@ -198,6 +198,8 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
     const sequence = ++searchSequence.current
     searchAbort.current?.abort()
     if (!q) { setResults([]); setResultsQuery(''); setOpen(false); setSearched(false); return }
+    // Enter can come before the typing pause is over; that later search must not cancel this one.
+    window.clearTimeout(debounce.current)
     const controller = new AbortController()
     searchAbort.current = controller
     try {
