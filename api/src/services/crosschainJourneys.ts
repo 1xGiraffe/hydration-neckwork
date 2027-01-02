@@ -161,17 +161,17 @@ function quorumTime(signers: readonly JourneySigner[]): number | null {
   return times[GUARDIAN_QUORUM - 1] ?? null
 }
 
-// The chains whose receipts this deployment sees: the watcher's live readers, everything
-// Wormholescan reports on, and Hydration from its own index. Unknown (before the first
+// The chains whose receipts this deployment sees: the watcher's live readers, those
+// Wormholescan reports arrivals on (it never does for Sui), and Hydration from its own index. Unknown (before the first
 // read) counts as read, so a restart does not write every open transfer off.
 let readers: ReadonlySet<string> | null = null
 export const readsChain = (chain: string): boolean => chain === HYDRATION_CHAIN || !readers || readers.has(chain)
-  || (readers.has('wormholescan') && /^(solana|sui|near):/.test(chain))
+  || (readers.has('wormholescan') && /^(solana|near):/.test(chain))
 
 const MINUTE = 60_000
 /** Past this a route's transfer has either arrived or needs its owner; see 'unconfirmed'. */
 const ROUTE_LIMIT_MS: Record<JourneyProtocol, number> = {
-  xcm: 60 * MINUTE, snowbridge: 24 * 60 * MINUTE, basejump: 24 * 60 * MINUTE, wormhole: 7 * 24 * 60 * MINUTE,
+  xcm: 60 * MINUTE, snowbridge: 24 * 60 * MINUTE, basejump: 24 * 60 * MINUTE, wormhole: 14 * 24 * 60 * MINUTE,
 }
 
 export function journeyStatus(j: Journey, nowMs: number, reads: (chain: string) => boolean = readsChain): JourneyStatus {
@@ -352,7 +352,7 @@ function warnOnce(what: string, error: unknown): void {
 // route can take.
 const TICK_MS = 4_000
 const NEAR_MS = 90 * MINUTE
-const FAR_MS = 7 * 24 * 60 * MINUTE
+const FAR_MS = Math.max(...Object.values(ROUTE_LIMIT_MS))
 const FAR_EVERY_MS = 10 * MINUTE
 
 interface Snapshot { open: Map<string, Journey>; readAtMs: number }

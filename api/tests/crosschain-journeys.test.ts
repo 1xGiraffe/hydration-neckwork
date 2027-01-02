@@ -1,7 +1,7 @@
 import type { ClickHouseClient } from '@clickhouse/client'
 import { describe, expect, it } from 'vitest'
 import {
-  foldJourney, initCrosschainJourneys, journeyBridge, journeyIdOfSlug, journeySlug, journeyStatus, journeySummary, journeysUnderWay, refreshJourneysUnderWay, vaaUrl, type Guardian, type JourneyFact,
+  foldJourney, initCrosschainJourneys, journeyBridge, journeyIdOfSlug, journeySlug, journeyStatus, journeySummary, journeysUnderWay, readsChain, refreshJourneysUnderWay, vaaUrl, type Guardian, type JourneyFact,
 } from '../src/services/crosschainJourneys.ts'
 
 const T = Date.parse('2026-12-22T10:00:00Z')
@@ -137,9 +137,9 @@ describe('the list of journeys under way', () => {
     journey_id: TOPIC, stage: 'sent', chain: 'polkadot:2034', sub: '', protocol: 'xcm', origin_chain: 'polkadot:2034', dest_chain: 'polkadot:1000',
     block_height: '10', time_ms: String(now - 60_000), event_index: 1, tx_hash: '0xaa', sender: SENDER, recipient: USER, assets: '[]', ok: 1, detail: '{}', finalized: 1, dropped: 0,
   }
-  let readerAt = now, failing = false
+  let readerAt = now, failing = false, readers = ['polkadot:1000']
   const rowsOf = (query: string): unknown[] => {
-    if (query.includes('crosschain_cursors')) return [{ reader: 'polkadot:1000', t: String(readerAt) }]
+    if (query.includes('crosschain_cursors')) return readers.map(reader => ({ reader, t: String(readerAt) }))
     if (query.includes('crosschain_observations_recent')) return [{ journey_id: TOPIC, v: '1' }]
     if (query.includes('wormhole_guardians')) return []
     if (failing) throw new Error('busy')
@@ -158,5 +158,11 @@ describe('the list of journeys under way', () => {
     expect(await listed()).toEqual([])
     readerAt = now
     expect(await listed()).toEqual([TOPIC])
+  })
+
+  it('expects an arrival only from a chain somebody reports arrivals on', async () => {
+    readers = ['wormholescan']
+    await listed()
+    expect(['solana:101', 'near:397', 'sui:0x35834a8a', 'ethereum:1', 'polkadot:2034'].map(readsChain)).toEqual([true, true, false, false, true])
   })
 })

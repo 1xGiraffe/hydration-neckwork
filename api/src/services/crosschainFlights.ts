@@ -262,20 +262,22 @@ export async function withFlights(
 
 // ─────────────────────── arrival ───────────────────────
 
-// Longer than the slowest route stays open (ROUTE_LIMIT_MS), at two seconds a block.
-const ARRIVAL_LOOKBACK_BLOCKS = 400_000
+// Longer than the slowest route by XCM topic and by Wormhole message stays open
+// (ROUTE_LIMIT_MS), at two seconds a block.
+const TOPIC_LOOKBACK_BLOCKS = 100_000
+const MESSAGE_LOOKBACK_BLOCKS = 700_000
 
 /** Of these journeys, the ones already over by an index of ours rather than by a reader. */
 async function arrivedJourneys(journeys: readonly Journey[]): Promise<ReadonlySet<string>> {
   const out = new Set<string>()
   if (!journeys.length) return out
-  const floor = (await indexedRawHead()) - ARRIVAL_LOOKBACK_BLOCKS
+  const head = await indexedRawHead()
   const inbound = journeys.filter(j => j.dest === HYDRATION_CHAIN)
   const topics = inbound.filter(j => !j.id.includes('/')).map(j => j.id)
   const messages = inbound.filter(j => j.id.includes('/'))
   const [arrivals, redeemed, relayed] = await Promise.all([
-    topics.length ? arrivalBlocks(topics, floor) : new Map<string, number>(),
-    messages.length ? redemptions(floor) : new Map<string, RedemptionPlace>(),
+    topics.length ? arrivalBlocks(topics, head - TOPIC_LOOKBACK_BLOCKS) : new Map<string, number>(),
+    messages.length ? redemptions(head - MESSAGE_LOOKBACK_BLOCKS) : new Map<string, RedemptionPlace>(),
     messages.some(j => j.protocol === 'basejump') ? fastRelayIndex() : null,
   ])
   for (const id of arrivals.keys()) out.add(id)
