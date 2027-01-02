@@ -78,6 +78,7 @@ import { buildTrappedArrivals, trappedArrivals, trappedArrivalsKnown, type Trapp
 import { OMNIPOOL_ACCOUNT, PRICE_LOOKBACK_DAYS, PRICE_LOOKBACK_SEC, freshCloseSql, priceIsFresh, currencyReserveResidual, custodyAccountSql, erc20WalletPotSql, formatUnits, isCurrencyReserveAccount, isCustodyAccount, isCustodyH160, isUncountedHolding, poolOwnHubHoldingSql, renderUsd, scaledUsd, uncountedHoldingSql } from './valuation.ts'
 import { isUnderWay, journeysFor, journeyStatus, journeySummary, type JourneySummary } from './crosschainJourneys.ts'
 import { HYDRATION_WORMHOLE_CHAIN_ID, parseLogMessagePublished, parseNttTransceiverMessage, TOPIC as WORMHOLE_TOPIC } from './wormholeNtt.ts'
+import { EVM_CHAIN_META } from './evmChains.ts'
 import { bridgeLabel, xcmJourneySourcesFor, xcmJourneysByOriginTx, type XcmJourneySource } from './xcmJourneyService.ts'
 import { queryLockBreakdowns, type AssetLockBreakdown, type BalanceLockComponent, type BalanceLockTranche, type BalanceUnlockSlice } from './lockBreakdownService.ts'
 import { canSkipRepublish } from './snapshotRepublish.ts'
@@ -17224,23 +17225,6 @@ function activityRowTimestampMs(r: ActivityRow): number {
 
 // Explorer deep link for the journey's origin transaction: Subscan for
 // substrate chains, the native explorer for other consensus systems.
-// The EVM chains reachable through the bridges, by their own chain id. Naming these
-// matters as much as linking them: an `ethereum:8453` journey read as plain
-// "Ethereum" sent a reader to etherscan for a transaction that only exists on Base.
-const EVM_CHAIN_META: Record<string, { name: string; explorer: string }> = {
-  1: { name: 'Ethereum', explorer: 'https://etherscan.io' },
-  8453: { name: 'Base', explorer: 'https://basescan.org' },
-  42161: { name: 'Arbitrum', explorer: 'https://arbiscan.io' },
-  10: { name: 'Optimism', explorer: 'https://optimistic.etherscan.io' },
-  56: { name: 'BNB Chain', explorer: 'https://bscscan.com' },
-  137: { name: 'Polygon', explorer: 'https://polygonscan.com' },
-  // Robinhood, an Arbitrum Orbit L2 settling on Ethereum: the chain's own Blockscout
-  // (/tx/ and /address/). Checked by rendering a real contract (the bridged WETH) —
-  // a 200 alone proves nothing on a single-page app.
-  4663: { name: 'Robinhood', explorer: 'https://robinhoodchain.blockscout.com' },
-  // HyperEVM, Hyperliquid's own EVM chain (Wormhole 47; HYPE crosses it by NTT).
-  999: { name: 'HyperEVM', explorer: 'https://hyperevmscan.io' },
-}
 // A consensus system's own chain id is not always a number — Sui names itself by a
 // hex digest — so the id stays a string and only the polkadot branch reads it as one.
 function parseJourneyChain(journeyChain: string): { consensus: string; chainId: string } | null {
@@ -23103,7 +23087,8 @@ export function activityRowMatchesAction(r: ActivityRow, action?: string): boole
     case 'xcswap': return action === 'xcswap'
     case 'liquidity': return r.liqAction === action
     case 'vote': return (r.voteSide ?? '') === action
-    case 'xcm': return (r.xcmDir ?? 'out') === action
+    // `xcm` is the Cross-chain chip without the swaps it also holds.
+    case 'xcm': return action === 'xcm' || (r.xcmDir ?? 'out') === action
     default: return true
   }
 }

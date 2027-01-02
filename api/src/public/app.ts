@@ -29,6 +29,7 @@ import { coingeckoRoutes } from './routes/coingecko.ts'
 import { defillamaRoutes } from './routes/defillama.ts'
 import { activityRoutes } from './routes/activity.ts'
 import { governanceRoutes } from './routes/governance.ts'
+import { crossChainRoutes } from './routes/crossChain.ts'
 import { limiterFromEnv, registerRequestAdmission, registerRouteLogComment } from '../db/admission.ts'
 
 // Every public route plugin, registered in order. A new endpoint group is added
@@ -54,6 +55,7 @@ export const PUBLIC_ROUTE_PLUGINS: Array<FastifyPluginAsync<{ client: ClickHouse
   defillamaRoutes,
   activityRoutes,
   governanceRoutes,
+  crossChainRoutes,
 ]
 
 // A registered route, as reported to the optional `onRoute` observer below.

@@ -84,6 +84,7 @@ export const PUBLIC_CACHE_CONTROL: Array<[RegExp, number]> = [
   // newest page 3 s, a cursor page (below the head, final) an hour — and these entries
   // are the declared floor for the same paths.
   [/^\/v1\/activity\/trades$/, 3],
+  [/^\/v1\/accounts\/[^/]+\/cross-chain-transfers$/, 3],
   [/^\/v1\/governance\/referenda(\/\d+)?$/, 6],
   [/^\/v1\/governance\/accounts\/[^/]+\/votes$/, 10],
   // The CoinGecko facade. Tickers match the incumbent feed's 10-minute Redis TTL

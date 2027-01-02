@@ -186,6 +186,12 @@ describe('per-action selections partition their category', () => {
     expect(activityRowMatchesAction(row({ type: 'trade', dca: true }), 'dca-failed')).toBe(false)
   })
 
+  it('tells the transfers of the Cross-chain chip from the swaps beside them', () => {
+    const rows = [row({ type: 'xcm', xcmDir: 'in' }), row({ type: 'xcm', xcmDir: 'out' }), row({ type: 'xcswap' })]
+    expect(rows.map(r => activityRowMatchesAction(r, 'xcm'))).toEqual([true, true, false])
+    expect(rows.map(r => activityRowMatchesAction(r, 'xcswap'))).toEqual([false, false, true])
+  })
+
   it('keeps every transfer under every action, which is why no transfer arm filters', () => {
     for (const action of ['swap', 'Add', 'Supply', 'in', 'Aye']) {
       expect(activityRowMatchesAction(row({ type: 'transfer' }), action), action).toBe(true)

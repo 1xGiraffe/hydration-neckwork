@@ -20,6 +20,8 @@ const ALLOWED_SHARED = new Set([
   'config.ts',
   'types.ts',
   'services/cache.ts',
+  // The EVM chains' own ids and names: a leaf without imports.
+  'services/evmChains.ts',
   'services/explorerAssets.ts',
   'services/ohlcvService.ts',
   // The one derivation of a cross-pair candle. Both the public pair route and the
