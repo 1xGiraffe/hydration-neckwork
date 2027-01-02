@@ -948,7 +948,7 @@ export interface CloseAccountsResponse {
 }
 
 export interface SearchResult {
-  type: 'block' | 'extrinsic' | 'address' | 'asset' | 'tag' | 'referendum' | 'pool' | 'xcDestination' | 'intent' | 'discussion' | 'spend'
+  type: 'block' | 'extrinsic' | 'address' | 'asset' | 'tag' | 'referendum' | 'pool' | 'xcDestination' | 'intent' | 'discussion' | 'spend' | 'crosschain'
   value: string
   label?: string
   desc?: string   // asset-type: the descriptive name (e.g. DOT → "Polkadot")
@@ -1088,7 +1088,6 @@ export interface JourneyStep {
   finalized: boolean
 }
 export interface JourneyDetail extends JourneySummary {
-  messageId: string
   bridge: string | null
   direction: 'in' | 'out'
   from: JourneyEnd
@@ -1101,6 +1100,8 @@ export interface JourneyDetail extends JourneySummary {
   related: { role: 'settledBy' | 'settles'; id: string } | null
   activity: { blockHeight: number; eventIndex: number } | null   // null until our index holds it
 }
+// A cross-chain transfer found by any of its ids; `journey` is null for one no reader saw.
+export interface CrosschainMatch { journey: JourneyDetail | null; activity: JourneyDetail['activity'] }
 
 export interface ActivityRow {
   type: 'transfer' | 'trade' | 'xcm' | 'liquidity' | 'mm' | 'dca' | 'staking' | 'vote' | 'otc' | 'bond' | 'intent' | 'xcswap' | 'juicer' | 'bil'

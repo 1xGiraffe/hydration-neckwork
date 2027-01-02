@@ -40607,7 +40607,9 @@ export async function getDailyAccounts(): Promise<{ date: string; active: number
 
 // search
 export interface SearchResult {
-  type: 'block' | 'extrinsic' | 'address' | 'asset' | 'tag' | 'referendum' | 'pool' | 'xcDestination' | 'intent' | 'discussion' | 'spend'
+  type: 'block' | 'extrinsic' | 'address' | 'asset' | 'tag' | 'referendum' | 'pool' | 'xcDestination' | 'intent' | 'discussion' | 'spend' | 'crosschain'
+  // For a `crosschain` hit: what follows /cross-chain/, a transfer's place in a block or
+  // its message id while it has none; `label` names its two chains and `desc` its asset.
   // For a `spend` hit: the treasury spend's index; `label` names it and `desc` states
   // its amount and state.
   // For a `discussion` hit: the forum post id ('42' native, 's248' imported), the
@@ -41086,6 +41088,18 @@ async function intentSearchResults(where: string, params: Record<string, unknown
   }))
 }
 
+// A cross-chain transfer by any of its ids. Fail-soft like the pool directory: the hit is
+// one of several readings of a hash. Loaded on use: crosschainFlights.ts imports this file.
+async function crosschainSearchResults(id: string): Promise<SearchResult[]> {
+  try {
+    const { nameCrosschain } = await import('./crosschainFlights.ts')
+    const hit = await nameCrosschain(id)
+    return hit ? [{ type: 'crosschain', ...hit, rank: RANK.lookup }] : []
+  } catch {
+    return []
+  }
+}
+
 async function searchUncached(query: string): Promise<SearchResult[]> {
   const results: SearchResult[] = []
 
@@ -41162,6 +41176,12 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
     if (Number((await res.json<{ c: string }>())[0]?.c ?? 0) > 0) results.push({ type: 'extrinsic', value: query, rank: RANK.lookup })
   }
 
+  // A Wormhole message id, chain/emitter/sequence, or a link that ends in one.
+  const vaa = /(?:^|\/)(\d{1,5}\/[0-9a-f]{64}\/\d{1,20})$/i.exec(query)?.[1]
+  if (vaa) results.push(...await crosschainSearchResults(vaa.toLowerCase()))
+  // A transaction of a chain that writes its ids in base58 (Solana, Sui, NEAR): 64 or 32 bytes.
+  if (/^[1-9A-HJ-NP-Za-km-z]{43,44}$|^[1-9A-HJ-NP-Za-km-z]{86,88}$/.test(query)) results.push(...await crosschainSearchResults(query))
+
   const is64Hex = /^0x[0-9a-fA-F]{64}$/.test(query)
   let hashHit = false
   if (is64Hex) {
@@ -41170,10 +41190,11 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
     // transaction hash is 64-hex like a block or extrinsic hash, and without it a
     // pasted transaction hash fell through to canonicalizeAddress below, which
     // reads any 32 bytes as an AccountId32 and offered a fabricated account page.
-    const [blockRes, extRes, evmTx] = await Promise.all([
+    const [blockRes, extRes, evmTx, transfers] = await Promise.all([
       client.query({ query: `SELECT block_height FROM price_data.raw_blocks WHERE block_hash = {h:String} LIMIT 1`, query_params: { h: lc }, format: 'JSONEachRow' }),
       client.query({ query: `SELECT extrinsic_hash FROM price_data.raw_extrinsics WHERE extrinsic_hash = {h:String} LIMIT 1`, query_params: { h: lc }, format: 'JSONEachRow' }),
       evmTransactionExtrinsic(lc),
+      crosschainSearchResults(lc),
     ])
     const blockHit = (await blockRes.json<{ block_height: number }>())[0]
     if (blockHit) { results.push({ type: 'block', value: String(blockHit.block_height), rank: RANK.lookup }); hashHit = true }
@@ -41183,6 +41204,9 @@ async function searchUncached(query: string): Promise<SearchResult[]> {
     // meaning of the hash, and the page canonicalizes to the extrinsic id. Only
     // when the substrate hash missed, so the dropdown never lists one hash twice.
     if (evmTx && !extHit) { results.push({ type: 'extrinsic', value: lc, rank: RANK.lookup }); hashHit = true }
+    // A message id, a digest or a transaction on another chain names the transfer alone;
+    // an extrinsic's hash names the extrinsic first, then the transfer it made.
+    if (transfers.length) { results.push(...transfers); hashHit = true }
   }
 
   // A 64-hex value is ambiguous (could be an AccountId32 or a block/extrinsic hash);

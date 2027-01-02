@@ -887,12 +887,12 @@ describe('activity vocabulary', () => {
   })
 
   it('says a transfer in flight was sent elsewhere and has not arrived', () => {
-    const id = `2-${'ab'.repeat(32)}-2131`
+    const id = `2/${'ab'.repeat(32)}/2131`
     const flight = {
       ...XCM_OUT, xcmDir: 'in', fromChain: 'Ethereum', blockHeight: 0, eventIndex: null, extrinsicIndex: null, linkBlock: null, linkIndex: null, finalized: false,
       journey: { id, status: 'signing', sentAt: null, receivedAt: null, guardians: { signed: 5, quorum: 13, total: 19 } },
     } as ActivityRow
-    expect(activityUrlFor(flight, BASE)).toBe(`${BASE}/journey/${id}`)
+    expect(activityUrlFor(flight, BASE)).toBe(`${BASE}/cross-chain/${id}`)
     const line = activityLine(flight, BASE, NOW)
     expect(line).toContain('5/13 guardian signatures (19 guardians)')
     expect(line).toContain('**unconfirmed**')

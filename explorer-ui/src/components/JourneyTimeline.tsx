@@ -88,7 +88,7 @@ export { Step as JourneyStepItem }
 
 /** The route of an activity that crossed chains; nothing when no reader of ours saw it. */
 export function JourneyCard({ id, now, after }: { id: string; now: number; after?: ReactNode }) {
-  const { data } = useJourney(id, false)
+  const { data } = useJourney(id)
   if (!data) return null
   const took = data.sentAt && data.receivedAt ? (Date.parse(data.receivedAt) - Date.parse(data.sentAt)) / 1000 : null
   // Of a transfer that goes on from there, the delivery is only the part up to `to`.

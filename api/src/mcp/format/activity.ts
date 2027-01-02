@@ -312,7 +312,7 @@ export function activityUrlFor(r: ActivityRow, base: string): string | null {
   if (r.mempool) return r.hash ? extrinsicUrl(base, r.hash) : null
   if ((r.type === 'dca' || r.dca) && r.dcaScheduleId != null) return dcaScheduleUrl(base, r.dcaScheduleId)
   if (r.type === 'intent' && r.intentId) return intentUrl(base, r.intentId)
-  if (isInFlight(r)) return activityUrl(base, 'journey', r.journey!.id)
+  if (isInFlight(r)) return activityUrl(base, 'cross-chain', r.journey!.id)
   const id = coordinateId(r)
   if (id) return activityUrl(base, activitySlug(r), id)
   if (r.linkBlock != null && r.linkIndex != null) return extrinsicAtUrl(base, r.linkBlock, r.linkIndex)

@@ -51,7 +51,7 @@ const SAMPLES: string[] = [
   paths.dashboard(), paths.activity(), paths.blocks(), paths.block(17_000_000), paths.extrinsics(), paths.extrinsic('17000000-2'),
   paths.extrinsicAt(17_000_000, 2), paths.activityDetail('swap', '17000000-2'), paths.activityDetail('bil-repay', '17000000-e5'),
   paths.dcaSchedule(37_917), paths.dcaExecution(17_000_000, 4), paths.intent('340282366920938463463374607431768211455'),
-  paths.journey(`0x${'a'.repeat(64)}`), paths.journey(`2-${'0'.repeat(63)}a-2131`), paths.activityDetail('cross-chain-swap', '17000000-e5'),
+  paths.journey(`0x${'a'.repeat(64)}`), paths.journey(`2/${'0'.repeat(63)}a/2131`), paths.activityDetail('cross-chain-swap', '17000000-e5'),
   paths.referendum('opengov', 433), paths.referendum('democracy', 12), paths.governance(), paths.discussions(), paths.discussion('s123'),
   paths.discussion('42'), paths.discussionNew(), paths.governanceModeration(), paths.governanceMe(), paths.governancePropose(),
   '/governance/motion/council/7', '/governance/motion/tc/12', `/governance/tip/0x${'a'.repeat(64)}@1839287`,

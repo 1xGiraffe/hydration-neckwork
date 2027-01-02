@@ -37,8 +37,8 @@ import {
   type ScopedListTab,
   type ValueListFilters,
 } from '../services/explorerService.ts'
-import { accountFlightScope, flightRows, getJourney, tagFlightScope, withFlights } from '../services/crosschainFlights.ts'
-import { journeyIdOfSlug } from '../services/crosschainJourneys.ts'
+import { accountFlightScope, findCrosschain, flightRows, getJourney, tagFlightScope, withFlights } from '../services/crosschainFlights.ts'
+import { journeyIdOf } from '../services/crosschainJourneys.ts'
 import { HDX_WINDOW_CHARTS, getHdxChartWindow, getHdxDashboard } from '../services/hdxService.ts'
 import { FLOW_CURSOR_RE, REVENUE_RANGES, getRevenueDashboard, getRevenueFlow, getStakerDistributions, getUserRevenueDashboard, getUserRevenueFlow, getUserRevenueSummary } from '../services/revenueService.ts'
 import { withAssetVolume24h } from '../services/volumeHistory.ts'
@@ -784,12 +784,20 @@ export async function explorerRoutes(fastify: FastifyInstance) {
   })
 
   // One cross-chain transfer from its origin to its destination, by message id: an XCM
-  // topic (0x + 64 hex) or a Wormhole VAA id with dashes for slashes. `locate=0` leaves
-  // `activity` out, for the page that is that activity.
-  fastify.get('/explorer/journey/:id', async (req, reply) => {
-    const id = journeyIdOfSlug(String((req.params as { id?: unknown }).id ?? ''))
+  // topic (0x + 64 hex) or a Wormhole VAA id (chain/emitter/sequence, hence the wildcards).
+  fastify.get('/explorer/journey/*', async (req, reply) => {
+    const id = journeyIdOf((req.params as { '*': string })['*'])
     if (!id) return reply.status(400).send({ error: 'Invalid message id' })
-    return (await getJourney(id, (req.query as { locate?: unknown }).locate !== '0')) ?? reply.status(404).send({ error: 'No cross-chain transfer with this id has been seen' })
+    return (await getJourney(id, false)) ?? reply.status(404).send({ error: 'No cross-chain transfer with this id has been seen' })
+  })
+
+  // One cross-chain transfer by any id it has: its message id, the digest Wormhole's token
+  // managers know it by, or the hash of the transaction that made it, here or on another
+  // chain. `activity` is where it is an activity here, once our index holds it.
+  fastify.get('/explorer/cross-chain/*', async (req, reply) => {
+    const id = journeyIdOf((req.params as { '*': string })['*'])
+    if (!id) return reply.status(400).send({ error: 'Invalid cross-chain id' })
+    return (await findCrosschain(id)) ?? reply.status(404).send({ error: 'No cross-chain transfer with this id has been seen' })
   })
 
   // What the Activity page's pager needs to offer only real pages: how long the

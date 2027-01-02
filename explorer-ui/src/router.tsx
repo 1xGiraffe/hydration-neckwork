@@ -13,9 +13,13 @@ import type { MouseEvent, ReactNode, CSSProperties } from 'react'
 
 const ACTIVITY_SLUGS = ['swap', 'dca', 'transfer', 'cross-chain', 'cross-chain-swap', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool', 'claim-rewards', 'claim-referral-rewards', 'collect-fees', 'rebalance', 'compound', 'lend', 'withdraw', 'borrow', 'repay', 'liquidate', 'staking', 'vote', 'otc-place', 'otc-pull', 'otc-fill', 'bond-issue', 'bond-redeem', 'intent-place', 'intent-fill', 'intent-cancel', 'intent-expire', 'intent-dca-trade', 'juicer-deposit', 'juicer-withdraw', 'juicer-unwind', 'juicer-settle', 'juicer-claim', 'juicer-claim-surplus', 'juicer-harvest', 'juicer-rebalance', 'juicer-delever', 'juicer-lever', 'juicer-unlever', 'bil-deposit', 'bil-redeem', 'bil-cancel', 'bil-settle', 'bil-claim', 'bil-reinvest', 'bil-interest', 'bil-principal', 'bil-draw', 'bil-repay'] as const
 export type ActivitySlug = typeof ACTIVITY_SLUGS[number]
-// A cross-chain transfer's message id: an XCM topic, or a Wormhole VAA id
-// (chain-emitter-sequence) with dashes for its slashes.
-export const JOURNEY_ID_RE = /^(0x[0-9a-f]{64}|\d{1,5}-[0-9a-f]{64}-\d{1,20})$/
+// What names a cross-chain transfer besides its place in a block: an XCM topic, a
+// Wormhole digest or a transaction's hash, or a Wormhole VAA id (chain/emitter/sequence).
+const JOURNEY_ID_RE = /^(0x[0-9a-f]{64}|\d{1,5}\/[0-9a-f]{64}\/\d{1,20})$/
+const crosschainId = (parts: readonly string[]): string | null => {
+  const id = parts.join('/').toLowerCase()
+  return JOURNEY_ID_RE.test(id) ? id : null
+}
 const ACTIVITY_ID_RE = /^\d+-(?:e)?\d+$/
 // Activity feed tab that lists this slug's rows (crumbs + malformed-id fallback).
 export const ACTIVITY_SLUG_TAB: Record<ActivitySlug, string> = {
@@ -248,10 +252,6 @@ export function parseRoute(loc: string): Route {
       return parts[1] && /^\d{1,39}$/.test(parts[1])
         ? { name: 'intent', intentId: parts[1] }
         : { name: 'legacy', to: '/intents' }
-    case 'journey': {
-      const id = parts[1]?.toLowerCase()
-      return id && JOURNEY_ID_RE.test(id) ? { name: 'journey', id } : { name: 'legacy', to: '/activity?tab=xcm' }
-    }
     case 'hdx': return { name: 'hdx' }
     case 'hollar': return { name: 'hollar' }
     // The intent venue's page. /ice — the solver pallet's name — is an alias of
@@ -304,6 +304,8 @@ export function parseRoute(loc: string): Route {
             ? { name: 'dca-execution', height: Number(m[1]), eventIndex: Number(m[3]) }
             : { name: 'dca-resolve', height: Number(m[1]), index: Number(m[3]), kind: 'extrinsic' }
         }
+        const transfer = slug === 'cross-chain' ? crosschainId(parts.slice(1)) : null
+        if (transfer) return { name: 'journey', id: transfer }
         return parts[1] && ACTIVITY_ID_RE.test(parts[1])
           ? { name: 'activity-detail', slug, id: parts[1] }
           : { name: 'legacy', to: `/activity?tab=${ACTIVITY_SLUG_TAB[slug]}` }
@@ -444,7 +446,7 @@ export const paths = {
   // An ICE intent's page (the order — every event of its life). The id is the u128 as
   // a decimal string, never a number.
   intent: (intentId: string) => `/intent/${intentId}`,
-  journey: (id: string) => `/journey/${id}`,
+  journey: (id: string) => `/cross-chain/${id}`,
   referendum: (pallet: 'opengov' | 'democracy', index: number | string) => `/referendum/${pallet}/${index}`,
   governance: (tab?: string | null) => (tab ? `/governance?tab=${tab}` : '/governance'),
   discussions: () => '/discussions',

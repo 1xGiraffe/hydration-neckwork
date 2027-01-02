@@ -97,7 +97,7 @@ export function rowTitle(label: string, id: string): string {
 
 /** A cross-chain transfer by its message: a Wormhole message's sequence, else both ends of its hash. */
 export function journeyTitle(id: string): string {
-  const seq = /^\d+-[0-9a-f]{64}-(\d+)$/i.exec(id)?.[1]
+  const seq = /^\d+\/[0-9a-f]{64}\/(\d+)$/i.exec(id)?.[1]
   return `Cross-chain transfer ${seq ? `#${seq}` : shortAddress(id)}`
 }
 

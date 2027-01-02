@@ -31,6 +31,8 @@ export function routeFor(r: Hit): string {
     case 'xcDestination': return paths.xcDestination(r.value)
     // An ICE intent's order page; `value` is the u128 id.
     case 'intent': return paths.intent(r.value)
+    // A cross-chain transfer: its place in a block, or its message id while it has none.
+    case 'crosschain': return paths.journey(r.value)
     // A forum discussion; `value` is its post id ('42' native, 's248' imported).
     case 'discussion': return paths.discussion(r.value)
     // A treasury spend: its own page (its record and discussion); `value` is the spend index.
@@ -45,7 +47,7 @@ export { hitKey }
 const hitName = (r: Hit): string => (r.type === 'user-tag' ? r.name : r.identity?.display ?? r.label ?? r.value)
 export const TYPE_LABEL: Record<Hit['type'], string> = {
   block: 'Block', extrinsic: 'Extrinsic', address: 'Account', asset: 'Asset', tag: 'Tag', 'user-tag': 'Tag', referendum: 'Referendum', pool: 'Pool',
-  xcDestination: 'Cross-chain', intent: 'Intent', discussion: 'Discussion', spend: 'Treasury spend',
+  xcDestination: 'Cross-chain', intent: 'Intent', discussion: 'Discussion', spend: 'Treasury spend', crosschain: 'Cross-chain',
 }
 
 // Account results use the same avatar and shortened-address treatment as account
@@ -135,7 +137,7 @@ export function SearchResultBody({ r }: { r: Hit }) {
       </span>
     )
   }
-  if (r.type === 'intent' || r.type === 'spend') {
+  if (r.type === 'intent' || r.type === 'spend' || r.type === 'crosschain') {
     return (
       <span className="sr-acct">
         <span className="sr-acct-name">
@@ -196,10 +198,10 @@ export function SearchBar({ variant }: { variant: 'hero' | 'topbar' }) {
   async function runSearch(qRaw: string, options: { openFirst?: boolean } = {}) {
     const q = qRaw.trim()
     const sequence = ++searchSequence.current
-    searchAbort.current?.abort()
-    if (!q) { setResults([]); setResultsQuery(''); setOpen(false); setSearched(false); return }
     // Enter can come before the typing pause is over; that later search must not cancel this one.
     window.clearTimeout(debounce.current)
+    searchAbort.current?.abort()
+    if (!q) { setResults([]); setResultsQuery(''); setOpen(false); setSearched(false); return }
     const controller = new AbortController()
     searchAbort.current = controller
     try {

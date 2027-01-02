@@ -63,14 +63,14 @@ describe('pageMeta names the page', () => {
     expect(pageMeta('/extrinsic/14871261-2').title).toBe('Extrinsic 2 in block 14,871,261')
     expect(pageMeta(`/extrinsic/0x${'ab'.repeat(32)}`).title).toBe('Extrinsic 0xabab…abab')
     expect(pageMeta('/event/14871261-7').title).toBe('Event 7 in block 14,871,261')
-    expect(pageMeta(`/journey/73-${'0'.repeat(64)}-120`).title).toBe('Cross-chain transfer #120')
-    expect(pageMeta(`/journey/0x${'cd'.repeat(32)}`).title).toBe('Cross-chain transfer 0xcdcd…cdcd')
+    expect(pageMeta(`/cross-chain/73/${'0'.repeat(64)}/120`).title).toBe('Cross-chain transfer #120')
+    expect(pageMeta(`/cross-chain/0x${'cd'.repeat(32)}`).title).toBe('Cross-chain transfer 0xcdcd…cdcd')
   })
 
   it('has a product word for every activity slug, in the product’s own spelling', () => {
     // A slug added to UNBOUNDED_PREFIXES without an entry here would fall back
     // to the capitalised slug, which is how "Otc fill" shipped.
-    const selfNamed = new Set(['block', 'extrinsic', 'event', 'dca', 'intent', 'journey'])
+    const selfNamed = new Set(['block', 'extrinsic', 'event', 'dca', 'intent'])
     for (const slug of UNBOUNDED_PREFIXES) {
       if (selfNamed.has(slug)) continue
       expect(ACTIVITY_PAGES[slug], slug).toBeDefined()

@@ -31,7 +31,6 @@ Disallow: /extrinsic/
 Disallow: /event/
 Disallow: /dca/
 Disallow: /intent/
-Disallow: /journey/
 Disallow: /swap/
 Disallow: /transfer/
 Disallow: /cross-chain/
@@ -108,7 +107,6 @@ Disallow: /extrinsic/
 Disallow: /event/
 Disallow: /dca/
 Disallow: /intent/
-Disallow: /journey/
 Disallow: /swap/
 Disallow: /transfer/
 Disallow: /cross-chain/

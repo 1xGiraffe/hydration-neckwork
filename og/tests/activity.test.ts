@@ -16,10 +16,10 @@ const row = (over: Partial<Row>): Row => ({ type: 'transfer', blockHeight: 100, 
 
 test('every kind of row the api addresses has a card', () => {
   const src = readFileSync(new URL('../../api/src/routes/seo.ts', import.meta.url), 'utf8'), set = /UNBOUNDED_PREFIXES = new Set\(\[([\s\S]*?)\]\)/.exec(src)![1]!
-  const named = [...set.matchAll(/'([a-z-]+)'/g)].map(m => m[1]!).filter(s => !['block', 'extrinsic', 'event', 'intent', 'journey'].includes(s))
+  const named = [...set.matchAll(/'([a-z-]+)'/g)].map(m => m[1]!).filter(s => !['block', 'extrinsic', 'event', 'intent'].includes(s))
   assert.deepEqual([...SLUGS].sort(), named.sort())
   for (const s of named) assert.ok(routeFor('explorer', `/${s}/18447455-e12`), s)
-  for (const p of ['/block/1', '/extrinsic/1-2', `/extrinsic/0x${'ab'.repeat(32)}`, '/event/1-2', '/dca/37917', '/dca/1-2', '/intent/33166845660863838750555242516370', `/journey/73-${'0'.repeat(64)}-120`, '/activity', '/blocks', '/extrinsics', '/events', '/intents']) assert.ok(routeFor('explorer', p), p)
+  for (const p of ['/block/1', '/extrinsic/1-2', `/extrinsic/0x${'ab'.repeat(32)}`, '/event/1-2', '/dca/37917', '/dca/1-2', '/intent/33166845660863838750555242516370', `/cross-chain/73/${'0'.repeat(64)}/120`, '/activity', '/blocks', '/extrinsics', '/events', '/intents']) assert.ok(routeFor('explorer', p), p)
 })
 test('a row is found in its own family first, and by its event in any', () => {
   const rows = [row({ type: 'trade' }), row({ type: 'transfer' })]
@@ -82,5 +82,5 @@ test('names and amounts at their extremes', () => {
   assert.equal(personName({ ...who, tag: { name: 'Treasury', icon: '🏦', memberCount: 2 } }), 'Treasury·iZU')
   assert.equal(personName({ ...who, accountId: `0x6d6f646c${Buffer.from('py/trsry').toString('hex')}${'0'.repeat(40)}` }), 'py/trsry'); assert.equal(personName(who), null)
   assert.equal(amount('1', 18), '<0.000000001'); assert.equal(amount('0', 18), '0'); assert.equal(big(1.2345e14), '123.45T')
-  assert.equal(messageNumber(`73-${'0'.repeat(64)}-120`), '#120'); assert.equal(messageNumber(`0x${'cd'.repeat(32)}`), '0xcdcdcd…cdcd')
+  assert.equal(messageNumber(`73/${'0'.repeat(64)}/120`), '#120'); assert.equal(messageNumber(`0x${'cd'.repeat(32)}`), '0xcdcdcd…cdcd')
 })

@@ -1,7 +1,7 @@
 import type { ClickHouseClient } from '@clickhouse/client'
 import { describe, expect, it } from 'vitest'
 import {
-  foldJourney, initCrosschainJourneys, journeyBridge, journeyIdOfSlug, journeySlug, journeyStatus, journeySummary, journeysUnderWay, readsChain, refreshJourneysUnderWay, vaaUrl, type Guardian, type JourneyFact,
+  foldJourney, initCrosschainJourneys, journeyBridge, journeyIdOf, journeyStatus, journeySummary, journeysUnderWay, readsChain, refreshJourneysUnderWay, vaaUrl, type Guardian, type JourneyFact,
 } from '../src/services/crosschainJourneys.ts'
 
 const T = Date.parse('2026-12-22T10:00:00Z')
@@ -115,10 +115,9 @@ describe('guardian signatures', () => {
 })
 
 describe('journey ids', () => {
-  it('round-trips both kinds through a URL segment and refuses anything else', () => {
-    for (const id of [TOPIC, VAA]) expect(journeyIdOfSlug(journeySlug(id))).toBe(id)
-    expect(journeySlug(VAA)).not.toContain('/')
-    for (const bad of ['', '0x12', '../etc', `2-${'zz'.repeat(32)}-1`, `${TOPIC}/x`]) expect(journeyIdOfSlug(bad)).toBeNull()
+  it('are read from a URL in any case, and nothing else is one', () => {
+    for (const id of [TOPIC, VAA]) expect(journeyIdOf(id.toUpperCase().replace('0X', '0x'))).toBe(id)
+    for (const bad of ['', '0x12', '../etc', `2/${'zz'.repeat(32)}/1`, `2-${'ab'.repeat(32)}-1`, `${TOPIC}/x`]) expect(journeyIdOf(bad)).toBeNull()
   })
   it('links the VAA on Wormholescan, and nothing for XCM', () => {
     expect(vaaUrl({ id: VAA, protocol: 'wormhole' })).toBe(`https://wormholescan.io/#/tx/${VAA}`)

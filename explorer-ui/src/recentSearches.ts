@@ -16,10 +16,10 @@ interface OwnTagRef { type: 'user-tag'; listId: string; tagId: string }
 type Entry = SearchResult | OwnTagRef
 
 const TYPES: ReadonlySet<string> = new Set<SearchResult['type']>([
-  'block', 'extrinsic', 'address', 'asset', 'tag', 'referendum', 'pool', 'xcDestination', 'intent', 'discussion', 'spend',
+  'block', 'extrinsic', 'address', 'asset', 'tag', 'referendum', 'pool', 'xcDestination', 'intent', 'discussion', 'spend', 'crosschain',
 ])
 // These carry a name or a pair in `desc`; everywhere else it is a state that moves on.
-const LASTING_DESC: ReadonlySet<string> = new Set<SearchResult['type']>(['asset', 'xcDestination', 'intent'])
+const LASTING_DESC: ReadonlySet<string> = new Set<SearchResult['type']>(['asset', 'xcDestination', 'intent', 'crosschain'])
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 && v.length <= 512 ? v : undefined)
 

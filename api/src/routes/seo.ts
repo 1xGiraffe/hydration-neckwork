@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { BOND_FAMILIES, bondFamilyPath } from '../services/bonds.ts'
-import { routePage, SUBJECT_ROUTES } from './routePages.ts'
+import { crosschainId, routePage, SUBJECT_ROUTES } from './routePages.ts'
 import { pageApiReads } from './pageReads.ts'
 import { ogImagePath, ogVersion, type OgCadence } from './ogImage.ts'
 import { chunkPreloadLink } from './routePreloads.ts'
@@ -552,7 +552,7 @@ const SECURITY_ABOUT: Record<string, string> = {
 // sitemap never lists them. Exported so those two are written from this list
 // rather than from a second copy of it.
 export const UNBOUNDED_PREFIXES = new Set([
-  'block', 'extrinsic', 'event', 'dca', 'intent', 'journey',
+  'block', 'extrinsic', 'event', 'dca', 'intent',
   'swap', 'transfer', 'cross-chain', 'cross-chain-swap', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool',
   'claim-rewards', 'claim-referral-rewards', 'collect-fees', 'rebalance', 'compound',
   'lend', 'withdraw', 'borrow', 'repay', 'liquidate', 'staking', 'vote',
@@ -750,9 +750,10 @@ export function pageMeta(path: string): PageMeta {
     return { title: name, description: `${name} on Hydration: a limit order or DCA intent. What it asks for, how much has filled, who placed it and how the solver settled it.`, crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
   }
 
-  // A cross-chain transfer by its message id, while it is still on its way.
-  if (head === 'journey' && a) {
-    return { title: journeyTitle(a), description: 'A cross-chain transfer to or from Hydration: where it was sent, the bridge it crosses, and how far it has got.', crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
+  // A cross-chain transfer by a message id, a digest or a transaction's hash.
+  const transfer = crosschainId(clean)
+  if (transfer) {
+    return { title: journeyTitle(transfer), description: 'A cross-chain transfer to or from Hydration: where it was sent, the bridge it crosses, and how far it has got.', crawlerExcluded: true, crumbs: [CRUMB_HOME, CRUMB_ACTIVITY] }
   }
 
   if (head === 'account' && a) {
@@ -1110,7 +1111,7 @@ export function pagePicture(meta: PageMeta, path: string, now = new Date(), head
   // /dca/<height>-e<index> is one trade and settles; every other /dca is its schedule, which moves on.
   const height = first in ACTIVITY_PAGES || first === 'block' || first === 'extrinsic' || first === 'event' || (first === 'dca' && id.includes('-e')) ? /^(\d{1,15})(?:-|$)/.exec(id)?.[1] : undefined
   const settled = first === 'cross-chain' || first === 'cross-chain-swap' ? DELIVERED_BLOCKS : SETTLED_BLOCKS
-  const moving = first === 'journey' || first === 'intent' || (first === 'extrinsic' && id.startsWith('0x'))
+  const moving = crosschainId(clean) != null || first === 'intent' || (first === 'extrinsic' && id.startsWith('0x'))
   const cadence = meta.picture ?? (moving ? 'hour' : height ? (head > 0 && head - Number(height) > settled ? 'fixed' : 'hour') : meta.article ? 'text' : 'day')
   return ogImagePath(of, ogVersion(cadence, now, `${meta.title}\n${meta.description}\n${(meta.facts ?? []).flat().join('\n')}`))
 }

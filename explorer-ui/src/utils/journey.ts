@@ -6,9 +6,9 @@ export const journeyUnderWay = (status: JourneyStatus | undefined): boolean =>
 /** A transfer on its way here that no block of ours holds: the journey's id is its identity. */
 export const isInFlight = (r: ActivityRow): boolean => r.blockHeight === 0 && r.journey != null
 
-/** Wormholescan's page of a message, from its id in either spelling; null when it is no VAA id. */
+/** Wormholescan's page of a message; null when its id is no VAA id. */
 export function vaaUrl(messageId: string | null | undefined): string | null {
-  const m = /^(\d{1,5})[/-]([0-9a-f]{64})[/-](\d{1,20})$/i.exec(messageId ?? '')
+  const m = /^(\d{1,5})\/([0-9a-f]{64})\/(\d{1,20})$/i.exec(messageId ?? '')
   return m ? `https://wormholescan.io/#/tx/${m[1]}/${m[2].toLowerCase()}/${m[3]}` : null
 }
 
@@ -43,6 +43,6 @@ export const onwardNote = (onward: string, delivered: string): string => `We can
 
 /** A message id short enough for a title: a VAA's sequence, or a topic's ends. */
 export function shortMessageId(id: string): string {
-  const seq = /^\d+-[0-9a-f]{64}-(\d+)$/.exec(id)?.[1]
+  const seq = /^\d+\/[0-9a-f]{64}\/(\d+)$/.exec(id)?.[1]
   return seq ? `#${seq}` : `${id.slice(0, 8)}…${id.slice(-4)}`
 }

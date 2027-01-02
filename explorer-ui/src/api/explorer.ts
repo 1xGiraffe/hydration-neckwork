@@ -1,4 +1,4 @@
-import type { JourneyDetail, MmMarketOption, JuicerDashboard, AccountJuicer, BilDashboard, AccountBil, BondDashboard, AccountBonds,
+import type { CrosschainMatch, JourneyDetail, MmMarketOption, JuicerDashboard, AccountJuicer, BilDashboard, AccountBil, BondDashboard, AccountBonds,
   PairChart,
   ExplorerStats, BlockSummary, BlockDetail, ExtrinsicSummary, ExtrinsicDetail,
   HoldersResponse, AddressDetail, SearchResult, Tag, AssetListItem, AssetFilterItem, FilterNames,
@@ -264,7 +264,8 @@ export const api = {
   dcaExecution: (height: number, index: number, signal?: AbortSignal) => getJson<DcaExecutionDetail>(`/explorer/dca/exec/${height}/${index}`, signal),
   // The id is the u128 as a decimal string and travels as text end to end.
   // One cross-chain transfer from origin to destination, and those still under way.
-  journey: (id: string, locate: boolean, signal?: AbortSignal) => getJson<JourneyDetail>(`/explorer/journey/${seg(id)}${locate ? '' : '?locate=0'}`, signal),
+  journey: (id: string, signal?: AbortSignal) => getJson<JourneyDetail>(`/explorer/journey/${id}`, signal),
+  crosschain: (id: string, signal?: AbortSignal) => getJson<CrosschainMatch>(`/explorer/cross-chain/${id}`, signal),
   journeysUnderWay: (scope: { address?: string; tag?: string }, limit = 25, signal?: AbortSignal) => getJson<ActivityRow[]>(withQuery('/explorer/journeys/under-way', { ...scope, limit }), signal),
   intentOrder: (intentId: string, offset = 0, limit = 25, signal?: AbortSignal) => getJson<IntentOrderDetail>(withQuery(`/explorer/intent/${seg(intentId)}`, { offset, limit }), signal),
   // One pair's candles (quote per base), ending with the bucket in progress. Priced

@@ -1,7 +1,7 @@
 /* Deterministic API fixtures shared by Vitest and Playwright. */
 import type { OracleWatch } from '../../src/api/oracles'
 import { POSITIONS_ROUTES } from './positionsMock'
-import type { JourneyDetail,
+import type { CrosschainMatch, JourneyDetail,
   ExplorerStats, BlockSummary, BlockDetail, ExtrinsicSummary, ExtrinsicDetail,
   TransferRow, EventRow, TradeRow, ActivityRow, AssetDetail, HoldersResponse,
   AddressDetail, AddressBalance, CloseAccountsResponse, TagDetail, SearchResult, AssetListItem, TopAccountRow, AccountsPage, DailyPoint, Tag,
@@ -695,16 +695,16 @@ function xcmExternalAccount(h: number): NonNullable<ActivityRow['fromAccount']> 
 // One transfer still on its way from Ethereum (guardians signing) and one delivered swap
 // out to Bitcoin, each with the timeline its page draws.
 const EMITTER = hx(515_151, 64).slice(2)
-export const MOCK_JOURNEY_ID = `2-${EMITTER}-2131`
-export const MOCK_XCSWAP = { height: TIP - 60, eventIndex: 91, journeyId: `73-${EMITTER}-468` }
-const vaaOf = (slug: string) => `https://wormholescan.io/#/tx/${slug.replaceAll('-', '/')}`
+export const MOCK_JOURNEY_ID = `2/${EMITTER}/2131`
+export const MOCK_XCSWAP = { height: TIP - 60, eventIndex: 91, journeyId: `73/${EMITTER}/468` }
+const vaaOf = (id: string) => `https://wormholescan.io/#/tx/${id}`
 const isoAt = (h: number) => `${tsAt(h).replace(' ', 'T')}.000Z`
 const signersOf = (n: number, h: number) => Array.from({ length: n }, (_, i) => ({ index: i, name: `Guardian ${i + 1}`, address: hx(900 + i, 40), at: isoAt(h) }))
 function mockFlightRow(): ActivityRow {
   return {
     type: 'xcm', blockHeight: 0, timestamp: tsAt(TIP - 100), eventIndex: null, extrinsicIndex: null, who: A.owl, to: null, asset: aref(ASSETS[1]),
     assetIn: null, assetOut: null, amount: raw(5_000, ASSETS[1].decimals), amountIn: null, amountOut: null, valueUsd: 5_000 * ASSETS[1].price,
-    xcmDir: 'in', fromChain: 'Ethereum', bridge: 'Wormhole', messageId: MOCK_JOURNEY_ID.replaceAll('-', '/'), finalized: false,
+    xcmDir: 'in', fromChain: 'Ethereum', bridge: 'Wormhole', messageId: MOCK_JOURNEY_ID, finalized: false,
     journey: { id: MOCK_JOURNEY_ID, status: 'signing', sentAt: isoAt(TIP - 100), receivedAt: null, guardians: { signed: 8, quorum: 13, total: 19 } },
   }
 }
@@ -713,12 +713,18 @@ function mockXcswapRow(): ActivityRow {
   return {
     type: 'xcswap', blockHeight: h, timestamp: tsAt(h), eventIndex: MOCK_XCSWAP.eventIndex, extrinsicIndex: 2, who: A.fox, to: null, asset: null,
     assetIn: aref(ASSETS[1]), assetOut: null, amount: null, amountIn: raw(250, ASSETS[1].decimals), amountOut: null, valueUsd: 250 * ASSETS[1].price,
-    messageId: MOCK_XCSWAP.journeyId.replaceAll('-', '/'), xcswapEthOut: raw(0.08, 18), xcswapStatus: 'SUCCESS',
+    messageId: MOCK_XCSWAP.journeyId, xcswapEthOut: raw(0.08, 18), xcswapStatus: 'SUCCESS',
     xcswapDestSymbol: 'BTC', xcswapDestChainName: 'Bitcoin', xcswapDestDecimals: 8, xcswapDestAmount: '275000',
     xcswapRecipient: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', xcswapRecipientUrl: 'https://mempool.space/address/bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4',
     xcswapDestTxUrl: `https://mempool.space/tx/${EMITTER}`, intentId: '18446744073709551616', intentSeq: 0,
     journey: { id: MOCK_XCSWAP.journeyId, status: 'delivered', sentAt: isoAt(h), receivedAt: isoAt(h + 500), guardians: { signed: 13, quorum: 13, total: 19 } },
   }
+}
+/** The digest of the transfer under way: another id of the same message. */
+export const MOCK_DIGEST = `0x${'d1'.repeat(32)}`
+function mockCrosschain(id: string): CrosschainMatch | undefined {
+  const journey = mockJourney(id === MOCK_DIGEST ? MOCK_JOURNEY_ID : id)
+  return journey ? { journey, activity: journey.activity } : undefined
 }
 function mockJourney(id: string): JourneyDetail | null {
   const none = { account: null, local: null }
@@ -728,7 +734,7 @@ function mockJourney(id: string): JourneyDetail | null {
   if (id === MOCK_JOURNEY_ID) {
     const row = mockFlightRow()
     return {
-      ...row.journey!, messageId: row.messageId!, bridge: 'Wormhole', direction: 'in', from: { ...there, ...none }, to: { ...here, ...none, local: A.owl },
+      ...row.journey!, bridge: 'Wormhole', direction: 'in', from: { ...there, ...none }, to: { ...here, ...none, local: A.owl },
       assets: [{ asset: row.asset, id: 'x', amount: row.amount!, valueUsd: row.valueUsd }], steps: [step('sent', 'Ethereum', TIP - 100, false)],
       signing: { signedAt: null, url: vaaOf(id), signers: signersOf(8, TIP - 90) }, related: null, activity: null,
     }
@@ -736,7 +742,7 @@ function mockJourney(id: string): JourneyDetail | null {
   if (id !== MOCK_XCSWAP.journeyId) return null
   const h = MOCK_XCSWAP.height, row = mockXcswapRow()
   return {
-    ...row.journey!, messageId: row.messageId!, bridge: 'Wormhole', direction: 'out', from: { ...here, ...none, local: A.fox }, to: { ...there, ...none },
+    ...row.journey!, bridge: 'Wormhole', direction: 'out', from: { ...here, ...none, local: A.fox }, to: { ...there, ...none },
     assets: [], steps: [step('sent', 'Hydration', h), step('received', 'Ethereum', h + 500)],
     signing: { signedAt: isoAt(h + 20), url: vaaOf(id), signers: signersOf(13, h + 20) }, related: null, activity: { blockHeight: h, eventIndex: MOCK_XCSWAP.eventIndex },
   }
@@ -2560,7 +2566,8 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
   },
   // Under way: one transfer, and only chain-wide, so an account's page stays its own.
   { re: /^\/explorer\/journeys\/under-way$/, fn: (_m, qs) => (qs.get('address') || qs.get('tag') ? [] : [mockFlightRow()]) },
-  { re: /^\/explorer\/journey\/([0-9a-z-]+)$/, fn: (m) => mockJourney(m[1]) },
+  { re: /^\/explorer\/journey\/([0-9a-z/]+)$/, fn: (m) => mockJourney(m[1]) },
+  { re: /^\/explorer\/cross-chain\/([0-9a-z/]+)$/, fn: (m) => mockCrosschain(m[1]) },
   { re: /^\/explorer\/block\/(\d+)\/activity$/, fn: (m) => mockBlockActivity(Number(m[1])) },
   { re: /^\/explorer\/extrinsics$/, fn: (_m, qs) => {
     const limit = Number(qs.get('limit') ?? 25)
@@ -3002,6 +3009,7 @@ const ROUTES: { re: RegExp; fn: (m: RegExpMatchArray, qs: URLSearchParams) => un
       const q = (qs.get('q') ?? '').trim(); const out: SearchResult[] = []
       if (/^\d+$/.test(q)) out.push({ type: 'block', value: q })
       if (/^\d+-\d+$/.test(q)) out.push({ type: 'extrinsic', value: q })
+      if (q === MOCK_DIGEST || q === MOCK_JOURNEY_ID) out.push({ type: 'crosschain', value: MOCK_JOURNEY_ID, label: 'Ethereum → Hydration', desc: 'ETH' })
       // An EVM transaction hash offers the extrinsic and NOTHING else: it is 64-hex
       // like an AccountId32, and the fallback that reads it as one offered a
       // fabricated account page (see searchUncached's hash branch).

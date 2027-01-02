@@ -207,20 +207,17 @@ export interface JourneySummary {
 export function journeySummary(j: Journey, status: JourneyStatus): JourneySummary {
   const iso = (p: JourneyPoint | null): string | null => p ? new Date(p.atMs).toISOString() : null
   return {
-    id: journeySlug(j.id), status, sentAt: iso(j.sent), receivedAt: iso(j.received),
+    id: j.id, status, sentAt: iso(j.sent), receivedAt: iso(j.received),
     ...(j.signing ? { guardians: { signed: j.signing.signers.length, quorum: GUARDIAN_QUORUM, total: GUARDIAN_COUNT } } : {}),
   }
 }
 
-// A journey id as one URL path segment, and back. A VAA id's slashes become dashes.
-export const journeySlug = (id: string): string => id.replaceAll('/', '-')
-export function journeyIdOfSlug(slug: string): string | null {
-  const s = slug.toLowerCase()
-  if (/^0x[0-9a-f]{64}$/.test(s)) return s
-  const vaa = /^(\d{1,5})-([0-9a-f]{64})-(\d{1,20})$/.exec(s)
-  return vaa ? `${vaa[1]}/${vaa[2]}/${vaa[3]}` : null
-}
 const isJourneyId = (id: string): boolean => /^0x[0-9a-f]{64}$/.test(id) || /^\d{1,5}\/[0-9a-f]{64}\/\d{1,20}$/.test(id)
+/** The message id a URL states, in our own case; null when it is none. */
+export function journeyIdOf(text: string): string | null {
+  const id = text.toLowerCase()
+  return isJourneyId(id) ? id : null
+}
 
 /** Wormholescan's page of one message; null for journeys no guardian signs. */
 export function vaaUrl(j: Pick<Journey, 'id' | 'protocol'>): string | null {

@@ -30,11 +30,13 @@ describe('the address of a page\'s preview picture', () => {
     expect(picture('/swap/17999900-e5')).toContain('?v=2.2026122222')
     // An unknown head settles nothing.
     expect(picture('/swap/17000000-e5', {}, NOW, 0)).toContain('?v=2.2026122222')
-    expect(picture('/journey/0xab')).toContain('?v=2.2026122222')
+    expect(picture(`/cross-chain/0x${'ab'.repeat(32)}`)).toContain('?v=2.2026122222')
   })
   it('stays hourly for what can still move: an order, a transfer on its way, a transaction by its hash', () => {
     const hourly = '?v=2.2026122222'
     for (const path of ['/intent/33166845660863838750555242516370', `/extrinsic/0x${'ab'.repeat(32)}`, '/cross-chain/17900000-e5', '/cross-chain-swap/17900000-e5']) expect(picture(path), path).toContain(hourly)
+    // A Wormhole message's id opens with its chain's number, which is no block.
+    expect(picture(`/cross-chain/73/${'0'.repeat(64)}/120`)).toContain(hourly)
     expect(picture('/cross-chain/17000000-e5')).toBe(picture('/cross-chain/17000000-e5', {}, NEXT))
     // One DCA trade settles; its schedule goes on.
     expect(picture('/dca/17000000-e5')).toBe(picture('/dca/17000000-e5', {}, NEXT))

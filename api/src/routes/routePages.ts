@@ -12,6 +12,13 @@
 
 import { productOfToken } from './assetProducts.ts'
 
+/** The router's crosschainId: the message id, digest or transaction's hash a /cross-chain path
+ *  names a transfer by; null where it names none. */
+export function crosschainId(path: string): string | null {
+  const id = /^\/?cross-chain\/([^?#]+?)\/*$/.exec(path)?.[1].toLowerCase() ?? ''
+  return /^(0x[0-9a-f]{64}|\d{1,5}\/[0-9a-f]{64}\/\d{1,20})$/.test(id) ? id : null
+}
+
 /** The router's ACTIVITY_SLUGS: /<slug>/<height>-<index> is that activity row's page. */
 export const ACTIVITY_SLUGS: readonly string[] = [
   'swap', 'dca', 'transfer', 'cross-chain', 'cross-chain-swap', 'add-liquidity', 'remove-liquidity', 'create-pool', 'destroy-pool',
@@ -90,7 +97,6 @@ export function routePage(path: string, bondFamilies: readonly string[]): string
     case 'referendum':
       return (a === 'opengov' || a === 'democracy') && isSafeId(b) ? 'Referendum' : 'Activity'
     case 'intent': return a && /^\d{1,39}$/.test(a) ? 'Intent' : null
-    case 'journey': return a && /^(0x[0-9a-f]{64}|\d{1,5}-[0-9a-f]{64}-\d{1,20})$/.test(a.toLowerCase()) ? 'Journey' : null
     case 'revenue': return a === 'users' ? 'RevenueUsers' : a === 'protocol' ? 'RevenueProtocol' : 'Revenue'
     case 'oracle': return a ? 'OracleFeed' : 'Oracles'
     case 'asset':
@@ -113,6 +119,7 @@ export function routePage(path: string, bondFamilies: readonly string[]): string
     const m = /^(\d+)-(e)?(\d+)$/.exec(a)
     if (m) return m[2] ? 'DcaExecution' : 'DcaSchedule'
   }
+  if (crosschainId(path)) return 'Journey'
   if (!a || !ACTIVITY_ID_RE.test(a)) return null
   return head === 'swap' ? 'TradeDetail' : 'ActivityDetail'
 }

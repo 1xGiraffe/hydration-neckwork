@@ -5,14 +5,14 @@
 
 import type { ClickHouseClient } from '../db/client.ts'
 import {
-  HYDRATION_CHAIN, journeyBridge, journeySlug, journeyStatus, journeySummary, journeysFor, journeysUnderWay, startJourneysUnderWay, vaaUrl,
+  HYDRATION_CHAIN, journeyBridge, journeyStatus, journeySummary, journeysFor, journeysUnderWay, startJourneysUnderWay, vaaUrl,
   type Journey, type JourneyAsset, type JourneyPoint, type JourneySummary,
 } from './crosschainJourneys.ts'
 import { cachedFound } from './cache.ts'
 import { contractSends, type ContractSend } from './contractSends.ts'
 import {
   accountRef, activityRowMatchesFilters, applyNearOrigin, asset, decodeNttReceivedMessage, ensurePrices, externalChainRef, farAccountRef, fastRelayIndex,
-  getBlockActivity, getExtrinsicActivity, h160AccountId, indexedRawHead, nttJourneyMessageId, nttManagers, originTxExplorerUrl,
+  getBlockActivity, getExtrinsic, getExtrinsicActivity, h160AccountId, indexedRawHead, nttJourneyMessageId, nttManagers, originTxExplorerUrl,
   resolveRelatedAccounts, tagMembers, usdValue, type AccountRef, type ActivityRow, type AssetRef, type OnwardLeg, type PriceInfo, type ValueListFilters,
 } from './explorerService.ts'
 import { nearAccountOfHash, nearSendDestination, type NearSendDestination } from './nearBridge.ts'
@@ -382,14 +382,17 @@ async function publishedAt(id: string): Promise<RedemptionPlace | null> {
 // chain states for it, so what follows a send is looked for from ten minutes before.
 const CLOCK_SLACK_BLOCKS = 300
 
+const rowsAt = (block: number, extrinsic: number | null): Promise<ActivityRow[]> => extrinsic == null
+  ? getBlockActivity(block, { revenue: false }) : getExtrinsicActivity(block, extrinsic, { revenue: false })
+// One message can bring several assets: what it was sent for, and the rest of its fee. The
+// transfer is the most valuable of them, and the first where value says nothing.
+const mostValuable = (rows: readonly ActivityRow[]): ActivityRow | null =>
+  rows.reduce<ActivityRow | null>((best, r) => best && (best.valueUsd ?? 0) >= (r.valueUsd ?? 0) ? best : r, null)
+const rowOfMessage = (rows: readonly ActivityRow[], id: string): ActivityRow | null => mostValuable(rows.filter(r => r.messageId === id))
+
 /** The activity a journey is on Hydration, once our index holds it. */
 export async function activityOf(j: Journey, arrivals = arrivalBlocks): Promise<ActivityRow | null> {
-  const rowsAt = (block: number, extrinsic: number | null): Promise<ActivityRow[]> => extrinsic == null
-    ? getBlockActivity(block, { revenue: false }) : getExtrinsicActivity(block, extrinsic, { revenue: false })
-  // One message can bring several assets: what it was sent for, and the rest of its fee. The
-  // transfer is the most valuable of them, and the first where value says nothing.
-  const own = (rows: readonly ActivityRow[]): ActivityRow | null => rows.filter(r => r.messageId === j.id)
-    .reduce<ActivityRow | null>((best, r) => best && (best.valueUsd ?? 0) >= (r.valueUsd ?? 0) ? best : r, null)
+  const own = (rows: readonly ActivityRow[]): ActivityRow | null => rowOfMessage(rows, j.id)
   if (j.dest === HYDRATION_CHAIN) {
     if (j.protocol === 'basejump') {
       const place = [...(await fastRelayIndex()).deliveryOf].find(([, d]) => d.vaaId === j.id)?.[0]
@@ -438,7 +441,6 @@ export interface JourneyStep {
   ok: boolean; finalized: boolean
 }
 export interface JourneyDetail extends JourneySummary {
-  messageId: string
   bridge: string | null
   direction: 'in' | 'out'
   from: JourneyEnd
@@ -513,7 +515,7 @@ export async function getJourney(id: string, locate = true): Promise<JourneyDeta
   if (sentFor) from.local = sentFor.who
   return {
     ...journeySummary(j, journeyStatus(j, Date.now())),
-    messageId: j.id, bridge: journeyBridge(j), direction: j.dest === HYDRATION_CHAIN ? 'in' : 'out',
+    bridge: journeyBridge(j), direction: j.dest === HYDRATION_CHAIN ? 'in' : 'out',
     from, to, ...(sentFor ? { onward: sentFor.onward } : {}), ...(sentFor && !sentFor.who ? { senderPending: true as const } : {}),
     assets: assetViews(j, prices),
     steps: [...(j.sent ? [stepOf('sent', j.sent)] : []), ...j.hops.map(h => stepOf('hop', h)), ...(received ? [stepOf('received', received)] : [])],
@@ -521,7 +523,126 @@ export async function getJourney(id: string, locate = true): Promise<JourneyDeta
       signedAt: j.signing.signedAtMs == null ? null : iso(j.signing.signedAtMs), url: vaaUrl(j)!,
       signers: j.signing.signers.map(s => ({ index: s.index, name: s.name, address: s.address, at: s.atMs == null ? null : iso(s.atMs) })),
     } : null,
-    related: j.settledBy ? { role: 'settledBy', id: journeySlug(j.settledBy) } : j.settles ? { role: 'settles', id: journeySlug(j.settles) } : null,
-    activity: activity?.eventIndex != null ? { blockHeight: activity.blockHeight, eventIndex: activity.eventIndex } : null,
+    related: j.settledBy ? { role: 'settledBy', id: j.settledBy } : j.settles ? { role: 'settles', id: j.settles } : null,
+    activity: placeOf(activity),
   }
 }
+
+// ─────────────────────── a transfer by any of its ids ───────────────────────
+
+/** A transfer found by an id: its journey where a reader saw one, and where it is an activity on Hydration. */
+export interface CrosschainMatch { journey: JourneyDetail | null; activity: JourneyDetail['activity'] }
+
+const placeOf = (row: ActivityRow | null): JourneyDetail['activity'] =>
+  row?.eventIndex != null ? { blockHeight: row.blockHeight, eventIndex: row.eventIndex } : null
+
+/**
+ * The message of a digest: what the token managers know a Wormhole transfer by, or the hash
+ * the guardians signed. Hydration's manager logs the digest of what it pays out, in the
+ * extrinsic where its transceiver has just logged the message; of what was sent the digest
+ * is taken over the published message, as the managers do.
+ */
+async function messageOfDigest(hash: string): Promise<string | null> {
+  const [received, published] = await Promise.all([
+    // TransferRedeemed(digest), or InboundTransferQueued(digest) where a limit holds it back.
+    firstRow<{ topics: string[]; data: string }>(`WITH (SELECT (block_height, extrinsic_index, event_index) FROM price_data.wormhole_ntt_logs
+        WHERE topic0 IN ('0x504e6efe18ab9eed10dc6501a417f5b12a2f7f2b1593aed9b89f9bce3cf29a91', '0x7f63c9251d82a933210c2b6d0b0f116252c3c116788120e64e8e8215df6f3162')
+          AND (topics[2] = {hash:String} OR substring(data, 3, 64) = {bare:String})
+        ORDER BY block_height, event_index LIMIT 1) AS paid
+      SELECT topics, data FROM price_data.wormhole_ntt_logs
+      WHERE topic0 = '0xf6fc529540981400dc64edf649eb5e2e0eb5812a27f8c81bac2c1d317e71a5f0'
+        AND (substring(data, 3, 64) = {bare:String} OR (block_height = paid.1 AND extrinsic_index = paid.2 AND event_index < paid.3))
+      ORDER BY event_index DESC LIMIT 1`, { hash, bare: hash.slice(2) }),
+    // LogMessagePublished(sender, sequence, nonce, payload, consistency): the payload starts
+    // at the sixth word, and the manager's message 70 bytes into it, after its length.
+    firstRow<{ emitter: string; sequence: string }>(`WITH 3 + 64 * 5 AS payload, payload + 140 AS message,
+        reinterpretAsUInt16(reverse(unhex(substring(data, message - 4, 4)))) AS length
+      SELECT substring(topics[2], 3) AS emitter, toString(reinterpretAsUInt64(reverse(unhex(substring(data, 3 + 48, 16))))) AS sequence
+      FROM price_data.wormhole_ntt_logs
+      WHERE topic0 = '0x6eb224fb001ed210e379b335e35efe88672a8ce935d981a6896b27ffdf52a3b2' AND substring(data, payload, 8) = '9945ff10'
+        AND keccak256(unhex(concat('0049', substring(data, message, length * 2)))) = unhex({bare:String}) LIMIT 1`, { bare: hash.slice(2) }),
+  ])
+  const arrival = received && decodeNttReceivedMessage(received.topics, received.data)
+  return (arrival && nttJourneyMessageId(arrival)) ?? (published ? `73/${published.emitter}/${published.sequence}` : null)
+}
+
+/**
+ * The message a transaction sent or received, on any chain and in that chain's own
+ * notation; or the digest of one still on its way, which only its reader has stated.
+ */
+async function messageOfTransaction(tx: string): Promise<string | null> {
+  const [seen, kept] = await Promise.all([
+    // A relayed transfer is two messages of one transaction; its delivery is the transfer.
+    firstRow<{ journey_id: string }>(`SELECT journey_id FROM price_data.crosschain_observations
+      WHERE stage IN ('sent', 'received') AND NOT dropped
+        AND (tx_hash = {tx:String} OR (position(detail, {tx:String}) > 0 AND JSONExtractString(detail, 'digest') = {tx:String}))
+      ORDER BY protocol = 'basejump' DESC, stage = 'sent' DESC, event_index LIMIT 1`, { tx }),
+    firstRow<{ message_id: string }>(`SELECT message_id FROM price_data.xcm_journey_ends
+      WHERE origin_tx = {tx:String} OR dest_tx = {tx:String} ORDER BY origin_tx = {tx:String} DESC LIMIT 1`, { tx }),
+  ])
+  return seen?.journey_id ?? kept?.message_id ?? null
+}
+
+const firstRow = async <T>(query: string, query_params: Record<string, string>): Promise<T | undefined> =>
+  (await (await client.query({ query, query_params, format: 'JSONEachRow', clickhouse_settings: { max_threads: 2 } })).json<T>())[0]
+
+// What our own index holds of a message no reader saw: most of the history before them.
+async function indexedMessage(id: string): Promise<ActivityRow | null> {
+  if (id.includes('/')) {
+    const place = (await redemptions(0)).get(id) ?? (id.startsWith('73/') ? await publishedAt(id) : null)
+    return place ? rowOfMessage(await rowsAt(place.block, place.extrinsic), id) : null
+  }
+  const [arrivals, sent] = await Promise.all([
+    arrivalBlocks([id], 0),
+    client.query({
+      query: `SELECT origin_tx FROM price_data.xcm_journey_ends FINAL WHERE message_id = {id:String} AND origin_chain = {here:String}`,
+      query_params: { id, here: HYDRATION_CHAIN }, format: 'JSONEachRow',
+    }).then(res => res.json<{ origin_tx: string }>()),
+  ])
+  const block = arrivals.get(id)
+  if (block) return rowOfMessage(await rowsAt(block, null), id)
+  return sent[0]?.origin_tx ? extrinsicTransfer(sent[0].origin_tx, id) : null
+}
+
+/** The cross-chain transfer an extrinsic or EVM transaction made, by its hash. */
+async function extrinsicTransfer(hash: string, message?: string): Promise<ActivityRow | null> {
+  const ext = await getExtrinsic(hash)
+  if (!ext) return null
+  const rows = (await rowsAt(ext.blockHeight, ext.index)).filter(r => r.type === 'xcm' || r.type === 'xcswap')
+  return (message ? rowOfMessage(rows, message) : null) ?? mostValuable(rows)
+}
+
+/**
+ * A cross-chain transfer by whatever names it: its message id, its digest, or the
+ * transaction that made it, a hash here or an id in another chain's notation. A message's
+ * own id wins over a hash that could only collide with it.
+ */
+export async function findCrosschain(id: string): Promise<CrosschainMatch | null> {
+  const own = await getJourney(id)
+  if (own) return { journey: own, activity: own.activity }
+  return cachedFound(`explorer:crosschain-id:${id}`, 5_000, async () => {
+    const message = id.includes('/') ? null
+      : (id.startsWith('0x') ? await messageOfDigest(id) : null) ?? await messageOfTransaction(id)
+    const journey = message ? await getJourney(message) : null
+    if (journey) return { journey, activity: journey.activity }
+    const activity = placeOf(await indexedMessage(message ?? id) ?? (id.startsWith('0x') ? await extrinsicTransfer(id) : null))
+    return activity ? { journey: null, activity } : null
+  }, found => found != null)
+}
+
+/** What a search offers for an id: the transfer's page, its two chains and its asset. */
+export async function nameCrosschain(id: string): Promise<{ value: string; label: string; desc?: string } | null> {
+  const found = await findCrosschain(id)
+  if (!found) return null
+  const { journey, activity } = found
+  const value = activity ? `${activity.blockHeight}-e${activity.eventIndex}` : journey!.id
+  if (journey) {
+    return { value, label: `${journey.from.chain} → ${journey.onward?.chain ?? journey.to.chain}`, desc: mainAsset(journey.assets)?.asset?.symbol }
+  }
+  const row = (await rowsAt(activity!.blockHeight, null)).find(r => r.eventIndex === activity!.eventIndex)
+  const other = row?.xcmDir === 'in' ? row.fromChain : row?.onward?.chain ?? row?.destChain
+  const ends = row?.xcmDir === 'in' ? [other ?? 'Another chain', 'Hydration'] : ['Hydration', other ?? 'another chain']
+  return { value, label: ends.join(' → '), desc: (row?.asset ?? row?.assetIn)?.symbol }
+}
+const mainAsset = (assets: readonly JourneyAssetView[]): JourneyAssetView | undefined =>
+  [...assets].filter(a => a.asset).sort((a, b) => (b.valueUsd ?? 0) - (a.valueUsd ?? 0))[0]

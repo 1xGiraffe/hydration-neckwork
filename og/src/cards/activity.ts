@@ -44,11 +44,14 @@ async function activityRow([slug = '', height = '', e = '', index = '']: string[
 }
 
 /** A journey's short id, as its page writes it: the sequence of a Wormhole message, else both ends of its hash. */
-export const messageNumber = (id: string): string => (/^0x/.test(id) ? `${id.slice(0, 8)}…${id.slice(-4)}` : `#${id.split('-').at(-1)}`)
+export const messageNumber = (id: string): string => (/^0x/.test(id) ? `${id.slice(0, 8)}…${id.slice(-4)}` : `#${id.split('/').at(-1)}`)
 interface JourneyEnd { chain: string; parachainId: number | null; account: Person | null; local: Person | null }
 interface JourneyDetail extends Journey { bridge: string | null; from: JourneyEnd; to: JourneyEnd; assets: { asset: Asset | null; amount: string; valueUsd: number | null }[]; steps: Step[] }
+/** A transfer by any id it has: as the activity it is here, else by its message's own timeline. */
 async function journey([id = '']: string[]): Promise<Canvas> {
-  const d = await get<JourneyDetail>(`/explorer/journey/${id.toLowerCase()}?locate=0`), a = d.assets.find(x => x.asset), time = took(d)
+  const { journey: d, activity } = await get<{ journey: JourneyDetail | null; activity: { blockHeight: number; eventIndex: number } | null }>(`/explorer/cross-chain/${id.toLowerCase()}`)
+  if (!d) return activityRow(['cross-chain', String(activity!.blockHeight), 'e', String(activity!.eventIndex)])
+  const a = d.assets.find(x => x.asset), time = took(d)
   const at = (e: JourneyEnd): End => ({ at: { chain: e.chain, parachainId: e.parachainId, account: e.local ?? e.account } }), sent = d.sentAt ?? d.steps[0]?.at ?? new Date().toISOString()
   return rowCard({
     label: 'Cross-chain transfer', color: T.xcm, note: d.bridge ? `via ${d.bridge}` : undefined, state: journeyState(d.status), who: null, role: '', at: d.receivedAt ?? sent, value: d.assets.length === 1 ? a?.valueUsd ?? null : null,
@@ -72,6 +75,6 @@ const ROW_SLUGS = Object.keys(TYPES).sort((a, b) => b.length - a.length).join('|
 export const activityRoutes: Route[] = [
   { site: 'explorer', path: /^\/swap\/(\d{1,15})-(e?)(\d{1,9})$/, label: ([h]) => rowLabel('swap', h!), draw: trade },
   { site: 'explorer', path: new RegExp(`^/(${ROW_SLUGS})/(\\d{1,15})-(e?)(\\d{1,9})$`), label: ([s, h]) => rowLabel(s!, h!), draw: activityRow },
-  { site: 'explorer', path: /^\/journey\/(0x[0-9a-fA-F]{64}|\d{1,5}-[0-9a-fA-F]{64}-\d{1,20})$/, label: () => ({ title: 'Cross-chain transfer', sub: 'Where it was sent, the bridge it crosses and how far it has got' }), draw: journey },
+  { site: 'explorer', path: /^\/cross-chain\/(0x[0-9a-fA-F]{64}|\d{1,5}\/[0-9a-fA-F]{64}\/\d{1,20})$/, label: () => ({ title: 'Cross-chain transfer', sub: 'Where it was sent, the bridge it crosses and how far it has got' }), draw: journey },
   ...orderRoutes, ...chainRoutes,
 ]

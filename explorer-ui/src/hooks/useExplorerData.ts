@@ -263,19 +263,27 @@ export function useIntentOrder(intentId: string, offset = 0) {
     staleTime: 15_000,
   })
 }
-// A cross-chain transfer's own timeline. Read again for as long as it has something left
-// to say: a leg still to come, or an arrival our index has yet to hold. `locate` asks which
-// activity it is here, which the page of that activity knows.
+// A cross-chain transfer's own timeline, for the page of the activity it is. Read again for
+// as long as a leg is still to come.
 const JOURNEY_POLL_MS = 6_000
-export function useJourney(id: string | null, locate = true) {
+export function useJourney(id: string | null) {
   return useQuery({
-    queryKey: ['journey', id, locate],
-    queryFn: ({ signal }) => api.journey(id as string, locate, signal),
+    queryKey: ['journey', id],
+    queryFn: ({ signal }) => api.journey(id as string, signal),
     enabled: id != null,
     staleTime: 5_000,
+    refetchInterval: q => (q.state.data && journeyUnderWay(q.state.data.status) ? JOURNEY_POLL_MS : false),
+  })
+}
+// A transfer by any id it has, read until our index holds it or it has nothing left to say.
+export function useCrosschain(id: string) {
+  return useQuery({
+    queryKey: ['cross-chain', id],
+    queryFn: ({ signal }) => api.crosschain(id, signal),
+    staleTime: 5_000,
     refetchInterval: q => {
-      const j = q.state.data
-      return j && (journeyUnderWay(j.status) || (locate && j.status === 'delivered' && j.direction === 'in' && !j.activity)) ? JOURNEY_POLL_MS : false
+      const { journey: j, activity } = q.state.data ?? {}
+      return j && !activity && (journeyUnderWay(j.status) || (j.status === 'delivered' && j.direction === 'in')) ? JOURNEY_POLL_MS : false
     },
   })
 }

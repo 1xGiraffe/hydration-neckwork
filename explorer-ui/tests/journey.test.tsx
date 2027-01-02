@@ -4,31 +4,31 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ActivityTable, activityHref, activityId } from '../src/components/ActivityTable'
 import { JourneyTimeline } from '../src/components/JourneyTimeline'
 import { isInFlight, journeyWaitsFor, onwardNote, shortMessageId, vaaUrl } from '../src/utils/journey'
-import { parseRoute, paths } from '../src/router'
+import { parseRoute } from '../src/router'
 import { Journey } from '../src/pages/Journey'
 import type { ActivityRow, JourneyDetail } from '../src/types'
 
 const loaded = vi.hoisted(() => ({ journey: null as unknown }))
-vi.mock('../src/hooks/useExplorerData', async original => ({ ...await original<object>(), useJourney: () => ({ data: loaded.journey, error: null, isLoading: false, refetch: () => {} }) }))
+vi.mock('../src/hooks/useExplorerData', async original => ({ ...await original<object>(), useCrosschain: () => ({ data: loaded.journey && { journey: loaded.journey, activity: null }, error: null, isLoading: false, refetch: () => {} }) }))
 
 const EMITTER = 'ab'.repeat(32)
-const SLUG = `2-${EMITTER}-2131`
+const VAA = `2/${EMITTER}/2131`
 const NOW = Date.parse('2026-12-22T12:00:00Z')
 const eth = { assetId: 34, symbol: 'ETH', name: 'Ethereum', decimals: 18, parachainId: null }
 const flight: ActivityRow = {
   type: 'xcm', blockHeight: 0, eventIndex: null, extrinsicIndex: null, timestamp: '2026-12-22 11:50:00', who: null, to: null,
   asset: eth, assetIn: null, assetOut: null, amount: '1000000000000000000', amountIn: null, amountOut: null, valueUsd: 3000,
-  xcmDir: 'in', fromChain: 'Ethereum', bridge: 'Wormhole', messageId: `2/${EMITTER}/2131`, finalized: false,
-  journey: { id: SLUG, status: 'signing', sentAt: '2026-12-22T11:50:00.000Z', receivedAt: null, guardians: { signed: 5, quorum: 13, total: 19 } },
+  xcmDir: 'in', fromChain: 'Ethereum', bridge: 'Wormhole', messageId: VAA, finalized: false,
+  journey: { id: VAA, status: 'signing', sentAt: '2026-12-22T11:50:00.000Z', receivedAt: null, guardians: { signed: 5, quorum: 13, total: 19 } },
 }
 const table = (rows: ActivityRow[]) => renderToStaticMarkup(<ActivityTable rows={rows} now={NOW} />)
 
 describe('a transfer under way in a list', () => {
   it('is named by its message and opens its own page, not block 0', () => {
     expect(isInFlight(flight)).toBe(true)
-    expect(activityId(flight)).toBe(SLUG)
-    expect(activityHref(flight, activityId(flight)!)).toBe(`/journey/${SLUG}`)
-    expect(parseRoute(`/journey/${SLUG}`)).toEqual({ name: 'journey', id: SLUG })
+    expect(activityId(flight)).toBe(VAA)
+    expect(activityHref(flight, activityId(flight)!)).toBe(`/cross-chain/${VAA}`)
+    expect(parseRoute(`/cross-chain/${VAA}`)).toEqual({ name: 'journey', id: VAA })
   })
   it('is marked by its edge, without a state or a signature count in words', () => {
     const html = table([flight])
@@ -49,25 +49,31 @@ describe('a transfer under way in a list', () => {
 })
 
 describe('message ids', () => {
-  it('names a VAA in either spelling and no other id', () => {
-    expect(vaaUrl(SLUG)).toBe(vaaUrl(`2/${EMITTER}/2131`))
+  it('links a VAA to its own explorer, and no other id', () => {
+    expect(vaaUrl(VAA)).toBe(`https://wormholescan.io/#/tx/${VAA}`)
     for (const id of [null, undefined, '', `0x${EMITTER}`, '2/xyz/1']) expect(vaaUrl(id)).toBeNull()
   })
   it('shortens one for a title', () => {
-    expect(shortMessageId(SLUG)).toBe('#2131')
+    expect(shortMessageId(VAA)).toBe('#2131')
     expect(shortMessageId(`0x${EMITTER}`)).toBe('0xababab…abab')
   })
+  it('shares its address with the activity the transfer becomes, and no other family\'s', () => {
+    expect(parseRoute(`/cross-chain/0x${EMITTER.toUpperCase()}`)).toEqual({ name: 'journey', id: `0x${EMITTER}` })
+    for (const id of ['100-e7', '100-7']) expect(parseRoute(`/cross-chain/${id}`)).toEqual({ name: 'activity-detail', slug: 'cross-chain', id })
+    expect(parseRoute(`/swap/0x${EMITTER}`)).toEqual({ name: 'legacy', to: '/activity?tab=trade' })
+    expect(parseRoute(`/journey/${VAA}`)).toMatchObject({ name: 'notfound' })
+  })
   it('turns a malformed one back to the cross-chain list', () => {
-    expect(parseRoute('/journey/nope')).toEqual({ name: 'legacy', to: '/activity?tab=xcm' })
-    expect(paths.journey(SLUG)).toBe(`/journey/${SLUG}`)
+    expect(parseRoute('/cross-chain/nope')).toEqual({ name: 'legacy', to: '/activity?tab=xcm' })
+    expect(parseRoute(`/cross-chain/2/${EMITTER}`)).toEqual({ name: 'legacy', to: '/activity?tab=xcm' })
   })
 })
 
 const sent = { kind: 'sent' as const, chain: 'Ethereum', at: '2026-12-22T11:50:00.000Z', blockHeight: 24_000_000, txHash: '0x1', txUrl: 'https://etherscan.io/tx/0x1', ok: true, finalized: false }
 const detail: JourneyDetail = {
-  ...flight.journey!, messageId: flight.messageId!, bridge: 'Wormhole', direction: 'in',
+  ...flight.journey!, bridge: 'Wormhole', direction: 'in',
   from: { chain: 'Ethereum', parachainId: null, account: null, local: null }, to: { chain: 'Hydration', parachainId: 2034, account: null, local: null },
-  assets: [], steps: [sent], signing: { signedAt: null, url: vaaUrl(SLUG)!, signers: [{ index: 3, name: 'Staked', address: '0xaa', at: null }] }, related: null, activity: null,
+  assets: [], steps: [sent], signing: { signedAt: null, url: vaaUrl(VAA)!, signers: [{ index: 3, name: 'Staked', address: '0xaa', at: null }] }, related: null, activity: null,
 }
 
 describe('the timeline', () => {
@@ -101,7 +107,7 @@ describe('a transfer that goes on from where its bridge delivers it', () => {
     steps: [{ ...sent, chain: 'Hydration', finalized: true }],
     onward: { contract: ref('7Gateway'), chain: 'Zcash', account: { kind: 'Zcash', address: zcash, raw: '', subscanUrl: `https://blockchair.com/zcash/address/${zcash}` } },
   }
-  const page = (d: JourneyDetail) => { loaded.journey = d; return renderToStaticMarkup(<Journey id={SLUG} />) }
+  const page = (d: JourneyDetail) => { loaded.journey = d; return renderToStaticMarkup(<Journey id={VAA} />) }
 
   it('names the person, the address it is headed for and the contract between them', () => {
     const html = page(onward)
